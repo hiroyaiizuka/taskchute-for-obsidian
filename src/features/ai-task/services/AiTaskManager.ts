@@ -3255,6 +3255,18 @@ export class AiTaskManager {
     return [...copies, ...fallback.filter(c => !copies.some(e => copyKey(e.owner) === copyKey(c.owner)))]
   }
 
+  removeInterruptedRow(record: AiRunRecord, chat: ChatConversation, id: string): boolean {
+    if (this.runs.get(record.id)?.chat !== chat || record.status !== 'interrupted') return false
+    const saved = this.interruptedBotCopy(record)
+    if (saved) return !!this.removeBotRow(saved.bot, saved.copy, id)
+    const previous = record.waiting
+    if (!previous?.some(r => r.id === id)) return false
+    record.waiting = previous.filter(r => r.id !== id)
+    if (this.persistSessionStateNow()) return true
+    record.waiting = previous
+    return false
+  }
+
   private interruptedBotCopy(record: AiRunRecord) {
     const { bot: room, botOwner } = record.origin ?? {}
     if (!room || !botOwner || record.status !== 'interrupted' || !record.sessionId || record.waiting?.length) return

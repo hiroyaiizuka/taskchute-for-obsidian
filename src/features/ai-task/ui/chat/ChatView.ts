@@ -3734,6 +3734,12 @@ export class ChatView extends ItemView {
   private forget(chat: ChatConversation, draft: ChatConversation['queue'][number]): boolean {
     const thread = this.manager?.getChatThreads()?.find(chat.host, chat.sessionId)
     const id = bound(chat, draft)?.id ?? draft.copyId
+    const record = this.shownRecord()
+    if (id && record?.origin?.bot && record.status === 'interrupted') {
+      if (this.manager?.removeInterruptedRow(record, chat, id)) return true
+      this.warnDiscard()
+      return false
+    }
     const gone = !draft.isHeld || (!this.cancelResend && (!thread || !id || this.closePort()?.removeUnconfirmed?.(thread.id, id) === true))
     if (!gone) this.warnDiscard()
     return gone

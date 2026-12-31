@@ -2397,3 +2397,22 @@ test.each(['window', 'stop', 'before first'])('281 the owner can remove one held
   expect(inputText()).not.toBe('picture')
   expect(heard()).toEqual(how === 'before first' ? [] : ['working'])
 })
+
+test('281 removing a pending message on the right also updates the interrupted Bot record', async () => {
+  await rightWithBot()
+  for (const text of ['first', 'remove', 'keep']) await write(text, w.pane!.el)
+  for (const remove of [true, false]) {
+    w.reload()
+    await wait()
+    const right = w.pane!.el
+    shown(right, '[data-run] .ai-chat__row-self').click()
+    await wait()
+    if (remove) {
+      const line = visible(right, '.ai-chat__queued').find(r => r.textContent?.includes('remove'))!
+      shown(line, '[aria-label="Remove"]').click()
+      await wait()
+    }
+    expect(lines(right)).toEqual(['first', 'keep'])
+    expect(heard()).toEqual(['first'])
+  }
+})
