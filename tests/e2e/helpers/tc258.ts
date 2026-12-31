@@ -1,0 +1,289 @@
+import fs from "node:fs"
+import path from "node:path"
+import type { Locator, Page, TestInfo } from "@playwright/test"
+import { expect } from "../fixtures"
+import type { ObsidianSession } from "../obsidian/launch"
+import { PLUGIN_ID, TASK_FOLDER, aiRuns, enableAiTasks, openTaskChute, rowState, taskRow, todayKey } from "./aiTask"
+import { writeFakeAgent, type FakeAgent, type FakeAgentOptions } from "./fakeAgent"
+import { readJsonFile } from "./readJsonFile"
+import { createNotes } from "./vault"
+
+// Device checks of what a person sent in a chat on the right. What counts is
+// what the stand-in AI wrote down of every message it got, by the number of the
+// conversation. The screen is read as well, but never decides alone.
+
+/** The version before this change has no copies: there the same steps are only written down. */
+export const isBefore = process.env.TC258_TARGET === "before"
+
+export const TASK = `${TASK_FOLDER}/Write the page.md`
+/** Two lines, so that a cut text shows. */
+export const TEXTS = {
+  first: "Keep the first heading (first).\nThen add a table of prices.",
+  second: "Ask about the opening hours (second).\nAnd about the car park.",
+  third: "Check every link (third).\nLeave out the old ones.",
+  other: "Plan the newsletter (other).\nFour issues are enough.",
+}
+
+export interface StrictOptions extends FakeAgentOptions {
+  /** It ends before it has put anything of its conversations down. */
+  forgets?: boolean
+}
+
+/**
+ * The stand-in of the suite, stricter where Claude Code is: a conversation it
+ * has nothing of cannot be loaded, and nothing is taken while signed out.
+ * Its source is changed after it is installed, so the helper of the suite stays as it is.
+ */
+export function strictAgent(home: string, { forgets = false, ...options }: StrictOptions = {}): FakeAgent {
+  const agent = writeFakeAgent(home, options)
+  const file = path.join(home, ".local", "bin", "claude-agent-acp.js")
+  let source = fs.readFileSync(file, "utf8")
+  const swap = (from: string, to: string) => {
+    if (source.split(from).length !== 2) throw new Error(`The stand-in has changed: ${from}`)
+    source = source.replace(from, () => to)
+  }
+  swap(
+    'if (method === "session/new" || method === "session/load") {',
+    `if (method === "session/load" && !fs.existsSync(file(params.sessionId))) throw { code: -32002, message: "Resource not found: " + params.sessionId }
+    if (method === "session/prompt" && !signedIn) throw { code: -32000, message: "Authentication required" }
+    if (method === "session/new" || method === "session/load") {`,
+  )
+  swap(
+    "void answer(message).then((result) => send({ id: message.id, result }))",
+    "void answer(message).then((result) => send({ id: message.id, result }), (error) => send({ id: message.id, error }))",
+  )
+  if (forgets) {
+    swap(
+      "const record = (entry) =>",
+      `const write = fs.writeFileSync
+fs.writeFileSync = (to, ...rest) => (String(to).startsWith(sessions) || String(to).startsWith(projects) ? undefined : write(to, ...rest))
+const record = (entry) =>`,
+    )
+    // Its turns are told apart by what this process was asked, as nothing is on disk.
+    swap("let steerTurn = null", "let steerTurn = null\n  let told = 0")
+    swap('const said = history(sessionId).filter((item) => item.sessionUpdate === "user_message_chunk").length', "const said = told++")
+  }
+  fs.writeFileSync(file, source)
+  return agent
+}
+
+export interface Delivery {
+  session: string
+  text: string
+}
+
+/** Every message the AI got, in order, with the number of the conversation it was sent to. */
+export const deliveries = (agent: FakeAgent): Delivery[] =>
+  agent
+    .received()
+    .filter(({ method }) => method === "session/prompt")
+    .map(({ params }) => ({
+      session: String(params.sessionId),
+      text: (params.prompt as { type: string; text?: string }[])
+        .filter(({ type }) => type === "text")
+        .map(({ text }) => text)
+        .join("\n"),
+    }))
+
+/** The conversations that got `text`, once for each time. */
+export const reached = (agent: FakeAgent, text: string): string[] =>
+  deliveries(agent)
+    .filter((each) => each.text.includes(text))
+    .map(({ session }) => session)
+
+// ---- the pane ----
+
+export const pane = (page: Page): Locator => page.locator(".mod-right-split .ai-chat").first()
+export const box = (chat: Locator): Locator => chat.locator("textarea.ai-chat__input:not([readonly])")
+export const queued = (chat: Locator): Locator => chat.locator(".ai-chat__queued")
+const TITLES = /^(Delivery unconfirmed|Not sent|Draft)$/
+/** The rows that lead to what is kept on this device. */
+export const copies = (chat: Locator): Locator =>
+  chat.locator(".ai-chat__list .ai-chat__row[data-run]").filter({ has: chat.page().locator(".nav-file-title-content", { hasText: TITLES }) })
+
+export async function say(chat: Locator, text: string): Promise<void> {
+  await box(chat).fill(text)
+  await box(chat).press("Enter")
+}
+
+export async function openList(page: Page, chat = pane(page)): Promise<void> {
+  const list = chat.locator(".ai-chat__list")
+  if (!(await list.isVisible().catch(() => false))) {
+    const back = chat.locator(".ai-chat__back")
+    if (await back.isVisible().catch(() => false)) await back.click()
+    else await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-session-history`)
+  }
+  await expect(list).toBeVisible()
+  const all = list.locator(".ai-chat__list-tabs button", { hasText: /^All/ })
+  if ((await all.count()) && (await all.getAttribute("aria-pressed")) !== "true") await all.click()
+}
+
+export async function openCopy(page: Page, chat = pane(page), at = 0): Promise<void> {
+  await openList(page, chat)
+  await expect(copies(chat).nth(at)).toBeVisible({ timeout: 20_000 })
+  await copies(chat).nth(at).locator(".ai-chat__row-self").click()
+  await expect(queued(chat).first()).toBeVisible({ timeout: 20_000 })
+}
+
+/** What waits, with its label, word for word. */
+export const waits = (chat: Locator): Promise<string[]> =>
+  queued(chat).evaluateAll((rows) =>
+    rows.map((row) => `${row.querySelector(".ai-chat__queued-label")?.textContent ?? ""}: ${row.querySelector(".ai-chat__queued-text")?.textContent ?? ""}`),
+  )
+
+export const inRow = (chat: Locator, text: string, name: string): Locator =>
+  queued(chat).filter({ hasText: text.split("\n")[0] }).getByRole("button", { name, exact: true })
+
+export const dialog = (page: Page): Locator => page.locator(".taskchute-confirm-modal")
+
+export async function answerDialog(page: Page, name: string): Promise<void> {
+  await dialog(page).getByRole("button", { name, exact: true }).click()
+  await expect(dialog(page)).toHaveCount(0)
+}
+
+/** × on the tab that is shown. */
+export async function closeChat(page: Page, chat = pane(page), asks = true): Promise<void> {
+  await chat.locator(".ai-chat__open-tab.is-active .ai-chat__open-tab-close").click()
+  if (asks) await answerDialog(page, "Stop and close")
+}
+
+export async function newChat(page: Page, chat = pane(page)): Promise<void> {
+  await openList(page, chat)
+  await chat.locator(".ai-chat__list-nav").getByRole("button", { name: "New chat" }).click()
+  await expect(box(chat)).toBeVisible()
+}
+
+// ---- the task ----
+
+export async function makeTask(page: Page, options: { prompt?: string; file?: string; project?: string } = {}): Promise<void> {
+  const { prompt, file = TASK, project } = options
+  await createNotes(page, {
+    [file]: [
+      "---",
+      "tags: [task]",
+      `target_date: "${await todayKey(page)}"`,
+      "ai_task: true",
+      "ai_task_host: claude",
+      ...(project ? [`project: "[[${project}]]"`] : []),
+      "---",
+      "",
+      ...(prompt ? ["## Prompt", "", prompt, ""] : []),
+    ].join("\n"),
+  })
+}
+
+export async function play(page: Page, file = TASK): Promise<void> {
+  await taskRow(page, file).locator(".play-stop-button").click()
+}
+
+export async function stopTask(page: Page, file = TASK): Promise<void> {
+  await play(page, file)
+  await expect.poll(() => rowState(taskRow(page, file))).toBe("done")
+}
+
+/** What the vault says of the timers that run. */
+export async function timers(vaultDir: string): Promise<[string, string][]> {
+  const file = path.join(vaultDir, "TaskChute", "Logs", "running-task.json")
+  if (!fs.existsSync(file)) return []
+  return (await readJsonFile<{ taskPath: string; startTime: string }[]>(file)).map(({ taskPath, startTime }) => [taskPath, startTime])
+}
+
+export const running = async (page: Page): Promise<number> =>
+  (await aiRuns(page)).filter(({ status }) => status === "running" || status === "starting").length
+
+/** Obsidian is closed and started again on the same vault and home. */
+export async function reopen(obsidian: ObsidianSession, agent: FakeAgent, how?: { killed?: boolean }): Promise<Page> {
+  await obsidian.reopen(how)
+  await enableAiTasks(obsidian.page, agent.cli)
+  await openTaskChute(obsidian.page)
+  return obsidian.page
+}
+
+// ---- what is written down ----
+
+/** The keys of this device's storage that hold `text`. */
+export const onDevice = (page: Page, text: string): Promise<string[]> =>
+  page.evaluate((wanted) => {
+    const part = JSON.stringify(wanted).slice(1, -1)
+    return Object.keys(localStorage)
+      .filter((key) => (localStorage.getItem(key) ?? "").includes(part))
+      .map((key) => key.replace(/^[0-9a-z]+-/, ""))
+  }, text)
+
+export interface Found {
+  row: string
+  how: string
+}
+
+/** Opens every row of the list and says where `text` can be read. */
+export async function readable(page: Page, text: string, chat = pane(page)): Promise<Found[]> {
+  const found: Found[] = []
+  const rows = chat.locator(".ai-chat__list .ai-chat__row:visible")
+  const look = () =>
+    chat.evaluate((el, wanted) => {
+      const has = (value: string | null | undefined) => !!value?.includes(wanted)
+      const area = el.querySelector(".ai-chat__chat") ?? el
+      return [
+        ...Array.from(area.querySelectorAll(".ai-chat__queued"))
+          .filter((row) => has(row.querySelector(".ai-chat__queued-text")?.textContent))
+          .map((row) => `waits: ${row.querySelector(".ai-chat__queued-label")?.textContent}`),
+        ...Array.from(area.querySelectorAll("textarea"))
+          .filter((input) => has(input.value))
+          .map((input) => (input.readOnly ? "kept draft" : "in the box")),
+        ...Array.from(area.querySelectorAll(".ai-chat__user-text"))
+          .filter((said) => has(said.textContent))
+          .map(() => "in the conversation"),
+      ]
+    }, text)
+  await openList(page, chat)
+  const count = await rows.count()
+  for (let at = 0; at < count; at += 1) {
+    await openList(page, chat)
+    if (at >= (await rows.count())) break
+    const row = rows.nth(at)
+    const name = ((await row.locator(".nav-file-title-content").first().textContent()) ?? "").trim()
+    await row.locator(".ai-chat__row-self").click()
+    await page.waitForTimeout(1_500)
+    for (const how of await look()) found.push({ row: name, how })
+  }
+  return found
+}
+
+/** Writes what happened to the evidence: the AI's own list, the rows, the device. */
+export class Notes {
+  private step = 0
+
+  constructor(
+    private readonly op: string,
+    private readonly agent: FakeAgent,
+    private readonly testInfo: TestInfo,
+    private readonly texts: readonly string[],
+  ) {}
+
+  private put(value: object): void {
+    const file = process.env.TC258_OBSERVATIONS
+    if (file) fs.appendFileSync(file, `${JSON.stringify({ op: this.op, target: isBefore ? "before" : "after", ...value })}\n`)
+  }
+
+  async at(page: Page, what: string, more: object = {}): Promise<void> {
+    this.step += 1
+    const device: Record<string, string[]> = {}
+    for (const text of this.texts) device[text.split("\n")[0]] = await onDevice(page, text)
+    this.put({ step: this.step, what, deliveries: deliveries(this.agent), device, waits: await waits(pane(page)).catch(() => []), ...more })
+    const dir = process.env.TC258_SHOTS ?? this.testInfo.outputPath("shots")
+    fs.mkdirSync(dir, { recursive: true })
+    const name = `${this.op}-${isBefore ? "before-" : ""}${String(this.step).padStart(2, "0")}.png`
+    await page.screenshot({ path: path.join(dir, name) })
+  }
+
+  /** `expected`: how many times each text reached the AI. It is counted again, from this list, after the run. */
+  end(expected: Record<string, number>): void {
+    this.put({ step: "end", expected, deliveries: deliveries(this.agent) })
+  }
+}
+
+/** Nothing goes out while nobody presses anything. */
+export async function nothingGoesOut(page: Page, agent: FakeAgent, before: number): Promise<void> {
+  await page.waitForTimeout(3_000)
+  expect(deliveries(agent), "messages the AI got while nobody pressed anything").toHaveLength(before)
+}

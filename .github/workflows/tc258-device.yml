@@ -1,0 +1,55 @@
+name: TC258 device check of the chats on the right
+
+on:
+  push:
+    branches:
+      - verify/tc258-right-device
+
+permissions:
+  contents: read
+
+env:
+  # The pane on the right (aaca9c92) with release/3.2.0 (c07cf2f6) and #554 (6724a1d9).
+  PRODUCT_SHA: 9b7d1efe23801e2550f39d983b6e205ab2d66944
+  # The development version, before the change.
+  DEV_SHA: c07cf2f67eb6898f85c85b2d27870525ed412532
+  # The version whose copies have the earlier form.
+  OLD_SHA: dd7dc0e24045ce3e16d03dba80a045877c3e6ac1
+
+jobs:
+  device:
+    name: ${{ matrix.kind }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [first, before, existing]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Run in a real Obsidian, on a throwaway home and vault
+        env:
+          JOB_KIND: ${{ matrix.kind }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 -o DPkg::Lock::Timeout=120 update -qq >/dev/null
+          sudo apt-get -o Acquire::Retries=3 -o DPkg::Lock::Timeout=120 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libnspr4 libasound2t64 >/dev/null
+          home="$(mktemp -d)"
+          env -i PATH="$PATH" HOME="$home" USERPROFILE="$home" LANG=C.UTF-8 SHELL=/bin/bash CI=true TZ=Asia/Tokyo \
+            PRODUCT_SHA="$PRODUCT_SHA" DEV_SHA="$DEV_SHA" OLD_SHA="$OLD_SHA" JOB_KIND="$JOB_KIND" \
+            bash .github/tc258-device.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: tc258-${{ matrix.kind }}
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 14
