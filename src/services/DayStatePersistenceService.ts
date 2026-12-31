@@ -434,13 +434,7 @@ export class DayStatePersistenceService {
       raw = await this.plugin.app.vault.read(existing);
       if (recovery?.partial && raw !== recovery.partial) delete recovery.partial;
       if (recovery?.attempted && raw !== recovery.attempted) {
-        // After a missed readback a shared prefix alone is not evidence. Require all
-        // the attempted days, including the change, before the trailing metadata.
-        const endOfDays = raw.indexOf('\n  "metadata":');
-        if (endOfDays > 0 && recovery.attempted.startsWith(raw)
-          && !JSON.stringify(recovery.month, null, 2).startsWith(raw.slice(0, endOfDays))) {
-          recovery.partial = raw;
-        }
+        if (raw && recovery.attempted.startsWith(raw)) recovery.partial = raw;
         delete recovery.attempted;
       }
       if (!raw.trim()) {
@@ -806,8 +800,14 @@ export class DayStatePersistenceService {
       // A task added while a check is being saved must not revert that check.
       if (before) {
         for (const key of Object.keys({ ...before, ...current }) as (keyof DayState)[]) {
-          if (key !== 'comments' && JSON.stringify(state[key]) === JSON.stringify(before[key])) {
+          if (key === 'comments') continue;
+          const original = JSON.stringify(before[key]);
+          if (JSON.stringify(state[key]) === original) {
             Object.assign(next, { [key]: current[key] });
+          } else if (key === 'deletedInstances' && JSON.stringify(current[key]) !== original) {
+            next.deletedInstances = mergeDeletedInstances(current[key], state[key]).merged;
+          } else if (key === 'hiddenRoutines' && JSON.stringify(current[key]) !== original) {
+            next.hiddenRoutines = mergeHiddenRoutines(current[key], state[key]).merged;
           }
         }
         const prior = before.duplicatedInstances;
