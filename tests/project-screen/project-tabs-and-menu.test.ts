@@ -1,4 +1,7 @@
-import { Component, TFile, TFolder } from 'obsidian'
+import { Component, Notice, TFile, TFolder } from 'obsidian'
+import { ChatList, type ActiveChat } from '@/features/ai-task/ui/chat/ChatList'
+import { FoldedProjects } from '@/features/ai-task/ui/chat/foldedProjects'
+import { projectMenuActions } from '@/features/project/projectMenuActions'
 import { BotView } from '@/features/bot/ui/BotView'
 import * as deleteProjectModule from '@/features/project/deleteProject'
 import * as instructionsEditorModule from '@/features/project/instructions/openProjectInstructionsEditor'
@@ -52,6 +55,11 @@ jest.mock('obsidian', () => {
   return {
     ...actual,
     ItemView: FakeItemView,
+    SearchComponent: class {
+      setPlaceholder(): this { return this }
+      onChange(): this { return this }
+      getValue(): string { return '' }
+    },
     Menu: jest.requireActual('@tests/support/obsidianMenu').FakeMenu,
     MarkdownRenderer: {
       render: jest.fn(async (_app: unknown, markdown: string, el: HTMLElement) => {
@@ -230,7 +238,7 @@ function buildTestVault(initialNotes: Record<string, SeedNote>, options: { licen
       },
       getFirstLinkpathDest: (linkpath: string) => resolveLink(linkpath),
       resolvedLinks: {},
-      on: jest.fn(() => ({})),
+      on: jest.fn((event: string, cb: (file: TFile) => void) => ({ event, cb })),
       offref: jest.fn(),
     },
     fileManager: {
@@ -275,6 +283,7 @@ function buildTestVault(initialNotes: Record<string, SeedNote>, options: { licen
       aiTaskEnabled: true,
     },
     saveSettings,
+    dayStateService: { loadDay: async () => ({ duplicatedInstances: [] }) },
     licenseManager: {
       isActive: () => licensed,
     },
@@ -665,6 +674,465 @@ describe('BotView left project list menu, pinning, Pro items, and deletion', () 
     expect(plugin.settings.pinnedProjects).toEqual([])
     expect(projectRows().map((r) => r.dataset.project)).toEqual(['Projects/Alpha.md'])
     expect(root.querySelector('.bot-view__main.is-project')).toBeNull()
+    await view.onClose()
+  })
+})
+
+const alpha = 'Projects/Alpha.md'
+const zeta = 'Projects/Zeta.md'
+const goal = 'Goals/Goal.md'
+
+function rightList(plugin: TaskChutePluginLike, project = zeta) {
+  const createIn = jest.fn()
+  const createForGoal = jest.fn()
+  const chat = (startedAt: number, place: { project?: string; goal?: string }): ActiveChat => ({
+    ...place, runId: String(startedAt), title: String(startedAt), state: 'idle', host: 'codex', startedAt, onScreen: true, snippet: '',
+  })
+  const list = new ChatList(document.body.createDiv(), {
+    active: () => [chat(1, { project }), chat(2, { project: alpha }), chat(3, { goal })],
+    folded: new FoldedProjects(plugin.app),
+    projectMenu: projectMenuActions(plugin),
+    projectName: (path) => path, goalName: (path) => path,
+    history: () => undefined, known: () => new Map(), elsewhere: () => [], selected: () => ({}), screenName: () => undefined,
+    openActive: jest.fn(), openPast: jest.fn(), openElsewhere: jest.fn(), close: jest.fn(), create: jest.fn(),
+    createIn, createForGoal, chooseProject: jest.fn(),
+  })
+  list.render()
+  const row = (path: string) => list.el.querySelector<HTMLElement>(`[data-note="${path}"] .ai-chat__group-head`)!
+  const notes = () => Array.from(list.el.querySelectorAll<HTMLElement>('[data-note]'), el => el.dataset.note)
+  const menu = () => row(project).querySelector('button')!.click()
+  return { row, notes, list, menu, createIn, createForGoal }
+}
+
+function menuItem(icon: string): HTMLElement {
+  return document.querySelector<HTMLElement>(`.menu-item[data-icon="${icon}"]`)!
+}
+
+async function projectLists() {
+  const vault = buildTestVault({ [alpha]: {}, [zeta]: {}, 'Projects/Quiet.md': {} })
+  const right = rightList(vault.plugin)
+  const { view, root } = mountBotView(vault.plugin)
+  await view.onOpen()
+  const leaf = { view, getContainer: () => ({ doc: document }) }
+  const revealLeaf = jest.fn(async () => undefined)
+  Object.assign(vault.app.workspace, { getLeavesOfType: () => [leaf], revealLeaf })
+  const left = () => Array.from(root.querySelectorAll<HTMLElement>('[data-project]'), el => el.dataset.project)
+  const menu = () => root.querySelector<HTMLElement>(`[data-project="${zeta}"] .bot-view__more`)!.click()
+  return { ...vault, right, view, root, left, menu, revealLeaf }
+}
+
+describe('project menus beside the chats and in the command center', () => {
+  test.each([false, true])('the right menu offers only navigation (pinned: %s)', (pinned) => {
+    const { plugin, saveSettings } = buildTestVault({ [alpha]: {}, [zeta]: {} })
+    plugin.settings.pinnedProjects = pinned ? [zeta] : []
+    const right = rightList(plugin)
+    right.menu()
+    expect(Array.from(document.querySelectorAll('.menu-item-title'), el => el.textContent))
+      .toEqual(['View details', 'Open rules', 'Open memory'])
+    expect(document.querySelector('.menu-separator')).toBeNull()
+    expect(right.notes()).toEqual(pinned ? [goal, zeta, alpha] : [goal, alpha, zeta])
+    expect(saveSettings).not.toHaveBeenCalled()
+  })
+
+  test.each([['left', 'pin'], ['left', 'brain'], ['right', 'brain']])('a %s menu survives a redraw for %s', async (side, icon) => {
+    const { menu, right, root, view, left, saveSettings } = await projectLists()
+    const row = () => side === 'left' ? root.querySelector(`[data-project="${zeta}"]`)! : right.row(zeta)
+    const open = side === 'left' ? menu : right.menu
+    const previous = row()
+    open()
+    if (side === 'left') view.onAiTaskSettingsChanged()
+    else {
+      await right.list.refresh()
+      right.list.render()
+    }
+    expect(previous.isConnected).toBe(false)
+    expect(row().isConnected).toBe(true)
+    menuItem(icon).click()
+    await flushAsync()
+    if (icon === 'pin') {
+      expect(left()[0]).toBe(zeta)
+      expect(right.notes()).toEqual([goal, zeta, alpha])
+      expect(saveSettings).toHaveBeenCalledTimes(1)
+    } else {
+      expect(view.getState().project).toBe(zeta)
+      expect(root.querySelector('[data-section="memory"].is-targeted')).not.toBeNull()
+      expect(saveSettings).not.toHaveBeenCalled()
+    }
+    await view.onClose()
+  })
+
+  test('delete survives a left redraw but cannot act after the project is completed', async () => {
+    const { menu, view, app, files } = await projectLists()
+    const remove = jest.spyOn(deleteProjectModule, 'confirmAndDeleteProject').mockResolvedValue(false)
+    menu()
+    view.onAiTaskSettingsChanged()
+    menuItem('trash-2').click()
+    expect(remove).toHaveBeenCalledTimes(1)
+    menu()
+    await app.fileManager.processFrontMatter(files.get(zeta)!, fm => { fm.status = 'done' })
+    view.onAiTaskSettingsChanged()
+    menuItem('trash-2').click()
+    expect(remove).toHaveBeenCalledTimes(1)
+    await view.onClose()
+  })
+
+  test.each(['left', 'right'])('the previous %s menu expires when the list is closed and reopened', async (side) => {
+    const { menu, view, right, plugin, saveSettings, revealLeaf } = await projectLists()
+    if (side === 'left') {
+      menu()
+      await view.onClose()
+      await view.onOpen()
+    } else {
+      right.menu()
+      right.list.destroy()
+      rightList(plugin)
+    }
+    menuItem(side === 'left' ? 'pin' : 'brain').click()
+    expect(revealLeaf).not.toHaveBeenCalled()
+    expect(saveSettings).not.toHaveBeenCalled()
+    expect(plugin.settings.pinnedProjects).toEqual([])
+    await view.onClose()
+  })
+
+  test.each([
+    [zeta, { status: 'done' }],
+    [zeta, { status: ' Completed ' }],
+    [zeta, { taskchute_kind: 'project-instructions' }],
+    ['Outside/Other.md', {}],
+  ] as const)('an unavailable project keeps only the plus button (%s, %j)', (path, frontmatter) => {
+    const { plugin } = buildTestVault({ [path]: { frontmatter }, [alpha]: {} })
+    const { row, createIn, notes } = rightList(plugin, path)
+    expect(notes()).toEqual([goal, alpha, path])
+    expect(row(path).querySelectorAll('button')).toHaveLength(1)
+    row(path).querySelector('button')!.click()
+    expect(createIn).toHaveBeenCalledWith(path)
+    expect(row(alpha).querySelectorAll('button')).toHaveLength(2)
+  })
+
+  test('the existing heading loses and regains its menu as project status changes', async () => {
+    const { right, app, files, view, saveSettings, revealLeaf } = await projectLists()
+    right.menu()
+    await app.fileManager.processFrontMatter(files.get(zeta)!, fm => { fm.status = 'done' })
+    right.list.render()
+    menuItem('brain').click()
+    expect(revealLeaf).not.toHaveBeenCalled()
+    expect(right.row(zeta).querySelectorAll('button')).toHaveLength(1)
+    await app.fileManager.processFrontMatter(files.get(zeta)!, fm => { fm.status = 'todo' })
+    right.list.render()
+    right.menu()
+    menuItem('brain').click()
+    await flushAsync()
+    expect(view.getState().project).toBe(zeta)
+    expect(saveSettings).not.toHaveBeenCalled()
+    await view.onClose()
+  })
+
+  test('metadata changes update just the project button until the chat list closes', async () => {
+    const { app, files, plugin } = buildTestVault({ [zeta]: {}, [alpha]: {} })
+    const listeners = new Set<(file: TFile) => void>()
+    Object.assign(app.metadataCache, {
+      on(event: string, listener: (file: TFile) => void) {
+        if (event === 'changed') listeners.add(listener)
+        return listener
+      },
+      offref: (listener: (file: TFile) => void) => listeners.delete(listener),
+    })
+    const { list, row } = rightList(plugin)
+    const plus = row(zeta).lastElementChild
+    const file = files.get(zeta)!
+    await app.fileManager.processFrontMatter(file, fm => { fm.status = 'done' })
+    listeners.forEach(listener => listener(file))
+    expect(row(zeta).querySelectorAll('button')).toHaveLength(1)
+    expect(row(zeta).lastElementChild).toBe(plus)
+    expect(row(alpha).querySelectorAll('button')).toHaveLength(2)
+    list.destroy()
+    expect(listeners.size).toBe(0)
+  })
+
+  test('a failed pin save reports the save failure while the pin remains visible', async () => {
+    const { menu, right, left, view, saveSettings } = await projectLists()
+    jest.mocked(Notice).mockClear()
+    saveSettings.mockRejectedValueOnce(new Error('save failed'))
+    menu()
+    menuItem('pin').click()
+    await flushAsync()
+    expect(saveSettings).toHaveBeenCalledTimes(1)
+    expect(left()[0]).toBe(zeta)
+    expect(right.notes()).toEqual([goal, zeta, alpha])
+    expect(Notice).toHaveBeenCalledWith('Could not save it.')
+    await view.onClose()
+  })
+
+  test('only project headings have a menu before the new chat button', () => {
+    const { plugin } = buildTestVault({ [alpha]: {}, [zeta]: {} })
+    const { row, createIn, createForGoal } = rightList(plugin)
+    expect(row(goal).querySelectorAll('button')).toHaveLength(1)
+    row(goal).querySelector('button')!.click()
+    expect(createForGoal).toHaveBeenCalledWith(goal, expect.anything())
+    expect(row(zeta).querySelectorAll('button')).toHaveLength(2)
+    row(zeta).querySelector('button')!.click()
+    expect(row(zeta).getAttribute('aria-expanded')).toBe('true')
+    expect(createIn).not.toHaveBeenCalled()
+    expect(Array.from(document.querySelectorAll('.menu-item-title'), el => el.textContent))
+      .toEqual(['View details', 'Open rules', 'Open memory'])
+    row(zeta).querySelector<HTMLButtonElement>('button:last-child')!.click()
+    expect(createIn.mock.calls).toEqual([[zeta]])
+  })
+
+  test.each(['left', 'right'])('opens details, rules and memory from the %s without creating notes or a chat', async (side) => {
+    const { view, root, right, menu, app, createSpy, createFolderSpy, saveSettings } = await projectLists()
+    const open = side === 'left' ? menu : right.menu
+    for (const section of ['rules', 'memory']) {
+      open()
+      menuItem(section === 'rules' ? 'scroll-text' : 'brain').click()
+      await flushAsync()
+      expect(view.getState().project).toBe(zeta)
+      expect(root.querySelector('[data-section].is-targeted')?.getAttribute('data-section')).toBe(section)
+    }
+    open()
+    menuItem('taskchute-view-projects').click()
+    await flushAsync()
+    expect(view.getState().project).toBe(zeta)
+    expect(root.querySelector('[data-tab="tasks"].is-active')).not.toBeNull()
+    expect(createSpy).not.toHaveBeenCalled()
+    expect(createFolderSpy).not.toHaveBeenCalled()
+    expect(app.fileManager.processFrontMatter).not.toHaveBeenCalled()
+    expect(saveSettings).not.toHaveBeenCalled()
+    expect(right.createIn).not.toHaveBeenCalled()
+    await view.onClose()
+  })
+
+  test.each([false, true])('opens a new command center here (open in another window: %s)', async (elsewhere) => {
+    const { app, plugin } = buildTestVault({ [zeta]: {}, [alpha]: {} })
+    const right = rightList(plugin)
+    const other = document.implementation.createHTMLDocument()
+    const { view, root } = mountBotView(plugin)
+    const setViewState = jest.fn(() => view.onOpen())
+    const leaf = { view, getContainer: () => ({ doc: document }), setViewState }
+    const getLeaf = jest.fn(() => leaf)
+    const revealLeaf = jest.fn()
+    const getLeavesOfType = () => elsewhere ? [{ getContainer: () => ({ doc: other }) }] : []
+    Object.assign(app.workspace, { getLeavesOfType, getLeaf, revealLeaf })
+    right.menu()
+    menuItem('brain').click()
+    await new Promise(resolve => window.setTimeout(resolve, 0))
+    expect(getLeaf).toHaveBeenCalledWith('tab')
+    expect(setViewState).toHaveBeenCalledWith({ type: view.getViewType(), active: true })
+    expect(revealLeaf).toHaveBeenCalledWith(leaf)
+    expect(view.getState().project).toBe(zeta)
+    expect(root.querySelector('[data-section="memory"].is-targeted')).not.toBeNull()
+    await view.onClose()
+  })
+
+  test.each(['left', 'right'])('rechecks Pro when a %s menu is already open', async (side) => {
+    const { right, menu, setLicensed, revealLeaf, view } = await projectLists()
+    const open = side === 'left' ? menu : right.menu
+    open()
+    setLicensed(false)
+    menuItem('brain').click()
+    await flushAsync()
+    expect(view.getState().project).toBeUndefined()
+    expect(revealLeaf).not.toHaveBeenCalled()
+    open()
+    expect(Array.from(document.querySelectorAll('.menu-item-title'), el => el.textContent))
+      .toEqual(side === 'left' ? ['View details', 'Pin', 'Delete'] : ['View details'])
+    menuItem('taskchute-view-projects').click()
+    await flushAsync()
+    expect(view.getState().project).toBe(zeta)
+    await view.onClose()
+  })
+
+  test('pinning on the left updates both lists and keeps projects without chats off the right', async () => {
+    const { right, view, plugin, left, menu, saveSettings } = await projectLists()
+    const other = rightList(plugin)
+    const second = mountBotView(plugin)
+    await second.view.onOpen()
+    const quiet = 'Projects/Quiet.md'
+    let saved = ''
+    saveSettings.mockImplementation(async () => { saved = JSON.stringify(plugin.settings) })
+    expect(right.notes()).toEqual([goal, alpha, zeta])
+    expect(left()).toEqual([alpha, quiet, zeta])
+    menu()
+    const oldPin = menuItem('pin')
+    plugin.settings = { ...plugin.settings, defaultReminderMinutes: 26 }
+    oldPin.click()
+    expect(left()).toEqual([zeta, alpha, quiet])
+    expect(second.root.querySelector<HTMLElement>('[data-project]')?.dataset.project).toBe(zeta)
+    expect(right.notes()).toEqual([goal, zeta, alpha])
+    expect(other.notes()).toEqual(right.notes())
+    oldPin.click()
+    expect(saveSettings).toHaveBeenCalledTimes(1)
+    plugin.settings = JSON.parse(saved) as TaskChutePluginLike['settings']
+    expect(plugin.settings.defaultReminderMinutes).toBe(26)
+    expect(rightList(plugin).notes()).toEqual([goal, zeta, alpha])
+    menu()
+    menuItem('pin-off').click()
+    expect(right.notes()).toEqual([goal, alpha, zeta])
+    expect(other.notes()).toEqual(right.notes())
+    expect(left()).toEqual([alpha, quiet, zeta])
+    expect(JSON.parse(saved)).toMatchObject({ pinnedProjects: [], defaultReminderMinutes: 26 })
+    expect(saveSettings).toHaveBeenCalledTimes(2)
+    await second.view.onClose()
+    await view.onClose()
+  })
+
+  test('reopened lists get one update, closed lists and other vaults get none', async () => {
+    const { right, view, plugin, menu, root } = await projectLists()
+    const closed = jest.spyOn(right.list, 'render')
+    right.list.destroy()
+    await view.onClose()
+    await view.onOpen()
+    const reopened = rightList(plugin)
+    const redraw = jest.spyOn(reopened.list, 'render')
+    const unrelated = rightList(buildTestVault({ [zeta]: {}, [alpha]: {} }).plugin)
+    const outside = jest.spyOn(unrelated.list, 'render')
+    const observer = new MutationObserver(() => undefined)
+    observer.observe(root.querySelector('.bot-view__rows')!, { childList: true })
+    menu()
+    menuItem('pin').click()
+    const added = observer.takeRecords().flatMap(record => Array.from(record.addedNodes))
+    observer.disconnect()
+    expect(added.filter(node => node instanceof HTMLElement && node.dataset.project === zeta)).toHaveLength(1)
+    expect(redraw).toHaveBeenCalledTimes(1)
+    expect(closed).not.toHaveBeenCalled()
+    expect(outside).not.toHaveBeenCalled()
+    expect(reopened.notes()).toEqual([goal, zeta, alpha])
+    expect(unrelated.notes()).toEqual([goal, alpha, zeta])
+    await view.onClose()
+  })
+
+  test('a moved heading opens in its new window and rejects the old menu', async () => {
+    const { right, app, view, revealLeaf, saveSettings } = await projectLists()
+    const other = document.implementation.createHTMLDocument()
+    const showProject = jest.fn()
+    const destination = { getContainer: () => ({ doc: other }), view: { app, containerEl: other.body, showProject } }
+    const source = { getContainer: () => ({ doc: document }), view }
+    Object.assign(app.workspace, { getLeavesOfType: () => [source, destination] })
+    const heading = right.row(zeta)
+    right.menu()
+    other.body.appendChild(right.list.el)
+    menuItem('brain').click()
+    expect(revealLeaf).not.toHaveBeenCalled()
+    expect(right.row(zeta)).toBe(heading)
+    right.menu()
+    expect(menuItem('brain')).not.toBeNull()
+    menuItem('brain').click()
+    await flushAsync()
+    expect(revealLeaf).toHaveBeenCalledWith(destination)
+    expect(showProject).toHaveBeenCalledWith(zeta, { tab: 'rules-memory', section: 'memory' })
+    expect(view.getState().project).toBeUndefined()
+    expect(saveSettings).not.toHaveBeenCalled()
+    await view.onClose()
+  })
+
+  test.each(['render', 'metadata'])('only a fresh heading opens a same-path replacement after %s', async (update) => {
+    const { right, app, files, view, revealLeaf, saveSettings } = await projectLists()
+    const previous = right.row(zeta)
+    const oldButton = previous.querySelector('button')!
+    const other = right.row(alpha)
+    const rows = previous.nextElementSibling
+    right.menu()
+    const old = files.get(zeta)!
+    await app.fileManager.trashFile(old)
+    const replacement = await app.vault.create(zeta, '')
+    expect(replacement).not.toBe(old)
+    if (update === 'render') right.list.render()
+    else {
+      for (const [event, changed] of app.metadataCache.on.mock.calls) {
+        if (event === 'changed') changed(replacement)
+      }
+    }
+    menuItem('brain').click()
+    oldButton.click()
+    expect(document.querySelector('.menu')).toBeNull()
+    expect(revealLeaf).not.toHaveBeenCalled()
+    expect(previous.isConnected).toBe(false)
+    expect(right.row(zeta).isConnected).toBe(true)
+    expect(right.row(zeta).nextElementSibling).toBe(rows)
+    expect(right.row(alpha)).toBe(other)
+    expect(right.row(zeta).querySelectorAll('button')).toHaveLength(2)
+    right.menu()
+    menuItem('brain').click()
+    await flushAsync()
+    expect(view.getState().project).toBe(zeta)
+    expect(revealLeaf).toHaveBeenCalledTimes(1)
+    right.row(zeta).querySelector<HTMLButtonElement>('button:last-child')!.click()
+    expect(right.createIn.mock.calls).toEqual([[zeta]])
+    expect(saveSettings).not.toHaveBeenCalled()
+    await view.onClose()
+  })
+
+  test('a replacement needs the same file in the vault lookup and the open project list', async () => {
+    const { right, files, app, view, revealLeaf } = await projectLists()
+    const stale = right.row(zeta).querySelector('button')!
+    await app.fileManager.trashFile(files.get(zeta)!)
+    const replacement = await app.vault.create(zeta, '')
+    files.set(zeta, Object.assign(new TFile(), { path: zeta, extension: 'md' }))
+    right.list.render()
+    expect(right.row(zeta).querySelectorAll('button')).toHaveLength(1)
+    files.set(zeta, replacement)
+    right.list.render()
+    expect(right.row(zeta).querySelectorAll('button')).toHaveLength(2)
+    stale.click()
+    expect(document.querySelector('.menu')).toBeNull()
+    right.menu()
+    menuItem('brain').click()
+    await flushAsync()
+    expect(revealLeaf).toHaveBeenCalledTimes(1)
+    await view.onClose()
+  })
+
+  test.each(['taskchute-view-projects', 'scroll-text', 'brain'])('an old right menu and heading cannot target a replacement via %s', async (icon) => {
+    const { right, files, app, saveSettings, view, revealLeaf } = await projectLists()
+    right.menu()
+    const old = files.get(zeta)!
+    await app.fileManager.trashFile(old)
+    expect(await app.vault.create(zeta, '')).not.toBe(old)
+    menuItem(icon).click()
+    right.menu()
+    expect(document.querySelector('.menu')).toBeNull()
+    expect(revealLeaf).not.toHaveBeenCalled()
+    expect(saveSettings).not.toHaveBeenCalled()
+    await view.onClose()
+  })
+
+  test.each(['replace', 'closed', 'license', 'done'])('rechecks the target after revealing the center (%s)', async (reason) => {
+    const { right, files, app, setLicensed, view, revealLeaf } = await projectLists()
+    right.menu()
+    menuItem('brain').click()
+    expect(revealLeaf).toHaveBeenCalledTimes(1)
+    if (reason === 'replace') files.set(zeta, Object.assign(new TFile(), { path: zeta }))
+    if (reason === 'closed') right.list.el.remove()
+    if (reason === 'license') setLicensed(false)
+    if (reason === 'done') await app.fileManager.processFrontMatter(files.get(zeta)!, fm => { fm.status = 'done' })
+    await flushAsync()
+    expect(view.getState().project).toBeUndefined()
+    await view.onClose()
+  })
+
+  test('does not adopt a replacement while the project screen is opening', async () => {
+    const { menu, files, view, root } = await projectLists()
+    menu()
+    menuItem('brain').click()
+    files.set(zeta, Object.assign(new TFile(), { path: zeta }))
+    await flushAsync()
+    expect(view.getState().project).toBeUndefined()
+    expect(root.querySelector('[data-section="memory"].is-targeted')).toBeNull()
+    await view.onClose()
+  })
+
+  test('a stale left menu cannot open a different file created at the same path', async () => {
+    const { app, plugin, files } = buildTestVault({ [zeta]: {} })
+    const { view, root } = mountBotView(plugin)
+    await view.onOpen()
+    root.querySelector<HTMLElement>('[data-project] .bot-view__more')!.click()
+    const old = files.get(zeta)!
+    await app.fileManager.trashFile(old)
+    expect(await app.vault.create(zeta, '')).not.toBe(old)
+    document.querySelector<HTMLElement>('.menu-item[data-icon="brain"]')!.click()
+    await flushAsync()
+    expect(view.getState().project).toBeUndefined()
+    expect(root.querySelector('[data-section="memory"].is-targeted')).toBeNull()
     await view.onClose()
   })
 })

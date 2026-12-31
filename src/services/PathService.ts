@@ -147,6 +147,21 @@ export class PathService {
     return normalizePath(raw);
   }
 
+  /** Reading old comments must not schedule a settings write or choose between two populated folders. */
+  getProjectFolderForCommentCheck(): string | null {
+    const chosen = this.getChosenProjectFolderPath();
+    if (chosen !== null) return chosen;
+    const group = this.groupPath();
+    const { singular, plural } = FOLDER_NAME_PAIRS.project;
+    const remembered = this.plugin.settings.folderNames?.project;
+    const stateOf = (name: string) => this.folderState(this.join(group, name));
+    if (remembered !== singular && remembered !== plural && stateOf(singular).filled && stateOf(plural).filled) {
+      return null;
+    }
+    const { name } = decideFolderName({ singular, plural, remembered, stateOf });
+    return name ? this.join(group, name) : null;
+  }
+
   getLogDataPath(): string {
     return this.getGroupFolderPath('log');
   }

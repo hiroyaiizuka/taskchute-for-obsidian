@@ -94,6 +94,7 @@ export interface TaskChuteSettings {
 
   // The box of the day's comments above the task list (#181); default false
   dayCommentsEnabled?: boolean
+  projectCommentsEnabled?: boolean
 
   // A task's comments (while running and after completion), listed under its row (LEV-412, LEV-463); default false
   rowCommentsEnabled?: boolean
