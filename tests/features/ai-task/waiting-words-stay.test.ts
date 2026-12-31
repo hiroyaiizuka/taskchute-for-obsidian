@@ -608,7 +608,7 @@ describe('its AI has the first message, and has put nothing of the chat down whe
     await openCopy(keyOf(copies()[0]))
     expect(await whatBecomesOf(['first', 'next', 'later'], () => NONE)).toEqual(allSent(['first', 'next', 'later']))
   })
-  test.each(EVERY)('%s is in two panes: its copy is opened in one, and the other goes on', async (chat) => {
+  test.each(each(EVERY, ['it is closed', 'it is stopped']))('%s is in two panes: %s in one, its copy is opened there, and the other goes on', async (chat, how) => {
     await begin('as usual', chat)
     await say('behind')
     await openRight()
@@ -616,7 +616,36 @@ describe('its AI has the first message, and has put nothing of the chat down whe
     await w.pass(500)
     const { said } = agent().session!
     said.length = 0
-    await close()
+    if (how === 'it is closed') await close()
+    else { w.manager!.stopRun(live()!.id); await w.pass(2000); ACTIONS.new(w, w.pane!) }
+    await w.pass(1000)
+    said.length = 0
+    await openCopy(keyOf(copies()[0]))
+    expect(inQueue('behind')).toBeDefined()
+    swap()
+    await say('more')
+    await over()
+    const texts = ['first', 'behind', 'more']
+    const seen = new Set<string>()
+    // Pressing the one with the number brings out what the other left.
+    for (let i = 0; i < 2; i += 1) for (const key of copies().map(keyOf)) { await openCopy(key); texts.filter(inQueue).forEach((text) => seen.add(text)) }
+    expect([...seen].sort()).toEqual([...texts].sort())
+    // Its AI has no such chat, so each of the two copies begins one. The first message was with the AI once already.
+    await whatBecomesOf(texts, () => NONE)
+    expect(texts.map((text) => reached(text).length)).toEqual([2, 1, 1])
+    expect(copies()).toEqual([])
+  })
+  // The two copies are put together in three writes: any of them can fail, and so can all.
+  test.each(each(['it is closed', 'it is stopped'], ['the first copy', 'every write of it', 'only the first', 'only the second']))('a chat is in two panes and %s in one: %s cannot be written when the copies are opened, and both keep the words', async (how, what) => {
+    await begin('as usual', 'a new chat')
+    await say('behind')
+    await openRight()
+    w.pane!.view.openRun(live()!.id)
+    await w.pass(500)
+    const { said } = agent().session!
+    said.length = 0
+    if (how === 'it is closed') await close()
+    else { w.manager!.stopRun(live()!.id); await w.pass(2000); ACTIONS.new(w, w.pane!) }
     await w.pass(1000)
     said.length = 0
     await openCopy(keyOf(copies()[0]))
@@ -624,10 +653,23 @@ describe('its AI has the first message, and has put nothing of the chat down whe
     await say('more')
     await over()
     const texts = ['first', 'behind', 'more']
-    const seen = new Set<string>()
-    for (const key of [undefined, ...copies().map(keyOf)]) { if (key) await openCopy(key); texts.filter(inQueue).forEach((text) => seen.add(text)) }
-    expect([...seen].sort()).toEqual([...texts].sort())
-    expect(await whatBecomesOf(texts, () => NONE)).toEqual(allSent(texts))
+    let isFull = true
+    let nth = 0
+    fail((key) => {
+      if (!isFull || key !== (what === 'the first copy' ? FIRST : KEY)) return false
+      nth += 1
+      return what === 'only the first' ? nth === 1 : what === 'only the second' ? nth === 2 : true
+    })
+    for (let i = 0; i < 2; i += 1) for (const key of copies().map(keyOf)) {
+      await openCopy(key)
+      expect(texts.filter((text) => !isStored(text))).toEqual([])
+    }
+    isFull = false
+    // The row of the one leads to what the other left, once it can be written.
+    for (const key of copies().map(keyOf)) await openCopy(key)
+    await whatBecomesOf(texts, () => NONE)
+    expect(texts.map((text) => reached(text).length)).toEqual([2, 1, 1])
+    expect(copies()).toEqual([])
   })
 })
 
@@ -2482,4 +2524,120 @@ describe.each(['quit', 'killed'] as const)('Obsidian ends without telling the pa
     expect(await find('one')).toBeDefined()
     expect(await find('two')).toBeDefined()
   })
+})
+
+describe('something happens while it is looked up whether the chat of a copy is still the same', () => {
+  /** `then` happens in the middle of the look-up number `nth` from now on. */
+  const inLookup = (nth: number, then: () => void) => {
+    const { checkRecoveryTarget } = AiTaskManager.prototype
+    let left = nth
+    jest.spyOn(AiTaskManager.prototype, 'checkRecoveryTarget').mockImplementation(async function (this: AiTaskManager, item) {
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      if (left-- === 0) then()
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      return checkRecoveryTarget.call(this, item)
+    })
+  }
+  const draw = () => { for (const { record } of w.manager!['runs'].values()) w.manager!['notifyChange'](record, 'update') }
+  const COPY_CHANGED = 'Could not prepare this message. Check the conversation and try again.'
+  const NOT_RESUMED = 'Could not resume this conversation. No message was sent.'
+  /** Another pane took the last message out of it. */
+  const change = () => {
+    const saved = w['storage'].get(KEY) as { revision: number; rows: unknown[] }[]
+    w['storage'].set(KEY, saved.map((copy) => ({ ...copy, revision: copy.revision + 1, rows: copy.rows.slice(0, -1) })))
+  }
+  const openIt = async (chat: Chat) => {
+    share()
+    await openRight()
+    await open(chat)
+    for (const text of ['first', 'second', 'third']) await say(text)
+    await close()
+    await over()
+    await openCopy(keyOf(copies()[0]))
+    jest.mocked(Notice).mockClear()
+  }
+  const resume = async () => { await press(button('Resume conversation'), 'Resume conversation'); await w.pass(2000) }
+
+  test.each(each(['a new chat', 'a new chat of a task'] as const, [0, 1, 2]))('%s: the screen is drawn in look-up %s of what is sent now, and it goes out once', async (chat, nth) => {
+    await openIt(chat)
+    await resume()
+    inLookup(nth, draw)
+    await press(button('Send now', inQueue('second')), 'Send now')
+    await w.pass(5000)
+    expect([reached('first').length, reached('second').length, reached('third').length]).toEqual([1, 1, 0])
+    expect(inQueue('third')).toBeDefined()
+  })
+
+  test.each([0, 1, 2, 'while it is asked'])('the screen is drawn in look-up %s of what is sent again, and it goes out once more', async (nth) => {
+    await openIt('a new chat of a task')
+    await resume()
+    if (typeof nth === 'number') inLookup(nth, draw)
+    await press(button('Resend', inQueue('first')), 'Resend')
+    await w.pass(1000)
+    if (typeof nth !== 'number') { draw(); await w.pass(1000) }
+    await press(button('Resend', w.confirm), 'the confirmation')
+    await w.pass(5000)
+    expect([reached('first').length, reached('second').length]).toEqual([2, 0])
+  })
+
+  test.each(['a new chat', 'a new chat of a task'] as const)('%s: the copy changes, so nothing is sent, that is said, and it goes out once when it is pressed again', async (chat) => {
+    await openIt(chat)
+    await resume()
+    inLookup(0, change)
+    await press(button('Send now', inQueue('second')), 'Send now')
+    await w.pass(5000)
+    expect(reached('second')).toEqual([])
+    expect(notices()).toContain(COPY_CHANGED)
+    expect(inQueue('second')).toBeDefined()
+    expect(isStored('second')).toBe(true)
+    await press(button('Send now', inQueue('second')), 'Send now')
+    await w.pass(5000)
+    expect(reached('second')).toHaveLength(1)
+  })
+
+  test.each(['a new chat', 'a new chat of a task'] as const)('%s: the copy changes while the chat is resumed, that is said, and it can be resumed after that', async (chat) => {
+    await openIt(chat)
+    inLookup(0, change)
+    await resume()
+    expect(live()).toBeUndefined()
+    expect(notices()).toContain(NOT_RESUMED)
+    await resume()
+    expect(live()).toBeDefined()
+    await press(button('Send now', inQueue('second')), 'Send now')
+    await w.pass(5000)
+    expect(reached('second')).toHaveLength(1)
+  })
+
+  test.each(each(['a new chat', 'a new chat of a task'] as const, ['nothing else happens', 'the screen is drawn']))('%s: it is pressed again, %s, and it goes out once', async (chat, what) => {
+    await openIt(chat)
+    await resume()
+    const again = () => { inQueue('second')?.querySelectorAll('button').forEach((each) => { if (each.textContent === 'Send now') each.click() }) }
+    inLookup(0, () => { if (what === 'the screen is drawn') draw(); again() })
+    again()
+    again()
+    await w.pass(1000)
+    again()
+    await w.pass(5000)
+    expect(reached('second')).toHaveLength(1)
+  })
+})
+
+test('Obsidian is closed on a new chat of a task before its AI has started, and Continue leaves what waits in the one tab of the chat', async () => {
+  request = '## Prompt\nREQ'
+  jest.spyOn(FakeAcpClient.prototype, 'newSession').mockImplementationOnce(() => new Promise(() => undefined))
+  share()
+  await openRight()
+  await open('a new chat of a task')
+  await say('second')
+  await over()
+  // Beside the list of tasks, the chat of a task that starts is brought up in the pane.
+  const { host } = w.pane!.view as unknown as { host: { resumeTask(chat: unknown): Promise<string> } }
+  const { resumeTask } = host
+  host.resumeTask = async (chat) => { const id = await resumeTask(chat); w.pane!.view.openRun(id); return id }
+  await press(button('Continue'), 'Continue')
+  await w.pass(5000)
+  expect(reached('second')).toEqual([])
+  expect(w.pane!.tabs).toHaveLength(1)
+  await press(w.pane!.tabs[0].button, 'its tab')
+  expect((await find('second'))?.label).toMatch(/^(in the box|Not sent)$/)
 })

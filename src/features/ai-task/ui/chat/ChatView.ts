@@ -172,12 +172,12 @@ interface ClosePort {
   checkRecoveryTarget?(item: Recovery): Promise<AgentSessionListItem | undefined>
   copyWithoutNumber?(item: Recovery, box?: string): Promise<string | undefined>
   isUnlisted?(item: Recovery): Promise<boolean>
-  chatRecoveries(): readonly Recovery[]
-  chatRecovery(runId: string, sessionId?: string): Recovery | undefined
+  chatRecoveries(isDrawn?: boolean): readonly Recovery[]
+  chatRecovery(runId: string, sessionId?: string, isDrawn?: boolean): Recovery | undefined
   prepareChatRecoveryResend?(runId: string, revision: number, id: string, attempt: number): ResendChoice | undefined
   discardChatRecovery(runId: string, revision: number, sessionId?: string): boolean
   removeUnconfirmed?(runId: string, id: string): boolean
-  unsentOf?(host: AiTaskHost, sessionId: string): (ChatDraft & { remove(): boolean }) | undefined
+  unsentOf?(host: AiTaskHost, sessionId: string): (ChatDraft & { alone: boolean; remove(): boolean }) | undefined
 }
 const attachedTo = (draft: ChatDraft | undefined, what: 'image' | 'note') => draft?.attachments.filter(({ kind }) => kind === what).length ?? 0
 const hasMoreThanPictures = (draft?: ChatDraft): boolean => !!draft?.text || attachedTo(draft, 'note') > 0
@@ -307,6 +307,8 @@ export class ChatView extends ItemView {
   private screen: { messages: ChatMessages; composer: ChatComposer; queueEl: HTMLElement; quota: ChatQuota; drawnStart: string | null; drawnEnd: string } | null = null
   private manager: AiTaskManager | undefined
   private cancelResend?: () => void
+  /** What was chosen in the copy of this tab is being handed over: what is written of the copy meanwhile takes nothing back. */
+  private handing?: PaneChat
   private discardButton?: HTMLButtonElement
   private readonly noImages = new Map<string, Map<string, number>>()
   private returning?: object
@@ -1969,7 +1971,7 @@ export class ChatView extends ItemView {
     let unreadable = false
     if (port) {
       let entries: readonly Recovery[] = []
-      try { entries = port.chatRecoveries() } catch { unreadable = true }
+      try { entries = port.chatRecoveries(true) } catch { unreadable = true }
       for (const item of entries) {
         const { owner, revision } = item
         const { runId, sessionId, project, taskPath } = owner
@@ -2006,10 +2008,9 @@ export class ChatView extends ItemView {
               this.showCopy(tab, 'list')
             }
             if (!latest.blank || !port.copyWithoutNumber) return open()
-            // An open tab keeps what is in its box and what waits in it, and only the row with the number leads back to that.
+            // An open tab keeps what is in its box, and only the row with the number leads back to that.
             const box = threadKey(host, sessionId ?? '')
-            const written = [...openViews].flatMap(view => view.paneTabs.flatMap(tab => tab.kind === 'chat' && !tab.recovery && tab.saved?.id === box ?
-              [view.writtenIn(tab)?.text || !!tab.conversation?.waiting.length] : []))
+            const written = [...openViews].flatMap(view => view.paneTabs.flatMap(tab => tab.kind === 'chat' && !tab.recovery && tab.saved?.id === box ? [view.writtenIn(tab)?.text] : []))
             if (written.some(Boolean)) return open()
             const isOpen = written.length > 0
             const isLast = this.press()
@@ -2187,7 +2188,7 @@ export class ChatView extends ItemView {
 
   private currentCopy(item: Recovery): Recovery | undefined | null {
     try {
-      const latest = this.closePort()?.chatRecovery(item.owner.runId, item.owner.sessionId)
+      const latest = this.closePort()?.chatRecovery(item.owner.runId, item.owner.sessionId, true)
       return latest && sameOwner(latest.owner, item.owner) && latest.revision === item.revision ? latest : undefined
     } catch {
       this.warnUnreadable()
@@ -2268,7 +2269,10 @@ export class ChatView extends ItemView {
     try {
       if (!current()) return
       const prior = await this.copyTarget(tab, item)
-      if (!prior || !current() || this.liveRun(tab.host, sessionId)) return
+      if (!prior || !current() || this.liveRun(tab.host, sessionId)) {
+        if (this.returning !== pending && this.currentDraftTab() === tab && tab.recovery !== item) new Notice(t('aiChat.unsent.resumeFailed', 'Could not resume this conversation. No message was sent.'))
+        return
+      }
       const chat = { host: tab.host, sessionId, taskPath, record: { id: runId, taskId },
         title: thread.name, cwd: prior.cwd, item: prior }
       // Starting the same session is separate from handing over any draft.
@@ -2510,8 +2514,9 @@ export class ChatView extends ItemView {
         })) return
         if (!valid() || !await this.copyTarget(tab, item) || !valid()) return
         input.readOnly = true
-        const handed = await edit.send(text, confirm)
-        if (!owns()) return
+        this.handing = tab
+        const handed = await edit.send(text, confirm).finally(() => { if (this.handing === tab) this.handing = undefined })
+        if (!owns()) return this.refreshCopy(tab)
         if (handed) this.refreshCopy(tab)
         else {
           const retained = this.currentCopy(item)
@@ -2617,7 +2622,11 @@ export class ChatView extends ItemView {
     }
     this.cancelResend = cancel
     try {
-      if (!current() || !await this.copyTarget(tab, item) || this.cancelResend !== cancel || !current()) return
+      if (!current() || !await this.copyTarget(tab, item) || this.cancelResend !== cancel || !current()) {
+        // It is drawn anew with what its copy has now: nothing was sent, and that is said.
+        if (this.currentDraftTab() === tab && tab.recovery !== item) new Notice(t('aiChat.unsent.prepareFailed', 'Could not prepare this message. Check the conversation and try again.'))
+        return
+      }
       choice = port.prepareChatRecoveryResend(item.owner.runId, item.revision, row.id, row.attempt)
       if (this.cancelResend !== cancel) return choice?.cancel()
       const unknown = row.evidence === 'unknown'
@@ -2638,8 +2647,14 @@ export class ChatView extends ItemView {
         return
       }
       used = true
-      if (unknown) await choice.confirmDuplicate!()
-      else await choice.send!()
+      this.handing = tab
+      try {
+        if (unknown) await choice.confirmDuplicate!()
+        else await choice.send!()
+      } finally {
+        if (this.handing === tab) this.handing = undefined
+        if (this.cancelResend !== cancel) this.refreshCopy(tab)
+      }
       // Only the manager's new snapshot can remove a row. A resolved action is not a receipt.
       if (this.cancelResend === cancel) {
         this.cancelResend = undefined
@@ -2658,13 +2673,14 @@ export class ChatView extends ItemView {
 
   private refreshCopy(tab: PaneChat, selected: boolean | 'list' = false, redraw = true): undefined {
     const item = tab.recovery
-    if (!item) return
-    if (this.chatTab === tab) this.cancelResend?.()
+    if (!item || this.handing === tab) return
     let next: Recovery | undefined
-    try { next = this.closePort()?.chatRecovery(item.owner.runId, item.owner.sessionId) } catch {
+    try { next = this.closePort()?.chatRecovery(item.owner.runId, item.owner.sessionId, true) } catch {
+      if (this.chatTab === tab) this.cancelResend?.()
       new Notice(t('aiChat.unsent.readFailed', 'Could not read saved messages.'))
       return
     }
+    if (this.chatTab === tab && (!next || !sameOwner(next.owner, item.owner) || next.revision !== item.revision)) this.cancelResend?.()
     if (!next || !sameOwner(next.owner, item.owner)) this.dropTab(tab)
     else if (next.revision > item.revision) {
       tab.recovery = next
@@ -3030,7 +3046,8 @@ export class ChatView extends ItemView {
         const saved = this.savedDraftOf(tab)
         const own = tab.draft ?? saved
         let draft = own
-        if (unsent) {
+        // What is in the box is not joined with what was left by ■.
+        if (unsent && !(unsent.alone && (own?.text || own?.attachments.length))) {
           const id = this.rememberedId(tab)
           draft = joinDrafts([unsent, own])
           this.keepDraftOf(tab, { id, text: draft?.text ?? '' })
@@ -3573,7 +3590,7 @@ export class ChatView extends ItemView {
             pane === this && this.currentDraftTab() === tab && thread === manager.getChatThreads()?.find(tab.host, sessionId)) {
           this.selectDraft(tab, tab.record)
         }
-        pane.giveBack(tab, left)
+        pane.giveBack(pane.oneTabOf(tab, next), left)
       }
     } catch (error) {
       notifyFailure(error)
@@ -3583,6 +3600,18 @@ export class ChatView extends ItemView {
     pane.draw()
     pane.drawTabs()
     if (tab.isEnded && isOn()) for (const id of [next, record?.id]) if (id) await this.endRun(id)
+  }
+
+  /** Where the task was started, its run may have got a tab beside `tab`: only one is ever shown, and has what was written in both. */
+  private oneTabOf(tab: PaneChat, runId: string): PaneChat {
+    const twin = this.paneTabs.find((each): each is PaneChat => each.kind === 'chat' && each !== tab && !each.recovery && each.runId === runId)
+    if (!twin) return tab
+    const [kept, gone] = tab === this.chatTab ? [tab, twin] : [twin, tab]
+    const written = gone.draft ?? this.savedDraftOf(gone)
+    this.paneTabs.splice(this.paneTabs.indexOf(gone), 1)
+    this.forgetDraft(gone)
+    if (written) this.giveBack(kept, written)
+    return kept
   }
 
   /** The pane that has the tab: this one may have been closed, and opened again as another. */
