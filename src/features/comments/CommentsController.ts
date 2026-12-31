@@ -36,6 +36,8 @@ export interface CommentStore {
   updateComment(id: string, text: string, dateKey?: string): DayComment | null
   deleteComment(id: string, dateKey?: string): DayComment | null
   restoreComment(id: string, dateKey?: string): DayComment | null
+  /** Resolves once the save of a changed comment has ended: false when it was refused. */
+  wasKept?(comment: DayComment): Promise<boolean>
 }
 
 type SaveEdit = (previous: DayComment, text: string) => Promise<DayComment | null>
@@ -660,7 +662,7 @@ export class CommentsController {
     }
     this.panelToEnd = true
     this.focusAfterRender(this.composeKey(key))
-    this.notifyRunningCommentChanged({ type: 'add', dateKey, comment: added })
+    this.notifyOnceKept(added, { type: 'add', dateKey, comment: added })
   }
 
   // --- phones: a tap target and a modal ----------------------------------------
@@ -803,7 +805,7 @@ export class CommentsController {
     if (!updated) return
     this.cancelEdit()
     if (previous.instanceId) {
-      this.notifyRunningCommentChanged({ type: 'update', dateKey, previous, comment: updated })
+      this.notifyOnceKept(updated, { type: 'update', dateKey, previous, comment: updated })
     }
   }
 
@@ -878,7 +880,7 @@ export class CommentsController {
     this.host.rerender()
     redraw()
     if (comment.instanceId) {
-      this.notifyRunningCommentChanged({ type: 'update', dateKey, previous: comment, comment: updated })
+      this.notifyOnceKept(updated, { type: 'update', dateKey, previous: comment, comment: updated })
     }
     return true
   }
@@ -895,9 +897,24 @@ export class CommentsController {
     this.host.rerender()
     redraw?.()
     if (removed && comment.instanceId) {
-      this.notifyRunningCommentChanged({ type: 'delete', dateKey, comment })
+      this.notifyOnceKept(removed, { type: 'delete', dateKey, comment })
     }
     return removed !== null
+  }
+
+  /**
+   * Tells once the save has ended, and not at all when it was refused. The list
+   * can be read again meanwhile, so the task is taken now; without it, tells at once.
+   */
+  private notifyOnceKept(saved: DayComment, change: RunningCommentChange): void {
+    const instance = saved.instanceId ? this.host.getCommentInstance?.(saved.instanceId) : undefined
+    if (!instance || !this.host.store.wasKept) {
+      this.notifyRunningCommentChanged(change)
+      return
+    }
+    void this.host.store.wasKept(saved).then((kept) => {
+      if (kept) this.notifyRunningCommentChanged(change, instance)
+    })
   }
 
   private notifyRunningCommentChanged(change: RunningCommentChange, instance?: TaskInstance): void {

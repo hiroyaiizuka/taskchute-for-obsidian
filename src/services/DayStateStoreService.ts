@@ -53,6 +53,9 @@ export class DayStateStoreService {
   private readonly pendingFrom = new Map<string, string | null>();
   /** The comments each day waiting for the barrier holds. */
   private readonly pendingComments = new Map<string, UnsavedComment[]>();
+  /** How the save of each changed comment ended, and those each day still holds for the barrier. */
+  private readonly commentSaves = new WeakMap<DayComment, Promise<boolean>>();
+  private readonly heldSaves = new Map<string, Array<(kept: boolean) => void>>();
   private movedToldAt = 0;
   /** From a choice of the log folder to the end of the read it starts. */
   private folderJustChosen = false;
@@ -303,6 +306,7 @@ export class DayStateStoreService {
   /** Lets go of what a day of another log folder left for the end of the barrier. */
   private dropPending(key: string, from: string): void {
     this.folderMoved(from);
+    this.endHeldSaves(key, false);
     this.clearPendingForDateKey(key);
     const comments = this.pendingComments.get(key) ?? [];
     this.pendingComments.delete(key);
@@ -626,15 +630,19 @@ export class DayStateStoreService {
   updateComment(id: string, text: string, dateKey?: string): DayComment | null {
     const trimmed = text.trim();
     if (!trimmed) return this.deleteComment(id, dateKey);
-    const key = dateKey ?? this.options.getCurrentDateString();
-    if (this.isOfOtherFolder(key)) {
-      this.folderMoved(this.folderOf(key));
-      this.reportMoved(key, []);
-      return null;
-    }
     return this.changeComment(id, dateKey, (comment, now) =>
       comment.deletedAt !== undefined || comment.text === trimmed ? null : { ...comment, text: trimmed, updatedAt: now },
     );
+  }
+
+  /** Resolves once the save of a changed comment has ended: false when it was refused because the log folder changed. */
+  async wasKept(comment: DayComment): Promise<boolean> {
+    return (await this.commentSaves.get(comment)) ?? true;
+  }
+
+  private endHeldSaves(key: string, kept: boolean): void {
+    for (const end of this.heldSaves.get(key) ?? []) end(kept);
+    this.heldSaves.delete(key);
   }
 
   /** Deletes a comment, keeping a tombstone so other devices drop it too. Returns it for undo. */
@@ -659,6 +667,12 @@ export class DayStateStoreService {
     dateKey: string | undefined,
     change: (comment: DayComment, now: number) => DayComment | null,
   ): DayComment | null {
+    const key = dateKey ?? this.options.getCurrentDateString();
+    if (this.isOfOtherFolder(key)) {
+      this.folderMoved(this.folderOf(key));
+      this.reportMoved(key, []);
+      return null;
+    }
     const state = this.getStateFor(dateKey);
     const comments = state.comments ?? [];
     const index = comments.findIndex((comment) => comment.id === id);
@@ -719,6 +733,14 @@ export class DayStateStoreService {
       // The persistence layer has already reported the skipped write.
       else if (!(error instanceof DayStateUnreadableError)) throw error;
     });
+    if (comment) {
+      this.commentSaves.set(comment, new Promise((end) => {
+        void saving.then(() => {
+          if (this.pendingWriteDateKeys.has(key)) this.heldSaves.set(key, [...(this.heldSaves.get(key) ?? []), end]);
+          else end(true);
+        }, (error: unknown) => end(!isAmbiguousFolderError(error)));
+      }));
+    }
     if (!unsaved.length) return;
     void saving.then(() => {
       if (this.pendingWriteDateKeys.has(key)) this.pendingComments.set(key, [...(this.pendingComments.get(key) ?? []), ...unsaved]);
@@ -726,6 +748,7 @@ export class DayStateStoreService {
   }
 
   private clearPendingForDateKey(dateKey: string): void {
+    this.endHeldSaves(dateKey, true);
     this.pendingWriteDateKeys.delete(dateKey);
     this.pendingWriteSnapshots.delete(dateKey);
     this.pendingFrom.delete(dateKey);
@@ -936,6 +959,7 @@ export class DayStateStoreService {
         this.pendingComments.delete(dateKey);
       }
     }
+    for (const dateKey of [...succeededDateKeys, ...failedDateKeys]) this.endHeldSaves(dateKey, true);
     this.pendingWriteMonthKeys.clear();
     for (const dateKey of this.pendingWriteDateKeys) {
       this.pendingWriteMonthKeys.add(dateKey.substring(0, 7));
