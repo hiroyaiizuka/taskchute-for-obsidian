@@ -283,6 +283,34 @@ describe('Changes made while the log folder is being chosen', () => {
     expect([comments('Log'), comments('Logs')]).toEqual([['old'], []])
   })
 
+  test('a write to the folder first chosen ends after the other one is chosen: neither month goes into the other', async () => {
+    const theirs = { comments: [{ id: 'theirs', at: 1, text: 'theirs', updatedAt: 1 }] }
+    const earlier = { comments: [{ id: 'earlier', at: 1, text: 'their earlier day', updatedAt: 1 }] }
+    vault.write(month('Logs'), JSON.stringify({ days: { '2026-12-15': earlier, [TODAY]: theirs }, metadata: { version: '1.0', lastUpdated: '' } }))
+    await open()
+    const { modify } = vault.app.vault
+    vault.app.vault.modify = async (file: TFile, text: string) => {
+      if (file.path === month('Log')) await new Promise((resolve) => setTimeout(resolve, 3_000))
+      await modify(file, text)
+    }
+    settings = { ms: 300, fails: true }
+    void paths.chooseFolderName('log', 'Log').catch(() => undefined)
+    void view.reloadTasksAndRestore({ runBoundaryCheck: true, clearDayStateCache: 'all' })
+    await pass(100)
+    hide('b.md')
+    await pass(1_200)
+    settings = { ms: 50, fails: false }
+    void paths.chooseFolderName('log', 'Logs')
+    await pass(3_000)
+    hide('z.md')
+    await pass(8_000)
+
+    expect({ hidden: hidden('Log'), comments: comments('Log') }).toEqual({ hidden: ['b.md'], comments: ['old'] })
+    expect({ hidden: hidden('Logs'), comments: comments('Logs') }).toEqual({ hidden: ['z.md'], comments: ['theirs'] })
+    expect(vault.files.get(month('Logs'))?.text).toContain('their earlier day')
+    expect(vault.files.get(month('Log'))?.text).not.toContain('their earlier day')
+  })
+
   test('a save that does not end does not keep the list of the chosen folder from being read', async () => {
     await open()
     const { create } = vault.app.vault

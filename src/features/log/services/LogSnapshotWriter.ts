@@ -3,7 +3,7 @@ import type { TaskChutePluginLike } from '@/types'
 import type { TaskLogSnapshot, TaskLogSnapshotMeta } from '@/types/ExecutionLog'
 import { SnapshotConflictError, SnapshotCorruptedError, LegacySnapshotError } from '@/types/ExecutionLog'
 import { LEGACY_REVISION } from '../constants'
-import { type BackupClaim, claimBackup, dayStatePath, readIfExists, writeMonthBackupSet } from './MonthBackupSet'
+import { type BackupClaim, claimBackup, dayStatePath, readIfExists, withLogFolder, writeMonthBackupSet } from './MonthBackupSet'
 import { parseTaskLogSnapshot } from '@/utils/executionLogUtils'
 
 export interface SnapshotWriteOptions {
@@ -139,13 +139,13 @@ export class LogSnapshotWriter {
     if (existingFile && existingFile instanceof TFile) {
       const previousRaw =
         options?.previousRaw ?? (await this.safeRead(existingFile)) ?? null
-      const claim = previousRaw ? this.claimBackup(monthKey, snapshot.meta, options?.forceBackup) : null
+      const claim = previousRaw ? this.claimBackup(monthKey, logBase, snapshot.meta, options?.forceBackup) : null
       if (claim) {
         this.markBackupTimestamp(snapshot)
       }
       const payload = JSON.stringify(snapshot, null, 2)
       if (claim && previousRaw) {
-        await this.writeBackup(monthKey, previousRaw, claim)
+        await this.writeBackup(monthKey, logBase, previousRaw, claim)
       }
       await this.plugin.app.vault.modify(existingFile, payload)
       return
@@ -169,10 +169,11 @@ export class LogSnapshotWriter {
    * Backs up the month as a set: the execution log as it was before this
    * write, and the month's day state (comments and the rest) as it is now.
    */
-  private async writeBackup(monthKey: string, contents: string, claim: BackupClaim): Promise<void> {
+  private async writeBackup(monthKey: string, logBase: string, contents: string, claim: BackupClaim): Promise<void> {
+    const plugin = withLogFolder(this.plugin, logBase)
     try {
-      const state = await readIfExists(this.plugin, dayStatePath(this.plugin, monthKey))
-      await writeMonthBackupSet(this.plugin, monthKey, { tasks: contents, state })
+      const state = await readIfExists(plugin, dayStatePath(plugin, monthKey))
+      await writeMonthBackupSet(plugin, monthKey, { tasks: contents, state })
     } catch (error) {
       claim.release()
       console.warn('[LogSnapshotWriter] Failed to write backup', error)
@@ -184,9 +185,9 @@ export class LogSnapshotWriter {
    * state's backups (`claimBackup`); this log's own `lastBackupAt` also counts,
    * since it travels with the file to other devices.
    */
-  private claimBackup(monthKey: string, meta?: TaskLogSnapshotMeta, force = false): BackupClaim | null {
+  private claimBackup(monthKey: string, logBase: string, meta?: TaskLogSnapshotMeta, force = false): BackupClaim | null {
     const recorded = meta?.lastBackupAt ? Date.parse(meta.lastBackupAt) : Number.NaN
-    return claimBackup(this.plugin, monthKey, {
+    return claimBackup(withLogFolder(this.plugin, logBase), monthKey, {
       force,
       knownLast: Number.isNaN(recorded) ? null : recorded,
     })

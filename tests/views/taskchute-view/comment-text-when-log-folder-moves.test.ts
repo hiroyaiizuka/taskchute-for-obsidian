@@ -205,6 +205,139 @@ describe('A comment whose log folder changes before it is written', () => {
     expect(told()).toBe(1)
   })
 
+  test('a change queued before and a change made after the folder changed, both in the same month: the file has both', async () => {
+    await startSave()
+    const queued = store().mutateSnapshot('2026-12-15', (state) => {
+      state.hiddenRoutines = [{ path: 'queued.md', instanceId: null }]
+    })
+    move()
+    store().clear()
+    await store().ensure(TODAY)
+    hide('z.md')
+    await pass(SETTLE_MS)
+    await queued
+
+    const days = (JSON.parse(vault.files.get(`${THERE}/2026-12-state.json`)!.text) as { days: Record<string, DayState> }).days
+    expect(days['2026-12-15'].hiddenRoutines).toEqual([{ path: 'queued.md', instanceId: null }])
+    expect(hidden(THERE)).toEqual(['z.md'])
+    expect([comments(HERE), comments(THERE)]).toEqual([['here'], ['there']])
+  })
+
+  describe('held while the list is read, and the folder changes while its month is being saved', () => {
+    const file = `${HERE}/2026-12-state.json`
+    const everywhere = () => [...comments(THERE), ...(vault.files.get(file)!.text.includes('"mine"') ? ['mine'] : []), input().value]
+    /** Holds the next read of the month of the first folder until the returned function is called. */
+    const holdRead = () => {
+      const { read } = vault.app.vault
+      let release = () => {}
+      const waiting = new Promise<void>((resolve) => (release = resolve))
+      vault.app.vault.read = async (found: TFile) => {
+        if (found.path === file) {
+          vault.app.vault.read = read
+          await waiting
+        }
+        return read(found)
+      }
+      return release
+    }
+    const addHeld = async () => {
+      store().beginWriteBarrier()
+      add('mine')
+      await pass(50)
+      expect(input().value).toBe('')
+    }
+
+    test('it can still be saved: it is once in the folder it was written for, and nowhere else', async () => {
+      await addHeld()
+      const release = holdRead()
+      const saving = store().endWriteBarrier()
+      await pass(1)
+      move()
+      release()
+      await pass(SETTLE_MS)
+      await saving
+
+      expect(comments(HERE)).toEqual(['here', 'mine'])
+      expect(everywhere()).toEqual(['there', 'mine', ''])
+    })
+
+    test('the write fails: the text is back in the input, and not in the folder now used', async () => {
+      await addHeld()
+      const release = holdRead()
+      const saving = store().endWriteBarrier().catch(() => undefined)
+      await pass(1)
+      move()
+      const { modify } = vault.app.vault
+      vault.app.vault.modify = async (found: TFile, text: string) => {
+        if (found.path === file) throw new Error('disk full')
+        await modify(found, text)
+      }
+      release()
+      await pass(SETTLE_MS)
+      await saving
+
+      expect(everywhere()).toEqual(['there', 'mine'])
+      expect(told()).toBe(1)
+    })
+
+    test('its month can no longer be read: that file is left alone, and the text is back in the input', async () => {
+      await addHeld()
+      const release = holdRead()
+      const saving = store().endWriteBarrier().catch(() => undefined)
+      await pass(1)
+      vault.write(file, '{ broken')
+      move()
+      release()
+      await pass(SETTLE_MS)
+      await saving
+
+      expect(vault.files.get(file)?.text).toBe('{ broken')
+      expect(everywhere()).toEqual(['there', 'mine'])
+      expect(told()).toBeGreaterThan(0)
+    })
+
+    test('it could not be saved, and the folder changes before it is tried again: the text is back in the input', async () => {
+      await addHeld()
+      const { modify } = vault.app.vault
+      vault.app.vault.modify = async () => {
+        throw new Error('disk full')
+      }
+      await store().endWriteBarrier().catch(() => undefined)
+      vault.app.vault.modify = modify
+      move()
+      store().clear()
+      void plugin.dayStateService.clearCache?.()
+      await store().ensure(TODAY)
+      store().beginWriteBarrier()
+      const saving = store().endWriteBarrier().catch(() => undefined)
+      await pass(SETTLE_MS)
+      await saving
+
+      expect(everywhere()).toEqual(['there', 'mine'])
+      expect(told()).toBe(1)
+    })
+  })
+
+  test('its month can no longer be read when the folder changes during the save: that file is left alone, it is told, and the text is back in the input', async () => {
+    const file = `${HERE}/2026-12-state.json`
+    ;(plugin.dayStateService as unknown as { clearCache(): void }).clearCache()
+    const { read } = vault.app.vault
+    vault.app.vault.read = async (found: TFile) => {
+      if (found.path === file) await new Promise((resolve) => setTimeout(resolve, 100))
+      return read(found)
+    }
+    add('mine')
+    await pass(10)
+    expect(input().value).toBe('')
+    vault.write(file, '{ broken')
+    move()
+    await pass(SETTLE_MS)
+
+    expect(vault.files.get(file)?.text).toBe('{ broken')
+    expect([comments(THERE), input().value]).toEqual([['there'], 'mine'])
+    expect(told()).toBe(1)
+  })
+
   test('another window: a post shows in it once it has read the folder now used, and not in the day of the other folder', async () => {
     const other = new DayStateStoreService({
       dayStateService: plugin.dayStateService,
@@ -228,6 +361,36 @@ describe('A comment whose log folder changes before it is written', () => {
     await pass(SETTLE_MS)
     expect(shown()).toEqual(['first', 'second', 'there'])
     expect(comments(THERE)).toEqual(['there', 'first', 'second'])
+    stop()
+  })
+
+  test('another window, and the folder changes while comments held by the list are written: the other folder\'s comments do not go into its day', async () => {
+    const other = new DayStateStoreService({
+      dayStateService: plugin.dayStateService,
+      getCurrentDateString: () => TODAY,
+      getLogDataPath: () => paths.getLogDataPath(),
+      parseDateString: () => new Date(2026, 11, 16),
+    })
+    const stop = other.watchComments(() => undefined)
+    await other.ensure(TODAY)
+    store().beginWriteBarrier()
+    add('mine')
+    await pass(50)
+    const saving = store().endWriteBarrier()
+    await pass(5)
+    move()
+    await pass(SETTLE_MS)
+    await saving
+    expect(comments(HERE)).toEqual(['here', 'mine'])
+    const shown = other.getComments({ dateKey: TODAY }).map(({ text }) => text)
+
+    // The setting is put back, and the window that never read the day again saves it.
+    plugin.settings.locationMode = 'vaultRoot'
+    plugin.settings.specifiedFolder = undefined
+    other.setHidden([{ path: 'b.md', instanceId: null }], TODAY)
+    await pass(SETTLE_MS)
+    expect(hidden(HERE)).toEqual(['b.md'])
+    expect({ shown: shown.sort(), here: comments(HERE).sort(), there: comments(THERE) }).toEqual({ shown: ['here', 'mine'], here: ['here', 'mine'], there: ['there'] })
     stop()
   })
 

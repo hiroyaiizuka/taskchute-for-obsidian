@@ -728,6 +728,7 @@ export class DayStateStoreService {
   private clearPendingForDateKey(dateKey: string): void {
     this.pendingWriteDateKeys.delete(dateKey);
     this.pendingWriteSnapshots.delete(dateKey);
+    this.pendingFrom.delete(dateKey);
 
     const monthKey = dateKey.substring(0, 7);
     const monthPrefix = `${monthKey}-`;
@@ -867,7 +868,6 @@ export class DayStateStoreService {
         const localDayStates = new Map<string, DayState>();
         for (const dateKey of monthDateKeys) {
           const from = this.pendingFrom.get(dateKey) ?? this.readFrom.get(dateKey);
-          this.pendingFrom.delete(dateKey);
           if (typeof from === 'string' && from !== folder) {
             this.dropPending(dateKey, from);
             continue;
@@ -887,13 +887,19 @@ export class DayStateStoreService {
             await svc.mergeAndSaveMonth(monthKey, localDayStates);
             await this.syncCacheFromService(Array.from(localDayStates.keys()));
             for (const dateKey of localDayStates.keys()) {
-              this.publishComments(folder, dateKey, this.cache.get(dateKey)?.comments);
+              // Another log folder may have been chosen since the write: what was read back is then not what was written.
+              const written = this.folderOf(dateKey) === folder ? this.cache.get(dateKey) : localDayStates.get(dateKey);
+              this.publishComments(folder, dateKey, written?.comments);
               succeededDateKeys.add(dateKey);
             }
           } catch (error) {
             console.warn('[DayStateStoreService] mergeAndSaveMonth failed, falling back to saveDay:', error);
             // Fallback: write each day individually
             for (const [dk, st] of localDayStates) {
+              if (this.logFolder() !== folder) {
+                this.dropPending(dk, folder);
+                continue;
+              }
               try {
                 await this.options.dayStateService.saveDay(this.options.parseDateString(dk), st);
                 succeededDateKeys.add(dk);
@@ -926,6 +932,7 @@ export class DayStateStoreService {
       if (!failedDateKeys.has(dateKey)) {
         this.pendingWriteDateKeys.delete(dateKey);
         this.pendingWriteSnapshots.delete(dateKey);
+        this.pendingFrom.delete(dateKey);
         this.pendingComments.delete(dateKey);
       }
     }
