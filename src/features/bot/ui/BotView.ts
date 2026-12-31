@@ -397,7 +397,8 @@ export class BotView extends ItemView {
     const doc = rows.ownerDocument
     const active = () => this.plugin.aiTaskLifecycleActive !== false && this.rowsEl === rows &&
       rows.isConnected && rows.ownerDocument === doc && file.path === path
-    const menu = projectMenu(this.plugin, file, (options) => this.showProject(path, options), active)
+    const details = this.conversationHosts() ? t('projectScreen.menu.projectDetails') : undefined
+    const menu = projectMenu(this.plugin, file, (options) => this.showProject(path, options), active, details)
     menu.addItem((item) =>
       item
         .setTitle(t('bot.delete', 'Delete'))
@@ -586,14 +587,14 @@ export class BotView extends ItemView {
   }
 
   private conversationHosts(): string {
-    if (!this.projectRow || !this.service.chats.canOpen || !isAiTaskFeatureAvailable(this.plugin) ||
+    if (!this.prepareProjectConversation || !this.service.chats.canOpen || !isAiTaskFeatureAvailable(this.plugin) ||
         this.plugin.aiTaskLifecycleActive === false) return ''
     return replyOnlyHosts(this.plugin.settings).join(',')
   }
 
   private drawMain(): void {
     const bot = this.shownBot()
-    const hosts = this.conversationHosts()
+    const hosts = this.projectRow ? this.conversationHosts() : ''
     const shown = this.projectPath !== null
       ? `project:${hosts}:${this.projectPath}`
       : bot ? `bot:${bot.id}:${bot.createdAt}:${bot.room}:${this.service.chats.canOpen}` : 'none'

@@ -1093,6 +1093,7 @@ export const en = {
     },
     menu: {
       viewDetails: "View details",
+      projectDetails: "Project details",
       openRules: "Open rules",
       openMemory: "Open memory",
       pin: "Pin",

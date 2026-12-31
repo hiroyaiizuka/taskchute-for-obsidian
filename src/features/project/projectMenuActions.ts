@@ -136,6 +136,7 @@ function projectNavigationMenu(
   file: TFile,
   show: ShowProject,
   active: () => boolean,
+  detailsLabel = t('projectScreen.menu.viewDetails', 'View details'),
 ) {
   const { path } = file
   const current = () => active() && file.path === path && plugin.app.vault.getFileByPath(path) === file &&
@@ -147,7 +148,7 @@ function projectNavigationMenu(
       if (allowed()) show(options, allowed)
     }))
   }
-  add(t('projectScreen.menu.viewDetails', 'View details'), viewIconId('projects'), { tab: 'tasks' })
+  add(detailsLabel, viewIconId('projects'), { tab: 'tasks' })
   if (isAiTaskLicensed(plugin)) {
     add(t('projectScreen.menu.openRules', 'Open rules'), 'scroll-text', { tab: 'rules-memory', section: 'rules' })
     add(t('projectScreen.menu.openMemory', 'Open memory'), 'brain', { tab: 'rules-memory', section: 'memory' })
@@ -160,8 +161,9 @@ export function projectMenu(
   file: TFile,
   show: ShowProject,
   active: () => boolean,
+  detailsLabel?: string,
 ): Menu {
-  const { menu, current, path } = projectNavigationMenu(plugin, file, show, active)
+  const { menu, current, path } = projectNavigationMenu(plugin, file, show, active, detailsLabel)
   const order = projectOrder(plugin.app)
   const pinned = orderedProjects(plugin).pins.has(path)
   if (!order.pinnable(path, file)) return menu

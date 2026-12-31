@@ -761,6 +761,11 @@ const goal = 'Goals/Goal.md'
 describe('Command center project selection', () => {
   const other = 'Projects/Another/Alpha.md'
 
+  function detailsItem(root: HTMLElement) {
+    root.querySelector<HTMLElement>(`[data-project="${alpha}"] .bot-view__more`)!.click()
+    return menuItem('taskchute-view-projects')
+  }
+
   async function openCenter(wait?: Promise<void>, withConversation = true) {
     const vault = buildTestVault({ [alpha]: {}, [other]: {} })
     Object.assign(vault.plugin, { aiTaskManager: {} })
@@ -781,8 +786,31 @@ describe('Command center project selection', () => {
     return { ...vault, view, root, chats, select, conversations, prepared }
   }
 
+  test.each([['ja', 'プロジェクトの詳細', '詳細を見る'], ['en', 'Project details', 'View details']] as const)(
+    'names the board in the command center conversation menu only (%s)', async (locale, details, original) => {
+      setObsidianLanguage(locale)
+      const { view, root, plugin, select, prepared } = await openCenter()
+      const item = detailsItem(root)
+      expect(item.textContent).toBe(details)
+      item.click()
+      await flushAsync()
+      expect(root.querySelector('[data-tab="tasks"].is-active')).not.toBeNull()
+      expect(prepared).toHaveLength(0)
+      select()
+      await flushAsync()
+      detailsItem(root).click()
+      await flushAsync()
+      expect(root.querySelector('[data-tab="tasks"].is-active')).not.toBeNull()
+      expect(prepared[0].dispose).toHaveBeenCalledTimes(1)
+      rightList(plugin, other).menu()
+      expect(menuItem('taskchute-view-projects').textContent).toBe(original)
+      await view.onClose()
+    },
+  )
+
   test('keeps the project board and its tabs without a conversation provider', async () => {
     const { view, root, select } = await openCenter(undefined, false)
+    expect(detailsItem(root).textContent).toBe('View details')
     select()
     await flushAsync()
     expect(root.querySelector('[data-tab="tasks"].is-active')).not.toBeNull()
@@ -848,6 +876,7 @@ describe('Command center project selection', () => {
     if (reason === 'unsupported host') plugin.settings.aiTaskEnabledHosts = ['cursor']
     view.onAiTaskSettingsChanged()
     await flushAsync()
+    expect(detailsItem(root).textContent).toBe('View details')
     expect(prepared[0].dispose).toHaveBeenCalledTimes(1)
     expect(root.querySelector('[data-tab="tasks"].is-active')).not.toBeNull()
     select()

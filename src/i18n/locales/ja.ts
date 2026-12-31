@@ -1086,6 +1086,7 @@ export const ja = {
     },
     menu: {
       viewDetails: "詳細を見る",
+      projectDetails: "プロジェクトの詳細",
       openRules: "ルールを開く",
       openMemory: "記憶を開く",
       pin: "ピン留め",
