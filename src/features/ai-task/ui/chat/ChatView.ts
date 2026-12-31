@@ -1543,6 +1543,12 @@ export class ChatView extends ItemView {
         (!bot || !this.manager?.saveStoppedDraft(bot, preview, draft))) return this.warnDiscard()
     if (record && this.onlyBot?.currentBot && record.status !== 'interrupted' &&
         (!bot || !this.manager?.closeBot(bot, record, draft))) return this.warnDiscard()
+    const pending = this.resumingBot
+    if (pending && !pending.copy.owner.sessionId && pending.copy.owner.runId === tab.id) {
+      pending.stopped = true
+      pending.tab.isEnded = true
+      if (pending.runId) this.manager?.stopRun(pending.runId)
+    }
     if (wasShown) this.leaveChat()
     this.openTabs?.close(tab.id)
     this.drafts.delete(tab.id)
