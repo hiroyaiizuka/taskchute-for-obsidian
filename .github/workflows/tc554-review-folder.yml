@@ -1,0 +1,61 @@
+name: tc554-review-folder
+on:
+  push:
+    branches: [verify/tc554-folder-a7bc792b]
+permissions:
+  contents: read
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 8
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - name: Prepare Linux Obsidian
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64 imagemagick
+      - name: Compare the same Review click
+        env:
+          TZ: Asia/Tokyo
+        run: |
+          set -euo pipefail
+          file=tests/e2e/specs/goals/tc554-review-folder.spec.ts
+          cp "$file" "$RUNNER_TEMP/tc554-review-folder.spec.ts"
+          export HOME="$(mktemp -d)"
+          node -e 'if (require("node:os").homedir() !== process.env.HOME || !process.env.HOME.startsWith("/tmp/")) process.exit(1)'
+          for side in before after; do
+            if [ "$side" = before ]; then
+              sha=885760ca549622fcdb2ac0d5d93012bada66daca
+            else
+              sha=a7bc792bb226315d5a5f5635884e8d4cbaf0ed99
+            fi
+            git switch --detach "$sha"
+            test "$(git rev-parse HEAD)" = "$sha"
+            echo "$side $(git rev-parse HEAD)"
+            cp "$RUNNER_TEMP/tc554-review-folder.spec.ts" "$file"
+            spec=specs/goals/tc554-review-folder.spec.ts
+            npx playwright test -c tests/e2e "$spec" --list --reporter=list | tee "$RUNNER_TEMP/list.txt"
+            grep -F 'Total: 1 test in 1 file' "$RUNNER_TEMP/list.txt"
+            TC554_SIDE="$side" xvfb-run -a npm run test:e2e -- "$spec" --reporter=list
+          done
+          cd tc554-review-folder
+          convert -delay 130 review.png -delay 55 press.png -delay 260 after.png -loop 0 review.gif
+          identify before.png after.png review.gif
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: tc554-review-folder
+          path: |
+            tc554-review-folder/
+            e2e-results/output/**/screenshot*.png
+            e2e-results/output/**/error-context.md
+            e2e-results/output/**/console*.txt
+          if-no-files-found: error
