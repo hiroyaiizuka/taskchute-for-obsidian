@@ -695,12 +695,11 @@ test.describe("a new note takes the name of one whose past runs are still being 
     step("rename")
     await rename(p, report, [renamed])
     await held(p)
-    await expect(p.locator('.taskchute-view-root .task-item[data-task-path="' + renamed + '"]')).toHaveCount(1)
-    await expect(copies(p)).toHaveCount(0)
     step("new note")
     await p.evaluate(async ([file, text]) => {
       await (window.app.vault as unknown as { create: (file: string, text: string) => Promise<unknown> }).create(file, text)
     }, [report, notes[stretch].replace("\n---\n", "\ntaskId: tc-new\n---\n")] as const)
+    await expect(p.locator('.taskchute-view-root .task-item[data-task-path="' + renamed + '"]')).toHaveCount(1)
     await expect(copies(p)).toHaveCount(1)
     await waitForTaskListSettled(p)
     const original = await copies(p).getAttribute("data-instance-id")

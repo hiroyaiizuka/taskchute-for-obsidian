@@ -21,11 +21,16 @@ export function begin(name: string, testId: string) {
   step("launch")
 }
 const rejection = "[CommentsController] Failed to save the log folder Error: tc554-injected-save-failure"
+/** Names the file only: where the disposable vault lies is of no use to a reader. */
+const plain = (text: string) => text.replace(/(?:\/[^\s'"/:]+)+\/(?=[^\s'"/:])/g, "")
+const seen: string[] = []
+const note = (role: string, kind: string, message: string) => seen.push([role, phase, kind, plain(message)].join(" | "))
 export function watch(page: Page) {
   const attach = (p: Page, role: string) => {
     p.on("pageerror", e => {
       errors++
-      record("error", { role, kind: "pageerror", message: e.message })
+      note(role, "pageerror", e.message)
+      record("error", { role, kind: "pageerror", message: plain(e.message) })
     })
     p.on("console", msg => {
       if (msg.type() !== "error") return
@@ -36,11 +41,12 @@ export function watch(page: Page) {
         msg.location().url.includes("plugin:taskchute-plus") && title.startsWith("C3 ") &&
         phase === "reject-save" && expected.length === 0
       if (injected) expected.push("[error] " + text)
+      else note(role, "console.error", text.split("\n")[0])
       // The known Chromium message includes a URL. Preserve its identity and
       // count without exporting a URL or suppressing the runtime failure.
       const chromium = "[error] " + text === CHROMIUM_BLOCKED_BEFOREUNLOAD_ERROR
       record("error", { role, kind: "console.error", injected,
-        message: exact ? rejection : chromium ? "Chromium blocked beforeunload 5082396709879808" : text.split("\n")[0] })
+        message: exact ? rejection : chromium ? "Chromium blocked beforeunload 5082396709879808" : plain(text.split("\n")[0]) })
     })
   }
   attach(page, "main")
@@ -50,6 +56,7 @@ export function expectedConsole() {
   return expected
 }
 export function finish() {
+  for (const line of seen.splice(0)) console.log("window error | " + title + " | " + line)
   record("finished", { errors, expected: expected.length })
   return errors - expected.length
 }
