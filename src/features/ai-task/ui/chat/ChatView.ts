@@ -2006,9 +2006,10 @@ export class ChatView extends ItemView {
               this.showCopy(tab, 'list')
             }
             if (!latest.blank || !port.copyWithoutNumber) return open()
-            // An open tab keeps what is in its box, and only the row with the number leads back to that.
+            // An open tab keeps what is in its box and what waits in it, and only the row with the number leads back to that.
             const box = threadKey(host, sessionId ?? '')
-            const written = [...openViews].flatMap(view => view.paneTabs.flatMap(tab => tab.kind === 'chat' && !tab.recovery && tab.saved?.id === box ? [view.writtenIn(tab)?.text] : []))
+            const written = [...openViews].flatMap(view => view.paneTabs.flatMap(tab => tab.kind === 'chat' && !tab.recovery && tab.saved?.id === box ?
+              [view.writtenIn(tab)?.text || !!tab.conversation?.waiting.length] : []))
             if (written.some(Boolean)) return open()
             const isOpen = written.length > 0
             const isLast = this.press()
@@ -2223,7 +2224,7 @@ export class ChatView extends ItemView {
   }
 
   // Keep the first verified destination for the life of this tab, including after a redraw.
-  private async copyTarget(tab: PaneChat, item: Recovery): Promise<AgentSessionListItem | undefined> {
+  private async copyTarget(tab: PaneChat, item: Recovery, ...drawn: [selected?: boolean | 'list', redraw?: boolean]): Promise<AgentSessionListItem | undefined> {
     const manager = this.manager
     const body = this.copyScreen
     const { host, sessionId, runId } = item.owner
@@ -2237,6 +2238,8 @@ export class ChatView extends ItemView {
       target = await this.closePort()?.checkRecoveryTarget?.(item)
     } catch { /* An unreadable history cannot authorize disclosure. */ }
     if (!current()) return
+    // Its AI may have got a message of the copy meanwhile: that is another copy now, and no reason to leave it.
+    if (!target && this.currentCopy(item) === undefined) return this.refreshCopy(tab, ...drawn)
     if (!target || !target.path || !target.cwd || target.host !== host || target.id !== sessionId ||
         !thread || thread.id !== runId || manager.getChatThreads()?.find(host, sessionId) !== thread ||
         (previous && (previous.thread !== thread || previous.path !== target.path || previous.cwd !== target.cwd))) {
@@ -2350,7 +2353,7 @@ export class ChatView extends ItemView {
       // Its AI may never have had the chat. What waits is read all the same, and goes nowhere until that is known.
       const isOnlyRead = item.blank && !this.liveRun(tab.host, item.owner.sessionId ?? '') && await this.closePort()?.isUnlisted?.(item).catch(() => true)
       if (isOnlyRead) new Notice(t('aiChat.unsent.chatUnknown', 'Could not verify this conversation. Your local copy was kept.'))
-      if ((!isOnlyRead && !await this.copyTarget(tab, item)) || this.copyScreen !== body || this.currentDraftTab() !== tab ||
+      if ((!isOnlyRead && !await this.copyTarget(tab, item, selected, redraw)) || this.copyScreen !== body || this.currentDraftTab() !== tab ||
           tab.recovery !== item || (keep && !this.selectedGrant?.())) return
       const session = item.owner.sessionId
       const live = session && this.liveRun(tab.host, session)
@@ -2653,7 +2656,7 @@ export class ChatView extends ItemView {
     }
   }
 
-  private refreshCopy(tab: PaneChat): void {
+  private refreshCopy(tab: PaneChat, selected: boolean | 'list' = false, redraw = true): undefined {
     const item = tab.recovery
     if (!item) return
     if (this.chatTab === tab) this.cancelResend?.()
@@ -2665,7 +2668,7 @@ export class ChatView extends ItemView {
     if (!next || !sameOwner(next.owner, item.owner)) this.dropTab(tab)
     else if (next.revision > item.revision) {
       tab.recovery = next
-      if (tab === this.chatTab && this.contentEl.hasClass('is-chat')) this.showCopy(tab, false, true)
+      if (tab === this.chatTab && this.contentEl.hasClass('is-chat')) this.showCopy(tab, selected, redraw)
     }
     this.list?.render()
   }

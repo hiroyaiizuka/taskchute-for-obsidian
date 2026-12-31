@@ -926,6 +926,34 @@ describe('AiRunSessionStateStore', () => {
       expect(next.copies).toEqual(copies)
     })
 
+    test('is put on the disk at once, with what is saved elsewhere in the same moment, and so is that its AI got it', () => {
+      jest.useFakeTimers()
+      const storage = device()
+      const onDisk: string[] = []
+      const store = new AiRunSessionStateStore(storage, { putOnDisk: () => onDisk.push(`${waitsOf(new AiRunSessionStateStore(storage).load()).join()}|${JSON.stringify(storage.saved.get('box') ?? '')}`) })
+      const save = (waits: readonly string[], ...events: AiRunSessionSnapshot['record']['events']) => { store.saveNow([chat('a', 'running', waits, events)]) }
+      const now = () => { jest.advanceTimersByTime(0); return onDisk.splice(0) }
+      save([])
+      expect(now()).toEqual([])
+      save(['one', 'two'])
+      expect(now()).toEqual(['one,two|""'])
+      save(['one', 'two'], { kind: 'assistant-text', text: 'Reading.' })
+      expect(now()).toEqual([])
+      save(['one'])
+      expect(now()).toEqual(['one|""'])
+      save([])
+      storage.saveLocalStorage('box', 'one')
+      save([], { kind: 'assistant-text', text: 'Reading.' })
+      expect(now()).toEqual(['|"one"'])
+      store.copies = copies
+      save([])
+      expect(now()).toHaveLength(1)
+      store.copies = []
+      save([])
+      expect(now()).toHaveLength(1)
+      jest.useRealTimers()
+    })
+
     test('stays when everything else has to go', () => {
       const storage = device()
       const store = new AiRunSessionStateStore(storage)

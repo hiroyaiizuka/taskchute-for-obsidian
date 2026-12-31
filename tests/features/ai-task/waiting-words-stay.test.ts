@@ -608,6 +608,27 @@ describe('its AI has the first message, and has put nothing of the chat down whe
     await openCopy(keyOf(copies()[0]))
     expect(await whatBecomesOf(['first', 'next', 'later'], () => NONE)).toEqual(allSent(['first', 'next', 'later']))
   })
+  test.each(EVERY)('%s is in two panes: its copy is opened in one, and the other goes on', async (chat) => {
+    await begin('as usual', chat)
+    await say('behind')
+    await openRight()
+    w.pane!.view.openRun(live()!.id)
+    await w.pass(500)
+    const { said } = agent().session!
+    said.length = 0
+    await close()
+    await w.pass(1000)
+    said.length = 0
+    await openCopy(keyOf(copies()[0]))
+    swap()
+    await say('more')
+    await over()
+    const texts = ['first', 'behind', 'more']
+    const seen = new Set<string>()
+    for (const key of [undefined, ...copies().map(keyOf)]) { if (key) await openCopy(key); texts.filter(inQueue).forEach((text) => seen.add(text)) }
+    expect([...seen].sort()).toEqual([...texts].sort())
+    expect(await whatBecomesOf(texts, () => NONE)).toEqual(allSent(texts))
+  })
 })
 
 describe('Obsidian was closed on a chat its AI had put nothing of down, more is sent in its tab, and that is stopped as well', () => {
@@ -2199,6 +2220,30 @@ test.each(CHATS)('%s: once the chat of a copy is resumed, what waits in that can
   await press(go, 'Send now')
   await w.pass(1000)
   expect([reached('zero').length, reached('first'), reached('second')]).toEqual([1, [], [id]])
+})
+
+test.each(each(CHATS, [['one'], ['one', 'two']]))('%s: its AI answers one of %j while its chat is looked for again: the rest stays on screen, and nothing is said', async (chat, texts) => {
+  share()
+  await openRight()
+  await open(chat)
+  for (const text of ['zero', ...texts]) await say(text)
+  await leavings['×']()
+  await over()
+  await openCopy(keyOf(copies()[0]))
+  await press(button('Resume conversation'), 'Resume conversation')
+  await w.pass(5000)
+  const real = AiTaskManager.prototype.checkRecoveryTarget
+  let isAnswered = false
+  jest.spyOn(AiTaskManager.prototype, 'checkRecoveryTarget').mockImplementation(async function (this: AiTaskManager, item) {
+    if (reached('one').length && !isAnswered) { isAnswered = true; ACTIONS.reply(w); await new Promise((resolve) => setTimeout(resolve, 100)) }
+    return real.call(this, item)
+  })
+  jest.mocked(Notice).mockClear()
+  await press(button('Send now', inQueue('one')), 'Send now')
+  await w.pass(5000)
+  expect([isAnswered, reached('one').length, notices()]).toEqual([true, 1, ''])
+  expect(all('.ai-chat__queued-text').map(({ textContent }) => textContent)).toEqual(['zero', ...texts.slice(1)])
+  if (texts.length > 1) expect(button('Send now', inQueue('two'))?.disabled).toBe(false)
 })
 
 describe('messages are put into a reply that has said nothing yet', () => {
