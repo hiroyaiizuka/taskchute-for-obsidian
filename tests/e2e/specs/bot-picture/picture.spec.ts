@@ -1,4 +1,6 @@
 import { expect, test } from "../../fixtures"
+import type { Page } from "@playwright/test"
+import { PLUGIN_ID } from "../../helpers/aiTask"
 import { botView } from "../../helpers/bots"
 import { reply } from "../../helpers/fakeAgent"
 import { box, button, click, delivered, kept, middle, observe, restart, right, row, say, start, stopRun } from "../../helpers/botPicture"
@@ -8,6 +10,34 @@ test.setTimeout(120_000)
 const first = "Initial question"
 const image = "Please check this picture"
 const pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+
+async function restartAI(page: Page): Promise<void> {
+  // Settings can have a separate window. Keep the license local to this fixture.
+  const windowOpened = page.context().waitForEvent("page", { timeout: 5_000 }).catch(() => null)
+  await page.evaluate(id => {
+    const { licenseManager } = window.app.plugins.plugins[id] as { licenseManager: { syncFromServer: () => Promise<unknown> } }
+    licenseManager.syncFromServer = () => Promise.resolve({ status: "active" })
+    window.app.setting.open()
+    window.app.setting.openTabById(id)
+    const tab = window.app.setting.activeTab as { update?: () => void } | null
+    tab?.update?.()
+  }, PLUGIN_ID)
+  const settings = (await windowOpened) ?? page
+  const enabled = settings.locator(".setting-item", { hasText: "Enable AI tasks" }).locator(".checkbox-container")
+  const pro = settings.locator(".setting-item", { hasText: "Pro settings" }).first()
+  await expect(enabled.or(pro).first()).toBeVisible()
+  if (!(await enabled.isVisible())) await click(pro)
+  const manager = () => page.evaluate(id => !!(window.app.plugins.plugins[id] as { aiTaskManager?: unknown }).aiTaskManager, PLUGIN_ID)
+  await expect(enabled).toHaveClass(/is-enabled/)
+  await click(enabled)
+  await expect.poll(manager).toBe(false)
+  await expect(enabled).not.toHaveClass(/is-enabled/)
+  await click(enabled)
+  await expect.poll(manager, { timeout: 20_000 }).toBe(true)
+  await expect(enabled).toHaveClass(/is-enabled/)
+  await page.evaluate(() => window.app.setting.close())
+  await expect.poll(async () => settings.isClosed() || !await enabled.isVisible().catch(() => false)).toBe(true)
+}
 
 for (const exit of ["reload", "window", "kill"] as const) {
   test("picture in a Bot chat on the right after crash and " + exit, async ({ obsidian, home }) => {
@@ -53,6 +83,27 @@ for (const exit of ["reload", "window", "kill"] as const) {
     await kept(back, image, "Delivery unconfirmed")
     await expect(row(back, image)).toContainText("Images were not saved. Attach them again before sending.")
     await expect(button(row(back, image), "Resend")).toHaveCount(0)
-    await observe(op, "end", back, agent, counts)
+    await restartAI(back.page())
+    const restored = await right(back.page())
+    await kept(restored, image, "Delivery unconfirmed")
+    await expect(box(restored)).toHaveValue("")
+    await observe(op, "ai-restarted", restored, agent, counts)
+    const list = restored.locator(".ai-chat__list:visible")
+    if (!(await list.isVisible())) await click(restored.locator(".ai-chat__back:visible"))
+    const run = list.locator(".ai-chat__row[data-run]:visible")
+    await expect(run).toHaveCount(1)
+    await run.hover()
+    await click(button(run, "Stop and close"))
+    const modal = restored.page().locator(".taskchute-confirm-modal:visible")
+    await expect(modal).toContainText("Close without saving")
+    await expect(modal).toContainText(image)
+    await observe(op, "discard-question", restored, agent, counts)
+    await click(button(modal, "Cancel"))
+    await expect(modal).toHaveCount(0)
+    await click(run.locator(".ai-chat__row-self:visible"))
+    await kept(restored, image, "Delivery unconfirmed")
+    await expect(box(restored)).toHaveValue("")
+    await expect(button(row(restored, image), "Resend")).toHaveCount(0)
+    await observe(op, "end", restored, agent, counts)
   })
 }
