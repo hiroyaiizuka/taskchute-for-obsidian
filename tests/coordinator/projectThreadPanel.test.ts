@@ -9,7 +9,8 @@ jest.mock('@/features/coordinator/threadFeed', () => ({
 }))
 
 const watch = jest.mocked(watchProjectThreads)
-const read = jest.mocked(readThreadItems)
+type Read = (...args: Parameters<typeof readThreadItems>) => Promise<readonly ChatItem[] | undefined | null>
+const read = jest.mocked<Read>(readThreadItems)
 const project = 'Projects/News.md'
 const plugin = {
   settings: { aiTaskEnabled: true }, licenseManager: { isActive: () => true }, aiTaskManager: {},
@@ -143,6 +144,53 @@ test('keeps questions, permission requests, attachments and replies as text only
   expect(detail.querySelectorAll('button')).toHaveLength(1)
 })
 
+test('a superseded read keeps the current history, but never carries it to another row', async () => {
+  const { update } = mount()
+  const snapshot = list({ resting: [row('one'), row('two', 'Other')] })
+  update(snapshot)
+  const first = delayedRead()
+  button('Release').click()
+  await first('Still here')
+  read.mockResolvedValueOnce(null)
+  update(snapshot)
+  await read.mock.results[1].value
+  expect(document.querySelector('.tc-threads__detail')?.textContent).toContain('Still here')
+  button('Back').click()
+  read.mockResolvedValueOnce(null)
+  button('Other').click()
+  await read.mock.results[2].value
+  const detail = document.querySelector('.tc-threads__detail')!
+  expect(detail.textContent).toContain('Loading')
+  expect(detail.textContent).not.toContain('Still here')
+  const next = delayedRead()
+  update(snapshot)
+  await next('Other reply')
+  expect(detail.textContent).toContain('Other reply')
+  update(snapshot)
+  await read.mock.results[4].value
+  expect(detail.textContent).not.toContain('Other reply')
+  expect(detail.textContent).toContain('Could not read saved messages.')
+})
+
+test('keeps selected text on an identical redraw and shows changes to the reply', async () => {
+  const { update } = mount()
+  update(list({ resting: [row('one')] }))
+  const first = delayedRead()
+  button('Release').click()
+  await first('Copy this')
+  const selection = document.getSelection()!
+  selection.selectAllChildren(document.querySelector('.tc-threads__entry > div')!)
+  expect(selection.toString()).toBe('Copy this')
+  const same = delayedRead()
+  update(list({ resting: [row('one')] }))
+  await same('Copy this')
+  expect(selection.toString()).toBe('Copy this')
+  const next = delayedRead()
+  update(list({ resting: [row('one')] }))
+  await next('Updated')
+  expect(document.querySelector('.tc-threads__entry')?.textContent).toContain('Updated')
+})
+
 test('reports unavailable history, blocks stale rows on refresh failure and recovers', async () => {
   const { update, fail } = mount()
   update(list({ resting: [row('one')] }))
@@ -154,7 +202,7 @@ test('reports unavailable history, blocks stale rows on refresh failure and reco
   read.mockRejectedValueOnce(new Error('read failed'))
   button('Release').click()
   await expect(read.mock.results[0].value).rejects.toThrow('read failed')
-  expect(document.body.textContent).toContain('Chat history is unavailable')
+  expect(document.body.textContent).toContain('Could not read saved messages.')
   button('Back').click()
   expect(read).toHaveBeenCalledTimes(1)
 })

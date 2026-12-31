@@ -69,6 +69,23 @@ test('answers only the chosen question once with the original object and option,
   expect(mountConversation).not.toHaveBeenCalled()
 })
 
+test.each(['row', 'heading'])('restores the focused %s without scrolling the list during a refresh', target => {
+  const { dispose } = render()
+  const list = document.querySelector<HTMLElement>('.tc-threads__list')!
+  const focused = () => target === 'row' ? button('News') : list.querySelector('summary')!
+  focused().focus()
+  list.scrollTop = 120
+  const focus = jest.spyOn(HTMLElement.prototype, 'focus')
+  try {
+    dispose.update({ groups, waiting: 2 })
+    expect(document.activeElement).toBe(focused())
+    expect(focus).toHaveBeenCalledWith({ preventScroll: true })
+    expect(list.scrollTop).toBe(120)
+  } finally {
+    focus.mockRestore()
+  }
+})
+
 test('opens in place, releases just the slot and returns focus to the same expanded row', () => {
   const draft = document.body.createEl('textarea', { value: 'Keep this' })
   const { mountConversation, release, dispose } = render()
