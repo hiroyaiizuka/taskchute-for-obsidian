@@ -2127,6 +2127,17 @@ export const ja = {
     copy: "コピー",
     copied: "コピーしました",
   },
+  threadPanel: {
+    title: "スレッド",
+    working: "作業中",
+    resting: "ひと区切り",
+    closed: "解決済み",
+    resolve: "解決",
+    back: "一覧に戻る",
+    now: "いま",
+    unavailable: "まとめを取得できません",
+    empty: "このプロジェクトにはまだスレッドがありません。",
+  },
   bot: {
     edit: "編集",
     work: {

@@ -2134,6 +2134,17 @@ export const en = {
     copy: "Copy",
     copied: "Copied",
   },
+  threadPanel: {
+    title: "Threads",
+    working: "Working",
+    resting: "Ready to review",
+    closed: "Resolved",
+    resolve: "Resolve",
+    back: "Back to list",
+    now: "Now",
+    unavailable: "Summary unavailable",
+    empty: "This project has no threads yet.",
+  },
   bot: {
     edit: "Edit",
     work: {
