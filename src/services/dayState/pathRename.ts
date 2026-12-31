@@ -146,7 +146,8 @@ export const renamePathsInDayState = (state: DayState, oldPath: string, newPath:
     for (const [key, value] of Object.entries(state.recipeProgress)) {
       if (!value) continue
       const renamed = moves(value.updatedAt) ? renameRecipeProgressKey(key, oldPath, newPath) : key
-      const newKey = renamed in others ? key : renamed
+      const newKey = renamed in others || (key.startsWith(`task:${oldPath}::`) && Boolean(state.recipeProgress[renamed]))
+        ? key : renamed
       let newValue = value
 
       if (newKey !== key) {
