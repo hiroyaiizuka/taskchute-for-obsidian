@@ -65,6 +65,7 @@ describe.each(['day', 'running'])('recover a %s comment edit', (kind) => {
     await jest.advanceTimersByTimeAsync(50)
     const editor = () => root.querySelector<HTMLTextAreaElement>('.taskchute-comment-editor__input')
     return {
+      store: view.dayStateManager,
       project,
       editor,
       redraw: () => view.renderTaskList(),
@@ -93,6 +94,8 @@ describe.each(['day', 'running'])('recover a %s comment edit', (kind) => {
     if (redraw) a.redraw()
     const before = a.editor()?.value
     a.save()
+    await jest.advanceTimersByTimeAsync(50)
+    a.save()
     await jest.advanceTimersByTimeAsync(100)
     expect({ before, after: a.editor()?.value, disk: saved(), fresh: await reread(), updates: a.project.mock.calls })
       .toEqual({ before: draft, after: draft, disk: deleted, fresh: deleted, updates: [] })
@@ -110,6 +113,67 @@ describe.each(['day', 'running'])('recover a %s comment edit', (kind) => {
     await jest.advanceTimersByTimeAsync(100)
     expect({ draft: a.editor()?.value, disk: saved(), updates: a.project.mock.calls })
       .toEqual({ draft, disk: [original, other], updates: [] })
+  })
+
+  test('a refused vault write can be retried with the same text', async () => {
+    const a = await tab()
+    await a.edit()
+    const modify = jest.spyOn(vault.app.vault, 'modify').mockRejectedValueOnce(new DayStateUnreadableError('2026-12'))
+    a.save()
+    await jest.advanceTimersByTimeAsync(100)
+    expect(saved()).toEqual([original, other])
+    expect(a.editor()?.value).toBe(draft)
+    expect(a.project).not.toHaveBeenCalled()
+    a.save()
+    await jest.advanceTimersByTimeAsync(100)
+    expect(modify).toHaveBeenCalledTimes(2)
+    expect(await reread()).toEqual([{ ...original, text: draft, updatedAt: expect.any(Number) }, other])
+    expect(a.editor()).toBeNull()
+    expect(a.project).toHaveBeenCalledTimes(kind === 'running' ? 1 : 0)
+  })
+
+  test('a barrier leaves the rewrite in the editor for an explicit retry', async () => {
+    const a = await tab()
+    await a.edit()
+    a.store.beginWriteBarrier()
+    a.save()
+    await jest.advanceTimersByTimeAsync(50)
+    await a.store.endWriteBarrier()
+    expect(saved()).toEqual([original, other])
+    expect(a.editor()?.value).toBe(draft)
+    expect(a.project).not.toHaveBeenCalled()
+    a.save()
+    await jest.advanceTimersByTimeAsync(50)
+    expect(a.editor()).toBeNull()
+    expect(saved()?.[0].text).toBe(draft)
+  })
+
+  test('a save cannot discard more typing while it waits for the file', async () => {
+    const a = await tab()
+    await a.edit()
+    const modify = vault.app.vault.modify.bind(vault.app.vault)
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    jest.spyOn(vault.app.vault, 'modify').mockImplementationOnce(async (note, data) => {
+      await gate
+      await modify(note, data)
+    })
+    a.save()
+    await jest.advanceTimersByTimeAsync(50)
+    const input = a.editor()
+    if (input) {
+      input.value = 'even more'
+      input.dispatchEvent(new Event('input'))
+    }
+    expect(a.project).not.toHaveBeenCalled()
+    release()
+    await jest.advanceTimersByTimeAsync(50)
+    expect(saved()?.[0].text).toBe(draft)
+    expect(a.editor()?.value).toBe('even more')
+    a.save()
+    await jest.advanceTimersByTimeAsync(50)
+    expect(saved()?.[0].text).toBe('even more')
+    expect(a.editor()).toBeNull()
   })
 
   test('a normal save changes only its own record', async () => {
