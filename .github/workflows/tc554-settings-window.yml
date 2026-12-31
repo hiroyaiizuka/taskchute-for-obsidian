@@ -3,16 +3,16 @@ name: TC554 settings popout window comparison
 on:
   push:
     branches:
-      - verify/tc554-settings-window
+      - verify/tc554-83dbf887-settings
 
 permissions:
   contents: read
 
 # Single source of truth for the #554 candidate commit and expected merged tree
-# (git merge-tree --write-tree 544e72b6048daca4358503d63ee728696bb3a4cc $CANDIDATE_554_SHA).
+# (git merge-tree --write-tree c07cf2f67eb6898f85c85b2d27870525ed412532 $CANDIDATE_554_SHA).
 env:
-  CANDIDATE_554_SHA: 0f080324a9488ae0783b79dc82ebf66e782fcb7b
-  MERGED_554_TREE: c996cb63e77a39c882a41d69271ef4b8a6e158b5
+  CANDIDATE_554_SHA: 83dbf887da655bc8aa7f3748bd1c4b70070de7d4
+  MERGED_554_TREE: 65ba5718a651330d3c1eb5f3036a546dd458c320
 
 jobs:
   settings-window:
