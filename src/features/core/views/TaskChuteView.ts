@@ -641,7 +641,7 @@ export class TaskChuteView
         inst.instanceId ? this.commentsController?.commentsFor(inst.instanceId) ?? [] : [],
       deleteRunningComment: (_inst, comment, redraw) => void this.commentsController?.deleteRunningComment(comment, redraw),
       updateRunningComment: (_inst, comment, text, redraw) =>
-        this.commentsController?.updateRunningComment(comment, text, redraw),
+        this.commentsController?.updateRunningComment(comment, text, redraw) ?? false,
     })
     this.taskGoalController = new TaskGoalController(
       this.app,
@@ -798,6 +798,7 @@ export class TaskChuteView
     this.dayStateManager = new DayStateStoreService({
       dayStateService: this.plugin.dayStateService,
       cache: this.dayStateCache,
+      getLogDataPath: () => this.plugin.pathManager.getLogDataPath(),
       getCurrentDateString: () => this.getCurrentDateString(),
       parseDateString: (key: string) => this.parseDateString(key),
     })
@@ -2886,6 +2887,10 @@ export class TaskChuteView
       app: this.app,
       tv: (key, fallback, vars) => this.tv(key, fallback, vars),
       store: this.dayStateManager,
+      beginCommentEdit: (dateKey) => {
+        const folder = this.plugin.pathManager.getLogDataPath()
+        return (original, text) => this.dayStateManager.saveCommentEdit(dateKey, folder, original, text)
+      },
       getDateKey: () => this.getCurrentDateString(),
       isViewingToday: () => {
         const today = new Date()
@@ -2916,17 +2921,23 @@ export class TaskChuteView
       // The same width the prototype switched at: a phone, or a pane that narrow.
       isNarrow: () => root.getBoundingClientRect().width <= COMMENTS_NARROW_WIDTH_PX,
       isPhone: () => Platform.isPhone,
-      onRunningCommentChanged: (change) => this.syncRunningCommentToProject(change),
+      getCommentInstance: (id) => this.taskInstances.find(inst => inst.instanceId === id),
+      onRunningCommentChanged: (change, instance) => this.syncRunningCommentToProject(change, instance),
       registerCleanup: (cleanup) => this.registerManagedDisposer(cleanup),
     })
     this.commentsController.mountDay(taskListArea)
+    this.registerManagedDisposer(this.dayStateManager.watchComments((key) => {
+      if (key === this.getCurrentDateString()) {
+        preserveCommentFocus(root, () => this.commentsController?.renderDay())
+      }
+    }))
   }
 
-  private async syncRunningCommentToProject(change: RunningCommentChange): Promise<void> {
+  private async syncRunningCommentToProject(change: RunningCommentChange, instance?: TaskInstance): Promise<void> {
     const instanceId = change.comment.instanceId
     if (!instanceId) return
-    const inst = this.taskInstances.find((candidate) => candidate.instanceId === instanceId)
-    if (!inst) return
+    const inst = instance ?? this.taskInstances.find((candidate) => candidate.instanceId === instanceId)
+    if (!inst || inst.instanceId !== instanceId) return
     try {
       const syncService = new ProjectNoteSyncService(this.app, this.plugin.pathManager)
       await syncService.syncRunningTaskComment(inst, change)

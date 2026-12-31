@@ -23,6 +23,12 @@ function setUp(comments: DayComment[] = [], openLists = 0) {
   const dayStateService = {
     mergeExternalChange: (month: string) => Promise.resolve(void merged.push(month)),
     loadDay: (date: Date) => Promise.resolve(copy(days.get(key(date)) ?? emptyDay())),
+    updateDay: (date: Date, mutate: (day: DayState) => DayState | void) => {
+      const day = copy(days.get(key(date)) ?? emptyDay())
+      const updated = mutate(day) ?? day
+      days.set(key(date), copy(updated))
+      return Promise.resolve(updated)
+    },
     saveDay: (date: Date, state: DayState) => {
       days.set(key(date), copy(state))
       return Promise.resolve()
