@@ -1,4 +1,7 @@
 import { AI_TASK_HOSTS } from '@/features/ai-task/types'
+import { BotChats } from '@/features/bot/BotChats'
+import type { BotPlugin } from '@/features/bot/BotService'
+import type { BotStore } from '@/features/bot/BotStore'
 import { chatPrompt } from '@/features/bot/botPrompt'
 import { BOT, World, type Pane } from './chatTabs/chatTabsWorld'
 import { closeMenu, itemsOfMenu } from './chatTabs/fakeObsidian'
@@ -263,4 +266,76 @@ test('two inputs send to their own AI once, even while the first is preparing, t
   await world.pass(500)
   expect(world.processes.find(p => p.host === 'claude')!.isWorking).toBe(true)
   expect(world.processes.flatMap(p => p.messages).sort()).toEqual(['first', 'second'])
+})
+
+test.each(['archived', 'deleted'])('a shell whose Bot was %s can still be stopped on the right', async change => {
+  let entry: { archived: boolean } | undefined = { archived: false }
+  const bots = new BotChats({} as BotPlugin, { loaded: true, bot: () => entry } as unknown as BotStore)
+  world.hasTerminalTabs = id => bots.hasTerminalTabs(id)
+  const right = await open(false)
+  const bot = await open()
+  const id = await add(bot, 'New terminal')
+  await world.pass(800)
+  expect(right.tabs.map(t => t.id)).not.toContain(id)
+  entry = change === 'archived' ? { archived: true } : undefined
+  for (const update of world.botUpdates) update()
+  await world.pass(500)
+  expect(bot.tabs.map(t => t.id)).not.toContain(id)
+  const tab = right.tabs.find(t => t.id === id)!
+  tab.close!.click()
+  await world.pass(800)
+  expect(world.broker.alive).toHaveLength(0)
+  expect(right.tabs.map(t => t.id)).not.toContain(id)
+})
+
+test('putting a command into a terminal still targets the sidebar when a Bot shell is free', async () => {
+  world.canRead = true
+  const right = await open(false)
+  const bot = await open()
+  const id = await add(bot, 'New terminal')
+  await world.pass(800)
+  rows(bot)[0].click()
+  await world.pass(500)
+  bot.find('.ai-chat__to-terminal')!.click()
+  await world.pass(1800)
+  expect(bot.shown).toBe('bot-run')
+  expect(right.showsTerminal).toBe(true)
+  expect(right.shown).not.toBe(id)
+  expect(world.shellOf(right.shown)?.line).toContain('npm run bot')
+  expect(world.shellOf(id)?.line).toBe('')
+})
+
+test.each(['close neighbor', 'reload then hold instructions'])('the selected blank is the only recipient after %s', async action => {
+  let pane = await open()
+  const blank = await add(pane, 'Codex')
+  if (action === 'reload then hold instructions') {
+    world.reload()
+    await world.pass(800)
+    pane = world.pane!
+    expect(pane.shown).toBe(blank)
+    world.holding = 'send'
+  }
+  write(pane, 'Only on this tab')
+  if (action === 'close neighbor') {
+    pane.tabs[0].close!.click()
+    await world.pass(500)
+  }
+  expect(pane.shown).toBe(blank)
+  expect(pane.input!.value).toBe('Only on this tab')
+  const index = pane.tabs.findIndex(t => t.id === blank)
+  await send(pane, 'Only on this tab')
+  const id = pane.tabs[index].id
+  expect(pane.shown).toBe(id)
+  expect(world.manager!.getRun(id)?.origin?.bot).toBe(BOT)
+  if (action !== 'close neighbor') {
+    world.holding = null
+    rows(pane).find(row => row.title === 'past-bot')!.click()
+    await world.pass(500)
+    for (const wait of world.waits.splice(0)) wait.answer(false)
+    await world.pass(800)
+    await select(pane, id)
+  }
+  expect(world.processes.map(agent => [agent.host, agent.messages])).toEqual([['codex', ['Only on this tab']]])
+  expect(world.manager!.getConversation(id)?.sessionId).toBe(world.processes[0].session!.id)
+  expect(pane.el.textContent).toContain('Only on this tab')
 })

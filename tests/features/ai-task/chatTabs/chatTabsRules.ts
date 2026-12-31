@@ -119,6 +119,7 @@ class Run {
     while (world.confirm) await this.step('no', this.at + 1)
     if (!world.manager) await this.step('on', this.at + 1)
     await this.step('open', this.at + 1)
+    if (world.broker.alive.some(shell => world.botTerminals.has(shell.id))) await this.step('middle', this.at + 1)
     await this.step('wait', this.at + 1)
     for (const pane of [...world.panes]) {
       while (world.pane !== pane) await this.step('pane:other', this.at + 1)
@@ -179,10 +180,15 @@ class Run {
     const { world } = this
     this.action = 'x'
     this.before()
-    while (world.pane?.isMiddle) world.panes.unshift(...world.panes.splice(-1))
     for (const shell of world.broker.alive) {
-      const tab = world.pane?.tabs.find(({ id }) => id === shell.id)
-      if (!tab || shell.stopAsked) continue
+      const owner = world.panes.find(pane => pane.isMiddle === world.botTerminals.has(shell.id))
+      const tab = owner?.tabs.find(({ id }) => id === shell.id)
+      if (!tab?.close) {
+        this.tell('1:no tab with a close button', shell.id)
+        continue
+      }
+      if (shell.stopAsked) continue
+      while (world.pane !== owner) world.panes.unshift(...world.panes.splice(-1))
       tab.close?.click()
       await world.pass(SETTLE_MS)
       if (world.confirm) await this.step('yes', this.at)
@@ -287,23 +293,24 @@ class Run {
     this.lookForCommands(false)
   }
 
-  private hasAllTerminals(): boolean {
-    const alive = this.world.broker.alive.map(({ id }) => id).sort().join()
-    return this.world.rightPanes.every(({ tabs }) => tabs.filter(({ isTerminal }) => isTerminal).map(({ id }) => id).sort().join() === alive)
+  private terminalsIn(middle: boolean) {
+    return this.world.broker.alive.filter(shell => this.world.botTerminals.has(shell.id) === middle)
   }
 
-  /** 1: a tab for every terminal that runs, and none for another. */
-  private lookAtTerminals({ tabs, isMiddle, el }: Pane): void {
+  private hasAllTerminals(): boolean {
+    return this.world.panes.every(({ tabs, isMiddle }) => tabs.filter(({ isTerminal }) => isTerminal).map(({ id }) => id).sort().join() ===
+      this.terminalsIn(isMiddle).map(({ id }) => id).sort().join())
+  }
+
+  /** 1: a tab for every running shell, only where the person opened it. */
+  private lookAtTerminals({ tabs, isMiddle }: Pane): void {
     if (!this.world.manager) return
-    if (isMiddle) {
-      if (el.querySelector('.ai-chat__terminal')) this.tell('1:a terminal in the middle', '')
-      return
-    }
-    const { alive } = this.world.broker
+    const alive = this.terminalsIn(isMiddle)
     // The row is drawn a moment after the last change, and a title that counts up is one after another.
     const counts = alive.some(({ program }) => program?.name === 'make') ? ' and a title counts up' : ''
     const open = tabs.filter(({ isTerminal }) => isTerminal).map(({ id }) => id)
     for (const { id, stopAsked, style } of alive) {
+      if (open.filter(tab => tab === id).length > 1) this.tell('1:duplicate terminal', id)
       if (open.includes(id)) continue
       const when = !stopAsked ? `while it runs${counts}` : style.stop === 'fails' ? 'after it could not be stopped' : 'while it is being stopped'
       this.tell(`1:no tab ${when}`, id, id)
@@ -462,10 +469,10 @@ class Run {
   private firstInputIn(pane: Pane): ((done: Done) => void) | undefined {
     const { world } = this
     const { manager } = world
-    const wanted = this.wanted.get(pane)
+    const wanted = this.wanted.get(pane) ?? (pane.isMiddle ? { tab: pane.shown } : null)
     const { input } = pane
     if (!manager || !input || !wanted || !('tab' in wanted) || wanted.tab !== pane.shown) return
-    const host = /^new:([^:]+):\d+$/u.exec(wanted.tab)?.[1]
+    const host = /^new:([^:]+):[\da-f-]+$/u.exec(wanted.tab)?.[1]
     if (!host) return
     if (this.wantedBy.get(pane) === 'new:codex' && host !== 'codex') return
     const tabs = pane.tabs
@@ -483,6 +490,14 @@ class Run {
       const [run] = fresh
       const agent = world.processes[started]
       if (fresh.length !== 1 || run.mode !== 'chat' || run.host !== host || run.origin?.bot !== bot || run.origin?.project !== project) return
+      // Bot instructions may still be loading. Follow the in-place replacement now,
+      // and compare the actual recipient with this run's session in lookForDrafts.
+      if (pane.isMiddle && sent && !input.value && world.pane === pane && pane.shown === run.id && pane.input === input &&
+          pane.tabs.length === tabs.length && pane.tabs.every(({ id }, i) => id === (i === index ? run.id : tabs[i].id))) {
+        for (const draft of drafts) draft.tab = run.id
+        this.wanted.set(pane, { tab: run.id })
+        return
+      }
       if (world.processes.length !== started + 1 || !agent.isNew || !agent.isAlive || agent.host !== host) return
       const session = agent.session?.id
       if (!session || manager.getConversation(run.id)?.sessionId !== session) return

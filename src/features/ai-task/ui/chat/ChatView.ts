@@ -389,6 +389,12 @@ export class ChatView extends ItemView {
     this.contentEl.addClass('ai-chat')
     this.registerEvent(this.host.app.metadataCache.on('changed', () => this.rereadPassed()))
     openViews.add(this)
+    const unwatchBots = this.host.bots?.()?.onBotsChanged?.(() => {
+      if (!openViews.has(this)) return
+      this.followTerminals()
+      this.drawTabs()
+    })
+    if (unwatchBots) this.register(unwatchBots)
     if (this.onlyBot !== undefined) {
       this.contentEl.addClass('is-only-chat')
       this.tabs = new ChatTabs(this.contentEl, {
@@ -1168,9 +1174,15 @@ export class ChatView extends ItemView {
   }
 
   /** A terminal is there while its shell runs, also one that ran on while Obsidian was closed. */
+  private ownsTerminal(botId?: string): boolean {
+    // Closing a pane leaves the shell with its Bot. Losing the Bot makes the sidebar responsible.
+    const owner = botId && this.host.bots?.()?.hasTerminalTabs?.(botId) ? botId : undefined
+    return owner === this.onlyBot?.id
+  }
+
   private followTerminals(): void {
     const shells = (this.manager?.getRuns() ?? []).filter(({ host, mode, terminalBotId }) =>
-      host === 'shell' && mode === 'terminal' && terminalBotId === this.onlyBot?.id)
+      host === 'shell' && mode === 'terminal' && this.ownsTerminal(terminalBotId))
     const running = new Set(shells.filter(({ status }) => LIVE.has(status)).map(({ id }) => id))
     for (const tab of this.paneTabs.filter(({ kind, id }) => kind === 'terminal' && !running.has(id))) this.dropTab(tab)
     for (const id of running) if (!this.paneTabs.some((tab) => tab.id === id)) this.paneTabs.push({ kind: 'terminal', id })
@@ -1255,7 +1267,7 @@ export class ChatView extends ItemView {
     const { manager } = this
     const record = manager?.getRun(id)
     const known = this.terminals.get(id)
-    if (!manager || !record || record.terminalBotId !== this.onlyBot?.id || this.blockedBotWindow()) return undefined
+    if (!manager || !record || !this.ownsTerminal(record.terminalBotId) || this.blockedBotWindow()) return undefined
     if (known) return known
     // A split must never subscribe twice to the same live PTY or replay its answers.
     if (this.onlyBot) for (const other of openViews) {
@@ -1306,7 +1318,7 @@ export class ChatView extends ItemView {
     const ids = this.paneTabs.filter(({ kind }) => kind === 'terminal').map(({ id }) => id)
     for (const id of ids.sort((left, right) => Number(right === this.lastTerminal) - Number(left === this.lastTerminal))) {
       const sample = await this.manager?.probeShell(id)
-      if (sample?.program !== null || this.manager?.getRun(id)?.status !== 'running') continue
+      if (sample?.program !== null || this.manager?.getRun(id)?.status !== 'running' || this.manager.getRun(id)?.terminalBotId) continue
       const pane = this.terminalPane(id)
       if (!pane || pane.holdsCommand) continue
       pane.holdsCommand = true

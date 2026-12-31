@@ -225,6 +225,8 @@ export class World {
   readonly processes: AgentProcess[] = []
   readonly sessions = new Map<string, Session>()
   readonly waits: Wait[] = []
+  readonly botUpdates = new Set<() => void>()
+  hasTerminalTabs: (id: string) => boolean = () => true
   readonly botTerminals = new Set<string>()
   readonly copied: string[] = []
   /** The last of these is the one the person is at. */
@@ -416,7 +418,13 @@ export class World {
       createProject: () => undefined,
       openNote: () => undefined,
       editProject: () => undefined,
-      bots: () => ({ host: () => undefined, name: (room) => (room === BOT ? 'Coach' : undefined), lastRun: () => '', drawBlock: () => undefined }),
+      bots: () => ({
+        hasTerminalTabs: id => this.hasTerminalTabs(id),
+        onBotsChanged: listener => {
+          this.botUpdates.add(listener)
+          return () => this.botUpdates.delete(listener)
+        },
+        host: () => undefined, name: (room) => (room === BOT ? 'Coach' : undefined), lastRun: () => '', drawBlock: () => undefined }),
       sharedChats: () => ({ list: () => [this.far], onChange: () => () => undefined }) as unknown as SharedChatStore,
     }
   }
