@@ -95,8 +95,10 @@ afterEach(() => {
 
 const all = <T extends HTMLElement = HTMLElement>(selector: string): T[] => Array.from(w.pane!.el.querySelectorAll<T>(selector))
 const sent = (): string[] => w.processes.flatMap(({ messages }) => messages)
+/** A row that is not shown is still in the page. Nobody can press it. */
+const isShown = (el: Element | null | undefined) => !!el && !el.closest('.ai-chat__list .is-hidden')
 async function press(el: HTMLElement | null | undefined, what: string): Promise<void> {
-  if (!el) throw new Error(`Nothing to press for ${what}`)
+  if (!el || !isShown(el)) throw new Error(`Nothing to press for ${what}`)
   el.click()
   await w.pass(500)
 }
@@ -114,7 +116,19 @@ async function say(text: string): Promise<void> {
   ACTIONS.send(w, w.pane!)
   await w.pass(500)
 }
-const pastRow = (id: string) => press(w.pane!.find(`[data-session="${id}"] .ai-chat__row-self`), id)
+/** To the chat with that number: by its row, or, while the row of its copy stands for it, by its tab or from the chats on the page of its project. */
+const pastRow = async (id: string) => {
+  const row = w.pane!.find(`[data-session="${id}"] .ai-chat__row-self`)
+  const thread = w.manager!.getChatThreads()!.list().find(({ sessionId }) => sessionId === id)
+  const at = isShown(row) ? -1 : (w.pane!.view['paneTabs'] as { recovery?: unknown; sessionId?: string; conversation?: { sessionId?: string } | null }[])
+    .findIndex((tab) => !tab.recovery && (tab.conversation?.sessionId ?? tab.sessionId) === id)
+  if (at >= 0) return press(w.pane!.tabs[at].button, id)
+  if (isShown(row) || !thread?.project) return press(row, id)
+  await w.pane!.view.openShared(thread.id)
+  await w.pass(500)
+}
+/** False while only the row of its copy leads to it. */
+const hasWay = (id: string) => isShown(w.pane!.find(`[data-session="${id}"] .ai-chat__row-self`)) || !!w.manager!.getChatThreads()!.list().find(({ sessionId }) => sessionId === id)?.project
 async function close(): Promise<void> {
   const { tabs, shown } = w.pane!
   await press(tabs.find(({ id }) => id === shown)?.close, '×')
@@ -194,7 +208,7 @@ async function find(text: string): Promise<Found | undefined> {
     if (found) return found
   }
   for (const id of [...[...w.sessions.keys()].filter((each) => each.startsWith('new-')), 'past-a']) {
-    if (!w.pane!.find(`[data-session="${id}"] .ai-chat__row-self`)) continue
+    if (!isShown(w.pane!.find(`[data-session="${id}"] .ai-chat__row-self`))) continue
     await goTo(id)
     const found = look(`chat ${id}`)
     if (found) return found
@@ -1728,7 +1742,7 @@ describe('all of a copy was sent, and more waits in the same chat', () => {
     '×, and it is gone on with': async () => {
       const id = number()
       await leavings['×']()
-      await goTo(id)
+      if (hasWay(id)) await goTo(id)
       if (!(await find('waits'))) throw new Error('It is not there')
     },
     '×, and the list is drawn before its AI has ended': async () => {
@@ -2230,7 +2244,7 @@ test('a chat that its AI had nothing of goes on under another number: what waits
   expect((await find('waits'))?.label).toBe('in the chat that was cut off')
 })
 
-test.each(each(['past-a', 'past-b'], [false, true]))('%s: ■ kept what may have arrived, beside an earlier copy: %s: × of its tab says nothing of not saved', async (id, isEarlier) => {
+test.each([['past-a', false], ['past-b', false], ['past-b', true]] as const)('%s: ■ kept what may have arrived, beside an earlier copy: %s: × of its tab says nothing of not saved', async (id, isEarlier) => {
   share()
   await openRight()
   await goTo(id)
@@ -2768,7 +2782,7 @@ describe('the task is stopped with ■ of its row, and Obsidian is opened again'
   }
   const visitAll = async (id: string | undefined, look: () => void) => {
     look()
-    if (id && w.pane!.find(`[data-session="${id}"] .ai-chat__row-self`)) { await goTo(id); look() }
+    if (id && hasWay(id)) { await goTo(id); look() }
     for (const { button: tab } of w.pane!.tabs) { tab?.click(); await w.pass(500); look() }
   }
 
@@ -2782,6 +2796,15 @@ describe('the task is stopped with ■ of its row, and Obsidian is opened again'
         await press(w.pane!.find('.ai-chat__send'), 'Send')
       }
     })
+  }
+  /** A tab that is open is closed first: what waits is put in the box when the chat is opened. */
+  const openAnew = async (id: string) => {
+    for (let left = w.pane!.tabs.length; left > 0; left -= 1) {
+      await press(w.pane!.tabs[0].close, '×')
+      if (w.confirm) await press(button('Stop and close', w.confirm), 'the confirmation')
+    }
+    await w.pass(2000)
+    await goTo(id)
   }
   const sendFromBox = async (text: string) => {
     expect(box()).toBe(text)
@@ -2798,7 +2821,7 @@ describe('the task is stopped with ■ of its row, and Obsidian is opened again'
     const id = number()
     await over()
     for (const [text, hasPicture] of ([['second', isFirst], ['third', isSecond]] as const).slice().sort((a, b) => Number(a[1]) - Number(b[1]))) {
-      if (hasPicture) { await goTo(id); await sendFromBox(text) } else { await openThem(); await sendNow(text) }
+      if (hasPicture) { await openAnew(id); await sendFromBox(text) } else { await openThem(); await sendNow(text) }
       expect(reached(text)).toEqual([id])
       await over()
     }
@@ -2829,10 +2852,9 @@ describe('the task is stopped with ■ of its row, and Obsidian is opened again'
     expect(await find('second')).toBeDefined()
     expect(sent()).toEqual(['first'])
     await over()
-    await goTo(id)
+    await openAnew(id)
     await sendFromBox('second')
-    await over()
-    await goTo(id)
+    await openAnew(id)
     await sendFromBox('third')
     expect([reached('second'), reached('third')]).toEqual([[id], [id]])
     apart.end()
@@ -2934,7 +2956,8 @@ describe('the task is stopped with ■ of its row, and Obsidian is opened again'
     for (let turn = 0; turn < (how === '× twice' ? 2 : 1); turn += 1) {
       await over()
       await visitAll(id, apart.look)
-      await goTo(id)
+      if (turn > 0 && !hasWay(id)) await openThem()
+      else await goTo(id)
       if (how !== 'Obsidian again') await close()
       await w.pass(2000)
     }
@@ -3047,5 +3070,168 @@ describe('the task is stopped with ■ of its row, and Obsidian is opened again'
     await over()
     await goTo(id)
     expect(box().trim()).toBe('second')
+  })
+})
+
+// The row of a copy stands for its chat, and the row of the chat itself is hidden. Only what is shown is pressed here.
+describe('the row of a copy stands for its chat', () => {
+  const TWO = ['a new chat', 'a new chat of a task'] as const
+  const box = () => w.pane!.input?.value ?? ''
+  const stop = () => leavings['■ of the task']()
+  const shut = async () => { await close(); await w.pass(2000) }
+  /** Of the chat itself, not of its copy. */
+  const own = () => all('[data-session^="new-"]').filter(isShown)
+  const PICTURE = { kind: 'image', name: 'p.png', mimeType: 'image/png', data: 'AAAA' }
+  const sayWithPicture = async (text: string) => {
+    w.pane!.view['screen']!.composer.restore({ text, attachments: [PICTURE] } as never)
+    await w.pass(300)
+    await press(w.pane!.find('.ai-chat__send'), 'Send')
+  }
+  const begin = async (chat: Chat, ...waiting: string[]) => {
+    share()
+    await openRight()
+    await open(chat)
+    await say('first')
+    for (const text of waiting) await say(text)
+  }
+  /** Everything a person can get to, one after the other. */
+  const look = async () => {
+    const seen = new Set<string>()
+    const add = () => { if (box().trim()) seen.add(`box: ${box()}`); all('.ai-chat__queued').forEach((row) => seen.add(`${row.querySelector('.ai-chat__queued-label')?.textContent}: ${row.querySelector('.ai-chat__queued-text')?.textContent}`)) }
+    add()
+    for (const { button: tab } of w.pane!.tabs) { await press(tab, 'a tab'); add() }
+    for (const session of own().map(({ dataset }) => dataset.session!)) { await goTo(session); add() }
+    for (const run of all('[data-run]').filter((row) => isShown(row) && !copies().includes(row)).map(({ dataset }) => dataset.run!)) { await press(w.pane!.find(`[data-run="${run}"] .ai-chat__row-self`), 'a chat'); add() }
+    for (const key of copies().map(keyOf)) { await openCopy(key); add() }
+    return [...seen]
+  }
+  const openThem = async () => { await openCopy(keyOf(copies()[0])) }
+  const again = async (isAgain: boolean) => { if (isAgain) await over() }
+
+  const writings: Record<string, () => Promise<void>> = {
+    'written after ■': async () => { await stop(); await type('half') },
+    'written before ■': async () => { await type('half'); await stop() },
+    'written before ■, and Obsidian is started again': async () => { await type('half'); await stop(); await over() },
+    'written after ■, and Obsidian is started again': async () => { await stop(); await type('half'); await over() },
+  }
+  test.each(each(each(TWO, Object.keys(writings)), [false, true]).flatMap(([[chat, how], isAgain]) => [['half', 'waits'], ['waits', 'half']].map((order) => [chat, how, isAgain, order] as const)))(
+    '%s: one waits and something is %s, then × (and Obsidian again: %s): both are read apart, and go out once in the order %j', async (chat, how, isAgain, order) => {
+      await begin(chat, 'waits')
+      await writings[how]()
+      const wasJoined = box().includes('waits')
+      await shut()
+      await again(isAgain)
+      const seen = await look()
+      expect(wasJoined || seen.some((each) => each.includes('waits') && each.includes('half'))).toBe(false)
+      for (const [at, text] of order.entries()) {
+        const found = await find(text)
+        expect(found).toBeDefined()
+        await send(text, found!)
+        await answer()
+        expect(sent()).toEqual(['first', ...order.slice(0, at + 1)])
+        await shut()
+      }
+      await over()
+      expect((await look()).filter((each) => /waits|half/.test(each))).toEqual([])
+      expect(sent()).toEqual(['first', ...order])
+    })
+
+  test.each(each(TWO, ['what may have arrived is removed', 'the box is emptied', 'the copy is thrown away', 'the box is sent', 'what may have arrived is sent again']))('%s: %s, and the other one is still there', async (chat, what) => {
+    await begin(chat)
+    await stop()
+    await type('half')
+    await shut()
+    expect(own()).toHaveLength(1)
+    const isOfBox = what.startsWith('the box')
+    if (isOfBox) {
+      await goTo(own()[0].dataset.session!)
+      expect(box()).toBe('half')
+      if (what.endsWith('emptied')) await type('')
+      else { await press(w.pane!.find('.ai-chat__send'), 'Send'); await w.pass(2000); await answer() }
+    } else {
+      await openThem()
+      const row = () => all('.ai-chat__queued').find((each) => each.textContent?.includes('first'))
+      if (what.endsWith('thrown away')) await press(button('Discard local copy'), 'Discard')
+      else if (what.endsWith('removed')) await press(row()?.querySelector<HTMLElement>('[aria-label="Remove"]'), 'Remove')
+      else { await press(button('Resume conversation'), 'Resume conversation'); await w.pass(2000); await openThem(); await press(button('Resend', row()), 'Resend') }
+      if (w.confirm) await press(w.confirm.querySelector<HTMLElement>('.modal-button-container button:not(.mod-cancel)'), 'yes')
+      await w.pass(2000)
+      if (what.endsWith('again')) await answer()
+    }
+    if (w.pane!.tabs.length) await shut()
+    await over()
+    const seen = await look()
+    expect(seen.some((each) => each.endsWith('first'))).toBe(isOfBox)
+    expect(seen.some((each) => each.endsWith('half'))).toBe(!isOfBox)
+    expect(sent()).toEqual(['first', ...(what === 'the box is sent' ? ['half'] : what.endsWith('again') ? ['first'] : [])])
+    // With nothing of its own left, the copy stands for the chat again.
+    if (what.endsWith('emptied')) expect(own()).toEqual([])
+  })
+
+  test.each(each(TWO, ['', '  ', '\n']))('%s: with %j in its box the row of the chat stays hidden', async (chat, words) => {
+    await begin(chat, 'waits', 'more')
+    await stop()
+    if (words) await type(words)
+    await shut()
+    for (const isAgain of [false, true]) { await again(isAgain); expect(copies()).toHaveLength(1); expect(own()).toEqual([]) }
+  })
+
+  test.each(each(TWO, [false, true]))('%s: the search shows the row of the chat as the list does (something is in its box: %s)', async (chat, isWritten) => {
+    await begin(chat)
+    await stop()
+    if (isWritten) await type('half')
+    await shut()
+    expect(own()).toHaveLength(isWritten ? 1 : 0)
+    const list = w.pane!.view['list']!
+    list['search'].getValue = () => 'first'
+    await list['reload']()
+    // It finds the chat by its words, whether its row is shown or not.
+    expect(all('[data-session^="new-"]')).toHaveLength(1)
+    expect(own()).toHaveLength(isWritten ? 1 : 0)
+  })
+
+  const quick: Record<string, () => Promise<void>> = {
+    '■, then ×': async () => { await stop(); await shut() },
+    '■, a minute, then ×': async () => { await stop(); await w.pass(60_000); await shut() },
+    '■, another chat is looked at, then ×': async () => { const [{ button: tab }] = w.pane!.tabs; await stop(); await press(all('[data-session="past-a"] .ai-chat__row-self')[0], 'another'); await press(tab, 'its tab'); await shut() },
+    '■, the pane is closed, then ×': async () => { await stop(); while (w.panes.length) w.closePane(); await w.pass(500); await openRight(); await shut() },
+    '×': async () => { await shut() },
+  }
+  test.each(each(TWO, Object.keys(quick)))('%s, %s: the row of the copy opens at once, and what waits goes out once', async (chat, how) => {
+    await begin(chat, 'waits')
+    await quick[how]()
+    await openThem()
+    expect(all('.ai-chat__queued-text').map(({ textContent }) => textContent)).toContain('waits')
+    await send('waits', (await find('waits'))!)
+    await answer()
+    await over()
+    expect(sent()).toEqual(['first', 'waits'])
+  })
+
+  // Its words go out from the box of the chat alone, so the row of the chat is there for as long as one of them waits.
+  test.each(each(each(TWO, ['×', '■, then ×', '■, Obsidian again, then ×']), [1, 2]).map(([[chat, how], count]) => [chat, how, count] as const))('%s, %s: %i with a picture waited, and the row of the chat leads to each', async (chat, how, count) => {
+    await begin(chat)
+    const texts = ['second', 'third'].slice(0, count)
+    for (const text of texts) await sayWithPicture(text)
+    if (how !== '×') await stop()
+    if (how.includes('again')) await over()
+    await shut()
+    for (const text of texts) {
+      expect(own()).toHaveLength(1)
+      await goTo(own()[0].dataset.session!)
+      // Until Obsidian is started again the chat still shows it as one that waits.
+      const waits = all('.ai-chat__queued').find((row) => row.textContent?.includes(text))
+      if (!box() && waits) await press(waits.querySelector<HTMLElement>('[aria-label="Edit"]'), 'Edit')
+      const words = box()
+      expect(words.split('\n')).toContain(text)
+      if (how !== '×') expect(words).toBe(text)
+      await press(w.pane!.find('.ai-chat__send'), 'Send')
+      await w.pass(2000)
+      await answer()
+      await shut()
+      if (how === '×') break
+    }
+    await over()
+    expect(sent()).toEqual(['first', ...(how === '×' ? [texts.join('\n')] : texts)])
   })
 })

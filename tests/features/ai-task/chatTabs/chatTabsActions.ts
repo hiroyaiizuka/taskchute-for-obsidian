@@ -53,7 +53,7 @@ const pickInMenu = (world: World, opener: HTMLElement | undefined, title: string
 const openRow = (selector: string, wanted: (row: HTMLElement) => Wanted): Act => (world, pane) => {
   if (pane.isMiddle) return null
   if (world.isNarrow && pane.shown !== 'list') pane.find('.ai-chat__back')?.click()
-  const row = pane.find(`${selector}:not(.is-hidden)`)
+  const row = Array.from(pane.el.querySelectorAll<HTMLElement>(selector)).find((each) => !each.closest('.ai-chat__list .is-hidden'))
   if (!row) return world.isNarrow ? { wanted: { tab: 'list' } } : null
   return press(row.querySelector<HTMLElement>('.ai-chat__row-self') ?? undefined, { wanted: wanted(row) })
 }
