@@ -3816,7 +3816,8 @@ export class ChatView extends ItemView {
       if (target?.phase.kind === 'opening') await new Promise<void>(resolve => {
         const off = target.onChange(() => { if (target.phase.kind !== 'opening') { off(); resolve() } })
       })
-      const picture = this.pictureInBox.get(from)
+      const offeredPicture = this.pictureInBox.get(from)
+      const picture = offeredPicture && !pending.following.has(offeredPicture.id) ? offeredPicture : undefined
       const writing = shown() ? this.screen?.composer.draft : this.drafts.get(copy.owner.runId)
       if (!target || target.phase.kind !== 'idle' || !current() || (sessionId && sessionId !== target.sessionId) ||
           !manager.takeBotCopy(bot, pending.copy, next, from, picture && !submitted ? undefined : writing?.text)) return
