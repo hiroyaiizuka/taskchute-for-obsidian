@@ -102,6 +102,15 @@ afterEach(() => {
 })
 
 type Exit = 'window' | 'kill' | 'reload'
+// Test messages in this harness each occupy a single line.
+function checkRecoveredBox() {
+  const text = inputText()
+  if (!text) return
+  expect({ box: text, rows: lines(), heard: heard() }).toEqual({
+    box: expect.not.stringContaining('\n'), rows: expect.not.arrayContaining([text]), heard: expect.any(Array),
+  })
+}
+
 async function restart(exit: Exit, id = coach.id) {
   const disk = w['storage']
   // Window close runs the save-only quit/beforeunload path. Only a renderer
@@ -121,6 +130,7 @@ async function restart(exit: Exit, id = coach.id) {
   store = new BotStore(vault.app, vault.paths)
   await store.reload()
   board = await mount(store.bot(id)!)
+  checkRecoveredBox()
 }
 
 async function hit(selector: string) {
@@ -161,7 +171,7 @@ async function past() {
   }).last
   return modal.getItems().map(item => ({
     title: item.title,
-    open: async () => { modal.onChooseItem(item); await wait() },
+    open: async () => { modal.onChooseItem(item); await wait(); checkRecoveredBox() },
   }))
 }
 
@@ -1661,4 +1671,46 @@ test('seed 61180: two panes, close past Bot, send in new Bot, task stop before t
   expect(row('m1x')!.textContent).toContain('Delivery unconfirmed')
   expect(lines()).not.toContain('m2x')
   expect(heard()).toEqual(['m1x', 'm2x'])
+})
+
+async function sendOne(text: string) {
+  const send = button(row(text)!, 'Send now')
+  expect(send).toBeDefined()
+  send!.click()
+  await wait()
+}
+
+function visibleMessages() {
+  return { box: inputText(), rows: lines(), heard: heard() }
+}
+
+test.each([1, 2])('Stop and close followed by Past chats keeps %i waiting messages out of the box', async count => {
+  await plus()
+  await write('m0')
+  await reply()
+  await write('m1')
+  await write('m2')
+  if (count === 2) {
+    await write('m3')
+    await write('draft', screen(), false)
+  }
+  await close()
+  await openSaved()
+  expect(visibleMessages()).toEqual({
+    box: count === 1 ? '' : 'draft', rows: count === 1 ? ['m1', 'm2'] : ['m1', 'm2', 'm3'], heard: ['m0', 'm1'],
+  })
+  await sendOne('m2')
+  await reply()
+  expect(heard()).toEqual(['m0', 'm1', 'm2'])
+  expect(lines()).not.toContain('m2')
+  expect(inputText()).toBe(count === 1 ? '' : 'draft')
+})
+
+test('an empty Bot chat can send its first message after restart and binds its thread', async () => {
+  await plus()
+  await restart('window')
+  await write('m0')
+  expect(visibleMessages()).toEqual({ box: '', rows: [], heard: ['m0'] })
+  const thread = w.manager!.getChatThreads()!.find('codex', w.processes.at(-1)!.session!.id)
+  expect(thread?.botOwner).toEqual({ id: coach.id, createdAt: coach.createdAt })
 })

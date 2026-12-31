@@ -613,6 +613,8 @@ export interface AiTaskStartReservation extends TaskRunOwner {
 
 /** A past agent session to resume (see resumeAgentSession). */
 export interface AiSessionResumeOptions {
+  /** An interrupted Bot chat can have a session before its first message creates a thread. */
+  emptyBot?: BotIdentity
   host: AiTaskHost
   sessionId: string
   /** The folder the session ran in; it resumes there. */
@@ -4132,13 +4134,16 @@ export class AiTaskManager {
   async resumeAgentSession(options: AiSessionResumeOptions): Promise<AiRunRecord> {
     this.throwIfDisposed()
     if (this.deps.chat) {
-      const bot = this.deps.chatThreads?.find(options.host, options.sessionId)?.bot
+      const thread = this.deps.chatThreads?.find(options.host, options.sessionId)
+      const { emptyBot } = options
+      const origin = thread?.bot ? { bot: thread.bot } : !thread && emptyBot ?
+        { bot: emptyBot.room, botOwner: { id: emptyBot.id, createdAt: emptyBot.createdAt } } : undefined
       return this.launchChatSession(options, {
         args: [],
         prompt: '',
         sessionId: options.sessionId,
         // A Bot is told how things are now.
-        ...(bot === undefined ? {} : { withInstructions: true, origin: { bot } }),
+        ...(origin && { withInstructions: true, origin }),
       })
     }
     const terminal = this.deps.terminal

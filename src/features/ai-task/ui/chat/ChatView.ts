@@ -3843,6 +3843,8 @@ export class ChatView extends ItemView {
         ? { ...shown.chat, firstMessage }
         : { firstMessage, record, holdsRequest: conversation.holdsRequest, host: conversation.host, sessionId, cwd: record?.cwd ?? manager.getSessionHistory()?.folder ?? '', title: titleOf(record?.taskName ?? '', conversation), ...(record?.taskPath ? { taskPath: record.taskPath } : {}) }
     const thread = sessionId && manager.getChatThreads()?.find(tab.host, sessionId)
+    const emptyBot = !thread && record?.status === 'interrupted' && record.sessionId === sessionId &&
+      record.host === tab.host && this.ownsBotOrigin(record.origin) ? this.currentBot() : undefined
     const { runId } = tab
     const resuming = { draft, manager }
     tab.resuming = resuming
@@ -3853,13 +3855,16 @@ export class ChatView extends ItemView {
     try {
       // The task it was of runs again, with its timer; otherwise it goes on by itself.
       const ofTask = this.shownOrigin().bot === undefined ? await this.host.resumeTask(chat) : undefined
-      next = ofTask === undefined && isOn() ? await this.resumeAlone(chat) : ofTask
+      next = ofTask === undefined && isOn() ? await this.resumeAlone(chat, emptyBot) : ofTask
       let started = next && !tab.isEnded && isOn() ? manager.getConversation(next) : undefined
       if (next && this.onlyBot?.currentBot) {
         const owner = this.currentBotOwner()
         const threads = manager.getChatThreads()
-        if (!started || !owner || !thread || thread !== threads?.find(chat.host, sessionId) ||
-            thread.bot !== this.onlyBot.room || (thread.botOwner ? !this.ownsBotOrigin(thread) : !threads.bindBot(thread, owner))) {
+        const matches = thread ? thread === threads?.find(chat.host, sessionId) && thread.bot === this.onlyBot.room &&
+          (thread.botOwner ? this.ownsBotOrigin(thread) : owner && threads.bindBot(thread, owner)) :
+          emptyBot && !threads?.find(chat.host, sessionId) && record && manager.getRun(record.id) === record &&
+            this.ownsBotOrigin(record.origin) && this.ownsBotOrigin(manager.getRun(next)?.origin)
+        if (!started || !owner || !matches) {
           manager.stopRun(next)
           started = undefined
         }
@@ -3952,6 +3957,8 @@ export class ChatView extends ItemView {
   private keepUndelivered(record: AiRunRecord, notified = false): void {
     if (closedHere.has(record)) return
     const identity = this.currentBot()
+    // This board already saved the waiting rows in closeBot. Only a different board needs the replay.
+    if (identity && this.closedRun === record.id) return
     if (identity && this.chatTab?.runId === record.id && this.closedRun !== record.id) {
       // Another board may already have saved this run when its tab was closed.
       const id = this.chatIdOf(record, this.chatTab)
@@ -4016,12 +4023,12 @@ export class ChatView extends ItemView {
     else this.giveBack(tab, draft)
   }
 
-  private async resumeAlone({ host, sessionId, cwd, title }: ChatToResume): Promise<string | null> {
+  private async resumeAlone({ host, sessionId, cwd, title }: ChatToResume, emptyBot?: BotIdentity): Promise<string | null> {
     if (sessionId === undefined) {
       new Notice(t('aiChat.notStartedAnew', 'The task could not be started again, so your message was not sent.'))
       return null
     }
-    const record = await this.manager?.resumeAgentSession({ host, sessionId, cwd, name: title })
+    const record = await this.manager?.resumeAgentSession({ host, sessionId, cwd, name: title, ...(emptyBot && { emptyBot }) })
     return record?.id ?? null
   }
 
