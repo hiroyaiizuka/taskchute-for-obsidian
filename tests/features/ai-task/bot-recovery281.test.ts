@@ -111,7 +111,7 @@ function checkRecoveredBox() {
   })
 }
 
-async function restart(exit: Exit, id = coach.id) {
+async function restart(exit: Exit, id = coach.id, multiline = false) {
   const disk = w['storage']
   // Window close runs the save-only quit/beforeunload path. Only a renderer
   // reload gets pagehide/leaveChats. A kill cannot even flush pending saves.
@@ -130,7 +130,7 @@ async function restart(exit: Exit, id = coach.id) {
   store = new BotStore(vault.app, vault.paths)
   await store.reload()
   board = await mount(store.bot(id)!)
-  checkRecoveredBox()
+  if (!multiline) checkRecoveredBox()
 }
 
 async function hit(selector: string) {
@@ -164,14 +164,19 @@ async function reply() {
   await wait()
 }
 
-async function past() {
+async function past(expectedBox?: string) {
   await hit('.ai-chat__tab-row > [aria-label="Past chats"]')
   const modal = (FuzzySuggestModal as unknown as {
     last: { getItems(): { title: string }[]; onChooseItem(item: unknown): void }
   }).last
   return modal.getItems().map(item => ({
     title: item.title,
-    open: async () => { modal.onChooseItem(item); await wait(); checkRecoveredBox() },
+    open: async () => {
+      modal.onChooseItem(item)
+      await wait()
+      if (expectedBox === undefined) checkRecoveredBox()
+      else expect(inputText()).toBe(expectedBox)
+    },
   }))
 }
 
@@ -1999,24 +2004,66 @@ test('Bot startup boundary after reload keeps both submissions separate across a
   expect(visibleMessages()).toEqual({ heard: ['m0', 'm2'], box: '', rows: ['m0', 'm1'] })
 })
 
-test.each([true, false])('Bot startup boundary after two submissions sends only the first once, image=%s', async image => {
+describe.each(['stop', 'restart'])('Bot resumes after %s', how => {
+  test.each(['none', 'first', 'second'])('new submissions drain in order while older rows wait, image=%s', async image => {
+    await plus()
+    await write('m0')
+    await write('older')
+    if (how === 'stop') await stopTaskRow()
+    else await restart('window')
+    const release = slowStart()
+    if (image === 'first') chat()['screen']!.composer.restore({ text: '', attachments: [imageAttachment] })
+    await write('m1')
+    if (image === 'second') chat()['screen']!.composer.restore({ text: '', attachments: [imageAttachment] })
+    await write('m2')
+    release()
+    await wait()
+    expect(visibleMessages()).toEqual({ heard: ['m0', 'm1'], box: '', rows: ['m0', 'older', 'm2'] })
+    if (image === 'first') expect(JSON.stringify(w.processes.at(-1)!.prompts.at(-1))).toContain('AAAA')
+    await reply()
+    expect(visibleMessages()).toEqual({ heard: ['m0', 'm1', 'm2'], box: '', rows: ['m0', 'older'] })
+    if (image === 'second') expect(JSON.stringify(w.processes.at(-1)!.prompts.at(-1))).toContain('AAAA')
+    await reply()
+    await restart('kill')
+    await openSaved()
+    expect(visibleMessages()).toEqual({ heard: ['m0', 'm1', 'm2'], box: '', rows: ['m0', 'older'] })
+  })
+})
+
+test.each(['m2', 'm2\nm2'])('Bot reopening a restored draft more than once preserves %j exactly', async text => {
   await plus()
   await write('m0')
   await stopTaskRow()
   const release = slowStart()
-  if (image) chat()['screen']!.composer.restore({ text: '', attachments: [imageAttachment] })
   await write('m1')
-  await write('m2')
+  await write(text, screen(), false)
   release()
   await wait()
-  expect(visibleMessages()).toEqual({ heard: ['m0', 'm1'], box: '', rows: ['m0', 'm2'] })
   await reply()
-  await restart('kill')
+  await restart('window', coach.id, true)
+  expect(inputText()).toBe(text)
+  await (await past(text))[0].open()
+  await (await past(text))[0].open()
+  expect(inputText()).toBe(text)
+  await hit('.ai-chat__send')
+  expect(heard()).toEqual(['m0', 'm1', text])
+})
+
+test.each(['box', 'row'])('Bot before a number keeps a submission while resuming from the %s', async start => {
+  slowStart()
+  await plus()
+  await write('m2')
+  await stopTaskRow()
   await openSaved()
-  expect(visibleMessages()).toEqual({ heard: ['m0', 'm1'], box: '', rows: ['m0', 'm2'] })
-  await sendOne('m2')
+  slowStart()
+  if (start === 'row') await sendOne('m2')
+  await write('m3')
+  await restart('window')
+  await openSaved()
+  expect(visibleMessages()).toEqual({ heard: [], box: '', rows: ['m2', 'm3'] })
+  await sendOne('m3')
   await reply()
-  expect(heard()).toEqual(['m0', 'm1', 'm2'])
+  expect(heard()).toEqual(['m3'])
 })
 
 test('Bot startup boundary after a Send now selection protects subsequent input as its own row', async () => {

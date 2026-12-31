@@ -619,6 +619,10 @@ function botStep(before: BeforeFirst, after: BeforeFirst): boolean {
   const { rows, revision } = before
   const next = after.rows
   if (JSON.stringify({ ...before, revision: revision + 1, rows: next }) !== JSON.stringify(after)) return false
+  // One more submission while a Bot is opening. Earlier rows cannot be rewritten.
+  const added = next[rows.length]
+  if (added) return next.length === rows.length + 1 && added.intent === 'closed' && added.attempt === 1 &&
+    added.evidence === 'notDelivered' && JSON.stringify(rows) === JSON.stringify(next.slice(0, -1))
   let changes = 0
   for (const [i, row] of rows.entries()) {
     const changed = next[i]

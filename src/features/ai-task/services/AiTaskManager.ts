@@ -3248,13 +3248,19 @@ export class AiTaskManager {
     return chat
   }
 
-  /** Keep a numbered submission with its own chat before any agent starts. */
+  /** Keep a submission with its own chat before any agent starts. */
   stageBotInput(bot: BotIdentity, copy: BotCopy, draft: ChatDraft, picture?: Row) {
     const store = this.deps.sessionState
     const archive = this.botArchive()
-    if (this.disposed || this.isLeaving || !store || !copy.owner.sessionId || 'unissued' in copy ||
+    if (this.disposed || this.isLeaving || !store ||
         !archive.list(bot).some(e => JSON.stringify(e) === JSON.stringify(copy))) return
     const row = rowOfWritten({ ...draft, id: picture?.id ?? window.crypto.randomUUID() })
+    if ('unissued' in copy) {
+      const next = { ...copy, revision: copy.revision + 1, rows: [...copy.rows, row] }
+      if (!store.changeBeforeFirst?.(copy, next)) return
+      return { copy: next, row, undo: () => undefined }
+    }
+    if (!copy.owner.sessionId) return
     if (picture) {
       if (!copy.rows.some(r => r === picture) || picture.evidence !== 'notDelivered' || !picture.hasImage) return
       row.hasImage = true

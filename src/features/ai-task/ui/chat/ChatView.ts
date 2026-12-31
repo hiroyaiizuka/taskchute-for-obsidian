@@ -713,10 +713,16 @@ export class ChatView extends ItemView {
     } catch { /* A local copy remains readable without the agent's history. */ }
   }
 
+  // Past chats builds a fresh preview. Its tab already owns the draft of this run.
+  private readonly restoredBotInput = new WeakMap<PaneChat, AiRunRecord>()
+
   private restoreBotInput(chat: ChatConversation, runId: string): void {
+    const record = this.shownRecord()
     const left = this.takeDraft(chat, true, runId)
+    if (this.chatTab && record && this.restoredBotInput.get(this.chatTab) === record) return
     if (this.chatTab && left && !chat.queue.some(row => row.text === left.text &&
         !!row.hadImages === !!left.hadImages && JSON.stringify(row.attachments) === JSON.stringify(left.attachments))) {
+      if (record) this.restoredBotInput.set(this.chatTab, record)
       this.giveBack(this.chatTab, left)
     }
   }
@@ -3753,14 +3759,19 @@ export class ChatView extends ItemView {
     } catch (error) { notifyFailure(error) } finally { cancel() }
   }
 
-  private resumingBot?: { runId?: string; tab: PaneChat; copy: BotCopy; saved?: boolean; stopped?: boolean }
+  private canStageBotInput(copy: BotCopy, chat: ChatConversation): boolean {
+    // A before-first draft or picture is already stored, and cannot also be appended as a new row.
+    return !!copy.owner.sessionId || ('unissued' in copy && !copy.draft && !this.pictureInBox.has(chat))
+  }
+
+  private resumingBot?: { runId?: string; tab: PaneChat; copy: BotCopy; saved?: boolean; stopped?: boolean; following: Map<string, ChatDraft> }
 
   private async resumeBot(from: ChatConversation, copy: BotCopy, row?: Row, draft?: ChatDraft, submitted = false): Promise<void> {
     const { manager, chatTab } = this
     const bot = this.currentBot()
     const { host, sessionId } = from
     if (!chatTab) return
-    const pending: NonNullable<ChatView['resumingBot']> = { copy, tab: chatTab }
+    const pending: NonNullable<ChatView['resumingBot']> = { copy, tab: chatTab, following: new Map() }
     const shown = () => chatTab === this.chatTab && (this.conversation === from || !!pending.saved)
     const current = () => manager === this.host.manager() && (shown() ||
       (draft && chatTab.resuming?.draft === draft && !chatTab.isEnded &&
@@ -3786,7 +3797,7 @@ export class ChatView extends ItemView {
         new Notice(t('aiChat.unsent.resendUnavailable', 'Resend is unavailable. Your saved messages are still here.'))
         return
       }
-      if (sessionId && submitted && draft) {
+      if (submitted && draft && this.canStageBotInput(copy, from)) {
         staged = manager.stageBotInput(bot, copy, draft, this.pictureInBox.get(from))
         if (!staged) return this.warnDiscard()
         pending.copy = staged.copy
@@ -3823,6 +3834,15 @@ export class ChatView extends ItemView {
         !!this.currentBot() && this.manager === manager &&
         manager.getRun(started.id) === started && manager.getConversation(started.id) === target
       if (!owns()) return
+      // Only submissions made during this start are automatic. A restart loses that permission.
+      for (const queued of target.queue) {
+        const delivery = bound(target, queued)
+        const follow = delivery && pending.following.get(delivery.id)
+        if (!delivery || !follow || queued.deliveryWarning) continue
+        queued.isHeld = false
+        queued.attachments = follow.attachments
+        if (attachedTo(follow, 'image')) rememberBotPicture(target, delivery.id)
+      }
       const input = staged?.row ?? picture
       if (input && submitted) {
         const offered = target.queue.find(d => bound(target, d)?.id === input.id)
@@ -3878,11 +3898,12 @@ export class ChatView extends ItemView {
     const { conversation, shown, manager, chatTab: tab } = this
     if (!conversation || !shown || !manager || !tab) return
     const pending = this.resumingBot
-    if (submitted && pending?.copy.owner.sessionId && pending.tab === tab) {
+    if (submitted && pending && pending.tab === tab && this.canStageBotInput(pending.copy, conversation)) {
       const bot = this.currentBot()
       const picture = !pending.saved ? this.pictureInBox.get(conversation) : undefined
       const added = bot && manager.stageBotInput(bot, pending.copy, draft, picture)
       if (added) {
+        pending.following.set(added.row.id, draft)
         pending.copy = added.copy
         pending.saved = true
         this.showBotCopy(added.copy)
