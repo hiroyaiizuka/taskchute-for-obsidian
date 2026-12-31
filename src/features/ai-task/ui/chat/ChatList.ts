@@ -42,7 +42,8 @@ export interface ElsewhereChat extends ChatPlace {
   updatedAt: number
 }
 
-export type KnownChats = ReadonlyMap<string, ChatPlace & { name: string }>
+/** A hidden session stays known so it cannot return as unclassified agent history. */
+export type KnownChats = ReadonlyMap<string, (ChatPlace & { name: string }) | undefined>
 
 export interface ChatListHost {
   active(): readonly ActiveChat[]
@@ -329,10 +330,10 @@ export class ChatList {
   }
 
   /** The past chats each group is to show. */
-  private wanted(known = this.host.known()): Map<string, Set<string>> {
+  private wanted(known: KnownChats): Map<string, Set<string>> {
     const wanted = new Map<string, Set<string>>()
     for (const [key, place] of known) {
-      if (this.tab === 'screen' && !place.onScreen) continue
+      if (!place || (this.tab === 'screen' && !place.onScreen)) continue
       const id = this.groupOf(place)
       wanted.set(id, (wanted.get(id) ?? new Set()).add(key))
     }
@@ -346,9 +347,11 @@ export class ChatList {
   }
 
   private filling(): string {
+    const known = this.host.known()
     return JSON.stringify([
       this.tab,
-      [...this.wanted()].map(([id, keys]) => [id, this.nameOf(id), [...keys]]),
+      [...known].filter(([, place]) => !place).map(([key]) => key),
+      [...this.wanted(known)].map(([id, keys]) => [id, this.nameOf(id), [...keys]]),
       this.elsewhere().map((chat) => [chat.id, this.groupOf(chat), this.nameOf(this.groupOf(chat)), chat.title, chat.updatedAt]),
     ])
   }
@@ -701,7 +704,7 @@ export class ChatList {
 }
 
 function namesOf(known: KnownChats): ReadonlyMap<string, string> {
-  return new Map([...known].map(([key, { name }]) => [key, name]))
+  return new Map([...known].map(([key, place]) => [key, place?.name ?? '']))
 }
 
 /** Those nothing is known of, and those known to be of no goal, project or task, wherever they ran. */

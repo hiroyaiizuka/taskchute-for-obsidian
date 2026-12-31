@@ -663,14 +663,34 @@ export class ChatView extends ItemView {
     if (tab.saved?.text) this.keepDraftOf(tab, { id: tab.saved.id, text: '' })
   }
 
+  private isCoordinator(record: AiRunRecord, sessionId = record.sessionId): boolean {
+    return record.origin?.role === 'coordinator' ||
+      this.manager?.getChatThreads()?.find(record.host, sessionId)?.role === 'coordinator'
+  }
+
+  private coordinators(threads = this.manager?.getChatThreads()?.list() ?? []) {
+    const local = threads.filter(thread => thread.role === 'coordinator')
+    const ids = new Set(local.map(thread => thread.id))
+    const sessions = new Set(local.map(thread => threadKey(thread.host, thread.sessionId)))
+    for (const run of this.manager?.getRuns() ?? []) {
+      if (run.origin?.role !== 'coordinator') continue
+      ids.add(run.id)
+      const session = run.sessionId ?? this.manager?.getConversation(run.id)?.sessionId
+      if (session) sessions.add(threadKey(run.host, session))
+    }
+    return { ids, sessions }
+  }
+
   openRun(runId: string): void {
     const conversation = this.manager?.getConversation(runId)
-    if (!conversation) return
-    this.show({ kind: 'run', runId, record: this.manager?.getRun(runId) }, conversation)
+    const record = this.manager?.getRun(runId)
+    if (!conversation || (record && this.isCoordinator(record, conversation.sessionId))) return
+    this.show({ kind: 'run', runId, record }, conversation)
   }
 
   /** A chat of the vault's projects: on this device to go on with it, one of another device to see what it wrote. */
   async openShared(id: string): Promise<void> {
+    if (this.coordinators().ids.has(id) || this.sharedChat(id)?.role === 'coordinator') return
     const threads = this.manager?.getChatThreads()?.list().filter((known) => known.id === id) ?? []
     if (!threads.length) {
       this.openElsewhere(id)
@@ -726,6 +746,7 @@ export class ChatView extends ItemView {
 
   private openElsewhere(id: string): void {
     const chat = this.sharedChat(id)
+    if (chat?.role === 'coordinator') return
     if (!chat) {
       this.leaveChat()
       this.showList()
@@ -758,7 +779,7 @@ export class ChatView extends ItemView {
     const { elsewhere } = this
     const chat = elsewhere && this.sharedChat(elsewhere.id)
     if (!elsewhere || chat === elsewhere) return
-    if (chat) this.fillElsewhere(chat)
+    if (chat && chat.role !== 'coordinator') this.fillElsewhere(chat)
     else {
       this.leaveChat()
       if (this.terminal === null) this.toList()
@@ -922,10 +943,13 @@ export class ChatView extends ItemView {
     if (manager !== this.manager || !openViews.has(this)) return
     this.restoringTabs = undefined
     this.rightTabs = tabs
+    const { ids, sessions } = this.coordinators()
     const restored: PaneChat[] = []
     let active: PaneChat | undefined
     for (const id of tabs.ids) {
       const record = runs.get(id)
+      if (sessions.has(id) || (id.startsWith('run:') && ids.has(id.slice(4))) ||
+          (record && this.isCoordinator(record, manager.getConversation(record.id)?.sessionId))) continue
       const blank = tabs.blank(id)
       // An init event alone does not mean the agent saved a resumable chat.
       const interrupted = blank && record?.status === 'interrupted' && !record.taskPath && !record.undelivered &&
@@ -1360,6 +1384,8 @@ export class ChatView extends ItemView {
   // --- the tabs of a Bot ---
 
   private showTabs(room: string): void {
+    const { ids } = this.coordinators()
+    for (const id of this.openTabs?.ids ?? []) if (ids.has(id)) this.openTabs?.close(id)
     const last = this.openTabs?.isUntouched ? this.lastChatWith(room, (status) => LIVE.has(status) || status === 'interrupted') : undefined
     if (last) this.openRun(last.id)
     else this.openTab(this.openTabs?.active ?? NEW_CHAT)
@@ -1558,7 +1584,7 @@ export class ChatView extends ItemView {
     const since = Date.parse(bot.createdAt ?? '')
     for (const id of this.missingChats) if (this.runOf(id)) this.missingChats.delete(id)
     const threads = (this.manager?.getChatThreads()?.list() ?? []).filter(thread =>
-      (includeMissing || !this.missingChats.has(thread.id)) && !history?.isArchived?.(thread.host, thread.sessionId) &&
+      thread.role !== 'coordinator' && (includeMissing || !this.missingChats.has(thread.id)) && !history?.isArchived?.(thread.host, thread.sessionId) &&
       thread.bot === bot.room && !(thread.startedAt !== undefined && thread.startedAt < since))
     if (includeMissing) return threads
     // A thread has no working folder. Check closed Cursor chats before showing their titles.
@@ -1662,7 +1688,7 @@ export class ChatView extends ItemView {
       .filter((record) => {
         const conversation = record.mode === 'chat' && isShown(record.status) ? this.manager?.getConversation(record.id) : undefined
         // Of a run from before a restart only the store of the chats knows the Bot.
-        return conversation !== undefined && this.originOf(record, conversation).bot === room
+        return conversation !== undefined && !this.isCoordinator(record, conversation.sessionId) && this.originOf(record, conversation).bot === room
       })
       .sort((left, right) => right.startedAt - left.startedAt)[0]
   }
@@ -2228,9 +2254,11 @@ export class ChatView extends ItemView {
     if (port) {
       let entries: readonly Recovery[] = []
       try { entries = port.chatRecoveries(true) } catch { unreadable = true }
+      const excluded = entries.length ? this.coordinators() : undefined
       for (const item of entries) {
         const { owner, revision } = item
         const { runId, sessionId, project, taskPath } = owner
+        if (excluded?.ids.has(runId) || (sessionId && excluded?.sessions.has(threadKey(owner.host, sessionId)))) continue
         const host = AI_TASK_HOSTS.find(name => name === owner.host)
         if (!host || owner.surface !== 'right' || owner.bot || recovered.some(r => r.runId === runId && r.sessionId === sessionId) ||
           this.paneTabs.some(tab => tab.kind === 'chat' && tab.unsaved && ((tab.runId === runId && (tab.unsaved.retry?.owner.sessionId ?? sessionId) === sessionId) ||
@@ -2298,6 +2326,7 @@ export class ChatView extends ItemView {
         const conversation = manager.getConversation(record.id)
         if (!conversation || record.host === 'shell' || !hasMessages(conversation)) return []
         const origin = this.originOf(record, conversation)
+        if (this.isCoordinator(record, conversation.sessionId)) return []
         const thread = manager.getChatThreads()?.find(conversation.host, conversation.sessionId)
         if (thread && recovered.some(item => item.runId === thread.id && item.sessionId === thread.sessionId) && manager.liveRunOf(thread.id, thread.sessionId) === record) return []
         return [
@@ -2336,9 +2365,11 @@ export class ChatView extends ItemView {
       present.set(path, known)
       return known
     }
-    return new Map(
+    const known = new Map<string, (ChatPlace & { name: string }) | undefined>(
       threads.map((thread) => [threadKey(thread.host, thread.sessionId), { ...this.placeOf(thread, scope, exists), name: this.titleInList(thread, thread.name) }]),
     )
+    for (const key of this.coordinators(threads).sessions) known.set(key, undefined)
+    return known
   }
 
   private elsewhereChats(): ElsewhereChat[] {
@@ -2347,7 +2378,7 @@ export class ChatView extends ItemView {
     const scope = this.currentScreen.scope()
     return shared
       // Those with a Bot are listed on the device they are on.
-      .filter(({ id, bot }) => bot === undefined && !own.has(id))
+      .filter(({ id, bot, role }) => role !== 'coordinator' && bot === undefined && !own.has(id))
       .map((chat) => ({ ...this.placeOf(chat, scope), id: chat.id, host: chat.host, title: chat.name, updatedAt: chat.updatedAt }))
   }
 
@@ -2381,13 +2412,18 @@ export class ChatView extends ItemView {
     return (manager?.getRuns() ?? []).filter((record) => {
       if (record.mode !== 'chat' || record.taskPath !== '' || !LIVE.has(record.status)) return false
       const conversation = manager?.getConversation(record.id)
-      return conversation !== undefined && !hasMessages(conversation)
+      return conversation !== undefined && !this.isCoordinator(record, conversation.sessionId) && !hasMessages(conversation)
     })
   }
 
   /** False when it is gone; it is not opened either when something else was pressed meanwhile. */
   private async openPast(item: AgentSessionListItem, isLast = this.press(), tab?: PaneChat): Promise<boolean> {
     const { manager } = this
+    const excluded = () => this.coordinators().sessions.has(threadKey(item.host, item.id))
+    if (excluded()) {
+      isLast()
+      return false
+    }
     const retained = this.paneTabs.find((t): t is PaneChat => t.kind === 'chat' && !!t.unsaved &&
       t.host === item.host && t.sessionId === item.id)
     if (retained && isLast()) {
@@ -2398,7 +2434,7 @@ export class ChatView extends ItemView {
     const isThere = manager && found && (await found.history.canResume(item))
     const past = isThere ? await manager.readPastChat(item) : null
     const isShown = isLast()
-    if (!manager || !found) return false
+    if (!manager || !found || excluded()) return false
     if (!isThere) {
       notifyGone()
       void this.list?.refresh()
@@ -3937,6 +3973,7 @@ export class ChatView extends ItemView {
     if (closedHere.has(record)) return
     const views = [...openViews]
     const conversation = this.manager?.getConversation(record.id)
+    if (this.isCoordinator(record, conversation?.sessionId)) return
     const bot = conversation && this.originOf(record, conversation).bot
     const id = conversation && this.chatIdOf(record, conversation)
     // Where it is on screen, was closed, or has a tab; otherwise on the right, which shows a tab for it, or with its Bot.
