@@ -31,13 +31,15 @@ export interface ThreadInput {
   stops?: ReadonlyMap<string, { execution: ThreadExecution; month: TaskLogSnapshot }>
 }
 
-interface Source extends Pick<ThreadFacts, 'chat' | 'activity' | 'completion'> {
+export interface ThreadSource extends Pick<ThreadFacts, 'chat' | 'activity' | 'completion'> {
+  sessionId?: string
+  live?: ThreadRun['live']
   summary?: string
   questions: QuestionSource[]
   report?: QuestionSource
 }
 
-function lastReply(items: readonly ChatItem[] = []): string | undefined {
+export function lastReply(items: readonly ChatItem[] = []): string | undefined {
   for (let i = items.length - 1; i >= 0; i--) {
     const item = items[i]
     if (item.kind === 'reply' && item.text.trim()) {
@@ -67,11 +69,11 @@ function unshared(id: string, local: Local | undefined, current: ThreadRun | und
   }
   if (!current?.live || !run || run.id !== id || run.host === 'shell' || !run.origin?.project) return
   return { id, host: run.host, name: run.taskName, project: run.origin.project, task: run.origin.task,
-    role: current.role, startedAt: run.startedAt, updatedAt: run.startedAt, outputs: [] }
+    role: run.origin.role ?? current.role, startedAt: run.startedAt, updatedAt: run.startedAt, outputs: [] }
 }
 
 /** Reserve ids before filtering by project. Even a hidden chat can own a turn or session. */
-export function threadSources(input: ThreadInput): Source[] {
+export function threadSources(input: ThreadInput): ThreadSource[] {
   const chats = new Map<string, { shared?: Chat; local?: Local; runs: ThreadRun[]; conflict?: boolean }>()
   const owners = new Map<string, string | null>()
   function claim(key: string, id: string): void {
@@ -111,18 +113,19 @@ export function threadSources(input: ThreadInput): Source[] {
     if (record.sessionId) claim(`${record.host}:${record.sessionId}`, chatId)
   }
 
-  const result: Source[] = []
+  const result: ThreadSource[] = []
   for (const [id, { shared, local, runs, conflict }] of chats) {
-    if (conflict || !input.project.trim() || runs.some(run => run.role === 'coordinator')) continue
+    if (conflict || !input.project.trim() || runs.some(({ record: { origin }, role }) =>
+      role === 'coordinator' || origin?.role === 'coordinator' || origin?.bot !== undefined || origin?.goal !== undefined)) continue
     const active = runs.filter(run => !run.previous)
     const current = active.length === 1 ? active[0] : undefined
     const chat = shared ?? unshared(id, local, current)
     if (!chat || chat.project !== input.project || chat.bot !== undefined || chat.role === 'coordinator') continue
-    if (local && (chat.host !== local.host || chat.project !== local.project || chat.task !== local.task ||
+    if (local && (chat.host !== local.host || chat.project !== local.project || chat.task !== local.task || chat.role !== local.role ||
         (local.startedAt !== undefined && local.startedAt !== chat.startedAt))) continue
     if (!shared && local?.startedAt === undefined && (!current || !matches(chat, local, current))) continue
 
-    const source: Source = { chat: { ...chat }, questions: [] }
+    const source: ThreadSource = { chat: { ...chat }, questions: [] }
     const stop = input.stops?.get(id)
     if (stop) source.completion = threadCompletion(chat, stop.execution, stop.month)
     result.push(source)
@@ -133,15 +136,18 @@ export function threadSources(input: ThreadInput): Source[] {
     const first = (source.completion && stop?.execution.run) ?? (original.length === 1 ? original[0].record : undefined)
     const sameTask = (r: Run) => !!first && r.taskPath === first.taskPath && r.taskId === first.taskId &&
       r.instanceId === first.instanceId
-    const verified = current && valid.includes(current) &&
+    const verified = current && valid.includes(current) && owners.get(currentRunId(current.record)) === id &&
       (!current.record.taskPath || sameTask(current.record)) ? current : undefined
     if (verified) {
       const { record, live } = verified
       source.chat.updatedAt = Math.max(chat.updatedAt, record.startedAt, record.turns?.startedAt ?? 0,
         record.replyEndedAt ?? 0, record.resumedAt ?? 0, record.usedAt ?? 0)
+      source.live = live
+      source.sessionId = local?.sessionId
       if (live) source.activity = chatActivity(live)
       source.summary = lastReply(live?.items) ?? lastReply(local?.items)
-    } else if (!active.length) {
+    } else if (!runs.length) {
+      source.sessionId = local?.sessionId
       source.summary = lastReply(local?.items)
     }
 

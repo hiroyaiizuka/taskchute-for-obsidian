@@ -1,0 +1,216 @@
+import { createHash } from 'node:crypto'
+import { stringify } from 'yaml'
+import { SharedChatStore } from '@/features/ai-task/chat/SharedChatStore'
+import { readThreadItems, watchProjectThreads } from '@/features/coordinator/threadFeed'
+import type { ThreadList } from '@/features/coordinator/threadList'
+import { ThreadMarkStore } from '@/features/coordinator/threadMarks'
+import type { TaskChutePluginLike } from '@/types'
+import { World } from '@tests/features/ai-task/chatTabs/chatTabsWorld'
+import { BotVault } from '@tests/features/bot/botVault'
+
+jest.mock('obsidian', () =>
+  jest.requireActual<typeof import('@tests/features/ai-task/chatTabs/fakeObsidian')>('@tests/features/ai-task/chatTabs/fakeObsidian')
+    .fakeObsidian(jest.requireActual('obsidian')),
+)
+
+const project = 'A/Plan.md'
+const other = 'B/Plan.md'
+const id = 'ai-run-1-1'
+const host = 'claude'
+const sessionId = 'past-a'
+const chat = { id, host, project, name: 'Plan', startedAt: 10, updatedAt: 20, outputs: [] } as const
+const chats = 'TaskChute/AI/Chats'
+const logs = 'TaskChute/AI/Logs'
+let world: World
+let files: BotVault
+let shared: SharedChatStore
+let plugin: TaskChutePluginLike
+let stop: () => void
+let lists: ThreadList[]
+const error = jest.fn()
+const latest = () => lists[lists.length - 1]
+const watch = (path = project) => {
+  stop = watchProjectThreads(plugin, path, list => lists.push(list), error)
+}
+
+beforeEach(() => {
+  jest.useFakeTimers()
+  world = new World()
+  world.canRead = true
+  files = new BotVault()
+  files.add(project, '')
+  files.add(other, '')
+  files.app.vault.readBinary = async file => new TextEncoder().encode(files.text(file.path)).buffer
+  shared = new SharedChatStore(files.app, () => chats, files.paths.ensureFolderExists)
+  plugin = { app: files.app, aiTaskManager: world.manager, sharedChats: shared,
+    settings: { aiTaskEnabled: true }, licenseManager: { isActive: () => true },
+    pathManager: { ...files.paths, getAiLogsPath: () => logs, getAiLogsMonthPath: () => logs },
+  } as unknown as TaskChutePluginLike
+  lists = []
+  stop = () => undefined
+})
+
+afterEach(() => {
+  stop()
+  world.turnOff()
+  jest.useRealTimers()
+})
+
+test('updates from shared chats and marks, omits the center, Bot and namesake and recovers from failed reads', async () => {
+  watch()
+  await shared.change(id, () => ({ ...chat, role: 'asked' }))
+  await shared.change('ai-run-2-2', () => ({ ...chat, id: 'ai-run-2-2', role: 'coordinator' }))
+  await shared.change('ai-run-3-3', () => ({ ...chat, id: 'ai-run-3-3', bot: 'Bots/B' }))
+  await shared.change('ai-run-4-4', () => ({ ...chat, id: 'ai-run-4-4', project: other }))
+  const marks = new ThreadMarkStore(files.app.vault, () => chats, files.paths.ensureFolderExists)
+  await marks.setPinned(id, 30)
+  await world.settle()
+  const pinned = latest().groups.pinned[0]
+  expect(Object.values(latest().groups).flat()).toEqual([pinned])
+  expect(pinned.chat.role).toBe('asked')
+  expect(await readThreadItems(plugin, project, pinned)).toBeUndefined()
+  const before = lists.length
+  const path = files.only(chats + '/marks')
+  files.write(path, '{')
+  await world.settle()
+  expect(error).toHaveBeenCalledTimes(1)
+  expect(lists).toHaveLength(before)
+  files.write(path, JSON.stringify({ version: 1, chatId: id, closedAt: 40 }))
+  await world.settle()
+  expect(latest().groups.closed[0].chat.id).toBe(id)
+  expect(world.processes).toHaveLength(0)
+})
+
+test('follows live permission and reply changes without opening a view or starting another agent', async () => {
+  watch()
+  const manager = world.manager!
+  const record = await manager.startAgentSession({ host, name: 'Chat', project, cwd: '/vault', prompt: 'Hello' })
+  await world.pass(300)
+  expect(latest().groups.working[0].chat.id).toBe(record.id)
+  const agent = world.processes[0]
+  const abort = new AbortController()
+  const answer = agent.events.onPermission({ sessionId: record.sessionId!, toolCall: { toolCallId: 'one', title: 'Publish' },
+    options: [{ optionId: 'yes', name: 'Allow', kind: 'allow_once' }] }, abort.signal)
+  await world.pass(100)
+  expect(latest().waiting).toBe(1)
+  const row = latest().groups.waiting[0]
+  const items = await readThreadItems(plugin, project, row)
+  expect(items?.some(item => item.kind === 'permission')).toBe(true)
+  abort.abort()
+  await answer
+  agent.reply()
+  await world.pass(300)
+  expect(latest().waiting).toBe(0)
+  expect(latest().groups.resting[0].summary).toBe('Reply 1')
+  expect(world.processes).toHaveLength(1)
+  expect(agent.messages).toEqual(['Hello'])
+})
+
+test('uses only confirmed history, discarding a late read after a switch and detaching all subscriptions', async () => {
+  const manager = world.manager!
+  manager.getChatThreads()!.keep({ ...chat, sessionId })
+  watch()
+  await world.pass(300)
+  const row = latest().groups.resting[0]
+  expect(row.summary).toContain('npm test')
+  expect(await readThreadItems(plugin, other, row)).toBeUndefined()
+  expect((await readThreadItems(plugin, project, row))?.[0]).toMatchObject({ text: 'Question of past-a' })
+  world.holding = 'slow'
+  const pending = readThreadItems(plugin, project, row)
+  await world.pass(100)
+  expect(world.waits[0].what).toBe('file')
+  stop()
+  watch(other)
+  world.holding = null
+  world.waits[0].answer(true)
+  expect(await pending).toBeUndefined()
+  await world.pass(100)
+  expect(Object.values(latest().groups).flat()).toEqual([])
+  stop()
+  const count = lists.length
+  await shared.change(id, () => ({ ...chat, project: other }))
+  files.add(chats + '/marks/' + id + '.json', '{')
+  await world.pass(300)
+  expect(lists).toHaveLength(count)
+  expect(error).not.toHaveBeenCalled()
+  expect(world.processes).toHaveLength(0)
+})
+
+test('refuses ambiguous local sessions until a live resume identifies one, then excludes a conflicting owner', async () => {
+  const manager = world.manager!
+  const threads = manager.getChatThreads()!
+  threads.keep({ ...chat, sessionId: 'old' })
+  threads.keep({ ...chat, sessionId })
+  watch()
+  await world.pass(100)
+  expect(Object.values(latest().groups).flat()).toEqual([])
+  const record = await manager.resumeAgentSession({ host, sessionId, name: 'Resumed', cwd: '/vault' })
+  await world.pass(300)
+  const row = latest().groups.resting[0]
+  expect(row.chat.id).toBe(id)
+  expect((await readThreadItems(plugin, project, row))?.[0]).toMatchObject({ text: 'Question of past-a' })
+  await shared.change(record.id, () => ({ ...chat, id: record.id, project: other }))
+  await world.pass(100)
+  expect(latest().groups.resting[0].summary).toBeUndefined()
+  expect(await readThreadItems(plugin, project, latest().groups.resting[0])).toBeUndefined()
+  expect(world.processes).toHaveLength(1)
+})
+
+test('reads earlier questions and the resumed report, and refreshes when a question changes during a read', async () => {
+  const task = 'Tasks/Test.md'
+  const taskId = 'tc-task-1'
+  const runId = 'ai-run-2-2'
+  const manager = world.manager!
+  manager.getChatThreads()!.keep({ ...chat, task, sessionId })
+  const original = { id, host, taskPath: task, taskId, taskName: 'Task', instanceId: 'row', startedAt: 10,
+    origin: { project, task }, mode: 'chat', status: 'stopped', events: [], sessionId } as const
+  const resumed = { ...original, id: runId, startedAt: 20, status: 'running' as const, events: [] }
+  jest.spyOn(manager, 'getRuns').mockReturnValue([{ ...original, events: [] }, resumed])
+  jest.spyOn(manager, 'liveRunOf').mockReturnValue(resumed)
+  watch()
+  const question = 'Publish?'
+  const dedupeKey = JSON.stringify(['question', 'task', taskId, id, question])
+  const itemId = 'q-' + createHash('sha256').update(dedupeKey).digest('hex')
+  const yaml = stringify({ schemaVersion: 1, kind: 'question', status: 'needs_you', itemId, dedupeKey,
+    createdAt: '2026-12-10T03:04:05Z', runId: id, taskId, question, options: ['A', 'B'] })
+  const path = 'TaskChute/AI/Items/' + itemId + '.md'
+  const text = '---\n' + yaml + '---\n'
+  files.add(path, text)
+  await world.pass(100)
+  expect(latest().groups.waiting[0].pendingQuestions[0].question).toBe(question)
+  files.add(logs + '/' + runId + '.report.json', JSON.stringify({ schemaVersion: 1, runId, taskId,
+    outcome: 'succeeded', summary: 'Resumed', reportedAt: '2026-12-10T03:04:05.000Z' }))
+  await world.pass(100)
+  expect(latest().groups.waiting[0].summary).toBe('Resumed')
+  files.write(path, text.replace('needs_you', 'done'))
+  files.write(path, text)
+  await world.pass(100)
+  expect(latest().waiting).toBe(1)
+  files.rename(path, 'Archive.md')
+  await world.pass(100)
+  expect(latest().waiting).toBe(0)
+})
+
+test('an old list failure cannot replace an update, and a reused project path cannot finish the old read', async () => {
+  await shared.change(id, () => chat)
+  const marks = new ThreadMarkStore(files.app.vault, () => chats, files.paths.ensureFolderExists)
+  await marks.setPinned(id, 30)
+  let reject!: (reason: Error) => void
+  const blocked = new Promise<string>((_, fail) => { reject = fail })
+  const read = jest.spyOn(files.app.vault, 'read').mockReturnValueOnce(blocked)
+  watch()
+  await world.settle()
+  expect(read).toHaveBeenCalledTimes(1)
+  files.write(files.only(chats + '/marks'), JSON.stringify({ version: 1, chatId: id, closedAt: 40 }))
+  await world.settle()
+  expect(latest().groups.closed[0].chat.id).toBe(id)
+  reject(new Error('Old read failed'))
+  await world.settle()
+  expect(error).not.toHaveBeenCalled()
+  expect(lists).toHaveLength(1)
+  files.rename(project, 'Moved.md')
+  files.add(project, '')
+  await world.settle()
+  expect(lists).toHaveLength(1)
+  expect(error).toHaveBeenCalledTimes(1)
+})

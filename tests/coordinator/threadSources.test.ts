@@ -110,3 +110,18 @@ test('a different task instance cannot supply live text or a permission request 
   expect(row.activity).toBeUndefined()
   expect(row.questions).toEqual([{ runId: id, taskId }])
 })
+
+test('the role on the run itself excludes the center even before it has a local or shared row', () => {
+  const origin = { ...record.origin, role: 'coordinator' as const }
+  const runs = [{ ...current, record: { ...record, origin } }]
+  expect(threadSources({ ...input, runs, shared: [], local: [] })).toEqual([])
+})
+
+test('a resumed run cannot borrow live text from a run id reserved by another chat', () => {
+  const next = { ...record, id: 'ai-run-2-2', startedAt: startedAt + 1 }
+  const other = { ...chat, id: next.id, project: 'B/Plan.md' }
+  const runs = [{ ...current, previous: true }, { ...current, record: next }]
+  const [row] = threadSources({ ...input, shared: [chat, other], runs })
+  expect(row.summary).toBeUndefined()
+  expect(row.activity).toBeUndefined()
+})

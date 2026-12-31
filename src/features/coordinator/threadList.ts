@@ -4,7 +4,7 @@ import { projectThreads, type ThreadFacts, type ThreadGroup } from './projectThr
 import { ThreadMarkStore } from './threadMarks'
 import { ThreadQuestionStore, type ThreadQuestion } from './threadQuestions'
 import { readThreadReport } from './threadReport'
-import { threadSources, type ThreadInput } from './threadSources'
+import { threadSources, type ThreadInput, type ThreadSource } from './threadSources'
 
 export interface ThreadRow extends Readonly<ThreadFacts> {
   readonly summary?: string
@@ -37,7 +37,7 @@ export class ThreadListStore {
   private readonly marks: ThreadMarkStore
   private readonly questions: ThreadQuestionStore
   private revision = 0
-  private shown?: { current: () => boolean; rows: readonly ThreadRow[] }
+  private shown?: { current: () => boolean; rows: ReadonlyMap<ThreadRow, ThreadSource> }
 
   constructor(
     private readonly vault: Vault,
@@ -84,7 +84,7 @@ export class ThreadListStore {
           questions: pendingQuestions.length, pendingQuestions })
       }))
       if (!current()) return null
-      this.shown = { current, rows }
+      this.shown = { current, rows: new Map(rows.map((row, index) => [row, sources[index]])) }
       // projectThreads partitions the original rows without copying them.
       return projectThreads(input.project, rows) as ThreadList
     } catch (error) {
@@ -93,10 +93,14 @@ export class ThreadListStore {
     }
   }
 
+  sources(): ReadonlyMap<ThreadRow, ThreadSource> | undefined {
+    return this.shown?.current() ? this.shown.rows : undefined
+  }
+
   /** On refusal, recheck the fresh row and retry only the mark with the original time. Write errors reject. */
   async save(row: ThreadRow, change: Change): Promise<ThreadSaveResult> {
     const shown = this.shown
-    if (!shown?.current() || !shown.rows.includes(row)) return { kind: 'not-saved' }
+    if (!shown?.current() || !shown.rows.has(row)) return { kind: 'not-saved' }
     const { id, task, host, startedAt } = row.chat
     const latest = threadSources(this.snapshot()).find(source => source.chat.id === id)
     if (!latest || latest.chat.host !== host || latest.chat.startedAt !== startedAt || latest.chat.task !== task) {
