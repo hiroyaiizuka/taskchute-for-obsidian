@@ -918,4 +918,71 @@ describe('confirmed month during overlapping saves', () => {
     expect({ kept: await view.wasKept(post), disk: textsOf(savedDays(store)[key]), writes: vault.modify.mock.calls.length })
       .toEqual({ kept: false, disk: undefined, writes: 2 })
   })
+
+  it('keeps a recipe checked while a task is added to the same day', async () => {
+    const { store, vault, service } = setup()
+    await service.loadDay(october(2))
+    const calls = holdVault(vault)
+    const checking = service.updateDay(october(2), day => {
+      day.recipeProgress = { step: { recipePath: 'r.md', checkedStepIds: ['a'], updatedAt: 5 } }
+    })
+    const writing = await letReadsGoUntilWrite(calls)
+    const other = await service.loadDay(october(2))
+    other.duplicatedInstances.push({ instanceId: 'new', originalPath: 'task.md' })
+    const adding = service.saveDay(october(2), other)
+    await settle()
+    writing.go()
+    await letAllGo(calls, 'the earliest call first')
+    await Promise.all([checking, adding])
+    expect(savedDays(store)[key]).toMatchObject({
+      duplicatedInstances: [{ instanceId: 'new' }], recipeProgress: { step: { checkedStepIds: ['a'] } },
+    })
+  })
+
+  it('reading an empty day does not reject a queued post', async () => {
+    const { store, vault, service } = setup()
+    await service.loadDay(october(1))
+    const calls = holdVault(vault)
+    const saving = service.saveDay(october(5), dayWith('first'))
+    const writing = await letReadsGoUntilWrite(calls)
+    const posting = service.updateDay(october(2), () => dayWith('second')).catch((error: Error) => error)
+    await settle()
+    await service.loadDay(october(2))
+    writing.go()
+    await letAllGo(calls, 'the earliest call first')
+    await saving
+    expect(await posting).toMatchObject({ comments: [{ text: 'second' }] })
+    expect(textsOf(savedDays(store)[key])).toEqual(['second'])
+  })
+
+  it('protects a partial file and uses the recovered copy once it can be read', async () => {
+    const { store, vault, service } = setup()
+    vault.modify.mockImplementationOnce(async () => {
+      store.set(PATH, '')
+      throw new Error('disk full')
+    })
+    await expect(service.updateDay(october(2), () => dayWith('failed'))).rejects.toThrow()
+    await service.loadDay(october(2))
+    store.set(PATH, halfWritten())
+    await expect(service.saveDay(october(5), dayWith('later'))).rejects.toBeInstanceOf(DayStateUnreadableError)
+    expect(store.get(PATH)).toBe(halfWritten())
+    store.set(PATH, JSON.stringify({ days: { [key]: dayWith('remote') } }))
+    await service.mergeExternalChange('2026-10')
+    await service.saveDay(october(5), dayWith('later'))
+    expect(commentsByDay(store)).toEqual({ [key]: ['remote'], '2026-10-05': ['later'] })
+  })
+
+  it('keeps the successful first edit when only the second fails', async () => {
+    const { store, vault, view } = setup()
+    await view.ensure(key)
+    const original = view.addComment(newComment('A'))!
+    await view.wasKept(original)
+    vault.modify.mockImplementationOnce(async (file, text) => { store.set(file.path, text) })
+      .mockRejectedValueOnce(new DayStateUnreadableError('2026-10'))
+    const first = view.updateComment(original.id, 'B')!
+    const second = view.updateComment(original.id, 'C')!
+    expect(await Promise.all([view.wasKept(first), view.wasKept(second)])).toEqual([true, false])
+    expect(view.getComments().map(c => c.text)).toEqual(['B'])
+    expect(textsOf(savedDays(store)[key])).toEqual(['B'])
+  })
 })
