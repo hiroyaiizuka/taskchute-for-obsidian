@@ -952,8 +952,8 @@ test('ignores external dataTransfer drops after a detached drag source misses it
   await ui.close()
 })
 
-describe('project folder selection', () => {
-  function conflictVault(savedOrder?: string[], withSingularConflict = true, initialPins: string[] = []) {
+const conflictVault =
+  (savedOrder?: string[], withSingularConflict = true, initialPins: string[] = []) => {
     const mkFolder = (p: string, parent?: TFolder): TFolder =>
       Object.assign(Object.create(TFolder.prototype) as TFolder, { path: p, parent, children: [] as (TFolder | TFile)[] })
     const group = mkFolder('TaskChute')
@@ -1057,8 +1057,8 @@ describe('project folder selection', () => {
       unload() {
         while (cleanups.length > 0) cleanups.pop()?.()
       },
-    }) as unknown as TaskChutePluginLike & Component
-    const pathManager = new PathService(plugin as never)
+    }) as unknown as TaskChutePluginLike & SectionContext['plugin']
+    const pathManager = new PathService(plugin)
     let activeVerified = 0
     let activeChosen = 0
     const origOnVerified = pathManager.onFolderVerified.bind(pathManager)
@@ -1153,166 +1153,169 @@ describe('project folder selection', () => {
     }
   }
 
-  test('Project files location enables reordering without a note change during a folder conflict', async () => {
-    const legacy = 'TaskChute/Project/Legacy.md'
-    const other = 'TaskChute/Projects/Zeta.md'
-    const saved = [legacy, 'Work/B.md', other, 'Work/A.md']
-    const v = conflictVault(saved, true, [legacy])
-    v.makeFile(v.work, 'A')
-    v.makeFile(v.work, 'B')
-    await v.view.onOpen()
-    v.list.render()
-    expect(v.pathManager.getProjectFolderPath()).toBeNull()
-    expect(v.centerPaths()).toEqual([])
+test('Project files location enables reordering without a note change during a folder conflict', async () => {
+  const legacy = 'TaskChute/Project/Legacy.md'
+  const other = 'TaskChute/Projects/Zeta.md'
+  const saved = [legacy, 'Work/B.md', other, 'Work/A.md']
+  const v = conflictVault(saved, true, [legacy])
+  v.makeFile(v.work, 'A')
+  v.makeFile(v.work, 'B')
+  await v.view.onOpen()
+  v.list.render()
+  expect(v.pathManager.getProjectFolderPath()).toBeNull()
+  expect(v.centerPaths()).toEqual([])
 
-    const ctx = { app: v.plugin.app, plugin: v.plugin, update: jest.fn(), refreshDomState: jest.fn() } as SectionContext
-    await projectCandidateSection.handlers!.projectsFolder.write('Work', ctx)
-    expect(v.pathManager.getProjectFolderPath()).toBe('Work')
-    expect(v.localWrites).toEqual([])
-    expect(v.centerPaths()).toEqual(['Work/B.md', 'Work/A.md'])
-
-    const button = v.view.contentEl.querySelector<HTMLElement>('[data-project="Work/A.md"] .bot-view__open')!
-    button.focus()
-    button.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', altKey: true, bubbles: true, cancelable: true }))
-    expect(v.centerPaths()).toEqual(['Work/A.md', 'Work/B.md'])
-    expect(v.localWrites).toEqual([orderKey])
-    expect(JSON.parse(v.local.get(orderKey)!)).toEqual([legacy, 'Work/A.md', other, 'Work/B.md'])
-    expect(v.settings.pinnedProjects).toEqual([legacy])
-    expect(v.saveSettings).toHaveBeenCalledTimes(1)
-    await v.close()
+  await projectCandidateSection.handlers!.projectsFolder.write('Work', {
+    app: v.plugin.app,
+    plugin: v.plugin,
+    update: jest.fn(),
+    refreshDomState: jest.fn(),
   })
+  expect(v.pathManager.getProjectFolderPath()).toBe('Work')
+  expect(v.localWrites).toEqual([])
+  expect(v.centerPaths()).toEqual(['Work/B.md', 'Work/A.md'])
 
-  test('conflicting TaskChute/Project and TaskChute/Projects keep saved order untouched while undecided and redraw sorted upon folder choice', async () => {
-    const v1 = conflictVault()
-    await v1.view.onOpen()
-    v1.list.render()
-    await v1.pathManager.verifyGroupFolderPath('project')
+  const button = v.view.contentEl.querySelector<HTMLElement>('[data-project="Work/A.md"] .bot-view__open')!
+  button.focus()
+  button.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', altKey: true, bubbles: true, cancelable: true }))
+  expect(v.centerPaths()).toEqual(['Work/A.md', 'Work/B.md'])
+  expect(v.localWrites).toEqual([orderKey])
+  expect(JSON.parse(v.local.get(orderKey)!)).toEqual([legacy, 'Work/A.md', other, 'Work/B.md'])
+  expect(v.settings.pinnedProjects).toEqual([legacy])
+  expect(v.saveSettings).toHaveBeenCalledTimes(1)
+  await v.close()
+})
 
-    expect(v1.pathManager.getProjectFolderPath()).toBeNull()
-    expect(v1.centerPaths()).toEqual([])
-    expect(v1.localWrites).toEqual([])
+test('conflicting TaskChute/Project and TaskChute/Projects keep saved order untouched while undecided and redraw sorted upon folder choice', async () => {
+  const v1 = conflictVault()
+  await v1.view.onOpen()
+  v1.list.render()
+  await v1.pathManager.verifyGroupFolderPath('project')
 
-    const zetaHead = v1.list.el.querySelector<HTMLElement>('[data-note="TaskChute/Projects/Zeta.md"] .ai-chat__group-head')!
-    zetaHead.focus()
-    zetaHead.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true, bubbles: true, cancelable: true }))
-    expect(v1.localWrites).toEqual([])
-    expect(v1.local.has(orderKey)).toBe(false)
+  expect(v1.pathManager.getProjectFolderPath()).toBeNull()
+  expect(v1.centerPaths()).toEqual([])
+  expect(v1.localWrites).toEqual([])
 
-    await v1.pathManager.chooseFolderName('project', 'Projects')
-    expect(v1.pathManager.getProjectFolderPath()).toBe('TaskChute/Projects')
-    expect(v1.localWrites).toEqual([])
-    expect(v1.centerPaths()).toEqual([
-      'TaskChute/Projects/Alpha.md',
-      'TaskChute/Projects/Beta.md',
-      'TaskChute/Projects/Zeta.md',
-    ])
-    expect(v1.rightPaths().filter((p) => p.startsWith('TaskChute/Projects/'))).toEqual([
-      'TaskChute/Projects/Alpha.md',
-      'TaskChute/Projects/Zeta.md',
-    ])
-    expect(v1.list.el.querySelector('[data-note="TaskChute/Projects/Alpha.md"] [aria-haspopup="menu"]')).not.toBeNull()
-    expect(v1.list.el.querySelector('[data-note="TaskChute/Project/Legacy.md"] [aria-haspopup="menu"]')).toBeNull()
+  const zetaHead = v1.list.el.querySelector<HTMLElement>('[data-note="TaskChute/Projects/Zeta.md"] .ai-chat__group-head')!
+  zetaHead.focus()
+  zetaHead.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true, bubbles: true, cancelable: true }))
+  expect(v1.localWrites).toEqual([])
+  expect(v1.local.has(orderKey)).toBe(false)
 
-    const betaBtn = v1.view.contentEl.querySelector<HTMLElement>('[data-project="TaskChute/Projects/Beta.md"] .bot-view__open')!
-    betaBtn.focus()
-    betaBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', altKey: true, bubbles: true, cancelable: true }))
-    expect(v1.localWrites).toEqual([orderKey])
-    expect(JSON.parse(v1.local.get(orderKey)!)).toEqual([
-      'TaskChute/Projects/Beta.md',
-      'TaskChute/Projects/Alpha.md',
-      'TaskChute/Projects/Zeta.md',
-    ])
-    await v1.close()
+  await v1.pathManager.chooseFolderName('project', 'Projects')
+  expect(v1.pathManager.getProjectFolderPath()).toBe('TaskChute/Projects')
+  expect(v1.localWrites).toEqual([])
+  expect(v1.centerPaths()).toEqual([
+    'TaskChute/Projects/Alpha.md',
+    'TaskChute/Projects/Beta.md',
+    'TaskChute/Projects/Zeta.md',
+  ])
+  expect(v1.rightPaths().filter((p) => p.startsWith('TaskChute/Projects/'))).toEqual([
+    'TaskChute/Projects/Alpha.md',
+    'TaskChute/Projects/Zeta.md',
+  ])
+  expect(v1.list.el.querySelector('[data-note="TaskChute/Projects/Alpha.md"] [aria-haspopup="menu"]')).not.toBeNull()
+  expect(v1.list.el.querySelector('[data-note="TaskChute/Project/Legacy.md"] [aria-haspopup="menu"]')).toBeNull()
 
-    const initialSaved = ['TaskChute/Project/Legacy.md', 'TaskChute/Projects/Zeta.md', 'TaskChute/Projects/Alpha.md']
-    const initialPins = ['TaskChute/Project/Legacy.md', 'TaskChute/Projects/Alpha.md']
-    const v2 = conflictVault(initialSaved, true, initialPins)
-    expect(v2.listenerCounts()).toEqual({ verified: 1, chosen: 1 })
-    await v2.view.onOpen()
-    v2.list.render()
-    await v2.pathManager.verifyGroupFolderPath('project')
+  const betaBtn = v1.view.contentEl.querySelector<HTMLElement>('[data-project="TaskChute/Projects/Beta.md"] .bot-view__open')!
+  betaBtn.focus()
+  betaBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', altKey: true, bubbles: true, cancelable: true }))
+  expect(v1.localWrites).toEqual([orderKey])
+  expect(JSON.parse(v1.local.get(orderKey)!)).toEqual([
+    'TaskChute/Projects/Beta.md',
+    'TaskChute/Projects/Alpha.md',
+    'TaskChute/Projects/Zeta.md',
+  ])
+  await v1.close()
 
-    const alphaHead = v2.list.el.querySelector<HTMLElement>('[data-note="TaskChute/Projects/Alpha.md"] .ai-chat__group-head')!
-    alphaHead.focus()
-    alphaHead.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', altKey: true, bubbles: true, cancelable: true }))
-    expect(v2.localWrites).toEqual([])
-    expect(JSON.parse(v2.local.get(orderKey)!)).toEqual(initialSaved)
-    expect(v2.settings.pinnedProjects).toEqual(initialPins)
+  const initialSaved = ['TaskChute/Project/Legacy.md', 'TaskChute/Projects/Zeta.md', 'TaskChute/Projects/Alpha.md']
+  const initialPins = ['TaskChute/Project/Legacy.md', 'TaskChute/Projects/Alpha.md']
+  const v2 = conflictVault(initialSaved, true, initialPins)
+  expect(v2.listenerCounts()).toEqual({ verified: 1, chosen: 1 })
+  await v2.view.onOpen()
+  v2.list.render()
+  await v2.pathManager.verifyGroupFolderPath('project')
 
-    await v2.pathManager.chooseFolderName('project', 'Projects')
-    expect(v2.localWrites).toEqual([])
-    expect(v2.settings.pinnedProjects).toEqual(initialPins)
-    expect(v2.centerPaths()).toEqual([
-      'TaskChute/Projects/Alpha.md',
-      'TaskChute/Projects/Zeta.md',
-      'TaskChute/Projects/Beta.md',
-    ])
-    expect(v2.rightPaths()).toEqual([
-      'TaskChute/Projects/Alpha.md',
-      'TaskChute/Projects/Zeta.md',
-      'TaskChute/Project/Legacy.md',
-    ])
+  const alphaHead = v2.list.el.querySelector<HTMLElement>('[data-note="TaskChute/Projects/Alpha.md"] .ai-chat__group-head')!
+  alphaHead.focus()
+  alphaHead.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', altKey: true, bubbles: true, cancelable: true }))
+  expect(v2.localWrites).toEqual([])
+  expect(JSON.parse(v2.local.get(orderKey)!)).toEqual(initialSaved)
+  expect(v2.settings.pinnedProjects).toEqual(initialPins)
 
-    const v2Beta = v2.view.contentEl.querySelector<HTMLElement>('[data-project="TaskChute/Projects/Beta.md"] .bot-view__open')!
-    v2Beta.focus()
-    v2Beta.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', altKey: true, bubbles: true, cancelable: true }))
-    expect(JSON.parse(v2.local.get(orderKey)!)).toEqual([
-      'TaskChute/Project/Legacy.md',
-      'TaskChute/Projects/Beta.md',
-      'TaskChute/Projects/Alpha.md',
-      'TaskChute/Projects/Zeta.md',
-    ])
+  await v2.pathManager.chooseFolderName('project', 'Projects')
+  expect(v2.localWrites).toEqual([])
+  expect(v2.settings.pinnedProjects).toEqual(initialPins)
+  expect(v2.centerPaths()).toEqual([
+    'TaskChute/Projects/Alpha.md',
+    'TaskChute/Projects/Zeta.md',
+    'TaskChute/Projects/Beta.md',
+  ])
+  expect(v2.rightPaths()).toEqual([
+    'TaskChute/Projects/Alpha.md',
+    'TaskChute/Projects/Zeta.md',
+    'TaskChute/Project/Legacy.md',
+  ])
 
-    document.querySelectorAll('.menu').forEach((el) => el.remove())
-    v2.view.contentEl.querySelector<HTMLElement>('[data-project="TaskChute/Projects/Beta.md"] .bot-view__more')!.click()
-    document.querySelector<HTMLElement>('.menu-item[data-icon="pin"]')!.click()
-    await Promise.resolve()
-    expect(v2.settings.pinnedProjects).toEqual([
-      'TaskChute/Project/Legacy.md',
-      'TaskChute/Projects/Alpha.md',
-      'TaskChute/Projects/Beta.md',
-    ])
+  const v2Beta = v2.view.contentEl.querySelector<HTMLElement>('[data-project="TaskChute/Projects/Beta.md"] .bot-view__open')!
+  v2Beta.focus()
+  v2Beta.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', altKey: true, bubbles: true, cancelable: true }))
+  expect(JSON.parse(v2.local.get(orderKey)!)).toEqual([
+    'TaskChute/Project/Legacy.md',
+    'TaskChute/Projects/Beta.md',
+    'TaskChute/Projects/Alpha.md',
+    'TaskChute/Projects/Zeta.md',
+  ])
 
-    v2.makeFile(v2.plural, 'Fresh')
-    expect(v2.centerPaths()).toEqual([
-      'TaskChute/Projects/Beta.md',
-      'TaskChute/Projects/Alpha.md',
-      'TaskChute/Projects/Fresh.md',
-      'TaskChute/Projects/Zeta.md',
-    ])
-    expect(JSON.parse(v2.local.get(orderKey)!)).toContain('TaskChute/Project/Legacy.md')
-    await v2.close()
-    expect(v2.listenerCounts()).toEqual({ verified: 0, chosen: 0 })
+  document.querySelectorAll('.menu').forEach((el) => el.remove())
+  v2.view.contentEl.querySelector<HTMLElement>('[data-project="TaskChute/Projects/Beta.md"] .bot-view__more')!.click()
+  document.querySelector<HTMLElement>('.menu-item[data-icon="pin"]')!.click()
+  await Promise.resolve()
+  expect(v2.settings.pinnedProjects).toEqual([
+    'TaskChute/Project/Legacy.md',
+    'TaskChute/Projects/Alpha.md',
+    'TaskChute/Projects/Beta.md',
+  ])
 
-    const v3 = conflictVault(
-      ['TaskChute/Projects/Beta.md', 'TaskChute/Projects/Alpha.md'],
-      false,
-      ['TaskChute/Projects/Alpha.md'],
-    )
-    expect(v3.listenerCounts()).toEqual({ verified: 1, chosen: 1 })
-    await v3.view.onOpen()
-    v3.list.render()
-    expect(v3.pathManager.getProjectFolderPath()).toBeNull()
-    expect(v3.centerPaths()).toEqual([])
+  v2.makeFile(v2.plural, 'Fresh')
+  expect(v2.centerPaths()).toEqual([
+    'TaskChute/Projects/Beta.md',
+    'TaskChute/Projects/Alpha.md',
+    'TaskChute/Projects/Fresh.md',
+    'TaskChute/Projects/Zeta.md',
+  ])
+  expect(JSON.parse(v2.local.get(orderKey)!)).toContain('TaskChute/Project/Legacy.md')
+  await v2.close()
+  expect(v2.listenerCounts()).toEqual({ verified: 0, chosen: 0 })
 
-    await v3.pathManager.verifyGroupFolderPath('project')
-    expect(v3.pathManager.getProjectFolderPath()).toBe('TaskChute/Projects')
-    expect(v3.localWrites).toEqual([])
-    expect(v3.centerPaths()).toEqual([
-      'TaskChute/Projects/Alpha.md',
-      'TaskChute/Projects/Beta.md',
-      'TaskChute/Projects/Zeta.md',
-    ])
+  const v3 = conflictVault(
+    ['TaskChute/Projects/Beta.md', 'TaskChute/Projects/Alpha.md'],
+    false,
+    ['TaskChute/Projects/Alpha.md'],
+  )
+  expect(v3.listenerCounts()).toEqual({ verified: 1, chosen: 1 })
+  await v3.view.onOpen()
+  v3.list.render()
+  expect(v3.pathManager.getProjectFolderPath()).toBeNull()
+  expect(v3.centerPaths()).toEqual([])
 
-    v3.makeFile(v3.plural, 'Fresh')
-    expect(v3.localWrites).toEqual([orderKey])
-    expect(v3.centerPaths()).toEqual([
-      'TaskChute/Projects/Alpha.md',
-      'TaskChute/Projects/Fresh.md',
-      'TaskChute/Projects/Beta.md',
-      'TaskChute/Projects/Zeta.md',
-    ])
-    await v3.close()
-    expect(v3.listenerCounts()).toEqual({ verified: 0, chosen: 0 })
-  })
+  await v3.pathManager.verifyGroupFolderPath('project')
+  expect(v3.pathManager.getProjectFolderPath()).toBe('TaskChute/Projects')
+  expect(v3.localWrites).toEqual([])
+  expect(v3.centerPaths()).toEqual([
+    'TaskChute/Projects/Alpha.md',
+    'TaskChute/Projects/Beta.md',
+    'TaskChute/Projects/Zeta.md',
+  ])
+
+  v3.makeFile(v3.plural, 'Fresh')
+  expect(v3.localWrites).toEqual([orderKey])
+  expect(v3.centerPaths()).toEqual([
+    'TaskChute/Projects/Alpha.md',
+    'TaskChute/Projects/Fresh.md',
+    'TaskChute/Projects/Beta.md',
+    'TaskChute/Projects/Zeta.md',
+  ])
+  await v3.close()
+  expect(v3.listenerCounts()).toEqual({ verified: 0, chosen: 0 })
 })
