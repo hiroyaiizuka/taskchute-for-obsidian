@@ -21,7 +21,7 @@ export function orderedProjects(plugin: TaskChutePluginLike, extra: readonly str
   )
 }
 
-const dragging = new WeakMap<HTMLElement, { row: HTMLElement; active: () => boolean }>()
+const dragging = new WeakMap<HTMLElement, { path: string; file: TFile; canDrag: () => boolean }>()
 
 export function bindProjectMove(
   plugin: TaskChutePluginLike, list: HTMLElement, row: HTMLElement, handle: HTMLElement, path: string, enabled: () => boolean,
@@ -32,45 +32,54 @@ export function bindProjectMove(
   row.dataset.orderPath = path
   handle.draggable = true
   handle.setAttribute('aria-keyshortcuts', 'Alt+ArrowUp Alt+ArrowDown')
-  const active = () => enabled() && list.isConnected && list.contains(handle) && plugin.aiTaskLifecycleActive !== false &&
-    plugin.app.vault.getFileByPath(path) === file && order.movable(path)
   const rows = () => Array.from(list.querySelectorAll<HTMLElement>('[data-order-path]:not(.is-hidden)'))
-  function move(source: HTMLElement, step?: number): void {
+  const canDrag = () =>
+    enabled() &&
+    list.isConnected &&
+    plugin.aiTaskLifecycleActive !== false &&
+    plugin.app.vault.getFileByPath(path) === file &&
+    order.movable(path) &&
+    rows().some((el) => el.dataset.orderPath === path)
+  const active = () => list.contains(handle) && canDrag()
+  function move(sourcePath: string, step?: number): void {
     if (!active()) return
     const { pins } = orderedProjects(plugin)
-    const paths = rows().map(el => el.dataset.orderPath!).filter(p => order.movable(p) && pins.has(p) === pins.has(path))
-    const from = paths.indexOf(source.dataset.orderPath!)
+    const paths = rows().map((el) => el.dataset.orderPath!).filter((p) => order.movable(p) && pins.has(p) === pins.has(path))
+    const from = paths.indexOf(sourcePath)
     const to = step === undefined ? paths.indexOf(path) : from + step
     if (!order.move(paths, from, to)) return
     notifyProjectOrderChanged(plugin.app)
     if (step !== undefined) {
-      const moved = rows().find(el => el.dataset.orderPath === path)
+      const moved = rows().find((el) => el.dataset.orderPath === path)
       moved?.querySelector<HTMLElement>('[aria-keyshortcuts]')?.focus()
     }
   }
-  handle.addEventListener('keydown', event => {
+  handle.addEventListener('keydown', (event) => {
     if (event.target !== handle || !event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
       !['ArrowUp', 'ArrowDown'].includes(event.key) || !active()) return
     event.preventDefault()
     event.stopPropagation()
-    move(row, event.key === 'ArrowUp' ? -1 : 1)
+    move(path, event.key === 'ArrowUp' ? -1 : 1)
   })
-  handle.addEventListener('dragstart', event => {
+  handle.addEventListener('dragstart', (event) => {
     if (!active()) return event.preventDefault()
-    dragging.set(list, { row, active })
+    dragging.set(list, { path, file, canDrag })
     event.dataTransfer?.setData('application/x-taskchute-project', 'move')
   })
   handle.addEventListener('dragend', () => dragging.delete(list))
-  handle.addEventListener('dragover', event => {
-    if (dragging.has(list) && active()) event.preventDefault()
+  handle.addEventListener('dragover', (event) => {
+    const source = dragging.get(list)
+    if (!source?.canDrag() || !active()) return
+    const { pins } = orderedProjects(plugin)
+    if (pins.has(source.path) === pins.has(path)) event.preventDefault()
   })
-  handle.addEventListener('drop', event => {
+  handle.addEventListener('drop', (event) => {
     const source = dragging.get(list)
     dragging.delete(list)
-    if (!source?.active()) return
+    if (!source?.canDrag()) return
     event.preventDefault()
     event.stopPropagation()
-    move(source.row)
+    move(source.path)
   })
 }
 

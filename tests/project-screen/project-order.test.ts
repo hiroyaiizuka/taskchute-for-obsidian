@@ -1,4 +1,4 @@
-import { Component, TFile, TFolder } from 'obsidian'
+import { Component, Notice, TFile, TFolder } from 'obsidian'
 import { ChatList, type ActiveChat } from '@/features/ai-task/ui/chat/ChatList'
 import { FoldedProjects } from '@/features/ai-task/ui/chat/foldedProjects'
 import { BotView } from '@/features/bot/ui/BotView'
@@ -77,6 +77,8 @@ const localWrite = 'local:' + orderKey
 
 interface FixtureOptions {
   deferStartupResolve?: boolean
+  omitResolvedProperty?: boolean
+  unresolvedSeedNames?: string[]
   seedNames?: string[]
   doneNames?: string[]
 }
@@ -126,22 +128,26 @@ function fixture(
 
   if (options.seedNames) {
     const doneSet = new Set(options.doneNames ?? [])
+    const unresolvedSet = new Set(options.unresolvedSeedNames ?? [])
     for (const name of options.seedNames) {
       const isDone = doneSet.has(name)
+      const isUnresolved = unresolvedSet.has(name) || (options.deferStartupResolve && isDone)
       const file = add(
         name,
         isDone ? `---\nstatus: done\n---\n本文 ${name}` : `本文 ${name}`,
-        options.deferStartupResolve && isDone ? null : isDone ? { status: 'done' } : {},
+        isUnresolved ? null : isDone ? { status: 'done' } : {},
       )
       talks.push(file)
     }
   } else {
-    a = add('A')
-    b = add('B')
-    p = add(pName)
-    quiet = add('Q')
-    rightOnly = add('R', '---\nstatus: done\n---\n本文 R')
-    talks.push(a, b, p, rightOnly, ...existing.map((name) => add(name)))
+    const unresolvedSet = new Set(options.unresolvedSeedNames ?? [])
+    const initialFm = (name: string, done = false) => (unresolvedSet.has(name) ? null : done ? { status: 'done' } : {})
+    a = add('A', '本文 A', initialFm('A'))
+    b = add('B', '本文 B', initialFm('B'))
+    p = add(pName, '本文 ' + pName, initialFm(pName))
+    quiet = add('Q', '本文 Q', initialFm('Q'))
+    rightOnly = add('R', '---\nstatus: done\n---\n本文 R', initialFm('R', true))
+    talks.push(a, b, p, rightOnly, ...existing.map((name) => add(name, '本文 ' + name, initialFm(name))))
   }
 
   const lookup = (target: string): TFile | null => {
@@ -160,8 +166,13 @@ function fixture(
   })
   let ready = false
   const layout: (() => void)[] = []
-  const metadataCache = {
-    resolved: !options.deferStartupResolve,
+  const metadataCache: {
+    resolved?: boolean
+    getFileCache: (file: TFile) => { frontmatter?: Record<string, unknown> } | null
+    on: (kind: string, cb: (file: TFile) => void) => { off: () => void }
+    offref: (ref: { off?: () => void }) => void
+  } = {
+    ...(options.omitResolvedProperty ? {} : { resolved: !options.deferStartupResolve }),
     getFileCache: (file: TFile) => cache.get(file) ?? null,
     on(kind: string, cb: (file: TFile) => void) {
       if (kind === 'changed') {
@@ -720,5 +731,139 @@ test('post-ready create with initially null metadata cache ignores done, instruc
   expect(savedPaths).not.toContain(path('DoneNote'))
   expect(savedPaths).not.toContain(path('Inst'))
   expect(savedPaths).not.toContain(path('Vanished'))
+  await ui.close()
+})
+
+test('reordering still saves after a right-only completed project extends a loaded or saved order with no fresh open projects', async () => {
+  jest.mocked(Notice).mockClear()
+  const f = fixture({ [orderKey]: JSON.stringify(['A', 'B', 'P', 'Q'].map(path)) })
+  const ui = await open(f)
+  expect(ui.snapshot()).toEqual({ center: ['A', 'B', 'P', 'Q'], right: ['A', 'B', 'P', 'R'], pinned: [] })
+  expect(f.writes).toEqual([])
+
+  ui.drag('center', 'B', 'A')
+  expect(Notice).not.toHaveBeenCalled()
+  expect(ui.snapshot()).toEqual({ center: ['B', 'A', 'P', 'Q'], right: ['B', 'A', 'P', 'R'], pinned: [] })
+  expect(f.writes).toEqual([localWrite])
+  expect(JSON.parse(f.local()[orderKey])).toEqual(['B', 'A', 'P', 'Q', 'R'].map(path))
+
+  const r2 = f.add('R2', '---\nstatus: done\n---\n本文 R2')
+  f.talks.push(r2)
+  ui.list.render()
+  ui.drag('right', 'P', 'A')
+  expect(Notice).not.toHaveBeenCalled()
+  expect(ui.snapshot()).toEqual({ center: ['B', 'P', 'A', 'Q'], right: ['B', 'P', 'A', 'R', 'R2'], pinned: [] })
+  expect(f.writes).toEqual([localWrite, localWrite])
+  expect(JSON.parse(f.local()[orderKey])).toEqual(['B', 'P', 'A', 'Q', 'R', 'R2'].map(path))
+  await ui.close()
+})
+
+test('startup without metadataCache.resolved waits for per-file getFileCache via changed events before finalizing order', async () => {
+  const f = fixture(
+    { [orderKey]: JSON.stringify(['B', 'A'].map(path)) },
+    [],
+    'P',
+    [],
+    {
+      omitResolvedProperty: true,
+      seedNames: ['A', 'B', 'C', 'Done', 'Inst'],
+      doneNames: ['Done'],
+      unresolvedSeedNames: ['C', 'Done', 'Inst'],
+    },
+  )
+  expect('resolved' in f.app.metadataCache).toBe(false)
+  f.talks.pop()
+  const ui = await open(f)
+  expect(f.writes).toEqual([])
+
+  f.resolveMetadata(f.lookup(path('Done'))!, { status: 'done' })
+  f.resolveMetadata(f.lookup(path('Inst'))!, { taskchute_kind: 'project-instructions' })
+  expect(f.writes).toEqual([])
+
+  f.resolveMetadata(f.lookup(path('C'))!, { status: 'todo' })
+  jest.advanceTimersByTime(300)
+  expect(ui.snapshot()).toEqual({
+    center: ['B', 'A', 'C'],
+    right: ['B', 'A', 'C', 'Done'],
+    pinned: [],
+  })
+  expect(f.writes).toEqual([])
+
+  f.talks.push(f.add('After'))
+  ui.list.render()
+  expect(f.writes).toEqual([localWrite])
+  expect(ui.snapshot()).toEqual({
+    center: ['After', 'B', 'A', 'C'],
+    right: ['After', 'B', 'A', 'C', 'Done'],
+    pinned: [],
+  })
+  await ui.close()
+})
+
+test('renaming a pinned project before startup metadata resolution finishes preserves the pin', async () => {
+  const f = fixture({}, [], 'P', [path('P')], {
+    omitResolvedProperty: true,
+    unresolvedSeedNames: ['R'],
+  })
+  f.renameP(true)
+  await f.settle()
+  expect(f.settings.pinnedProjects).toEqual([path('Z')])
+  expect(f.stored().pinnedProjects).toEqual([path('Z')])
+
+  const ui = await open(f)
+  f.resolveMetadata(f.lookup(path('R'))!, { status: 'done' })
+  jest.advanceTimersByTime(300)
+  expect(ui.snapshot()).toEqual({
+    center: ['Z', 'A', 'B', 'Q'],
+    right: ['Z', 'A', 'B', 'R'],
+    pinned: ['Z'],
+  })
+  expect(f.writes).toEqual(['settings'])
+  await ui.close()
+})
+
+test('drag survives a mid-drag list redraw and dragover refuses crossing the pin boundary', async () => {
+  const f = fixture({}, [], 'P', [path('P')])
+  const ui = await open(f)
+  expect(ui.snapshot()).toEqual({ center: ['P', 'A', 'B', 'Q'], right: ['P', 'A', 'B', 'R'], pinned: ['P'] })
+
+  for (const side of ['center', 'right'] as const) {
+    const unpinned = ui.handle(side, 'B')
+    const pinnedTarget = ui.handle(side, 'P')
+    const unpinnedTarget = ui.handle(side, 'A')
+    expect(unpinned.dispatchEvent(new Event('dragstart', { bubbles: true, cancelable: true }))).toBe(true)
+
+    const overPinned = new Event('dragover', { bubbles: true, cancelable: true })
+    pinnedTarget.dispatchEvent(overPinned)
+    expect(overPinned.defaultPrevented).toBe(false)
+
+    const overUnpinned = new Event('dragover', { bubbles: true, cancelable: true })
+    unpinnedTarget.dispatchEvent(overUnpinned)
+    expect(overUnpinned.defaultPrevented).toBe(true)
+
+    unpinned.dispatchEvent(new Event('dragend', { bubbles: true, cancelable: true }))
+  }
+  expect(f.writes).toEqual([])
+
+  const detachedSource = ui.handle('center', 'B')
+  expect(detachedSource.dispatchEvent(new Event('dragstart', { bubbles: true, cancelable: true }))).toBe(true)
+
+  ui.view.onAiTaskSettingsChanged()
+  expect(detachedSource.isConnected).toBe(false)
+
+  const freshTarget = ui.handle('center', 'A')
+  expect(freshTarget.isConnected).toBe(true)
+  const overFresh = new Event('dragover', { bubbles: true, cancelable: true })
+  freshTarget.dispatchEvent(overFresh)
+  expect(overFresh.defaultPrevented).toBe(true)
+  freshTarget.dispatchEvent(new Event('drop', { bubbles: true, cancelable: true }))
+  detachedSource.dispatchEvent(new Event('dragend', { bubbles: true, cancelable: true }))
+
+  expect(ui.snapshot()).toEqual({
+    center: ['P', 'B', 'A', 'Q'],
+    right: ['P', 'B', 'A', 'R'],
+    pinned: ['P'],
+  })
+  expect(f.writes).toEqual([localWrite])
   await ui.close()
 })

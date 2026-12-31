@@ -16,6 +16,14 @@ export function notifyProjectOrderChanged(app: App): void {
   orderListeners.get(app)?.forEach((redraw) => redraw())
 }
 
+export function isProjectMetadataReady(app: Pick<App, 'metadataCache'>, file: TFile): boolean {
+  const { metadataCache } = app
+  return (
+    (metadataCache as { resolved?: boolean }).resolved !== false &&
+    (metadataCache.getFileCache(file) != null || file.stat?.size === 0)
+  )
+}
+
 export function projectOrder(app: App): ProjectOrder {
   let order = orders.get(app)
   if (!order) {
@@ -45,6 +53,7 @@ function read(app: App): string[] | undefined {
 class ProjectOrder {
   private saved: string[] | undefined
   private paths: string[]
+  private startupPending = false
   private readonly seen = new Map<string, TFile>()
   private readonly replaced = new Set<string>()
   private readonly held = new Set<string>()
@@ -52,15 +61,16 @@ class ProjectOrder {
 
   constructor(private readonly app: App) {
     this.saved = read(app)
-    this.paths = this.saved ?? []
+    this.paths = this.saved ? [...this.saved] : []
   }
 
-  private save(next: string[]): boolean {
+  private save(next: readonly string[]): boolean {
     const stored = read(this.app)
     if (this.saved && stored && stored.length === this.saved.length && stored.every((p, i) => p === this.saved?.[i])) {
+      const copy = [...next]
       try {
-        this.app.saveLocalStorage(key, next)
-        this.saved = next
+        this.app.saveLocalStorage(key, copy)
+        this.saved = copy
         return true
       } catch {
         new Notice(t('bot.saveFailed', 'Could not save it.'))
@@ -69,6 +79,10 @@ class ProjectOrder {
     }
     new Notice(t('bot.saveFailed', 'Could not save it.'))
     return false
+  }
+
+  setStartupPending(pending: boolean): void {
+    this.startupPending = pending
   }
 
   rememberFile(file: TFile): void {
@@ -98,26 +112,45 @@ class ProjectOrder {
   }
 
   arrange(files: TFile[], pins: Set<string>, extra: readonly string[]) {
-    const resolved = (this.app.metadataCache as { resolved?: boolean }).resolved !== false
     const known = new Set(this.paths)
-    for (const file of files) this.rememberFile(file)
-    if (resolved) {
-      const fresh: string[] = []
-      for (const file of files) {
-        if (known.has(file.path) || this.held.has(file.path) || this.pending.has(file)) continue
-        known.add(file.path)
-        fresh.push(file.path)
+    const fresh: string[] = []
+    for (const file of files) {
+      this.rememberFile(file)
+      if (
+        this.startupPending ||
+        known.has(file.path) ||
+        this.held.has(file.path) ||
+        this.pending.has(file) ||
+        !isProjectMetadataReady(this.app, file)
+      ) {
+        continue
       }
-      fresh.sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }))
-      if (fresh.length > 0) this.paths = [...this.paths, ...fresh]
+      known.add(file.path)
+      fresh.push(file.path)
     }
+    if (fresh.length > 0) {
+      fresh.sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }))
+      this.paths = [...this.paths, ...fresh]
+    }
+    const extraFresh: string[] = []
     for (const path of extra) {
       const file = this.app.vault.getFileByPath(path)
       if (!file) continue
       this.rememberFile(file)
-      if (!resolved || this.pending.has(file) || known.has(path) || this.held.has(path)) continue
+      if (
+        this.startupPending ||
+        known.has(path) ||
+        this.held.has(path) ||
+        this.pending.has(file) ||
+        !isProjectMetadataReady(this.app, file)
+      ) {
+        continue
+      }
       known.add(path)
-      this.paths.push(path)
+      extraFresh.push(path)
+    }
+    if (extraFresh.length > 0) {
+      this.paths = [...this.paths, ...extraFresh]
     }
     for (const path of this.replaced) pins.delete(path)
     const rank = new Map(this.paths.map((path, i) => [path, i]))

@@ -2,7 +2,7 @@ import { type Component, TFile, normalizePath, type App } from 'obsidian'
 import type { PathManagerLike, TaskChutePluginLike } from '@/types'
 import { isFileInFolder, listFilesInFolder } from '@/utils/vaultFiles'
 import { isProjectInstructionsFrontmatter } from './instructions/ProjectInstructionsConfig'
-import { notifyProjectOrderChanged, projectOrder } from './projectOrder'
+import { isProjectMetadataReady, notifyProjectOrderChanged, projectOrder } from './projectOrder'
 
 type PinnedPlugin = Pick<TaskChutePluginLike, 'settings' | 'saveSettings'>
 
@@ -11,37 +11,66 @@ export function watchPinnedProjects(
 ): void {
   const { vault, metadataCache } = plugin.app
   const order = projectOrder(plugin.app)
+  const rememberPins = (): void => {
+    order.rememberStored(normalizePinnedProjects(plugin.settings.pinnedProjects))
+  }
   let ready = false
   let active = true
+  let checkStartup: (() => void) | null = null
+  order.setStartupPending(true)
+  rememberPins()
   plugin.register(() => {
     active = false
+    checkStartup = null
+    order.setStartupPending(false)
   })
+  const allProjectFilesReady = (): boolean => {
+    if ((metadataCache as { resolved?: boolean }).resolved === false) return false
+    const folder = plugin.pathManager.getProjectFolderPath()
+    if (!folder) return true
+    return listFilesInFolder(plugin.app, folder, { markdownOnly: true }).every((file) =>
+      isProjectMetadataReady(plugin.app, file),
+    )
+  }
   plugin.app.workspace.onLayoutReady(() => {
     if (!active) return
-    const finish = (fromResolved: boolean): void => {
+    rememberPins()
+    const finish = (fromAsync: boolean): void => {
       if (!active || ready) return
+      order.setStartupPending(false)
       order.arrange(listOpenProjects(plugin.app, plugin.pathManager), new Set(), [])
-      order.rememberStored(normalizePinnedProjects(plugin.settings.pinnedProjects))
+      rememberPins()
       ready = true
-      if (fromResolved) notifyProjectOrderChanged(plugin.app)
+      if (fromAsync) notifyProjectOrderChanged(plugin.app)
     }
-    const cache = metadataCache as unknown as { resolved?: boolean }
-    if (cache.resolved === false) {
-      const ref = metadataCache.on('resolved', () => {
-        metadataCache.offref(ref)
-        finish(true)
-      })
-      plugin.register(() => metadataCache.offref(ref))
-    } else {
+    if (allProjectFilesReady()) {
       finish(false)
+      return
     }
+    let stopped = false
+    const check = (): void => {
+      if (!active || ready || !allProjectFilesReady()) return
+      stop()
+      finish(true)
+    }
+    const resolvedRef = metadataCache.on('resolved', check)
+    const changedRef = metadataCache.on('changed', check)
+    const stop = (): void => {
+      if (stopped) return
+      stopped = true
+      checkStartup = null
+      metadataCache.offref(resolvedRef)
+      metadataCache.offref(changedRef)
+    }
+    checkStartup = check
+    plugin.register(stop)
   })
   const inProjectFolder = (file: TFile): boolean =>
     isFileInFolder(file, plugin.pathManager.getProjectFolderPath(), { markdownOnly: true })
   plugin.registerEvent(
     vault.on('create', (file) => {
       if (!ready || !(file instanceof TFile) || !inProjectFolder(file)) return
-      if (metadataCache.getFileCache(file) != null || file.stat?.size === 0) {
+      if (isProjectMetadataReady(plugin.app, file)) {
         if (listOpenProjects(plugin.app, plugin.pathManager).includes(file)) {
           order.created(file)
           notifyProjectOrderChanged(plugin.app)
@@ -66,10 +95,14 @@ export function watchPinnedProjects(
   )
   plugin.registerEvent(
     vault.on('rename', (file, oldPath) => {
+      let moved = true
       if (file instanceof TFile) {
-        if (!order.rename(oldPath, file)) return
-      } else order.changePath(oldPath, file.path)
-      syncPinnedProjectsOnRename(plugin, oldPath, file.path)
+        moved = order.rename(oldPath, file)
+      } else {
+        order.changePath(oldPath, file.path)
+      }
+      if (moved) syncPinnedProjectsOnRename(plugin, oldPath, file.path)
+      checkStartup?.()
     }),
   )
   plugin.registerEvent(
@@ -77,6 +110,7 @@ export function watchPinnedProjects(
       if (file instanceof TFile) order.dropPending(file)
       order.changePath(file.path)
       syncPinnedProjectsOnDelete(plugin, file.path)
+      checkStartup?.()
     }),
   )
 }
