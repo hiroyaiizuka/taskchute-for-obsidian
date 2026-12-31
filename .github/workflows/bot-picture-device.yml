@@ -1,0 +1,51 @@
+name: Bot picture and queue on a disposable vault
+
+on:
+  push:
+    branches:
+      - verify/bot-picture-unconfirmed
+
+permissions:
+  contents: read
+
+env:
+  PRODUCT_SHA: 944653ef9001d30ca227732af9ab92493971a229
+  BASE_SHA: 885760ca549622fcdb2ac0d5d93012bada66daca
+
+jobs:
+  device:
+    name: ${{ matrix.kind }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [picture, layout]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Run in a real Obsidian, on a throwaway home and vault
+        env:
+          JOB_KIND: ${{ matrix.kind }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 -o DPkg::Lock::Timeout=120 update -qq >/dev/null
+          sudo apt-get -o Acquire::Retries=3 -o DPkg::Lock::Timeout=120 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libnspr4 libasound2t64 >/dev/null
+          home="$(mktemp -d)"
+          env -i PATH="$PATH" HOME="$home" USERPROFILE="$home" LANG=C.UTF-8 SHELL=/bin/bash CI=true TZ=Asia/Tokyo \
+            PRODUCT_SHA="$PRODUCT_SHA" BASE_SHA="$BASE_SHA" JOB_KIND="$JOB_KIND" \
+            bash .github/bot-picture-device.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: bot-picture-${{ matrix.kind }}
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 14
