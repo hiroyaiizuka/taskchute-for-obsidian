@@ -94,8 +94,10 @@ afterEach(() => {
 
 const all = <T extends HTMLElement = HTMLElement>(selector: string): T[] => Array.from(w.pane!.el.querySelectorAll<T>(selector))
 const sent = (): string[] => w.processes.flatMap(({ messages }) => messages)
+/** A row that is not shown is still in the page. Nobody can press it. */
+const isShown = (el: Element | null | undefined) => !!el && !el.closest('.ai-chat__list .is-hidden')
 async function press(el: HTMLElement | null | undefined, what: string): Promise<void> {
-  if (!el) throw new Error(`Nothing to press for ${what}`)
+  if (!el || !isShown(el)) throw new Error(`Nothing to press for ${what}`)
   el.click()
   await w.pass(500)
 }
@@ -113,7 +115,17 @@ async function say(text: string): Promise<void> {
   ACTIONS.send(w, w.pane!)
   await w.pass(500)
 }
-const pastRow = (id: string) => press(w.pane!.find(`[data-session="${id}"] .ai-chat__row-self`), id)
+/** To the chat with that number: by its row, or, while the row of its copy stands for it, by its tab or from the chats on the page of its project. */
+const pastRow = async (id: string) => {
+  const row = w.pane!.find(`[data-session="${id}"] .ai-chat__row-self`)
+  const thread = w.manager!.getChatThreads()!.list().find(({ sessionId }) => sessionId === id)
+  const at = isShown(row) ? -1 : (w.pane!.view['paneTabs'] as { recovery?: unknown; sessionId?: string; conversation?: { sessionId?: string } | null }[])
+    .findIndex((tab) => !tab.recovery && (tab.conversation?.sessionId ?? tab.sessionId) === id)
+  if (at >= 0) return press(w.pane!.tabs[at].button, id)
+  if (isShown(row) || !thread?.project) return press(row, id)
+  await w.pane!.view.openShared(thread.id)
+  await w.pass(500)
+}
 async function close(): Promise<void> {
   const { tabs, shown } = w.pane!
   await press(tabs.find(({ id }) => id === shown)?.close, '×')
@@ -203,6 +215,11 @@ const ways: Record<string, { rows: string[]; written: string; go(): Promise<void
   },
 }
 
+const openNew = async (chat: string) => {
+  if (chat !== 'a new chat of a project') return chats[chat].open()
+  w.pane!.view.openNew({ project })
+  await w.pass(500)
+}
 async function start(chat: string): Promise<void> {
   if (chat.endsWith('only a goal')) goal = 'Goals/G.md'
   if (chat.startsWith('a past chat of a task')) {
@@ -214,7 +231,7 @@ async function start(chat: string): Promise<void> {
   }
   share()
   await openRight()
-  await chats[chat].open()
+  await openNew(chat)
 }
 
 describe.each(Object.keys(chats).filter((chat) => !chats[chat].ofBot))('%s', (chat) => {
@@ -416,7 +433,7 @@ test.each(['', ...Object.keys(changes)])('after Obsidian was started again the w
   await restart()
   const before = sent()
   const shown = new Set<string>()
-  for (const key of all('[data-run], [data-session]').map(({ dataset }) => dataset.run ? `[data-run="${dataset.run}"]` : `[data-session="${dataset.session}"]`)) {
+  for (const key of all('[data-run], [data-session]').filter(isShown).map(({ dataset }) => dataset.run ? `[data-run="${dataset.run}"]` : `[data-session="${dataset.session}"]`)) {
     w.pane!.find(`${key} .ai-chat__row-self`)?.click()
     await w.pass(500)
     for (const text of [...waiting(), w.pane!.input?.value ?? '']) if (/sent|waits/.test(text)) shown.add(text)
@@ -1264,7 +1281,7 @@ describe.each(['a new chat of a task', 'a past chat of a task'])('Obsidian is st
     await closed('half')
     const before = sent()
     await restart()
-    await press(all('[data-session]').find(({ dataset }) => dataset.session === own)?.querySelector<HTMLElement>('.ai-chat__row-self'), 'the row of the history')
+    await pastRow(own!)
     expect(w.pane!.input?.value).toBe('waits\nnext\nhalf')
     await w.pass(60_000)
     expect(sent()).toEqual(before)
@@ -1444,14 +1461,14 @@ describe.each(['a new chat of a task', 'a past chat of a task'])('Obsidian is st
   })
 })
 
-describe.each(['a new chat', 'a new chat of a task'])('what waits in the copy of %s is moved to the box when its history is opened', (chat) => {
+describe.each(['a new chat of a project', 'a new chat of a task'])('what waits in the copy of %s is moved to the box when its history is opened', (chat) => {
   const COPY = 'Delivery unconfirmed: sent'
   const lines = ['waits', 'next', 'half']
   const times = () => lines.map((line) => sent().filter((text) => text.split('\n').includes(line)).length)
   const row = () => all('.ai-chat__queued').find((each) => each.querySelector('.ai-chat__queued-text')?.textContent === 'waits')
   const openCopy = async () => { await press(copies()[0]?.querySelector<HTMLElement>('.ai-chat__row-self'), 'the row of the copy') }
   let own: string | undefined
-  const openHistory = () => press(all('[data-session]').find(({ dataset }) => dataset.session === own)?.querySelector<HTMLElement>('.ai-chat__row-self'), 'the row of the history')
+  const openHistory = () => pastRow(own!)
   async function answered(): Promise<void> {
     await w.pass(500)
     ACTIONS.reply(w)
@@ -1518,7 +1535,7 @@ describe.each(['a new chat', 'a new chat of a task'])('what waits in the copy of
   const whole = 'waits\nnext\nhalf'
   // The box has all of it once the history is opened first; else all of it stays in the copy.
   // After Obsidian was started again a task's copy offers no Send now while two panes are open.
-  const fromRow = chat === 'a new chat' ? ['waits'] : []
+  const fromRow = chat !== 'a new chat of a task' ? ['waits'] : []
   test.each<[string, string, string[][]]>([
     ['history', 'box', [[whole], []]],
     ['history', 'row', [[], [whole]]],
@@ -1732,7 +1749,7 @@ describe('what is attached to a message that waits', () => {
     expect(waiting()).toHaveLength(before + 1)
   }
   const session = () => w.manager!.getChatThreads()!.list().find(({ id }) => id !== 'old-run' && id !== 'bot-run')?.sessionId ?? 'past-b'
-  const some = ['a new chat', 'a new chat of a task', 'a past chat of a project', 'a past chat of a task']
+  const some = ['a new chat of a project', 'a new chat of a task', 'a past chat of a project', 'a past chat of a task']
 
   test.each(some)('%s: a picture without words does not keep it from being closed, and the words are there again', async (chat) => {
     await start(chat)
@@ -1830,7 +1847,7 @@ describe('what is attached to a message that waits', () => {
       // Its words are never in two places to be sent from: the tab of the copy is closed first.
       await close()
       await w.pass(1000)
-      const itself = all('.ai-chat__row-self').filter((row) => !row.closest('[data-run]')).find((row) => row.textContent?.startsWith(chat === 'a new chat' ? 'sent' : 'T'))
+      const itself = all('.ai-chat__row-self').filter((row) => !row.closest('[data-run]')).find((row) => row.textContent?.startsWith(chat === 'a new chat of a project' ? 'sent' : 'T'))
       await press(itself, 'the row of the chat')
       await w.pass(2000)
       expect(w.pane!.input!.value).toBe('Look')
@@ -2335,7 +2352,7 @@ describe('what is attached to a message that waits', () => {
         await later
         return newSession.call(this)
       })
-      if (chat === 'a new chat') await chats[chat].open()
+      if (chat !== 'a new chat of a task') await openNew(chat)
       else {
         const run = await w.manager!.startRun(note, { mode: 'chat' })
         await w.pass(500)
@@ -2517,7 +2534,7 @@ describe('what is attached to a message that waits', () => {
       })
     })
 
-    describe.each(['a new chat', 'a new chat of a task'])('%s: its first message was sent from its copy and is not answered yet, and it is closed', (chat) => {
+    describe.each(['a new chat of a project', 'a new chat of a task'])('%s: its first message was sent from its copy and is not answered yet, and it is closed', (chat) => {
       const FULL = `behind ${'and more '.repeat(60)}\nthe last line`
       const sendWith = async (...attached: (typeof picture | typeof plan)[]) => {
         inBox('behind', ...attached)
@@ -2816,7 +2833,7 @@ describe('what is attached to a message that waits', () => {
       })
     })
 
-    describe.each(['a new chat', 'a new chat of a task'])('%s: its first message was sent from its copy and is answered, and Obsidian is closed without ×', (chat) => {
+    describe.each(['a new chat of a project', 'a new chat of a task'])('%s: its first message was sent from its copy and is answered, and Obsidian is closed without ×', (chat) => {
       const agent = () => w.processes[w.processes.length - 1]
       const signIn = async () => {
         agent().auth = 'unauthenticated'
@@ -2890,11 +2907,10 @@ describe('what is attached to a message that waits', () => {
         expect(copies()).toHaveLength(1)
         expect(times('next', stored(KEY))).toBe(1)
 
-        await openPast('new-3')
-        expect(w.pane!.input?.value).toBe('next')
+        await openRow()
+        await w.pass(1000)
         expect(reached('next')).toEqual([])
-        await say('next')
-        await w.pass(5000)
+        expect(await sendEach()).toEqual(['next'])
         expect(reached('next')).toEqual(['new-3'])
       })
 
@@ -2915,7 +2931,7 @@ describe('what is attached to a message that waits', () => {
         expect(times('next', stored(KEY))).toBe(0)
       })
 
-      if (chat === 'a new chat') test('the chat with the number that was refused is gone on with and closed: what waits there is not shown in the other, and goes once from its own row', async () => {
+      if (chat === 'a new chat of a project') test('the chat with the number that was refused is gone on with and closed: what waits there is not shown in the other, and goes once from its own row', async () => {
         await signedIn()
         await openPast('new-3')
         await say('next')
@@ -2932,10 +2948,18 @@ describe('what is attached to a message that waits', () => {
 
         await openPast('new-3')
         expect(w.pane!.input?.value).toBe('')
-        await openPast('new-2')
-        expect(w.pane!.input?.value).toBe('mine2')
         expect(reached('mine2')).toEqual([])
-        await say('mine2')
+        for (const at of copies().keys()) {
+          await press(copies()[at].querySelector<HTMLElement>('.ai-chat__row-self'), 'a copy')
+          await w.pass(1000)
+          if (waiting().includes('Not sent: mine2')) break
+        }
+        const row = () => all('.ai-chat__queued').find((each) => each.textContent?.includes('mine2'))
+        const own = copies().find((each) => each.querySelector('.is-active'))
+        await press(button('Resume conversation'), 'Resume conversation')
+        await w.pass(1000)
+        if (!button('Send now', row())) await press(own?.querySelector<HTMLElement>('.ai-chat__row-self'), 'the copy again')
+        await press(button('Send now', row()), 'Send now')
         await w.pass(5000)
         expect(reached('mine2')).toEqual(['new-2'])
       })
@@ -3185,7 +3209,7 @@ describe('what is attached to a message that waits', () => {
       })
     })
 
-    describe.each(['a new chat', 'a new chat of a task'])('%s has no number from its AI yet', (chat) => {
+    describe.each(['a new chat of a project', 'a new chat of a task'])('%s has no number from its AI yet', (chat) => {
       let give: () => void
       /** Two wait for the number, and the third is being written. */
       async function open(text: string, ...attachments: (typeof picture | typeof plan)[]): Promise<void> {
@@ -3198,7 +3222,7 @@ describe('what is attached to a message that waits', () => {
           await later
           return newSession.call(this)
         })
-        if (chat === 'a new chat') await chats[chat].open()
+        if (chat !== 'a new chat of a task') await openNew(chat)
         else {
           const run = await w.manager!.startRun(note, { mode: 'chat' })
           await w.pass(500)
@@ -3293,7 +3317,7 @@ describe('what is attached to a message that waits', () => {
         if (when === 'just after') give()
         await w.pass(60_000)
         // To an AI that had its number before × was confirmed, what came first was handed over.
-        const before = when !== 'long before' ? [] : [chat === 'a new chat' ? 'first' : 'Do the thing']
+        const before = when !== 'long before' ? [] : [chat !== 'a new chat of a task' ? 'first' : 'Do the thing']
         expect(sent()).toEqual(before)
         expect(w.pane!.el.textContent).not.toContain('Not saved')
         await restart()
@@ -3334,7 +3358,7 @@ describe('what is attached to a message that waits', () => {
   })
 
   test('the note is gone when the message is sent: the AI is told where it was, as for any other message', async () => {
-    await start('a new chat')
+    await start('a new chat of a project')
     await say('sent')
     await put('Read this', plan)
     await close()
@@ -3350,7 +3374,7 @@ describe('what is attached to a message that waits', () => {
   })
 
   test('a copy of a version that kept no notes is read as before, also when a note is renamed', async () => {
-    await start('a new chat')
+    await start('a new chat of a project')
     await say('sent')
     await say('waits')
     await close()
@@ -3529,14 +3553,25 @@ describe.each(Object.keys(chats).filter((chat) => !chats[chat].ofBot && !chat.en
   test('its tab is closed, and Obsidian is started again: the words are in its box, and go out once', async () => {
     const before = await stopped()
     const id = w.manager!.getChatThreads()!.list().find(({ sessionId }) => sessionId.startsWith('new'))?.sessionId
+    // Of a chat that has no project, the row of the copy is what leads to it.
+    const isCopyOnly = chat === 'a new chat' || chat.endsWith('in a terminal')
     await close()
-    await pastRow(id ?? (chat.endsWith('in a terminal') ? 'past-a' : 'past-b'))
-    expect(seen()).toEqual({ rows: ['Not sent: waits'], written: '' })
+    if (chat === 'a new chat') await openRow()
+    else await pastRow(id ?? (isCopyOnly ? 'past-a' : 'past-b'))
+    expect(seen()).toEqual({ rows: chat === 'a new chat' ? ['Delivery unconfirmed: sent', 'Not sent: waits'] : ['Not sent: waits'], written: '' })
     await close()
     await restart()
-    await pastRow(id ?? (chat.endsWith('in a terminal') ? 'past-a' : 'past-b'))
-    expect(seen()).toEqual({ rows: [], written: 'waits' })
-    ACTIONS.send(w, w.pane!)
+    if (isCopyOnly) {
+      await openRow()
+      expect(seen()).toEqual({ rows: ['Delivery unconfirmed: sent', 'Not sent: waits'], written: '' })
+      await press(button('Resume conversation'), 'Resume conversation')
+      await openRow()
+      await press(button('Send now', all('.ai-chat__queued').find((row) => row.textContent?.includes('waits'))), 'Send now')
+    } else {
+      await pastRow(id ?? 'past-b')
+      expect(seen()).toEqual({ rows: [], written: 'waits' })
+      ACTIONS.send(w, w.pane!)
+    }
     await w.pass(1000)
     await answer()
     expect(sent()).toEqual([...before, 'waits'])

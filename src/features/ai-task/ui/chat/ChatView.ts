@@ -1507,11 +1507,14 @@ export class ChatView extends ItemView {
 
   /** The number is only of this pane, and the text of another chat with it may still be on the device. */
   private isTaken(id: string): boolean {
-    if ([...openViews].some((view) => view.paneTabs.some((tab) => tab.id === id))) return true
+    return [...openViews].some((view) => view.paneTabs.some((tab) => tab.id === id)) || this.draftOf(id) !== ''
+  }
+
+  private draftOf(id: string): string {
     try {
-      return readDraft(this.host.app, id).text !== ''
+      return readDraft(this.host.app, id).text
     } catch {
-      return false
+      return ''
     }
   }
 
@@ -1957,6 +1960,8 @@ export class ChatView extends ItemView {
     if (!manager) return []
     const scope = this.currentScreen.scope()
     const recovered: ActiveChat[] = []
+    // The copies whose chat has something of its own to be read: its row is shown as well.
+    const besideChat = new Set<string>()
     for (const tab of this.paneTabs) {
       if (tab.kind !== 'chat' || !tab.unsaved || tab.origin?.bot || this.onlyBot) continue
       const copy = tab.unsaved
@@ -1984,6 +1989,8 @@ export class ChatView extends ItemView {
         const personal = personalRows(item)
         if (!personal.length && !item.draft) continue
         const title = personal.some(r => r.evidence === 'unknown') ? t('aiChat.unsent.unconfirmed', 'Delivery unconfirmed') : personal.length ? t('aiChat.held', 'Not sent') : t('aiChat.unsent.draft', 'Draft')
+        // A picture is not kept, so what waits with one goes out from the box of the chat alone.
+        if (personal.some(row => row.hasImage && row.evidence !== 'unknown') || (sessionId && this.draftOf(threadKey(host, sessionId)).trim())) besideChat.add(runId + sessionId)
         recovered.push({
           ...this.placeOf({ project, task: taskPath }, scope), runId, sessionId, host, title, state: 'idle', snippet: '',
           startedAt: manager.getRun(runId)?.startedAt ?? 0,
@@ -1995,6 +2002,11 @@ export class ChatView extends ItemView {
               let tab = this.paneTabs.find((each): each is PaneChat => each.kind === 'chat' && !!each.recovery && sameOwner(each.recovery.owner, latest.owner)) ?? this.chatTabOf(runId, sessionId)
               // What a chat at work was sent from is beside it, and so is what was left by ■ while its box is written in.
               if (tab && !tab.recovery && (this.liveRun(host, sessionId ?? '')?.id === runId || (latest.rows.some(row => row.intent === 'stopped') && isWritten(this.boxOf(tab))))) tab = undefined
+              // After ■ an open tab still shows what waits; one closed with × has nothing to go back to, and its copy gets a tab.
+              if (tab && !tab.recovery && manager.getRun(runId)?.status !== 'interrupted') {
+                if (this.paneTabs.includes(tab)) return void this.openPaneTab(tab.id)
+                tab = undefined
+              }
               if (tab && !tab.recovery) {
                 // It is opened through the tab of its run, which another one may be in front of.
                 if (this.currentDraftTab() !== tab) this.openRun(runId)
@@ -2060,7 +2072,7 @@ export class ChatView extends ItemView {
           },
         ]
       })
-      .concat(recovered)
+      .concat(recovered.map(row => (besideChat.has(row.runId + row.sessionId) ? { ...row, sessionId: undefined } : row)))
       .sort((left, right) => right.startedAt - left.startedAt)
   }
 
