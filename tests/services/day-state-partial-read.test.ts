@@ -945,7 +945,7 @@ describe('confirmed month during overlapping saves', () => {
     })
   })
 
-  it('keeps both duplicates when the first write lands between reading and saving the second', async () => {
+  it.each(['direct', 'store', 'unread store', 'detached copy'])('keeps both duplicates when the first write lands between reading and saving the second via %s', async route => {
     const { store, vault, service } = setup()
     await service.loadDay(october(2))
     const calls = holdVault(vault)
@@ -954,17 +954,35 @@ describe('confirmed month during overlapping saves', () => {
       day.recipeProgress = { step: { recipePath: 'r.md', checkedStepIds: ['a'], updatedAt: 5 } }
     })
     const writing = await letReadsGoUntilWrite(calls)
-    const second = await service.loadDay(october(2))
+    const otherView = route.includes('store') ? makeDayStore(service) : undefined
+    if (route === 'unread store') otherView!.getStateFor(key)
+    await otherView?.ensure(key, false)
+    const second = otherView?.getStateFor(key) ?? await service.loadDay(october(2))
     second.duplicatedInstances.push({ instanceId: 'B', originalPath: 'b.md' })
     writing.go()
     await first
-    const saving = service.saveDay(october(2), second)
+    expect(savedDays(store)[key]).toMatchObject({
+      duplicatedInstances: [{ instanceId: 'A' }],
+      recipeProgress: { step: { checkedStepIds: ['a'] } },
+    })
+    const saving = otherView?.persist(key) ?? service.saveDay(october(2), route === 'detached copy' ? { ...second } : second)
     await letAllGo(calls, 'the earliest call first')
     await saving
     expect(savedDays(store)[key]).toMatchObject({
       duplicatedInstances: [{ instanceId: 'A' }, { instanceId: 'B' }],
       recipeProgress: { step: { checkedStepIds: ['a'] } },
     })
+    if (otherView) {
+      otherView.getStateFor(key).orders = { later: 1 }
+      const later = otherView.persist(key)
+      await letAllGo(calls, 'the earliest call first')
+      await later
+      expect(savedDays(store)[key]).toMatchObject({
+        duplicatedInstances: [{ instanceId: 'A' }, { instanceId: 'B' }],
+        recipeProgress: { step: { checkedStepIds: ['a'] } },
+        orders: { later: 1 },
+      })
+    }
   })
 
   it('keeps a concurrent deletion and hide when reusing another task', async () => {
