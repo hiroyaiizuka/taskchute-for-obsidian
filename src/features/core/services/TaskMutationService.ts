@@ -151,7 +151,7 @@ export default class TaskMutationService {
       if (!dayState.duplicatedInstances.some((dup) => dup.instanceId === newInstance.instanceId)) {
         dayState.duplicatedInstances.push({
           instanceId: newInstance.instanceId,
-          originalPath: task.path,
+          originalPath: task.file?.path ?? task.path,
           slotKey: newInstance.slotKey,
           originalSlotKey,
           timestamp: createdMillis,
