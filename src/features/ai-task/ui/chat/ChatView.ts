@@ -722,7 +722,10 @@ export class ChatView extends ItemView {
   private restoreBotInput(chat: ChatConversation, runId: string): void {
     const record = this.shownRecord()
     const left = this.takeDraft(chat, true, runId)
-    if (this.chatTab && record && this.restoredBotInput.get(this.chatTab) === record) return
+    // The tab restored its draft in fill, with the copy as a fallback. Only
+    // older runs with neither source need to recover the box from undelivered.
+    if (isWritten(this.screen?.composer.draft) ||
+        (this.chatTab && record && this.restoredBotInput.get(this.chatTab) === record)) return
     if (this.chatTab && left && !chat.queue.some(row => row.text === left.text &&
         !!row.hadImages === !!left.hadImages && JSON.stringify(row.attachments) === JSON.stringify(left.attachments))) {
       if (record) this.restoredBotInput.set(this.chatTab, record)

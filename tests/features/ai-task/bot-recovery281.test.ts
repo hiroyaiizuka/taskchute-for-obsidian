@@ -2457,3 +2457,24 @@ test('281 a text warning in the right Bot still asks before resending after Cont
   await wait()
   expect(heard()).toEqual(['plain', 'Continue'])
 })
+
+test('281 Past chats restores a draft only once after resuming a saved row and reloading', async () => {
+  await plus()
+  await write('m0')
+  await write('m1')
+  await restart('kill')
+  button(row('m1')!, 'Send now')!.click()
+  await write('draft', screen(), false)
+  await w.pass(1500)
+  await restart('reload')
+  await openSaved()
+  board['botId'] = (await store.create('Other', 'all', { host: 'codex' })).id
+  board['drawMain']()
+  await wait()
+  board['botId'] = coach.id
+  board['drawMain']()
+  await wait()
+  await openSaved()
+  expect(inputText()).toBe('draft')
+  expect(heard()).toEqual(['m0', 'm1'])
+})
