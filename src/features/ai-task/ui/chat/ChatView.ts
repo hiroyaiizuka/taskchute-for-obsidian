@@ -111,6 +111,7 @@ export interface OnlyBot {
   /** Its folder. */
   room: string
   createdAt?: string
+  chatsChanged?(): void
   currentBot?(): { id: string; room: string; createdAt: string } | undefined
   /** Draws what the screen keeps at the end of the row of tabs. */
   drawEnd?(el: HTMLElement): void
@@ -1183,7 +1184,7 @@ export class ChatView extends ItemView {
 
   private drawTabs(): void {
     this.rememberRightTabs()
-    this.tabs?.render()
+    this.renderBotTabs()
     this.drawPaneTabs()
   }
 
@@ -1399,7 +1400,7 @@ export class ChatView extends ItemView {
       if (id === NEW_CHAT) this.showStart()
       else void this.openPastTab(id)
     }
-    this.tabs?.render()
+    this.renderBotTabs()
   }
 
   private async openPastTab(id: string): Promise<void> {
@@ -1486,20 +1487,63 @@ export class ChatView extends ItemView {
     this.drafts.delete(tab.id)
     if (wasShown && !this.terminal) this.openTab(this.openTabs?.active ?? NEW_CHAT)
     if (record) await this.endRun(record.id)
+    this.renderBotTabs()
+  }
+
+  private lastRows = ''
+
+  private renderBotTabs(): void {
     this.tabs?.render()
+    if (!this.onlyBot?.chatsChanged) return
+    const rows = JSON.stringify(this.botChats())
+    if (rows === this.lastRows) return
+    this.lastRows = rows
+    this.onlyBot.chatsChanged()
+  }
+
+  private botThreads() {
+    const bot = this.onlyBot
+    if (!bot || !this.botMatches(bot.room)) return []
+    const since = Date.parse(bot.createdAt ?? '')
+    return (this.manager?.getChatThreads()?.list() ?? []).filter(thread =>
+      thread.bot === bot.room && !(thread.startedAt !== undefined && thread.startedAt < since))
+  }
+
+  /** Only local threads can be opened here. A resumed thread still has its original tab id. */
+  botChats() {
+    const threads = this.botThreads()
+    if (!threads.length) return []
+    const shared = new Map(this.host.sharedChats?.()?.list().map(chat => [chat.id, chat]))
+    const latest = new Map<string, number>()
+    for (const run of this.manager?.getRuns() ?? []) {
+      if (run.mode !== 'chat' || run.origin?.bot !== this.onlyBot?.room) continue
+      const id = this.manager?.getChatThreads()?.find(run.host, run.sessionId)?.id ?? run.id
+      latest.set(id, Math.max(latest.get(id) ?? 0, run.usedAt ?? run.startedAt))
+    }
+    const seen = new Set<string>()
+    return threads.map(({ id, name, startedAt }) => ({
+      id, title: name || shared.get(id)?.name || t('aiChat.newChat', 'New chat'),
+      at: Math.max(startedAt ?? 0, latest.get(id) ?? 0, shared.get(id)?.updatedAt ?? 0),
+      selected: !this.terminal && id === this.openTabs?.active,
+    })).sort((a, b) => b.at - a.at).filter(({ id }) => !seen.has(id) && seen.add(id)).slice(0, 6)
+  }
+
+  openBotChat(id: string): void {
+    if (!openViews.has(this) || !this.botThreads().some(thread => thread.id === id)) return
+    this.openTab(id)
   }
 
   async choosePast(): Promise<void> {
     const { manager, onlyBot } = this
     const found = manager?.getSessionHistory()
     if (!found || !onlyBot) return
-    const threads = new Map((manager?.getChatThreads()?.list() ?? []).flatMap((thread) => (thread.bot === onlyBot.room ? [[threadKey(thread.host, thread.sessionId), thread]] : [])))
+    const threads = new Map(this.botThreads().map(thread => [threadKey(thread.host, thread.sessionId), thread]))
     await found.history.refresh()
     const { items } = await found.history.page({ folder: found.folder, only: new Set(threads.keys()), limit: Infinity })
     const choices = items.map((item) => ({ item, title: threads.get(threadKey(item.host, item.id))?.name || item.title, when: dayAndTime(item.updatedAt) }))
     new PastChatsModal(this.host.app, choices, (item) => {
       const id = threads.get(threadKey(item.host, item.id))?.id
-      if (id !== undefined) this.openTab(id)
+      if (id !== undefined) this.openBotChat(id)
     }).open()
   }
 
@@ -1806,7 +1850,7 @@ export class ChatView extends ItemView {
           this.openTabs?.close(id)
           if (tab) this.dropTab(tab)
         }
-        this.tabs?.render()
+        this.renderBotTabs()
       },
       (error: unknown) => {
         isLast()
@@ -2262,6 +2306,13 @@ export class ChatView extends ItemView {
     }
     const title = manager.getChatThreads()?.find(item.host, item.id)?.name || item.title
     const chat: PastChat = { host: item.host, sessionId: item.id, cwd: item.cwd, title, item }
+    if (this.onlyBot && !past?.items) {
+      // A history reader that needs an agent must wait for an explicit send.
+      const local = localChat(item.host, undefined, item.id)
+      local.showItems([])
+      this.show({ kind: 'past', chat }, local)
+      return true
+    }
     if (tab && !past?.items) {
       let local = tab.conversation ?? localChat(item.host, undefined, item.id)
       const opening = openingMessages.get(local)

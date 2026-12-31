@@ -749,7 +749,7 @@ const UNITS: ReadonlyArray<[Intl.RelativeTimeFormatUnit, number]> = [
 ]
 
 /** "3 hours ago", in the language of the screens. */
-function timeAgo(at: number): string {
+export function timeAgo(at: number): string {
   const seconds = Math.round((at - Date.now()) / 1000)
   const format = new Intl.RelativeTimeFormat(getCurrentLocale(), { numeric: 'auto' })
   const [unit, size] = UNITS.find(([, length]) => Math.abs(seconds) >= length) ?? ['minute', 60]

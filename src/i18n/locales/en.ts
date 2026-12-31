@@ -1915,6 +1915,7 @@ export const en = {
     screenDay: "Tasks of {date}",
     open: "New chat or terminal",
     terminal: "Terminal",
+    seeAllChats: "See all",
     mainTerminal: "Open this terminal in the main window.",
     newTerminal: "New terminal",
     toTerminal: "Put in terminal",

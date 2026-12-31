@@ -14265,6 +14265,46 @@ body:not(.is-mobile) .ai-chat__composer {
   margin-top: 0;
 }
 
+.bot-view__row > button.bot-view__fold {
+  order: -1;
+  flex: none;
+  width: 22px;
+  height: 24px;
+  padding: 2px;
+}
+
+.bot-view__row:has(.bot-view__fold) > .bot-view__open {
+  padding-inline-start: 0;
+}
+
+.bot-view__chats > button {
+  display: flex;
+  gap: var(--size-4-1);
+  justify-content: space-between;
+  width: 100%;
+  height: 26px;
+  padding: 0 8px 0 32px;
+  background: none;
+  box-shadow: none;
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.bot-view__chats > button:hover {
+  background: var(--background-modifier-hover);
+}
+
+.bot-view__chats > button[aria-current] {
+  background: var(--background-modifier-active-hover);
+  color: var(--text-normal);
+}
+
+.bot-view__time {
+  flex: none;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+
 .bot-view__row {
   display: flex;
   align-items: center;

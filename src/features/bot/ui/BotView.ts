@@ -35,6 +35,7 @@ import { BotNameTakenError } from '../BotStore'
 import { TopGoals, findTarget, projectsOf } from '../botScope'
 import { targetOf, type Bot, type BotItem, type BotSuggestion } from '../botTypes'
 import { getAiQuotas } from '@/features/ai-task/quota/AiQuotas'
+import { drawBotChats } from './botChatRows'
 import { BotHome } from './BotHome'
 import { BotMemo } from './BotMemo'
 import { BotOutputs } from './BotOutputs'
@@ -81,6 +82,7 @@ export class BotView extends ItemView {
   private projectOpenReady: Promise<void> = Promise.resolve()
   private pendingProjectOptions: ProjectShowOptions | undefined = undefined
   private chat: ChatView | null = null
+  private readonly folded = new Set<string>()
   /** What is beside the chat, or in a drawer over it. */
   private sideEl: HTMLElement | null = null
   private sideButton: HTMLElement | null = null
@@ -292,8 +294,8 @@ export class BotView extends ItemView {
 
   private draw(): void {
     if (!this.service.store.loaded || !this.rowsEl) return
-    this.drawList()
     this.drawMain()
+    this.drawList()
   }
 
   private drawList(): void {
@@ -357,6 +359,11 @@ export class BotView extends ItemView {
     row.dataset.bot = bot.id
     drawBadge(row.createSpan({ cls: 'bot-badge' }), this.service.store.waiting(bot.id))
     this.menuButton(row, () => this.botMenu(bot))
+    const chat = this.chat
+    if (isShown && chat?.botChats) drawBotChats(row, chat, this.folded.has(bot.id), () => {
+      if (!this.folded.delete(bot.id)) this.folded.add(bot.id)
+      this.drawList()
+    })
   }
 
   private menuButton(row: HTMLElement, menu: () => Menu): void {
@@ -641,6 +648,7 @@ export class BotView extends ItemView {
         id: bot.id,
         room: bot.room,
         createdAt: bot.createdAt,
+        chatsChanged: () => { if (this.chat === chat) this.drawList() },
         currentBot: () => this.service.store.bot(bot.id),
         drawEnd: (end) => {
           end.parentElement?.prepend(bar)

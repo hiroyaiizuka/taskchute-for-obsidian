@@ -190,3 +190,77 @@ test.each(['handled', 'quit', 'killed'] as const)('Bot and right shells survive 
   expect(middle.xterm!.received).toContain('echo same')
   expect(world.broker.shells).toHaveLength(2)
 })
+
+function rows(pane: Pane) {
+  return Array.from(pane.list.querySelectorAll<HTMLButtonElement>('.bot-view__chat'))
+}
+
+test.each([true, false])('a closed chat opens from its own row only once, without an AI (readable=%s)', async readable => {
+  world.canRead = readable
+  const bot = await open()
+  expect(rows(bot)).toHaveLength(1)
+  expect(bot.find('[aria-label="Past chats"]')).toBeUndefined()
+  rows(bot)[0].click()
+  await world.pass(500)
+  expect(bot.shown).toBe('bot-run')
+  expect(rows(bot)[0].getAttribute('aria-current')).toBe('true')
+  rows(bot)[0].click()
+  await world.pass(500)
+  expect(bot.tabs).toHaveLength(1)
+  bot.tabs[0].close!.click()
+  await world.pass(500)
+  expect(rows(bot)[0].hasAttribute('aria-current')).toBe(false)
+  rows(bot)[0].click()
+  await world.pass(500)
+  expect(bot.shown).toBe('bot-run')
+  if (readable) expect(bot.el.textContent).toContain('Question of past-bot')
+  expect(world.processes).toHaveLength(0)
+})
+
+test('only the latest five are shown with times, a toggle and search, updated on send and close', async () => {
+  const bot = await open()
+  expect(bot.list.querySelector('.bot-view__all-chats')).toBeNull()
+  for (let n = 1; n <= 5; n++) {
+    await add(bot)
+    await send(bot, 'Question ' + n)
+    world.processes[n - 1].reply()
+    await world.pass(800)
+    expect(rows(bot)[0].title).toBe('Question ' + n)
+    bot.tabs.find(t => t.id === bot.shown)!.close!.click()
+    await world.pass(500)
+  }
+  expect(rows(bot).map(row => row.title)).toEqual([5,4,3,2,1].map(n => 'Question ' + n))
+  expect(bot.list.querySelectorAll('.bot-view__time')).toHaveLength(5)
+  bot.list.querySelector<HTMLButtonElement>('.bot-view__fold')!.click()
+  expect(rows(bot)).toHaveLength(0)
+  bot.list.querySelector<HTMLButtonElement>('.bot-view__fold')!.click()
+  expect(rows(bot)).toHaveLength(5)
+  bot.list.querySelector<HTMLButtonElement>('.bot-view__all-chats')!.click()
+  await world.pass(500)
+  expect(world.processes).toHaveLength(5)
+})
+
+test('two inputs send to their own AI once, even while the first is preparing, then stop only the selected chat', async () => {
+  const bot = await open()
+  const a = await add(bot)
+  write(bot, 'first')
+  const b = await add(bot, 'Codex')
+  write(bot, 'second')
+  await select(bot, a)
+  expect(bot.input!.value).toBe('first')
+  world.holding = 'send'
+  await send(bot, 'first')
+  world.holding = null
+  expect(world.waits.length).toBeGreaterThan(0)
+  await select(bot, b)
+  expect(bot.input!.value).toBe('second')
+  await send(bot, 'second')
+  for (const wait of world.waits.splice(0)) wait.answer(true)
+  await world.pass(800)
+  expect(world.processes.map(p => [p.host, p.messages])).toEqual(expect.arrayContaining([['claude', ['first']], ['codex', ['second']]]))
+  expect(world.processes).toHaveLength(2)
+  bot.find('[aria-label="Stop"]')!.click()
+  await world.pass(500)
+  expect(world.processes.find(p => p.host === 'claude')!.isWorking).toBe(true)
+  expect(world.processes.flatMap(p => p.messages).sort()).toEqual(['first', 'second'])
+})

@@ -16,6 +16,7 @@ import type { AgentSessionSource, SessionFileSystem } from '@/features/ai-task/s
 import { SessionArchiveStore } from '@/features/ai-task/sessions/SessionArchiveStore'
 import type { AiTaskHost } from '@/features/ai-task/types'
 import { ChatView, type ChatViewHost } from '@/features/ai-task/ui/chat/ChatView'
+import { drawBotChats } from '@/features/bot/ui/botChatRows'
 import type { TaskChuteSettings } from '@/types'
 import { FakeAcpClient, READY } from '../chat/fakeAcpClient'
 import { forgetElements } from './fakeObsidian'
@@ -128,10 +129,22 @@ export class AgentProcess extends FakeAcpClient {
 export class Pane {
   readonly view: ChatView & { unload(): void }
 
-  constructor(world: World, host: ChatViewHost, readonly isMiddle = false) {
-    this.view = new ChatView({ app: host.app } as unknown as WorkspaceLeaf, host, isMiddle ? { ...world.bot, currentBot: () => world.bot } : undefined)
+  readonly list = document.createElement('div')
+  private folded = false
+
+  private drawList(): void {
+    this.list.empty()
+    drawBotChats(this.list.createDiv(), this.view, this.folded, () => {
+      this.folded = !this.folded
+      this.drawList()
+    })
+  }
+
+  constructor(private readonly world: World, host: ChatViewHost, readonly isMiddle = false) {
+    this.view = new ChatView({ app: host.app } as unknown as WorkspaceLeaf, host, isMiddle ? { ...world.bot, currentBot: () => world.bot, chatsChanged: () => this.drawList() } : undefined)
     Object.defineProperty(this.el, 'clientWidth', { get: () => (world.isNarrow ? 400 : 800) })
     void this.view.onOpen()
+    if (isMiddle) this.drawList()
     // "This screen" lists nothing beside a screen that is not of TaskChute.
     this.el.querySelectorAll<HTMLElement>('.ai-chat__list-tab')[1]?.click()
   }
@@ -162,7 +175,7 @@ export class Pane {
     return Array.from(this.el.querySelectorAll<HTMLElement>(tab), (el) => ({
       id: el.dataset['tab'] ?? el.dataset['chat'] ?? '',
       name: el.querySelector(`${tab}-name`)?.textContent ?? '',
-      isTerminal: el.querySelector('.ai-chat__open-tab-icon') !== null,
+      isTerminal: this.isMiddle ? !!this.world.shellOf(el.dataset['chat'] ?? '') : el.querySelector('.ai-chat__open-tab-icon') !== null,
       button: el.querySelector<HTMLElement>(button) ?? undefined,
       close: el.querySelector<HTMLElement>(`${tab}-close`) ?? undefined,
     }))
@@ -212,6 +225,7 @@ export class World {
   readonly processes: AgentProcess[] = []
   readonly sessions = new Map<string, Session>()
   readonly waits: Wait[] = []
+  readonly botTerminals = new Set<string>()
   readonly copied: string[] = []
   /** The last of these is the one the person is at. */
   readonly panes: Pane[] = []
