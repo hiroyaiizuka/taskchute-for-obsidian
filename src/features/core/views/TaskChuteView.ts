@@ -1,4 +1,4 @@
-import { unverifiedRun, belongs, followLateIds, keepPathSlot, lateKey, ambiguousSlot, moveAssignedSlots, moveSlotOwner, protectedPath, rememberKeys, rememberSlot, separateSlot, takenSince, trackRename, usedAgain } from '@/services/observedRename'
+import { unverifiedRun, belongs, keepPathSlot, lateKey, ambiguousSlot, moveAssignedSlots, moveSlotOwner, protectedPath, rememberKeys, separateSlot, takenSince, trackRename, usedAgain } from '@/services/observedRename'
 import { viewIconId } from '@/ui/viewIcons'
 import { EventRef, ItemView, Notice, Platform, TAbstractFile, TFile, WorkspaceLeaf } from 'obsidian'
 import {
@@ -13,6 +13,7 @@ import {
   VIEW_TYPE_TASKCHUTE,
 } from "@/types"
 import { TimerService } from "@/services/TimerService"
+import { notifyNoteChanged, requireTaskNote, TaskNoteChanged } from "@/services/taskNoteIdentity"
 import { loadTasksRefactored } from "../helpers"
 import {
   InvalidRunningTasksDataError,
@@ -22,6 +23,7 @@ import {
   timersOfNotes,
   RunningTasksService,
   taskFromRunningRecord,
+  timerNoteReplaced,
   timerSelector,
   type RunningTaskDeletion,
 } from "@/features/core/services/RunningTasksService"
@@ -86,11 +88,11 @@ import { showDisambiguateStopTimeDateModal } from "@/ui/modals/DisambiguateStopT
 import TaskViewLayout from "@/ui/layout/TaskViewLayout"
 import { ReminderSettingsModal } from "@/features/reminder/modals/ReminderSettingsModal"
 import { isDeleted as isDeletedEntry, isLegacyDeletionEntry, getEffectiveDeletedAt } from "@/services/dayState/conflictResolver"
-import { peekTaskFolder } from "@/services/folderNames"
+import { peekLogFolder, peekTaskFolder } from "@/services/folderNames"
 import type { PathService } from "@/services/PathService"
 import { SectionConfigService } from "@/services/SectionConfigService"
 import { normalizeReminderTime } from "@/features/reminder/services/ReminderFrontmatterService"
-import { RecipeService, createRecipeProgressKeyForInstance } from "@/features/recipe/services/RecipeService"
+import { RecipeService } from "@/features/recipe/services/RecipeService"
 import { TaskRecipeAssignmentService } from "@/features/recipe/services/TaskRecipeAssignmentService"
 import { RecipeRunPopover } from "@/features/recipe/ui/RecipeRunPopover"
 import { RecipeSelectModal } from "@/features/recipe/modals/RecipeSelectModal"
@@ -275,6 +277,7 @@ export class TaskChuteView
   public readonly recipeService: RecipeService
   private readonly recipeRunPopover: RecipeRunPopover
   private recipeNote?: TFile | null
+  private recipeLogFolder?: string
   public sectionConfig: SectionConfigService
 
   // Date Navigation
@@ -435,10 +438,26 @@ export class TaskChuteView
     this.recipeRunPopover = new RecipeRunPopover({
       service: this.recipeService,
       getDateKey: () => this.getCurrentDateString(),
+      progressTarget: (inst, date, recipe) => {
+        const logFolder = peekLogFolder(this.plugin.pathManager)
+        if (!this.recipeLogFolder || !logFolder || this.dayStateManager.isFolderHeld() ||
+          this.recipeLogFolder !== logFolder) {
+          return { key: '', hold: 'folder' }
+        }
+        // A reload can leave the open popover holding the pre-rename instance.
+        const { file, path, taskId, recipePath } = inst.task
+        const renamed = file && file.path !== path && taskId && !inst.isDuplicate && date === this.getCurrentDateString()
+          ? this.taskInstances.find(row =>
+            row.instanceId === inst.instanceId && row.state === 'running' && !row.isDuplicate && !isDetachedTimer(row) &&
+            row.task.file === file && row.task.taskId === taskId && row.task.recipePath === recipePath)
+          : undefined
+        return this.recipeService.progressTarget(renamed ?? inst, date, recipe, this.dayStateManager.getRecipeProgress(date))
+      },
       getProgress: (key, dateKey) => this.recipeProgressOf(this.recipeNote, key, dateKey),
       setProgress: (key, progress, dateKey) => {
-        if (this.recipeNote) rememberSlot(this.app, key, this.recipeNote)
-        this.dayStateManager.setRecipeProgress(lateKey(this.app, key, this.recipeNote), progress, dateKey)
+        const file = this.recipeNote
+        this.recipeService.progressWriter.set(this.dayStateManager, dateKey, file, key, progress,
+          () => this.recipeRunPopover.unconfirmed(file, dateKey, progress.recipePath))
       },
       openRecipeEditor: (path) => {
         if (!this.isRecipeFeatureEnabled()) return
@@ -885,10 +904,10 @@ export class TaskChuteView
         view.taskCompletionController.showTaskCompletionModal(inst),
       hasCommentData: (inst) =>
         view.taskCompletionController.hasCommentData(inst),
-      showRoutineEditModal: (task, element) =>
-        view.showRoutineEditModal(task, element),
-      toggleRoutine: (task, element) => {
-        void view.toggleRoutine(task, element)
+      showRoutineEditModal: (row, element) =>
+        view.showRoutineEditModal(row.task, element, row),
+      toggleRoutine: (row, element) => {
+        void view.toggleRoutine(row, element)
       },
       showTaskSettingsTooltip: (inst, element) =>
         view.taskSettingsTooltipController.show(inst, element),
@@ -2612,11 +2631,7 @@ export class TaskChuteView
 
     // Not before: a save within the barrier only looks done.
     const day = this.getCurrentDateString()
-    void followLateIds(this.app, this.getCurrentDayState(), async (move) => {
-      // What another device saved meanwhile is taken in first, and the list is read again after that.
-      if (await this.plugin.dayStateService.isCurrent?.(day.slice(0, 7)) === false) throw new Error('The day was changed elsewhere')
-      await this.dayStateManager.mutateSnapshot(day, move)
-    })
+    void this.recipeService.progressWriter.follow(this.dayStateManager, day)
 
     // Process any external changes that arrived during the barrier
     await this.processBarrierPendingExternalChanges()
@@ -3832,15 +3847,15 @@ export class TaskChuteView
   // this is a pass-through, and the navigation hosts hand it routine shapes
   // whose `file` may be absent. TaskData still satisfies RoutineTaskShape, so
   // the task-list callers are unaffected.
-  public showRoutineEditModal(task: RoutineTaskShape, button?: HTMLElement): void {
-    this.routineController.showRoutineEditModal(task, button)
+  public showRoutineEditModal(task: RoutineTaskShape, button?: HTMLElement, row?: TaskInstance): void {
+    this.routineController.showRoutineEditModal(task, button, row)
   }
 
   private async toggleRoutine(
-    task: TaskData,
+    row: TaskInstance,
     button?: HTMLElement,
   ): Promise<void> {
-    await this.routineController.toggleRoutine(task, button)
+    await this.routineController.toggleRoutine(row.task, button, row)
   }
 
   // ===========================================
@@ -4099,11 +4114,18 @@ export class TaskChuteView
 
   /** The task menu's "⚡ Actions" dialog (LEV-338). */
   private showTaskActionsModal(inst: TaskInstance): void {
-    const file = inst.task.file ?? this.app.vault.getAbstractFileByPath(inst.task.path)
-    if (!(file instanceof TFile)) return
+    const file = inst.task.file
+    if (!file || this.app.vault.getAbstractFileByPath(file.path) !== file) {
+      new Notice(this.tv('notices.taskFileMissing', 'Task file not found'))
+      return
+    }
     new TaskActionsModal({
       app: this.app,
       file,
+      checkNote: fields => {
+        if (timerNoteReplaced(inst, this.plugin.pathManager, 'settings')) throw new TaskNoteChanged()
+        requireTaskNote(this.app, inst.task, fields, inst, file)
+      },
       taskTitle: inst.task.displayTitle ?? inst.task.name,
       aiAvailability: evaluateAiTaskAvailability(this.plugin),
       taskFolderPath: peekTaskFolder(this.plugin.pathManager) ?? undefined,
@@ -4630,6 +4652,7 @@ export class TaskChuteView
   }
 
   private showReminderSettingsDialog(inst: TaskInstance): void {
+    const file = inst.task.file
     const currentTime = normalizeReminderTime(inst.task.reminder_time)
     const scheduledTime = inst.task.scheduledTime
     const defaultMinutesBefore = this.plugin.settings.defaultReminderMinutes ?? 5
@@ -4638,12 +4661,8 @@ export class TaskChuteView
       currentTime: currentTime || undefined,
       scheduledTime: scheduledTime || undefined,
       defaultMinutesBefore,
-      onSave: (time: string) => {
-        void this.updateTaskReminderTime(inst, time)
-      },
-      onClear: () => {
-        void this.updateTaskReminderTime(inst, null)
-      },
+      onSave: time => this.updateTaskReminderTime(inst, time, file),
+      onClear: () => this.updateTaskReminderTime(inst, null, file),
     })
     modal.open()
   }
@@ -4658,7 +4677,7 @@ export class TaskChuteView
       new RecipeManagerModal(this.app, this.plugin, {
         initialRecipePath: recipePath,
         onRecipesChanged: reload,
-        unassignFromTask: { taskPath: inst.task.path, onUnassigned: reload },
+        unassignFromTask: { instance: inst, onUnassigned: reload },
       }).open()
       return
     }
@@ -4672,12 +4691,18 @@ export class TaskChuteView
   private showRecipeRunPopover(inst: TaskInstance, anchor: HTMLElement): void {
     if (!this.isRecipeFeatureEnabled()) return
     this.recipeNote = inst.task.file
+    const logFolder = peekLogFolder(this.plugin.pathManager)
+    this.recipeLogFolder = !logFolder || this.dayStateManager.isFolderHeld() ? undefined : logFolder
     void this.recipeRunPopover.show(inst, anchor)
   }
 
   private recipeProgressOf(file: TFile | null | undefined, key: string, dateKey: string) {
     const kept = this.dayStateManager.getRecipeProgress(dateKey)
-    return kept[lateKey(this.app, key, file)] ?? kept[key]
+    const pending = file && this.recipeService.progressWriter.pending(dateKey, file, key)
+    const saved = pending ?? kept[lateKey(this.app, key, file)] ?? kept[key]
+    if (saved || !file) return saved
+    const pathKey = `task:${file.path}${key.slice(key.indexOf('::'))}`
+    return lateKey(this.app, pathKey, file) === key ? kept[pathKey] : undefined
   }
 
   private async getRecipeProgressSummary(inst: TaskInstance): Promise<{ total: number; checked: number } | null> {
@@ -4685,8 +4710,9 @@ export class TaskChuteView
     const recipePath = inst.task.recipePath
     if (!recipePath) return null
     const recipe = await this.recipeService.loadRecipe(recipePath)
-    const key = createRecipeProgressKeyForInstance(inst, recipe.path)
-    const progress = this.recipeProgressOf(inst.task.file, key, this.getCurrentDateString())
+    const date = this.getCurrentDateString()
+    const target = this.recipeService.progressTarget(inst, date, recipe.path, this.dayStateManager.getRecipeProgress(date))
+    const progress = target.hold ? undefined : this.recipeProgressOf(inst.task.file, target.key, date)
     const validStepIds = new Set(recipe.steps.map((step) => step.id))
     const checked = (progress?.checkedStepIds ?? []).filter((stepId) => validStepIds.has(stepId)).length
     return {
@@ -4714,7 +4740,7 @@ export class TaskChuteView
     return true
   }
 
-  private async updateTaskReminderTime(inst: TaskInstance, time: string | null): Promise<void> {
+  private async updateTaskReminderTime(inst: TaskInstance, time: string | null, file = inst.task.file): Promise<void | 'unconfirmed'> {
     try {
       await this.ensureDayStateForCurrentDate()
       const dateKey = this.getCurrentDateString()
@@ -4727,13 +4753,15 @@ export class TaskChuteView
         duplicateEntry.changedAt = { ...duplicateEntry.changedAt, reminderTime: Date.now() }
         await this.persistDayState(dateKey)
       } else {
-        const file = inst.task.file
         if (!file) {
           new Notice(this.tv('notices.taskFileMissing', 'Task file not found'))
           return
         }
 
+        if (this.app.vault.getAbstractFileByPath(file.path) !== file) throw new TaskNoteChanged()
         await this.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
+          if (timerNoteReplaced(inst, this.plugin.pathManager, 'settings')) throw new TaskNoteChanged()
+          requireTaskNote(this.app, inst.task, frontmatter, inst, file)
           if (time === null) {
             delete frontmatter.reminder_time
           } else {
@@ -4769,8 +4797,10 @@ export class TaskChuteView
         : this.tv('messages.reminderSet', 'Reminder set for {time}', { time })
       new Notice(message)
     } catch (error) {
+      if (notifyNoteChanged(error)) return 'unconfirmed'
       console.error('[TaskChute] Failed to update reminder:', error)
       new Notice(this.tv('errors.reminderUpdateFailed', 'Failed to update reminder'))
+      throw error
     }
   }
 
@@ -5365,11 +5395,12 @@ export class TaskChuteView
       getDisplayTitle: (instance) => this.getInstanceDisplayTitle(instance),
       isRoutine: inst.task.isRoutine === true,
       onMoveNonRoutineDate: async (dateKey) => {
-        // Move task to target date, then jump view to that date
-        await this.taskScheduleController.moveTaskToDate(inst, dateKey)
+        const moved = await this.taskScheduleController.moveTaskToDate(inst, dateKey)
+        if (!moved) return
         this.currentDate = this.parseDateString(dateKey)
         this.currentDayState = null
         this.currentDayStateKey = null
+        this.taskHeaderController.refreshDateLabel()
         await this.reloadTasksAndRestore({ runBoundaryCheck: true })
       },
     })

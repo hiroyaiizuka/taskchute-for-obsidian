@@ -2,7 +2,7 @@ import { TFile, type App, type Plugin } from 'obsidian'
 import { extractTaskIdFromFrontmatter as idOf } from './TaskIdManager'
 import { listFilesInFolder } from '@/utils/vaultFiles'
 import { readTaskFrontmatter } from '@/utils/taskFrontmatter'
-import type { DayState, TaskChutePluginLike } from '@/types'
+import type { DayState, RecipeProgressEntry, TaskChutePluginLike } from '@/types'
 import type DayStateStoreService from './DayStateStoreService'
 import type { PathService } from './PathService'
 
@@ -168,16 +168,17 @@ export function rememberKeys(app: Pick<App, 'vault'>, keys: string[]) {
   }
 }
 
-/**
- * The order and the recipe checks of a note without an ID follow it to the ID it got: at once in `state`, then in the file.
- * One write puts them there and takes the old ones away, so a write that fails leaves the old ones.
- */
-export async function followLateIds(app: Pick<App, 'vault'>, state: DayState, save: (move: (day: DayState) => void) => Promise<unknown>) {
+export type LateRecipeEdit = { file: TFile; to: string; original: RecipeProgressEntry; next: RecipeProgressEntry; atId?: boolean }
+
+/** Orders and checks follow the ID together. Publish checks only after the month write succeeds. */
+export async function followLateIds(app: Context, state: DayState,
+  save: (move: (day: DayState) => void) => Promise<unknown>,
+  date: string, edits?: ReadonlyMap<string, LateRecipeEdit>) {
   const moves = new Map<string, string>()
-  // The ID may have it already from here, when it could not be saved before. What else the ID has stays.
+  const recipes = new Map<string, { file: TFile; to: string; original: RecipeProgressEntry }>()
   const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
   const each = (day: DayState, act: (kept: Record<string, unknown>, key: string, to: string) => void) => {
-    for (const kept of [day.orders, day.ordersMeta, day.recipeProgress] as Array<Record<string, unknown> | undefined>) {
+    for (const kept of [day.orders, day.ordersMeta] as Array<Record<string, unknown> | undefined>) {
       for (const [key, to] of moves) if (kept && key in kept && (!(to in kept) || same(kept[to], kept[key]))) act(kept, key, to)
     }
   }
@@ -186,16 +187,67 @@ export async function followLateIds(app: Pick<App, 'vault'>, state: DayState, sa
     if (!file || ambiguousSlot(app, key, file)) continue
     rememberSlot(app, key, file)
     const id = lateIds.get(file)
-    if (id) moves.set(key, key.replace(file.path, () => id))
+    if (!id) continue
+    const original = state.recipeProgress?.[key]
+    if (original) {
+      const to = lateKey(app, key, file)
+      if (to !== key) {
+        const pending = pendingChecks.get(file) ?? new Map<string, string>()
+        pendingChecks.set(file, pending)
+        if (state.recipeProgress?.[to]) pending.delete(date + to)
+        else {
+          pending.set(date + to, key)
+          recipes.set(key, { file, to, original })
+        }
+      }
+    } else moves.set(key, key.replace(file.path, () => id))
   }
   let found = false
   each(state, (kept, key, to) => { kept[to] = kept[key]; found = true })
-  if (!found) return
+  for (const [key, edit] of edits ?? []) {
+    if (edit.atId) recipes.set(key, edit)
+  }
+  if (!found && !recipes.size) return recipes
   try {
-    await save((day) => each(day, (kept, key, to) => { kept[to] = kept[key]; delete kept[key] }))
+    await save(day => {
+      each(day, (kept, key, to) => { kept[to] = kept[key]; delete kept[key] })
+      const kept = day.recipeProgress
+      for (const [key, { file, to, original }] of recipes) {
+        const edit = edits?.get(key)
+        if (!kept || noteOfKey(app, key) !== file || ambiguousSlot(app, key, file) ||
+          lateKey(app, key, file) !== to ||
+          (edit?.atId ? kept[key] || !same(kept[to], original) : kept[to] || !same(kept[key], original)) ||
+          (edit && (edit.file !== file || edit.to !== to || !same(edit.original, original)))) {
+          // mutateSnapshot replays this callback on the live day. A skipped
+          // disk move must never become a successful move only in memory.
+          recipes.delete(key)
+          failedRecipeMoves.add(original)
+          continue
+        }
+        kept[to] = edit?.next ?? kept[key]
+        delete kept[key]
+      }
+    })
+    for (const [key, { file, to }] of recipes) {
+      if (!state.recipeProgress?.[key]) pendingChecks.get(file)?.delete(date + to)
+    }
   } catch (error) {
     console.warn('Could not save what a note kept before it had an ID', error)
+    for (const { original } of recipes.values()) failedRecipeMoves.add(original)
+    return
   }
+  return recipes
+}
+
+// Keep a reference to the existing key, never a second writable copy of the checks.
+const pendingChecks = new WeakMap<TFile, Map<string, string>>()
+export function pendingRecipeKey(file: TFile, date: string, key: string) {
+  return pendingChecks.get(file)?.get(date + key)
+}
+
+const failedRecipeMoves = new WeakSet<RecipeProgressEntry>()
+export function recipeMoveFailed(entry: RecipeProgressEntry) {
+  return failedRecipeMoves.has(entry)
 }
 
 // A new assignment to a free day at a reused path does not claim other days.
@@ -374,20 +426,34 @@ export async function selectedLog(pm: PathService, base: string, app: App, confl
 
 // The log identifies a run by date and instance. Only an accepted local stop
 // links that key to the same file object, never to a later occupant of its path.
-const completed = new WeakMap<TFile, Map<string, () => boolean>>()
+const completed = new WeakMap<object, Map<string, () => TFile | null | undefined>>()
 
 export function rememberRun(plugin: TaskChutePluginLike, file: TFile, date: string, instance: string, base: string, active: () => boolean) {
   const paths = plugin.pathManager
-  const runs = completed.get(file) ?? new Map<string, () => boolean>()
-  runs.set(JSON.stringify([date, instance]), () => plugin.pathManager === paths && active() &&
-    paths.peekGroupFolderPath?.('log') === base && (paths as PathService).canVerify?.() !== false)
-  completed.set(file, runs)
+  const { vault } = plugin.app
+  const runs = completed.get(vault) ?? new Map<string, () => TFile | null | undefined>()
+  const original = new WeakRef(file)
+  runs.set(JSON.stringify([date, instance]), () => {
+    if (plugin.pathManager !== paths || !active() || paths.peekGroupFolderPath?.('log') !== base ||
+        (paths as PathService).canVerify?.() === false) return
+    return original.deref() ?? null
+  })
+  completed.set(vault, runs)
+}
+
+export function forgetRun(app: Pick<App, 'vault'>, date: string, instance: string) {
+  completed.get(app.vault)?.delete(JSON.stringify([date, instance]))
+}
+
+/** A collected original (null) still rules out a replacement. Undefined means no local evidence. */
+export function startedNote(app: { vault: object }, date?: string, instance?: string) {
+  return completed.get(app.vault)?.get(JSON.stringify([date, instance]))?.()
 }
 
 export function linkedRun(app: Context, path: string, date?: string, instance?: string) {
   if (!instance || !date) return false
   const file = app?.vault?.getAbstractFileByPath?.(path)
-  return file instanceof TFile && completed.get(file)?.get(JSON.stringify([date, instance]))?.() === true
+  return file instanceof TFile && startedNote(app, date, instance) === file
 }
 
 export type RenameMatch = (id?: string, date?: string, instance?: string) => boolean

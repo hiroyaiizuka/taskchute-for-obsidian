@@ -900,6 +900,75 @@ describe('AiRunSessionStateStore', () => {
     })
   })
 
+  describe('what waits in a chat', () => {
+    const chat = (id: string, status: 'running' | 'interrupted', waits: readonly string[], events: AiRunSessionSnapshot['record']['events'] = []): AiRunSessionSnapshot => ({
+      record: { ...createSnapshot().record, id, status, mode: 'chat', events, ...(waits.length ? { waiting: waits.map((text, i) => (
+        { id: `${id}-${i}`, attempt: 1, text, evidence: 'notDelivered' as const, intent: 'stopped' as const })) } : {}) },
+      extraArgs: [],
+    })
+    const owner = { runId: 'gone', tabId: 'gone', host: 'claude' as const, surface: 'right' as const, sessionId: 's' }
+    const copies = [{ runId: 'gone', copy: { owner, revision: 1, rows: [{ id: 'r', attempt: 1, text: 'of a stopped chat', evidence: 'notDelivered' as const, intent: 'stopped' as const }] } }]
+    const device = () => {
+      const saved = new Map<string, unknown>()
+      return { saved, loadLocalStorage: (key: string) => saved.get(key) ?? null, saveLocalStorage: (key: string, value: unknown) => void saved.set(key, JSON.parse(JSON.stringify(value))) }
+    }
+    const waitsOf = (runs: AiRunSessionSnapshot[]) => runs.flatMap(({ record }) => record.waiting?.map(({ text }) => text) ?? [])
+
+    test('stays behind more finished runs than are kept, and so does that of a stopped chat', () => {
+      const storage = device()
+      const store = new AiRunSessionStateStore(storage)
+      store.copies = copies
+      expect(store.saveNow([chat('old', 'interrupted', ['one', 'two']), ...Array.from({ length: 20 }, (_, i) => chat(`run-${i}`, 'interrupted', []))])).toBe(true)
+      const next = new AiRunSessionStateStore(storage)
+      const runs = next.load()
+      expect(runs).toHaveLength(12)
+      expect(waitsOf(runs)).toEqual(['one', 'two'])
+      expect(next.copies).toEqual(copies)
+    })
+
+    test('stays when everything else has to go', () => {
+      const storage = device()
+      const store = new AiRunSessionStateStore(storage)
+      store.copies = copies
+      const long = 'x'.repeat(8 * 1024)
+      store.saveNow(Array.from({ length: 400 }, (_, i) => ({ ...chat(`run-${i}`, 'running', [`waits ${i}`], [{ kind: 'user-text', text: long }]),
+        record: { ...chat(`run-${i}`, 'running', [`waits ${i}`]).record, cwd: long } })))
+      const next = new AiRunSessionStateStore(storage)
+      const runs = next.load()
+      expect(runs[0].record.cwd).toBeUndefined()
+      expect(waitsOf(runs)).toEqual(Array.from({ length: 400 }, (_, i) => `waits ${i}`))
+      expect(next.copies).toEqual(copies)
+    })
+
+    test('is only said to be kept when it is', () => {
+      const runs = [chat('run-1', 'running', ['one'])]
+      expect(new AiRunSessionStateStore({ loadLocalStorage: () => null, saveLocalStorage: () => undefined }).saveNow(runs)).toBe(false)
+      expect(new AiRunSessionStateStore({ loadLocalStorage: () => null, saveLocalStorage: () => { throw new Error('quota') } }).saveNow(runs)).toBe(false)
+      const broken = new AiRunSessionStateStore({ loadLocalStorage: () => 'broken', saveLocalStorage: () => undefined })
+      broken.load()
+      expect(broken.saveNow(runs)).toBe(false)
+      const storage = device()
+      const store = new AiRunSessionStateStore(storage)
+      store.load()
+      new AiRunSessionStateStore(storage).saveNow([])
+      expect(store.saveNow(runs)).toBe(false)
+    })
+
+    test('is read when nothing of an earlier release tells of it, and what is no message is left out', () => {
+      const storage = device()
+      new AiRunSessionStateStore(storage).saveNow([chat('run-1', 'running', ['one'])])
+      const state = storage.saved.get(AI_RUN_SESSION_STATE_STORAGE_KEY) as { runs: { record: { waiting?: unknown } }[]; copies?: unknown }
+      state.runs[0].record.waiting = [null, 5, { id: '', attempt: 1, text: 'x' }, { id: 'a', attempt: 0, text: 'x' }, { id: 'b', attempt: 1, text: '' }, { id: 'c', attempt: 2, text: 'kept', evidence: 'unknown', shown: true }]
+      state.copies = [null, { runId: 'x' }, { runId: '', copy: copies[0].copy }]
+      const next = new AiRunSessionStateStore(storage)
+      expect(next.load()[0].record.waiting).toEqual([{ id: 'c', attempt: 2, text: 'kept', evidence: 'unknown', intent: 'stopped', shown: true }])
+      expect(next.copies).toEqual([])
+      delete state.runs[0].record.waiting
+      delete state.copies
+      expect(new AiRunSessionStateStore(storage).load()[0].record.waiting).toBeUndefined()
+    })
+  })
+
   test('contains local-storage read/write exceptions', () => {
     const log = jest.fn()
     const store = new AiRunSessionStateStore(

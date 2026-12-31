@@ -6,6 +6,7 @@ import { TaskData, TaskInstance, TaskChutePluginLike } from '@/types'
 import ProjectPickerModal from '../modals/ProjectPickerModal'
 import { ProjectBoardService } from '@/services/projects'
 import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
+import { notifyNoteChanged, requireTaskNote, TaskNoteChanged } from '@/services/taskNoteIdentity'
 import { t, type ScopedTranslator } from '@/i18n'
 
 export interface ProjectControllerHost {
@@ -104,10 +105,7 @@ export default class ProjectController {
         displayTitle,
         projectFiles,
         currentProjectPath: inst.task.projectPath ?? undefined,
-        onSubmit: async (projectPath) => {
-          await this.setProjectForTask(inst.task, projectPath)
-          this.updateProjectDisplay(inst)
-        },
+        onSubmit: (projectPath) => this.setProjectForTask(inst.task, projectPath, inst),
         // As todo, so it is among the projects this modal offers next time
         // and sits in the board's todo column.
         createProject: async (title) => {
@@ -127,12 +125,16 @@ export default class ProjectController {
     return listOpenProjects(this.host.app, this.host.plugin.pathManager)
   }
 
-  private async writeProject(task: TaskData, file: TFile, project: TFile | null, fallback = ''): Promise<void> {
+  private async writeProject(
+    task: TaskData, file: TFile, project: TFile | null, fallback = '', row?: TaskInstance,
+  ): Promise<void> {
     const link = project ? this.host.app.metadataCache.fileToLinktext(project, file.path, true) : fallback
+    const hasSelectedFile = task.file instanceof TFile
     let written = task.frontmatter
     await this.host.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
-      // A picker can stay open while another task replaces the file.
-      if (task.taskId && task.taskId !== extractTaskIdFromFrontmatter(fm)) {
+      if (hasSelectedFile) {
+        requireTaskNote(this.host.app, task, fm, row, file)
+      } else if (task.taskId && task.taskId !== extractTaskIdFromFrontmatter(fm)) {
         throw new Error('The original task is no longer at this path')
       }
       applyProjectLink(fm, link || null)
@@ -147,21 +149,24 @@ export default class ProjectController {
     task.projectTitle = project?.basename
   }
 
-  async setProjectForTask(task: TaskData, projectPath: string): Promise<void> {
+  async setProjectForTask(task: TaskData, projectPath: string, row?: TaskInstance): Promise<void> {
     try {
       if (!task.file || !(task.file instanceof TFile)) {
         new Notice(this.host.tv('notices.taskFileMissing', 'Task file not found'))
         return
       }
+      if (this.host.app.vault.getAbstractFileByPath(task.file.path) !== task.file) throw new TaskNoteChanged()
 
       const project = projectPath ? this.host.app.vault.getAbstractFileByPath(projectPath) : null
       if (projectPath && !(project instanceof TFile)) {
         new Notice(this.host.tv('project.fileMissingPath', 'Project file not found: {path}', { path: projectPath }))
         return
       }
-      await this.writeProject(task, task.file, project instanceof TFile ? project : null)
+      await this.writeProject(task, task.file, project instanceof TFile ? project : null, '', row)
+      if (row) this.updateProjectDisplay(row)
       new Notice(this.host.tv('project.settingsSaved', 'Project settings saved'))
     } catch (error) {
+      if (notifyNoteChanged(error)) return
       console.error('Failed to set project:', error)
       new Notice(this.host.tv('notices.projectSetFailed', 'Failed to set project'))
     }

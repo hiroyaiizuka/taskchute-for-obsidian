@@ -37,13 +37,12 @@ describe('TaskScheduleController', () => {
     return { factory, handles }
   }
 
+  const sample = Object.assign(new TFile(), { path: 'TASKS/sample.md' })
   const createHost = (overrides: Partial<TaskScheduleControllerHost> = {}) => {
     const vault = {
       getAbstractFileByPath: jest.fn((path: string) => {
         if (path === 'TASKS/sample.md') {
-          const file = new (TFile)()
-          file.path = path
-          return file
+          return sample
         }
         return null
       }),
@@ -70,12 +69,14 @@ describe('TaskScheduleController', () => {
   }
 
   const createInstance = (overrides: InstanceOverrides = {}): TaskInstance => ({
+    ...overrides,
     task: {
+      file: sample,
+      ...overrides.task,
       path: overrides.task?.path ?? 'TASKS/sample.md',
       frontmatter: overrides.task?.frontmatter ?? {},
       name: overrides.task?.name ?? 'sample',
     },
-    ...overrides,
   } as unknown as TaskInstance)
 
   beforeEach(() => {

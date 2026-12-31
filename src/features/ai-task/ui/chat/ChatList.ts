@@ -416,6 +416,10 @@ export class ChatList {
     const waitingEl = head.createSpan({ cls: 'ai-chat__group-waiting' })
     let updateProjectMenu: (() => void) | undefined
     if (!isGoal && this.host.projectMenu) {
+      if (parseKey(id).section === 'projects') {
+        this.host.projectMenu.bindMove(this.sections.projects.rowsEl, el, head, path,
+          () => !this.query && !this.archived && this.tab !== 'screen' && !this.menuLifetime.signal.aborted)
+      }
       const menu = this.host.projectMenu.forHeading(path, this.el, this.menuLifetime.signal)
       const more = iconButton(head, 'more-horizontal', t('bot.more', 'More'), (button) => {
         if (!this.el.contains(button)) return
@@ -451,7 +455,7 @@ export class ChatList {
     return { waitingEl, updateProjectMenu }
   }
 
-  /** Pinned projects first, otherwise the latest conversation first. */
+  /** Project headings share the command center order. Other sections keep recency order. */
   private arrange(shown: readonly ActiveChat[]): void {
     const latest = ({ id, latest }: Group): number =>
       Math.max(latest, ...shown.filter((chat) => this.groupOf(chat) === id).map(({ startedAt }) => startedAt))
@@ -461,9 +465,9 @@ export class ChatList {
       const { el, rowsEl } = this.sections[id]
       const own = order.filter((group) => parseKey(group.id).section === id)
       if (id === 'projects' && this.host.projectMenu) {
-        const pinned = this.host.projectMenu.pinned()
-        const rank = (group: Group) => Number(pinned.has(group.el.dataset.note ?? ''))
-        own.sort((left, right) => rank(right) - rank(left))
+        const path = (group: Group) => group.el.dataset.note ?? ''
+        const compare = this.host.projectMenu.order(own.map(path))
+        own.sort((left, right) => compare(path(left), path(right)))
       }
       // Left in place while the order stays, so that the focus does too.
       if (own.some((group, index) => rowsEl.children[index] !== group.el)) rowsEl.append(...own.map((group) => group.el))

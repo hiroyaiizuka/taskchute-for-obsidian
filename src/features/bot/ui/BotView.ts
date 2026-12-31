@@ -12,11 +12,10 @@ import { openCreateProject } from '@/features/project/createProjectFromDialog'
 import { confirmAndDeleteProject } from '@/features/project/deleteProject'
 import { projectDisplayName } from '@/features/project/instructions/openProjectInstructionsEditor'
 import {
-  isProjectPinned,
   listOpenProjects,
   syncPinnedProjectsOnDelete,
 } from '@/features/project/openProjects'
-import { onProjectPinsChanged, projectMenu } from '@/features/project/projectMenuActions'
+import { bindProjectMove, onProjectPinsChanged, orderedProjects, projectMenu } from '@/features/project/projectMenuActions'
 import { ProjectView, type ProjectShowOptions } from '@/features/project/ui/ProjectView'
 import { createNameModal } from '@/ui/components/NameModal'
 import { createResizeHandle } from '@/ui/components/resizeHandle'
@@ -166,6 +165,7 @@ export class BotView extends ItemView {
       }, NOTES_SETTLE_MS)
     }
     this.registerEvent(this.app.metadataCache.on('changed', notesChanged))
+    this.registerEvent(this.app.vault.on('create', notesChanged))
     this.registerEvent(this.app.vault.on('delete', notesChanged))
     this.registerEvent(
       this.app.vault.on('rename', (file, oldPath) => {
@@ -306,12 +306,14 @@ export class BotView extends ItemView {
     this.heading(el, t('taskChuteView.navigation.projects', 'Projects'), t('bot.create.createProject', 'Create a project'), () =>
       openCreateProject(this.plugin, (file) => this.showProject(file.path)),
     )
-    for (const file of listOpenProjects(this.app, this.plugin.pathManager, this.plugin.settings.pinnedProjects)) {
+    const { files, pins } = orderedProjects(this.plugin)
+    for (const file of files) {
       const name = projectDisplayName(this.plugin, file)
       if (!name.toLowerCase().includes(this.query)) continue
-      const pinned = isProjectPinned(this.plugin.settings.pinnedProjects, file.path)
+      const pinned = pins.has(file.path)
       const row = this.row(el, `📁 ${name}`, file.path === this.projectPath, () => this.showProject(file.path))
       row.dataset.project = file.path
+      bindProjectMove(this.plugin, el, row, row.querySelector<HTMLElement>('.bot-view__open')!, file.path, () => !this.query)
       if (pinned) {
         row.dataset.pinned = 'true'
         const pinMark = row.createSpan({

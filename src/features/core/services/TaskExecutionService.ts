@@ -1,3 +1,4 @@
+import { notifyNoteChanged, readRowNote, requireTaskNote, TaskNoteChanged } from '@/services/taskNoteIdentity'
 import { Notice, App, TFile } from 'obsidian'
 import { REOPENED_AT_KEY } from '@/features/project/board/taskBoardModel'
 import { HeatmapService } from '@/features/log/services/HeatmapService'
@@ -13,7 +14,7 @@ import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
 import { readTaskFrontmatter } from '@/utils/taskFrontmatter'
 import type { PathService } from '@/services/PathService'
 import type { StopDestination } from '@/features/log/services/ExecutionLogDeltaWriter'
-import { isDetachedTimer, liveTimer, taskFromRunningRecord, timerSaveErrorMessage, timerSelector, TimerWriteUnconfirmedError, type RunningTaskDeletion } from './RunningTasksService'
+import { isDetachedTimer, liveTimer, readStopNoteId, taskFromRunningRecord, timerSaveErrorMessage, timerSelector, TimerWriteUnconfirmedError, type RunningTaskDeletion } from './RunningTasksService'
 
 export interface CrossDayStartPayload {
   instance: TaskInstance
@@ -118,6 +119,12 @@ export class TaskExecutionService {
         const d = String(today.getDate()).toString().padStart(2, '0')
         const todayKey = `${y}-${m}-${d}`
         const isDuplicate = this.host.isDuplicateInstance?.(inst) ?? false
+        if (!isDuplicate && !writeTargetDate) {
+          const file = inst.task.file
+          if (!(file instanceof TFile)) throw new TaskNoteChanged()
+          requireTaskNote(this.host.app, inst.task, await readRowNote(this.host.app, file), { ...inst, state: previousState }, file)
+          inst.task.path = file.path
+        }
         inst.date = todayKey
         // A refused start must not hide yesterday's row or move a duplicate.
         if (this.host.handleCrossDayStart && this.host.persistCrossDayRunningTasks) {
@@ -129,14 +136,16 @@ export class TaskExecutionService {
           await writeTargetDate(todayKey)
         } else if (!isDuplicate) {
           try {
-            const file = this.host.app.vault.getAbstractFileByPath(inst.task.path)
+            const file = inst.task.file
             if (file instanceof TFile) {
               await this.host.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
+                requireTaskNote(this.host.app, inst.task, frontmatter, inst, file)
                 frontmatter.target_date = todayKey
                 return frontmatter
               })
-            }
-          } catch {
+            } else throw new TaskNoteChanged()
+          } catch (error) {
+            if (error instanceof TaskNoteChanged) throw error
             /* target date update best effort */
           }
         }
@@ -198,6 +207,7 @@ export class TaskExecutionService {
       } catch {
         /* rollback re-render is best effort */
       }
+      if (notifyNoteChanged(error)) return false
       new Notice(timerSaveErrorMessage((key, fallback) => this.host.tv(key, fallback), error)
         ?? this.host.tv('notices.taskStartFailed', 'Failed to start task'))
       return false
@@ -272,6 +282,7 @@ export class TaskExecutionService {
           }
         }
         if (detached || !file || !row.taskId) {
+          accepted.task.taskId ??= await readStopNoteId(plugin, row)
           accepted.executedTitle = row.taskTitle
           accepted.slotKey = row.slotKey ?? 'none'
         }

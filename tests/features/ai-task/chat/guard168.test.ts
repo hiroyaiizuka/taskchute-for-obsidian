@@ -407,8 +407,26 @@ test('late task metadata allows only a fresh selection on the original card afte
   }
 })
 
-test('late task identity cannot come from a replacement, copied id or changed host',async()=>{
-  for (const change of ['replacement','duplicate','host','cwd']) {
+test('late task identity is that of the note, whatever AI or folder it has by then',async()=>{
+  for (const change of [{ai_task_host:'codex'},{ai_task_cwd:'/other'}]) {
+    const {x,person}=await taskPair()
+    const [item]=x.manager['deps'].sessionState!.readClosed!()!
+    if (!('owner' in item)) throw Error('no task recovery')
+    x.ready(false)
+    const z=x.open(true)
+    x.device.frontmatter.set(path,{ai_task:true,taskId:TASK_ID,...change})
+    x.ready(true)
+    expect(z.manager.chatRecovery(x.run.id)).toEqual(item)
+    expect(await z.manager.checkRecoveryTarget(item)).toMatchObject({host:item.owner.host,id:item.owner.sessionId,cwd:'/vault'})
+    // Nothing is sent before its own chat is gone on with.
+    expect(z.manager.prepareChatRecoveryResend(x.run.id,item.revision,person.id,1)).toBeUndefined()
+    expect(z.peer.prompts).toHaveLength(0)
+    z.manager.prepareForRendererReload()
+  }
+})
+
+test('late task identity cannot come from a replacement or copied id',async()=>{
+  for (const change of ['replacement','duplicate']) {
     const {x,person}=await taskPair()
     const store=x.manager['deps'].sessionState!
     const [item]=store.readClosed!()!
@@ -417,8 +435,6 @@ test('late task identity cannot come from a replacement, copied id or changed ho
     const z=x.open(true)
     if (change==='replacement') x.copy()
     if (change==='duplicate') x.duplicate()
-    if (change==='host') x.device.frontmatter.set(path,{ai_task:true,taskId:TASK_ID,ai_task_host:'codex'})
-    if (change==='cwd') x.device.frontmatter.set(path,{ai_task:true,taskId:TASK_ID,ai_task_cwd:'/other'})
     x.ready(true)
     expect([change,z.manager.chatRecovery(x.run.id)]).toEqual([change,undefined])
     expect(await z.manager.checkRecoveryTarget(item)).toBeUndefined()

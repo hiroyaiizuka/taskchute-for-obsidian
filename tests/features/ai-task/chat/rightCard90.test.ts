@@ -127,7 +127,7 @@ test('card refuses a copied tab and another surface then binds the real tab only
   expect(x.bind()).toBeUndefined()
 })
 test('card refuses missing duplicate changed task ID or recreated file before hold',async()=>{
-  for (const cause of ['missing','duplicate','changed','recreated','vault','host']){
+  for (const cause of ['missing','duplicate','changed','recreated','vault']){
     const x=await card()
     const hold=x.stage()
     if(cause==='missing')x.config.taskId=''
@@ -135,10 +135,16 @@ test('card refuses missing duplicate changed task ID or recreated file before ho
     if(cause==='changed')x.config.taskId='other'
     if(cause==='recreated')x.replace()
     if(cause==='vault')x.move()
-    if(cause==='host')x.config.ai_task_host='codex'
     expect(hold()).toBe('unavailable')
     expect(x.store.readBeforeFirst()).toEqual([])
   }
+})
+test('card is of the AI that its chat was started with, whatever the note says by then',async()=>{
+  const x=await card()
+  const hold=x.stage()
+  x.config.ai_task_host='codex'
+  expect(hold()).toBe('saved')
+  expect(x.store.readBeforeFirst()).toEqual([expect.objectContaining({owner:expect.objectContaining({host:'claude'})})])
 })
 test('card rejects late session and never classifies a handed message as not delivered',async()=>{
   const x=await card()

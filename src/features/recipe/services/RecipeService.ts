@@ -1,6 +1,11 @@
+import { ambiguousSlot, belongs, lateKey, pendingRecipeKey, recipeMoveFailed, rememberSlot } from '@/services/observedRename'
+import { isDetachedTimer } from '@/features/core/services/RunningTasksService'
+import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
+import { RecipeProgressWriter } from './RecipeProgressWriter'
+import { requireTaskNote, TaskNoteChanged } from '@/services/taskNoteIdentity'
 import { mergeEdit } from '@/utils/changedElsewhere'
 import { Notice, TFile, normalizePath } from 'obsidian'
-import type { TaskChutePluginLike, TaskInstance } from '@/types'
+import type { RecipeProgressEntry, TaskChutePluginLike, TaskInstance } from '@/types'
 import { t } from '@/i18n'
 import { listFilesInFolder } from '@/utils/vaultFiles'
 import { RecipeDocumentCodec } from './RecipeDocumentCodec'
@@ -58,7 +63,12 @@ export function createRecipeProgressKeyForInstance(instance: TaskInstance, recip
   if (instance.isDuplicate !== true && generatedBaseInstancePattern.test(instance.instanceId)) {
     subject = `task:${String(instance.task.taskId ?? instance.task.path)}`
   }
-  return createRecipeProgressKey(subject, recipePath)
+  const key = createRecipeProgressKey(subject, recipePath)
+  const date = /_(\d{4}-\d{2}-\d{2})_base2*$/u.exec(instance.instanceId)?.[1]
+  if (!instance.isDuplicate && date && instance.task.file && instance.task.taskId) {
+    return pendingRecipeKey(instance.task.file, date, key) ?? key
+  }
+  return key
 }
 
 export function createRecipeStepId(index: number, text: string): string {
@@ -112,10 +122,94 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
 }
 
+export interface RecipeProgressTarget {
+  key: string
+  hold?: 'split' | 'unverified' | 'replaced' | 'folder' | 'unsaved'
+  taskRecord?: RecipeProgressEntry
+  rowRecord?: RecipeProgressEntry
+}
+
+// A file reference is evidence only within this open vault, never across a restart.
+type RecipeRow = { file: TFile; path: string; taskId?: string }
+const recipeRows = new WeakMap<object, Map<string, RecipeRow[]>>()
+// A reset can regenerate the base row ID. Keep only the observed key, never a snapshot of the checks.
+const splitRowKeys = new WeakMap<TFile, Map<string, string>>()
+
 export class RecipeService {
   private readonly documentCodec = new RecipeDocumentCodec()
 
-  constructor(private readonly plugin: TaskChutePluginLike) {}
+  readonly progressWriter: RecipeProgressWriter
+
+  constructor(private readonly plugin: TaskChutePluginLike) {
+    this.progressWriter = new RecipeProgressWriter(plugin)
+  }
+
+  progressTarget(instance: TaskInstance, date: string, recipe: string,
+    saved: Record<string, RecipeProgressEntry>): RecipeProgressTarget {
+    const { file, path, taskId } = instance.task
+    const { vault } = this.plugin.app
+    const key = createRecipeProgressKeyForInstance(instance, recipe)
+    if (!file || vault.getAbstractFileByPath(path) !== file) return { key, hold: 'replaced' }
+
+    let rows = recipeRows.get(vault)
+    if (!rows) {
+      rows = new Map<string, RecipeRow[]>()
+      recipeRows.set(vault, rows)
+    }
+    const slot = JSON.stringify([date, instance.instanceId, recipe])
+    const start = /^(.+\.md)_\d{4}-\d{2}-\d{2}_base2*$/iu.exec(instance.instanceId)?.[1]
+    // Before timer restoration, different tasks can briefly share a generated row.
+    const seen = rows.get(slot) ?? []
+    const canShareRow = !!start && !instance.isDuplicate && !!taskId
+    if (seen.some(other => other.file !== file &&
+      (!canShareRow || !other.taskId || other.taskId === taskId))) {
+      return { key, hold: 'replaced' }
+    }
+    const owner = seen.find(entry => entry.file === file)
+    if (!owner) rows.set(slot, [...seen, { file, path, taskId }])
+    else if (!owner.taskId && taskId) owner.taskId = taskId
+
+    if (instance.isDuplicate || !start) return { key }
+    const taskKey = createRecipeProgressKey(`task:${String(taskId ?? path)}`, recipe)
+    const pathKey = createRecipeProgressKey(`task:${path}`, recipe)
+    const old = saved[pathKey]
+    if (old && (!taskId || lateKey(this.plugin.app, pathKey, file) === taskKey)) {
+      if (ambiguousSlot(this.plugin.app, pathKey, file)) return { key, hold: 'replaced' }
+      rememberSlot(this.plugin.app, pathKey, file)
+      if (recipeMoveFailed(old)) return { key, hold: 'unsaved', taskRecord: old }
+      const to = lateKey(this.plugin.app, pathKey, file)
+      if (to !== pathKey && saved[to]) return { key, hold: 'split', taskRecord: saved[to], rowRecord: old }
+    }
+    const numbered = saved[lateKey(this.plugin.app, taskKey, file)]
+    if (!old && numbered && recipeMoveFailed(numbered)) return { key, hold: 'unsaved', taskRecord: numbered }
+    const scope = JSON.stringify([date, taskKey])
+    const previous = splitRowKeys.get(file)?.get(scope)
+    // Another task using the old name has no claim on the former row's checks.
+    if (!previous && start === path && taskId) return { key: old ? key : taskKey }
+    const rowKey = previous ?? createRecipeProgressKey(instance.instanceId, recipe)
+    const taskRecord = saved[taskKey]
+    const rowRecord = saved[rowKey]
+    if (taskRecord && rowRecord) {
+      if (!previous) {
+        const keys = splitRowKeys.get(file) ?? new Map<string, string>()
+        keys.set(scope, rowKey)
+        splitRowKeys.set(file, keys)
+      }
+      return { key, hold: 'split', taskRecord, rowRecord }
+    }
+    const verifiedId = !!taskId && !isDetachedTimer(instance) && belongs(this.plugin.app, path, taskId) &&
+      extractTaskIdFromFrontmatter(this.plugin.app.metadataCache.getFileCache(file)?.frontmatter) === taskId
+    const firstCheck = start !== path && verifiedId && !old && !rowRecord && !taskRecord &&
+      instance.date === date && instance.startTime
+    if (rowRecord || (start !== path && owner?.path !== start &&
+      !((taskRecord || firstCheck) && (
+        (instance.state === 'running' && taskId) ||
+        (instance.state === 'done' && verifiedId)
+      )))) {
+      return { key, hold: 'unverified', taskRecord, rowRecord }
+    }
+    return { key: taskKey }
+  }
 
   getRecipeFolderPath(): string {
     return this.plugin.pathManager.getRecipeFolderPath?.() ?? normalizePath('TaskChute/Recipes')
@@ -268,29 +362,27 @@ export class RecipeService {
       }, [])
   }
 
-  async assignRecipeToTask(taskPath: string, recipePath: string): Promise<void> {
-    const file = this.plugin.app.vault.getAbstractFileByPath(taskPath)
-    if (!(file instanceof TFile)) {
-      throw new Error(`Task not found: ${taskPath}`)
-    }
+  async assignRecipeToTask(inst: TaskInstance, recipePath: string): Promise<void> {
+    const file = inst.task.file
+    if (!(file instanceof TFile)) throw new TaskNoteChanged()
     const { path: normalizedRecipePath } = resolveExistingRecipeReference(
       recipePath,
       this.getRecipeFolderPath(),
       this.plugin.app.vault,
     )
     await this.plugin.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
+      requireTaskNote(this.plugin.app, inst.task, frontmatter, inst, file)
       frontmatter.recipe = createRecipeReferenceLink(normalizedRecipePath)
       return frontmatter
     })
     new Notice(t('recipes.select.notices.assigned', 'Recipe set'))
   }
 
-  async unassignRecipeFromTask(taskPath: string): Promise<void> {
-    const file = this.plugin.app.vault.getAbstractFileByPath(taskPath)
-    if (!(file instanceof TFile)) {
-      throw new Error(`Task not found: ${taskPath}`)
-    }
+  async unassignRecipeFromTask(inst: TaskInstance): Promise<void> {
+    const file = inst.task.file
+    if (!(file instanceof TFile)) throw new TaskNoteChanged()
     await this.plugin.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
+      requireTaskNote(this.plugin.app, inst.task, frontmatter, inst, file)
       delete frontmatter.recipe
     })
     new Notice(t('recipes.select.notices.unassigned', 'Recipe removed'))

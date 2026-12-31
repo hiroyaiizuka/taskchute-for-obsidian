@@ -39,8 +39,8 @@ export type TaskListRendererHost = {
   duplicateAndStartInstance: (inst: TaskInstance) => Promise<void> | void
   showTaskCompletionModal: (inst: TaskInstance) => Promise<void> | void
   hasCommentData: (inst: TaskInstance) => Promise<boolean>
-  showRoutineEditModal: (task: TaskInstance['task'], element: HTMLElement) => void
-  toggleRoutine: (task: TaskInstance['task'], element?: HTMLElement) => Promise<void> | void
+  showRoutineEditModal: (row: TaskInstance, element: HTMLElement) => void
+  toggleRoutine: (row: TaskInstance, element?: HTMLElement) => Promise<void> | void
   showTaskSettingsTooltip: (inst: TaskInstance, element: HTMLElement) => void
   showTaskContextMenu: (e: MouseEvent, inst: TaskInstance) => void
   calculateCrossDayDuration: (start: Date, stop: Date) => number
@@ -129,8 +129,8 @@ export default class TaskListRenderer {
       registerManagedDomEvent: (target, event, handler) => this.host.registerManagedDomEvent(target, event, handler),
       showTaskCompletionModal: (inst) => this.host.showTaskCompletionModal(inst),
       hasCommentData: (inst) => this.host.hasCommentData(inst),
-      showRoutineEditModal: (task, element) => this.host.showRoutineEditModal(task, element),
-      toggleRoutine: (task, element) => this.host.toggleRoutine(task, element),
+      showRoutineEditModal: (row, element) => this.host.showRoutineEditModal(row, element),
+      toggleRoutine: (row, element) => this.host.toggleRoutine(row, element),
       showTaskSettingsTooltip: (inst, element) => this.host.showTaskSettingsTooltip(inst, element),
       showProjectModal: showProjectModalBound,
       showUnifiedProjectModal: showUnifiedProjectModalBound,

@@ -2760,7 +2760,9 @@ export class ChatView extends ItemView {
     // saved copy nor a new agent yet. Stop the start and retain the original tab.
     const held = tab?.conversation
     const isUnsaved = held?.phase.kind === 'ended' && manager?.keepStopped?.(held, true) === 'unsaved'
-    if (tab && !this.onlyBot && !tab.origin?.bot && !tab.recovery && held?.phase.kind === 'ended' &&
+    // A chat that gave up its number, and is in a copy already. What is in its box stays by that number, and joins the copy when that is opened.
+    const isInCopy = !!held && held.sessionId === undefined && !pendingStart && !isUnsaved && this.isCopied(held)
+    if (tab && !this.onlyBot && !tab.origin?.bot && !tab.recovery && held?.phase.kind === 'ended' && !isInCopy &&
         held.queue.length && (!record || !LIVE.has(record.status)) && (pendingStart || isUnsaved || hasMoreThanPictures(typed) || held.queue.some(d => d.deliveryWarning))) {
       if (pendingStart !== tab.resuming || manager !== this.host.manager() || !this.paneTabs.includes(tab)) return
       const rows = held.queue.map(d => ({ text: d.text, unknown: !!d.deliveryWarning }))
@@ -3358,6 +3360,8 @@ export class ChatView extends ItemView {
     const tab = this.chatTab
     const run = tab?.record
     const individual = waits && tab?.runId && run && tab.conversation === conversation
+    // Obsidian was closed on it: the one that is chosen starts its AI again, and the others go on waiting.
+    const isCutOff = !isOver && this.shown?.kind === 'run' && conversation.phase.kind === 'ended' && tab?.record?.status === 'interrupted'
     for (const draft of queue) {
       const row = el.createDiv({ cls: 'ai-chat__queued' })
       const tracked = draft.isHeld && typeof conversation.transferredFrom === 'function'
@@ -3381,8 +3385,19 @@ export class ChatView extends ItemView {
       row.createSpan({ cls: 'ai-chat__queued-label', text: draft.isHeld ? t('aiChat.held', 'Not sent') : t('aiChat.sendLater', 'Send later') })
       row.createSpan({ cls: 'ai-chat__queued-text', text: draft.text || draft.attachments.map(({ name }) => name).join(', ') })
       const stopped = individual && draft.isHeld && 'stopped' in draft && draft.stopped
-      if (stopped || conversation.canSendNow(draft)) {
+      if (stopped || isCutOff || conversation.canSendNow(draft)) {
         const send = textButton(row, t('aiChat.sendNow', 'Send now'), () => {
+          if (isCutOff) {
+            if (this.conversation !== conversation || tab?.resuming || !conversation.queue.includes(draft)) return
+            // It is with the tab before it leaves the chat: it is never in neither.
+            const id = bound(conversation, draft)?.id
+            void this.send({ text: draft.text, attachments: draft.attachments })
+            // A run of the chat that is there already took all that waits along, and this one with it.
+            const { conversation: now } = this
+            const taken = conversation.unqueue(draft.id) || !now || !id ? undefined : now.queue.find((each) => (bound(now, each)?.id ?? each.copyId) === id)
+            if (taken) now?.unqueue(taken.id)
+            return
+          }
           if (stopped && (!this.chatEl.contains(row) || this.chatTab !== tab || this.conversation !== conversation ||
             this.manager !== this.host.manager() || this.manager?.getRun(run.id) !== run ||
             this.manager?.getConversation(run.id) !== conversation || conversation.phase.kind !== 'idle' ||
@@ -3399,6 +3414,8 @@ export class ChatView extends ItemView {
         if (!conversation.queue.includes(draft) || !this.forget(conversation, draft)) return
         conversation.unqueue(draft.id)
         this.screen?.composer.restore(draft)
+        // Not in the box and in the row at once, until the next time it is drawn.
+        this.draw()
         this.screen?.composer.focus()
       })
       iconButton(row, 'x', t('aiChat.remove', 'Remove'), () => this.forget(conversation, draft) && conversation.unqueue(draft.id))

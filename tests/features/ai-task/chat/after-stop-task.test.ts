@@ -425,20 +425,6 @@ describe('after a restart of Obsidian', () => {
     expect(sent()).not.toContain(REQUEST)
   })
 
-  test('that ended while the request was handed over in the middle of a reply, it is not offered as unsent again', async () => {
-    const id = await stopped()
-    await press('Continue')
-    const agent = days.app.agents[days.app.agents.length - 1]
-    agent.steering = () => new Promise(() => undefined)
-    await write('Add a table.')
-    await sendNow(REQUEST)
-    expect(agent.steered.flat()).toMatchObject([{ text: REQUEST }])
-    await crash(id)
-    expect(waiting()).toEqual([])
-    await press('Continue')
-    expect(sent().join()).not.toContain(REQUEST)
-  })
-
   test('that followed ■ while the AI replied, the request does not wait: the AI has it', async () => {
     heal()
     const id = await started()
@@ -542,6 +528,27 @@ describe('after a restart of Obsidian', () => {
       await openCopy()
       expect(waiting()).toEqual([both[0]])
       expect(sent()).toEqual(['Keep it short.', REQUEST])
+    })
+
+    test.each(['again', 'crash'])('the request is handed over then, and Obsidian ends (%s): it is not offered as unsent again', async (end) => {
+      const id = await stopped()
+      know()
+      await press('Continue')
+      const agent = days.app.agents[days.app.agents.length - 1]
+      agent.steering = () => new Promise(() => undefined)
+      await write('Add a table.')
+      await sendNow(REQUEST)
+      expect(agent.steered.flat()).toMatchObject([{ text: REQUEST }])
+      await (end === 'crash' ? crash(id) : again())
+      expect([waiting(), sent()]).toEqual([[], []])
+      await openCopy()
+      expect(waiting()).toEqual(['Delivery unconfirmed: Add a table.'])
+      expect(el().textContent).not.toContain(REQUEST)
+      await press('Continue')
+      await reply()
+      expect(sent()).toEqual(['Continue'])
+      await openCopy()
+      expect(waiting()).toEqual(['Delivery unconfirmed: Add a table.'])
     })
 
     test('Continue in the copy goes on with the timer of the task, and what waits stays there', async () => {
