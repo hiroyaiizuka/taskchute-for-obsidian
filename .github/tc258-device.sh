@@ -121,6 +121,10 @@ case "$JOB_KIND" in
   second*)
     run after product after specs/tc258/use.spec.ts || failed=1
     ;;
+  quit)
+    export TC258_PROBE="$evidence/quit.jsonl"
+    run on-product product probe specs/tc258/quit.spec.ts || failed=1
+    ;;
   probe)
     export TC258_PROBE="$evidence/probe.jsonl"
     run on-dev dev probe specs/tc258/probe.spec.ts || failed=1

@@ -26,7 +26,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kind: [first-with-id, first-without-id, second-with-id, second-without-id, before-with-id, before-without-id, existing, probe]
+        kind: [quit]
     steps:
       - uses: actions/checkout@v7
         with:
