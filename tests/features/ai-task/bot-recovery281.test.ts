@@ -30,6 +30,11 @@ const chat = () => board['chat']!
 const screen = () => chat().contentEl
 const visible = (root: Element, selector: string) => Array.from(root.querySelectorAll<HTMLElement>(selector))
   .filter(el => !el.closest('.is-hidden,[hidden],[inert],[aria-hidden="true"]'))
+function shown(root: Element, selector: string) {
+  const element = visible(root, selector)[0]
+  if (!element) throw new Error('No visible control: ' + selector)
+  return element
+}
 const lines = (el = screen()) => visible(el, '.ai-chat__queued-text').map(row => row.textContent)
 const button = (root: Element, name: string) => visible(root, 'button:enabled').find(b => b.textContent?.trim() === name)
 const row = (text: string) => visible(screen(), '.ai-chat__queued')
@@ -133,7 +138,7 @@ async function close() {
 }
 
 function enter(text: string, root = screen(), send = true) {
-  const box = root.querySelector<HTMLTextAreaElement>('.ai-chat__input')!
+  const box = shown(root, 'textarea.ai-chat__input') as HTMLTextAreaElement
   box.value = text
   box.dispatchEvent(new Event('input'))
   if (send) box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
@@ -168,6 +173,7 @@ async function findRow(text: string) {
     await (await past())[i].open()
     if (row(text)) return
   }
+  throw new Error('No visible row for ' + text)
 }
 
 async function chooseOnce(text: string) {
@@ -362,7 +368,7 @@ test('renamed Bot recovers both unissued rows and separate draft', async () => {
   await findRow('local A')
   expect(heard()).toEqual([])
   expect(lines()).toEqual(['local A', 'local B'])
-  expect(screen().querySelector('textarea')?.value).toBe('still typing')
+  expect(inputText()).toBe('still typing')
 })
 
 test('two Bot views share the lookup through rename and retire it on deletion', async () => {
@@ -398,12 +404,12 @@ test('right and Bot each keep their own pending text when the same host is open'
   expect(lines(right.el)).toEqual(['right private'])
   expect(lines()).toEqual(['waiting A', 'waiting B'])
   const id = right.shown
-  right.tabs.find(t => t.id === id)!.close!.click()
+  shown(right.el, '.ai-chat__open-tab.is-active .ai-chat__open-tab-close').click()
   await wait()
   button(w.confirm!, 'Stop and close')!.click()
   await wait()
   const opened = visible(right.el, '[data-run]').find(el => el.dataset.run === id)
-  opened!.querySelector<HTMLElement>('.ai-chat__row-self')!.click()
+  shown(opened!, '.ai-chat__row-self').click()
   await wait()
   expect(lines(right.el)).toEqual(['right first', 'right private'])
   button(right.el, 'Resume conversation')!.click()
@@ -545,7 +551,7 @@ test.each(['rename', 'delete'])('%s during resume stops the new process before h
     board['drawMain']()
     await wait()
   }
-  expect(screen().querySelector('textarea')?.value).toBe('going on')
+  expect(inputText()).toBe('going on')
 })
 
 test.each(['right', 'middle'])('same Bot row pressed first in %s then in the other pane sends once', async first => {
@@ -555,7 +561,7 @@ test.each(['right', 'middle'])('same Bot row pressed first in %s then in the oth
   await wait()
   const right = w.pane!
   const link = visible(right.el, '[data-run]').find(el => el.dataset.run === id)
-  link!.querySelector<HTMLElement>('.ai-chat__row-self')!.click()
+  shown(link!, '.ai-chat__row-self').click()
   await wait()
   expect(right.view['conversation']).toBe(chat()['conversation'])
   expect(lines(right.el)).toEqual(['waiting A', 'waiting B'])
@@ -583,7 +589,7 @@ test.each(['different', 'recreate'])('%s cannot inherit live waiting rows from C
   expect(other.id).not.toBe(coach.id)
   board = await mount(other)
   expect(screen().textContent).not.toMatch(/waiting A|waiting B|first/)
-  expect(screen().querySelector('textarea')?.value ?? '').not.toContain('private draft')
+  expect(inputText() ?? '').not.toContain('private draft')
   expect(await past()).toHaveLength(0)
   expect(heard()).toEqual(['first'])
 })
@@ -615,6 +621,7 @@ test('Continue after a window restart never drains the waiting rows', async () =
   await wait()
   await reply()
   expect(heard()).toEqual(['first', 'Continue'])
+  expect(chat()['paneTabs'].filter(t => t.kind === 'chat' && t.runId === runId())).toHaveLength(1)
   expect(lines().filter(t => t?.startsWith('waiting'))).toEqual(['waiting A', 'waiting B'])
 })
 
@@ -756,7 +763,7 @@ test.each(['same time', 'empty date', 'unreadable date', 'older'])('old interrup
     vault.write(path, JSON.stringify(settings))
   }
   const id = await oldInterrupted(scenario === 'older' ? created - 1 : created)
-  const input = screen().querySelector('textarea')?.value
+  const input = inputText()
   if (scenario === 'older') {
     expect(chat()['chatTab']?.runId).not.toBe(id)
     expect(input ?? '').not.toContain('still mine')
@@ -836,7 +843,7 @@ test('recreated Bot opens a new tab beside the old empty run', async () => {
   expect(w.manager!.getRun(old)?.status).toBe('running')
   board = await mount(replacement)
   await plus()
-  expect(screen().querySelector('textarea')?.value).toBe('')
+  expect(inputText()).toBe('')
   expect(runId()).not.toBe(old)
   await write('new bot only')
   expect(heard()).toEqual(['new bot only'])
@@ -977,7 +984,7 @@ describe.each<Exit>(['window', 'kill'])('Bot recovery after %s', exit => {
     })
     await restart('kill')
     await restart(exit)
-    expect(screen().querySelector('textarea')?.value).toBe(hasRow ? '' : text)
+    expect(inputText()).toBe(hasRow ? '' : text)
     expect(lines()).toEqual(hasRow ? [text] : [])
     expect(heard()).toEqual([])
   })
@@ -1094,13 +1101,13 @@ test('closing with only an unissued draft restores the box and never resends its
   await close()
   await restart('kill')
   await (await past())[0].open()
-  expect(screen().querySelector('textarea')?.value).toBe('only a draft')
+  expect(inputText()).toBe('only a draft')
   expect(heard()).toEqual([])
   await write('only a draft')
   await reply()
   await restart('window')
   expect(heard()).toEqual(['only a draft'])
-  expect(screen().querySelector('textarea')?.value).not.toBe('only a draft')
+  expect(inputText()).not.toBe('only a draft')
   expect(lines()).not.toContain('only a draft')
 })
 
@@ -1135,7 +1142,7 @@ test('choosing a row after task stop in the same window cannot resurrect it on r
   expect(lines().filter(t => t?.startsWith('waiting'))).toEqual(['waiting A'])
 })
 
-const inputText = () => screen().querySelector<HTMLTextAreaElement>('textarea.ai-chat__input')?.value
+const inputText = () => (visible(screen(), 'textarea.ai-chat__input')[0] as HTMLTextAreaElement | undefined)?.value
 
 function slowStart() {
   let release!: () => void
@@ -1258,9 +1265,9 @@ test('opening the right history before the board does not give the right a Bot c
   jest.spyOn(w.manager!, 'prepareForRendererReload').mockImplementation(() => {})
   w.reload()
   await wait()
-  const item = w.pane!.find('[data-session="' + session + '"] .ai-chat__row-self')
+  const item = shown(w.pane!.el, '[data-session="' + session + '"] .ai-chat__row-self')
   expect(item).toBeDefined()
-  item!.click()
+  item.click()
   await wait()
   expect(lines(w.pane!.el)).not.toContain('waiting A')
   expect(w.manager!.chatRecoveries().some(c => c.rows.some(r => r.text === 'waiting A'))).toBe(false)
@@ -1457,4 +1464,201 @@ test('Send now reports an unavailable workspace and keeps the row', async () => 
   expect(notice.mock.calls.filter(([text]) => text === 'Resend is unavailable. Your saved messages are still here.')).toHaveLength(1)
   expect(lines()).toContain('waiting A')
   expect(heard()).toEqual(['first'])
+})
+
+// Reopen from the same list a person can reach without restarting Obsidian.
+async function openSaved() {
+  const choices = await past()
+  expect(choices).toHaveLength(1)
+  await choices[0].open()
+}
+
+describe('Bot on the new waiting-message store', () => {
+  test.each(['immediate', 'another tab', 'a minute'])('after row stop, %s, the list leads to each message and the draft', async how => {
+    await queue()
+    await write('not ready', screen(), false)
+    w.manager!.stopRun(runId())
+    await wait()
+    if (how === 'a minute') await w.pass(60000)
+    if (how === 'another tab') await plus()
+    else await close()
+    await openSaved()
+    expect(lines().filter(t => t?.startsWith('waiting'))).toEqual(['waiting A', 'waiting B'])
+    expect(inputText()).toBe('not ready')
+    await chooseOnce('waiting B')
+    await reply()
+    expect(heard()).toEqual(['first', 'waiting B'])
+    expect(inputText()).toBe('not ready')
+    expect(lines()).toContain('waiting A')
+  })
+
+  test.each([true, false])('two pictures are offered separately, numbered=%s', async numbered => {
+    if (!numbered) stallStartup()
+    await plus()
+    if (numbered) await write('first')
+    for (const text of ['picture A', 'picture B']) {
+      chat()['screen']!.composer.restore({ text, attachments: [{ kind: 'image', name: 'p.png', mimeType: 'image/png', data: 'AAAA' }] })
+      await hit('.ai-chat__send')
+    }
+    w.manager!.stopRun(runId())
+    await wait()
+    await close()
+    await restart('kill')
+    await openSaved()
+    const before = numbered ? ['first'] : []
+    expect(heard()).toEqual(before)
+    expect(inputText()).toBe('picture A')
+    expect(lines().filter(t => t?.startsWith('picture'))).toEqual(['picture B'])
+    await hit('.ai-chat__send')
+    await reply()
+    expect(heard()).toEqual([...before, 'picture A'])
+    await restart('kill')
+    if (inputText() !== 'picture B') await openSaved()
+    expect(inputText()).toBe('picture B')
+    expect(lines()).not.toContain('picture A')
+    await hit('.ai-chat__send')
+    await reply()
+    expect(heard()).toEqual([...before, 'picture A', 'picture B'])
+  })
+
+  test.each([true, false])('copy actions wait for opening, failure=%s', async fail => {
+    await queue()
+    w.manager!.stopRun(runId())
+    await restart('kill')
+    await findRow('waiting A')
+    const release = slowStart()
+    if (fail) jest.spyOn(FakeAcpClient.prototype, 'resumeSession').mockRejectedValueOnce(new Error('unavailable'))
+    button(row('waiting A')!, 'Send now')!.click()
+    await wait()
+    const enabled = visible(screen(), '.ai-chat__queued button:enabled').map(b => b.textContent)
+    release()
+    await wait()
+    expect(enabled).not.toContain('Send now')
+    if (fail) {
+      expect(heard()).toEqual(['first'])
+      await chooseOnce('waiting A')
+    }
+    expect(heard()).toEqual(['first', 'waiting A'])
+  })
+
+  test('window close during Bot startup keeps one tab after choosing a row', async () => {
+    slowStart()
+    await plus()
+    await write('starting A')
+    await write('starting B')
+    const old = w.processes.at(-1)!
+    await restart('window')
+    expect(old.isAlive).toBe(false)
+    await findRow('starting A')
+    // Before it has a number, a Bot has no task prompt to continue.
+    expect(button(screen(), 'Continue')).toBeUndefined()
+    expect(heard()).toEqual([])
+    expect(lines()).toEqual(['starting A', 'starting B'])
+    await chooseOnce('starting B')
+    await reply()
+    const tabs = chat()['paneTabs'].filter(t => t.kind === 'chat' && t.runId === runId())
+    expect(tabs).toHaveLength(1)
+    expect(lines()).toContain('starting A')
+    expect(heard()).toEqual(['starting B'])
+  })
+
+  test('two boards share the stop, one closes and the other sends without restarting', async () => {
+    await queue()
+    const other = await mount(coach)
+    await close()
+    board = other
+    await findRow('waiting B')
+    await chooseOnce('waiting B')
+    await reply()
+    expect(heard()).toEqual(['first', 'waiting B'])
+    await restart('kill')
+    await findRow('waiting A')
+    expect(lines()).not.toContain('waiting B')
+  })
+})
+
+async function rightHistory(id: string) {
+  const right = w.pane!.el
+  shown(right, '[data-session="' + id + '"] .ai-chat__row-self').click()
+  await wait()
+}
+
+async function rightWithBot() {
+  unmountAll()
+  const thread = w.manager!.getChatThreads()!.find('claude', 'past-bot')!
+  thread.startedAt = Date.now()
+  w.manager!.getChatThreads()!.rename(thread.bot!, coach.room)
+  w.openPane()
+  await wait()
+  await rightHistory('past-bot')
+}
+
+test.each([40251, 43134])('seed %i: the interrupted past Bot and the next submission remain separate', async seed => {
+  await rightWithBot()
+  if (seed === 43134) {
+    w.openPane()
+    await wait()
+    await rightHistory('past-bot')
+  }
+  const [first, next] = seed === 40251 ? ['m4x', 'm5x'] : ['m2x', 'm3x']
+  const right = w.pane!.el
+  await write(first, right)
+  w.processes.at(-1)!.die()
+  await wait()
+  await write(next, right)
+  if (seed === 43134) {
+    await write('m4x', right, false)
+    await rightHistory('past-a')
+    await write('m5x', right)
+  }
+  const before = heard()
+  await restart('kill')
+  if (seed === 40251) {
+    await plus()
+    await write('m6x')
+    await stopReply()
+  }
+  await findRow(next)
+  expect(lines().filter(t => t === next)).toHaveLength(1)
+  expect([shown(screen(), '.ai-chat__messages').textContent, ...lines()].join(' ')).toContain(first)
+  expect(inputText()).not.toContain(first)
+  expect(heard()).toEqual([...before, ...(seed === 40251 ? ['m6x'] : [])])
+  expect([inputText(), ...lines(), shown(screen(), '.ai-chat__messages').textContent].join(' ')).not.toContain(seed === 40251 ? 'm6x' : 'm5x')
+  if (seed === 43134) {
+    const boxes: string[] = []
+    for (const pane of w.panes) {
+      const tab = visible(pane.el, '.ai-chat__open-tab-button').find(b => b.textContent?.includes('past-bot'))
+      expect(tab).toBeDefined()
+      tab!.click()
+      await wait()
+      boxes.push((shown(pane.el, 'textarea.ai-chat__input') as HTMLTextAreaElement).value)
+    }
+    expect(boxes).toContain('m4x')
+  }
+})
+
+test('seed 61180: two panes, close past Bot, send in new Bot, task stop before transcript, switch to past-a', async () => {
+  await rightWithBot()
+  const first = w.pane!
+  first.view.openNew({ bot: coach.room, host: 'claude' })
+  await wait()
+  await rightHistory('past-bot')
+  w.openPane()
+  await wait()
+  shown(first.el, '.ai-chat__open-tab.is-active .ai-chat__open-tab-close').click()
+  await wait()
+  enter('m1x', first.el)
+  await w.settle()
+  const id = first.view['chatTab']!.runId!
+  expect(w.manager!.getRun(id)?.origin?.bot).toBe(coach.room)
+  w.processes.at(-1)!.session!.said = []
+  w.manager!.stopRun(id)
+  await wait()
+  await rightHistory('past-a')
+  await write('m2x', w.pane!.el)
+  await restart('kill')
+  await findRow('m1x')
+  expect(row('m1x')!.textContent).toContain('Delivery unconfirmed')
+  expect(lines()).not.toContain('m2x')
+  expect(heard()).toEqual(['m1x', 'm2x'])
 })
