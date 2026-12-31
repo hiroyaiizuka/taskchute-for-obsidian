@@ -136,14 +136,52 @@ test('uses only confirmed history, discarding a late read after a switch and det
   expect(world.processes).toHaveLength(0)
 })
 
-test('refuses ambiguous local sessions until a live resume identifies one, then excludes a conflicting owner', async () => {
+test.each([false, true])('during a slow history read an update supersedes the row only if ownership still matches (moved: %s)', async moved => {
+  world.manager!.getChatThreads()!.keep({ ...chat, sessionId })
+  watch()
+  await world.pass(100)
+  const row = latest().groups.resting[0]
+  world.holding = 'slow'
+  const pending = readThreadItems(plugin, project, row)
+  await world.pass(100)
+  expect(world.waits[0].what).toBe('file')
+  await shared.change(id, () => ({ ...chat, project: moved ? other : project }))
+  world.holding = null
+  world.waits[0].answer(true)
+  if (moved) expect(await pending).toBeUndefined()
+  else {
+    expect(await pending).toBeNull()
+    await world.pass(100)
+    expect((await readThreadItems(plugin, project, latest().groups.resting[0]))?.[0])
+      .toMatchObject({ text: 'Question of past-a' })
+  }
+})
+
+test('an archived session still has a local history and stays archived', async () => {
+  const manager = world.manager!
+  manager.getChatThreads()!.keep({ ...chat, sessionId })
+  const { history } = manager.getSessionHistory()!
+  history.archiveSession(host, sessionId)
+  watch()
+  await world.pass(100)
+  const row = latest().groups.resting[0]
+  expect(row.summary).toContain('npm test')
+  expect((await readThreadItems(plugin, project, row))?.[0]).toMatchObject({ text: 'Question of past-a' })
+  expect(history.isArchived(host, sessionId)).toBe(true)
+  expect(world.processes).toHaveLength(0)
+})
+
+test('sign-in can leave two sessions of the same chat: keep the row but show text only after a verified resume', async () => {
   const manager = world.manager!
   const threads = manager.getChatThreads()!
   threads.keep({ ...chat, sessionId: 'old' })
   threads.keep({ ...chat, sessionId })
   watch()
   await world.pass(100)
-  expect(Object.values(latest().groups).flat()).toEqual([])
+  const [unresolved] = latest().groups.resting
+  expect(Object.values(latest().groups).flat()).toEqual([expect.objectContaining({ chat: expect.objectContaining({ id }) })])
+  expect(unresolved.summary).toBeUndefined()
+  expect(await readThreadItems(plugin, project, unresolved)).toBeUndefined()
   const record = await manager.resumeAgentSession({ host, sessionId, name: 'Resumed', cwd: '/vault' })
   await world.pass(300)
   const row = latest().groups.resting[0]
@@ -156,18 +194,12 @@ test('refuses ambiguous local sessions until a live resume identifies one, then 
   expect(world.processes).toHaveLength(1)
 })
 
-test('reads earlier questions and the resumed report, and refreshes when a question changes during a read', async () => {
-  const task = 'Tasks/Test.md'
-  const taskId = 'tc-task-1'
-  const runId = 'ai-run-2-2'
-  const manager = world.manager!
-  manager.getChatThreads()!.keep({ ...chat, task, sessionId })
-  const original = { id, host, taskPath: task, taskId, taskName: 'Task', instanceId: 'row', startedAt: 10,
-    origin: { project, task }, mode: 'chat', status: 'stopped', events: [], sessionId } as const
-  const resumed = { ...original, id: runId, startedAt: 20, status: 'running' as const, events: [] }
-  jest.spyOn(manager, 'getRuns').mockReturnValue([{ ...original, events: [] }, resumed])
-  jest.spyOn(manager, 'liveRunOf').mockReturnValue(resumed)
-  watch()
+const task = 'Tasks/Test.md'
+const taskId = 'tc-task-1'
+const original = { id, host, taskPath: task, taskId, taskName: 'Task', instanceId: 'row', startedAt: 10,
+  origin: { project, task }, mode: 'chat', status: 'stopped', sessionId } as const
+
+function addQuestion() {
   const question = 'Publish?'
   const dedupeKey = JSON.stringify(['question', 'task', taskId, id, question])
   const itemId = 'q-' + createHash('sha256').update(dedupeKey).digest('hex')
@@ -176,6 +208,49 @@ test('reads earlier questions and the resumed report, and refreshes when a quest
   const path = 'TaskChute/AI/Items/' + itemId + '.md'
   const text = '---\n' + yaml + '---\n'
   files.add(path, text)
+  return { question, path, text }
+}
+
+test('the question survives a reload with both sign-in sessions and a stopped task run', async () => {
+  const threads = world.manager!.getChatThreads()!
+  threads.keep({ ...chat, task, sessionId: 'before' })
+  threads.keep({ ...chat, task, sessionId })
+  await shared.change(id, () => ({ ...chat, task }))
+  const { question } = addQuestion()
+  world.reload()
+  plugin.aiTaskManager = world.manager
+  jest.spyOn(world.manager!, 'getRuns').mockReturnValue([{ ...original, events: [] }])
+  const read = jest.spyOn(world.manager!, 'readPastChat')
+  watch()
+  await world.pass(100)
+  expect(latest().waiting).toBe(1)
+  const row = latest().groups.waiting[0]
+  expect(row.pendingQuestions.map(q => q.question)).toEqual([question])
+  expect(row.summary).toBeUndefined()
+  expect(await readThreadItems(plugin, project, row)).toBeUndefined()
+  expect(read).not.toHaveBeenCalled()
+})
+
+test.each([{ project: other }, { host: 'codex' as const }, { role: 'asked' as const }, { task },
+  { bot: 'Bots/B' }, { goal: 'Goals/G.md' }, { startedAt: 11 }])('refuses conflicting sign-in rows %j', async change => {
+  const threads = world.manager!.getChatThreads()!
+  threads.keep({ ...chat, sessionId })
+  threads.keep({ ...chat, sessionId: 'other', ...change })
+  await shared.change(id, () => chat)
+  watch()
+  await world.pass(100)
+  expect(Object.values(latest().groups).flat()).toEqual([])
+})
+
+test('reads earlier questions and the resumed report, and refreshes when a question changes during a read', async () => {
+  const runId = 'ai-run-2-2'
+  const manager = world.manager!
+  manager.getChatThreads()!.keep({ ...chat, task, sessionId })
+  const resumed = { ...original, id: runId, startedAt: 20, status: 'running' as const, events: [] }
+  jest.spyOn(manager, 'getRuns').mockReturnValue([{ ...original, events: [] }, resumed])
+  jest.spyOn(manager, 'liveRunOf').mockReturnValue(resumed)
+  watch()
+  const { question, path, text } = addQuestion()
   await world.pass(100)
   expect(latest().groups.waiting[0].pendingQuestions[0].question).toBe(question)
   files.add(logs + '/' + runId + '.report.json', JSON.stringify({ schemaVersion: 1, runId, taskId,
