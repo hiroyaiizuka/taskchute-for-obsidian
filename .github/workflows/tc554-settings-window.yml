@@ -12,7 +12,7 @@ permissions:
 # (git merge-tree --write-tree c07cf2f67eb6898f85c85b2d27870525ed412532 $CANDIDATE_554_SHA).
 env:
   CANDIDATE_554_SHA: c25d9861c59898cc71370b0621d22a1c019298d9
-  MERGED_554_TREE: 65ba5718a651330d3c1eb5f3036a546dd458c320
+  MERGED_554_TREE: ec670ce35faaf8cb281225c1f8c501909bd0bec3
 
 jobs:
   settings-window:
