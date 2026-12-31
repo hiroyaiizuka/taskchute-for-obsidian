@@ -2012,6 +2012,7 @@ test('a reservation never overwrites unsaved text in another previously empty wi
   second.input().value = 'my edit'
   second.input().setSelectionRange(1, 4)
   first.write('saved in the first window')
+  first.write('my edit')
   first.write('another edit')
   expect(second.input().value).toBe('my edit')
   expect([second.input().selectionStart, second.input().selectionEnd]).toEqual([1, 4])

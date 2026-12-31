@@ -16,7 +16,7 @@ import { textButton } from '@/features/ai-task/ui/chat/chatDom'
 import { signInCard, setupCard } from '@/features/ai-task/ui/chat/ChatCards'
 
 const key = 'taskchute-plus.project-chat-ids'
-const takeovers = new WeakMap<App['vault'], Set<(id: string) => void>>()
+const projectWindows = new WeakMap<TFile, Set<(id: string) => void>>()
 interface Link { path: string; ctime: number; subjectId: string; id: string; host: 'claude' | 'codex'; sessionId?: string; deleted?: true }
 function links(app: App): Link[] {
   const stored: unknown = app.loadLocalStorage(key)
@@ -104,8 +104,8 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     }
   }
   const store = new ConversationStore(app.vault, app, resolve, mounted)
-  const windows = takeovers.get(app.vault) ?? new Set<(id: string) => void>()
-  takeovers.set(app.vault, windows)
+  const windows = projectWindows.get(file) ?? new Set<(id: string) => void>()
+  projectWindows.set(file, windows)
   const containerEl = createDiv({ cls: 'ai-chat ai-chat__chat ai-chat__body project-conversation' })
   containerEl.createEl('strong', { text: projectDisplayName(plugin, file) })
   const messages = containerEl.createDiv({ cls: 'ai-chat__messages' })
@@ -166,6 +166,11 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     warning.textContent = message
     input.readOnly = send.disabled = true
   }
+  function publish(result: ConversationResult) {
+    if (!show(result) || !link) return false
+    for (const notify of windows) if (notify !== refresh) notify(link.id)
+    return true
+  }
   function show(result: ConversationResult, keepInput = false) {
     if (result.status !== 'cleared' && result.status !== 'missing' && !('view' in result)) { fail(); return false }
     view = 'view' in result ? result.view : undefined
@@ -187,11 +192,7 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     if (!resolve(link?.id ?? '') || result.status === 'targetChanged') fail(t('aiChat.unsent.destinationUnknown'))
     if (result.status === 'elsewhere') {
       fail(t('aiChat.unsent.readOnly'))
-      if (!keepInput) textButton(rows, t('aiChat.takeOver'), () => {
-        if (show(store.takeOver(result.view))) {
-          for (const notify of windows) if (notify !== refresh) notify(result.view.target.chatId)
-        }
-      })
+      if (!keepInput) textButton(rows, t('aiChat.takeOver'), () => publish(store.takeOver(result.view)))
     }
     if (keepInput) fail()
     for (const row of view?.rows ?? []) {
@@ -208,7 +209,7 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
         if (choice?.status !== 'confirmDiscard') return fail()
         if (pending === row.id) pending = undefined
         void showConfirmModal(app, { title: t('aiChat.unsent.discardTitle'), message: row.text, destructive: true })
-          .then(ok => { if (ok) show(choice.confirm()) })
+          .then(ok => { if (ok) publish(choice.confirm()) })
       })
     }
     return !send.disabled
@@ -225,7 +226,7 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     if (result.status === 'editable' && link?.id !== result.view.target.chatId) {
       if (!remember({ path, subjectId, host, ctime: file.stat.ctime, id: result.view.target.chatId })) return fail()
     }
-    show(result)
+    publish(result)
   }
   function submit() {
     if (send.disabled || !view?.draft || (!view.draft.text.trim() && !view.draft.needsImage && !view.draft.notes)) return
@@ -239,7 +240,7 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
       images.delete('')
       notes.delete('')
     }
-    if (!show(result) || result.status !== 'editable') return
+    if (!publish(result) || result.status !== 'editable') return
     if (result.view.rows.length === 1 && chat?.phase.kind !== 'working') start(result.view.rows[0].id)
     input.focus()
   }
@@ -311,7 +312,7 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     }
     if (result.status !== 'prepared') return fail(t('aiChat.unsent.prepareFailed'))
     const handoff = result.take()
-    if (!show(result) || handoff.status !== 'send') return
+    if (!publish(result) || handoff.status !== 'send') return
     const { target, row } = handoff
     const attachments = [...(row.notes ?? []), ...(image && row.needsImage ? [image] : [])]
     const { chatId, history: previousHistory } = target
@@ -345,16 +346,33 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     probe.close()
   }
   show(link ? store.open(link.id) : { status: 'missing' })
+  let unsaved = false
   function refresh(chatId: string) {
-    if (chatId !== link?.id || !mounted()) return
-    const unsaved = input.value !== (view?.draft?.text ?? '')
+    try { reload(chatId) } catch { fail() }
+  }
+  function reload(chatId: string) {
+    if (!mounted()) return
+    const saved = lookup()
+    if (!saved || saved.id !== chatId || saved.subjectId !== subjectId || saved.host !== host ||
+        saved.ctime !== file.stat.ctime || saved.deleted) return
+    link = saved
+    unsaved ||= input.value !== (view?.draft?.text ?? '')
     const readOnly = input.readOnly
     const latest = store.open(chatId)
+    if (latest.status === 'elsewhere') { images.clear(); notes.clear() }
     show(latest, unsaved)
+    const active = manager?.getConversation(chatId)
+    if (active !== chat) {
+      pending = undefined
+      off?.()
+      chat = active
+      off = chat?.onChange(draw)
+      draw()
+    }
     if (!unsaved && readOnly && latest.status === 'missing') fail(t('aiChat.unsent.readOnly'))
   }
   windows.add(refresh)
-  const unsubscribe = store.onReceipt(refresh)
+  const unsubscribe = store.onReceipt(id => { if (id === link?.id) refresh(id) })
   off = chat?.onChange(draw)
   draw()
   return { containerEl, dispose() { windows.delete(refresh); unsubscribe(); off?.(); store.close() } }
