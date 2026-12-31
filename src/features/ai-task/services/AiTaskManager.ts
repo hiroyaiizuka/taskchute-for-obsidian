@@ -2012,11 +2012,13 @@ export class AiTaskManager {
     this.registeredScreens.add(screen)
     const lifetime = { number: ++this.screenNumber, retired: false }
     const originals = new WeakMap<AiRunRecord, object>()
+    // Only once its tab was closed can another tab stand for the same run.
+    const isClosed = (tab?: object) => (screen as { paneTabs?: (object | undefined)[] }).paneTabs?.includes(tab) === false
     let releaseCurrent: (() => void) | undefined
     const release = () => releaseCurrent?.()
     const select = (obj: object, record: AiRunRecord): object | undefined => {
       if (lifetime.retired || this.disposed || this.isLeaving || !record || current() !== obj ||
-          (originals.has(record) && originals.get(record) !== obj) ||
+          (originals.has(record) && originals.get(record) !== obj && !isClosed(originals.get(record))) ||
           (this.shownBy.has(obj) && this.shownBy.get(obj) !== screen)) return
       const tab = obj as { kind?: string; id?: string; runId?: string; host?: string; sessionId?: string
         origin?: object; conversation?: object; record?: object; local?: object }
@@ -2763,7 +2765,6 @@ export class AiTaskManager {
   }
 
   prepareChatClose(input: Owner, draft?: string, detail?: boolean | 'stopped' | 'closed', ended?: ChatConversation, written?: ChatDraft & { id: string }): 'saved' | 'unsaved' | 'unavailable' {
-    const intent = detail === 'stopped' ? 'stopped' : 'closed'
     let draftHadAttachments = draft && typeof detail === 'boolean' ? detail : undefined
     const { runId } = input
     if (this.closedRuns.has(runId)) return this.addToCopy(input, draft, draftHadAttachments, written)
@@ -2771,6 +2772,8 @@ export class AiTaskManager {
     const chat = run?.chat
     const store = this.deps.sessionState
     if (this.disposed || !store?.writeClosed || !run || !chat) return 'unavailable'
+    // The tab of a past chat keeps what ■ left until × is pressed on it.
+    const intent = detail === 'stopped' || run.record.status === 'stopped' ? 'stopped' : 'closed'
     // Before issuance only the original ticket may hold the queue and draft.
     const pending = this.pendingClose.get(runId)
     // One that nobody knows to have arrived gives up its number when it ends. What ■ could not keep was of that number.
@@ -2860,7 +2863,7 @@ export class AiTaskManager {
       const source = chat['messages'].get(r.message)?.origin ? chat.transferredFrom(r) : chat
       // The task's own request is never put down as one that waits.
       const mark = owner.taskPath && (source || chat.queue.some(draft => draft.isLeft && bound(chat, draft) === r)) ? {taskPrompt: source?.isTaskPrompt(r.message) ?? false} : {}
-      return [{ id: r.id, attempt: r.attempt, text: r.text, hasImage: r.images > 0, ...notesOf(chat['messages'].get(r.message)?.draft), ...mark, evidence, intent: r.intent === 'active' ? intent : r.intent }]
+      return [{ id: r.id, attempt: r.attempt, text: r.text, hasImage: r.images > 0, ...notesOf(chat['messages'].get(r.message)?.draft), ...mark, evidence, intent: r.intent === 'active' || (hasEnded && r.intent === 'closed') ? intent : r.intent }]
     })
     if (written) rows.push(rowOfWritten(written, owner.taskPath))
     if (!rows.length && !draft) return 'unavailable'
@@ -3327,10 +3330,11 @@ export class AiTaskManager {
     // What was left by ■ is sent one at a time: two are not joined, but stay in the copy, whose row leads to them.
     const waiting = copy.rows.filter(row => row.evidence !== 'unknown' && !row.taskPrompt && (row.text.trim() || row.notes?.length))
     const alone = waiting.some(row => row.intent === 'stopped')
-    if (alone && waiting.length + (copy.draft?.trim() ? 1 : 0) > 1) return
+    // One with a picture goes out from the box alone. With nothing else left, the first of them is put there.
+    if (alone && waiting.length + (copy.draft?.trim() ? 1 : 0) > 1 && (copy.draft?.trim() || !waiting.every(row => row.hasImage))) return
     const goes = new Set(copy.rows.filter(row => row.evidence !== 'unknown' && row.intent !== 'unverified' && row.hasImage !== undefined &&
       (!row.hasImage || row.text || row.notes?.length) &&
-      (!copy.owner.taskPath || row.taskPrompt === false) && store.canOfferRetry?.(copy.owner, row) === true))
+      (!copy.owner.taskPath || row.taskPrompt === false) && store.canOfferRetry?.(copy.owner, row) === true).slice(0, alone ? 1 : undefined))
     const draft = copy.draftHadAttachments === false ? copy.draft : undefined
     const text = [...[...goes].map(row => row.text), draft ?? ''].filter(Boolean).join('\n')
     const attachments = [...goes].flatMap(row => row.notes ?? [])

@@ -1988,9 +1988,45 @@ describe('what is attached to a message that waits', () => {
       }
     }
 
+    /** After ■ what waits and what is being written are never joined: each is read by itself, and goes out by itself when the person sends it. */
+    const isApart = (way: string) => way !== 'while it answers'
+    async function sendApart(id: string, words: string, attached: readonly (typeof picture | typeof plan)[]) {
+      const [before, hasNote] = [sent(), attached.some(({ kind }) => kind === 'note')]
+      expect(boxOf().text).not.toMatch(/waits|half/u)
+      await openRow()
+      const mine = [words.trim(), hasNote ? 'Plan' : ''].filter(Boolean).join('\n')
+      expect(waiting()).toEqual(['Delivery unconfirmed: sent', 'Not sent: waits', `Not sent: ${mine}`])
+      await press(button('Resume conversation'), 'Resume conversation')
+      await openRow()
+      await press(button('Send now', all('.ai-chat__queued').find((row) => row.textContent?.includes('waits'))), 'Send now')
+      await w.pass(1000)
+      await answer()
+      expect(sent()).toEqual([...before, 'waits'])
+      expect(lastPrompt()).not.toContain('Notes/Plan.md')
+      const row = () => all('.ai-chat__queued').find((each) => each.textContent?.includes(mine))
+      if (copies().length) await openRow()
+      if (row() && button('Send now', row())) await press(button('Send now', row()), 'Send now')
+      else {
+        // A picture is not kept, so what it was attached to is looked at in the box first, once the copy and the chat are closed.
+        await close()
+        await close()
+        expect(live()).toBeUndefined()
+        await pastRow(id)
+        expect(boxOf()).toEqual({ text: words.trim(), attachments: attached.filter(({ kind }) => kind === 'note') })
+        await press(w.pane!.find('.ai-chat__send'), 'Send')
+      }
+      await w.pass(1000)
+      await answer()
+      expect(sent()).toEqual([...before, 'waits', words.trim()])
+      expect(lastPrompt().includes('Notes/Plan.md')).toBe(hasNote)
+      await restart()
+      expect(JSON.stringify(w['storage'].get(KEY))).not.toMatch(/waits|half|Plan/u)
+      expect(sent()).toEqual([...before, 'waits', words.trim()])
+    }
+
     describe.each(some)('%s', (chat) => {
       test.each(closings.flatMap((way) => Object.keys(drafts).flatMap((what) => [[way, what, false], [way, what, true]] as const)))(
-        'closed %s, with %s: it is in the box again, and goes out once when the person sends it (Obsidian again: %s)', async (way, what, isAgain) => {
+        'closed %s, with %s: it is there again, and goes out once when the person sends it (Obsidian again: %s)', async (way, what, isAgain) => {
           await start(chat)
           await say('sent')
           await say('waits')
@@ -2009,6 +2045,7 @@ describe('what is attached to a message that waits', () => {
           jest.mocked(Notice).mockClear()
           await pastRow('past-bot')
           await pastRow(id)
+          if (isApart(way)) return sendApart(id, words, attached)
           const text = ['waits', words].filter(Boolean).join('\n')
           expect(boxOf().text).toBe(text)
           expect(boxOf().attachments).toEqual(attached.filter(({ kind }) => kind === 'note'))
@@ -2067,12 +2104,13 @@ describe('what is attached to a message that waits', () => {
           expect(w.pane!.el.textContent).not.toContain('Not saved')
           await restart()
           await pastRow(id)
+          if (isApart(way)) return sendApart(id, 'half', [plan])
           expect(boxOf()).toMatchObject({ text: 'waits\nhalf', attachments: [plan] })
           expect(sent().filter((text) => text !== 'sent')).toEqual([])
         })
 
       test.each(closings.flatMap((way) => blanks.map(([what, words, attached]) => [way, what, words, attached] as const)))(
-        'closed %s, with %s: what waits and the note are in the box again, and go out once when the person sends them', async (way, _what, words, attached) => {
+        'closed %s, with %s: what waits and the note are there again, and go out once when the person sends them', async (way, _what, words, attached) => {
           await start(chat)
           await say('sent')
           await say('waits')
@@ -2086,6 +2124,8 @@ describe('what is attached to a message that waits', () => {
           expect(live()).toBeUndefined()
           await restart()
           await pastRow(id)
+          // A blank with a note attached is something that is being written. A blank alone is not.
+          if (isApart(way) && attached.some(({ kind }) => kind === 'note')) return sendApart(id, '', attached)
           expect(boxOf()).toMatchObject({ text: 'waits', attachments: attached.filter(({ kind }) => kind === 'note') })
           expect(sent()).toEqual(before)
           ACTIONS.send(w, w.pane!)
@@ -2196,7 +2236,10 @@ describe('what is attached to a message that waits', () => {
         await close()
         await restart()
         await pastRow(id)
-        expect(boxOf()).toMatchObject({ text: 'waits', attachments: [plan] })
+        expect(boxOf()).toEqual({ text: '', attachments: [] })
+        await openRow()
+        expect(waiting()).toEqual(['Not sent: waits', 'Not sent: Plan'])
+        expect(sent().filter((text) => text !== 'sent')).toEqual([])
       })
 
       test('a picture alone was on its way when it was closed: it does not say that it is still there', async () => {

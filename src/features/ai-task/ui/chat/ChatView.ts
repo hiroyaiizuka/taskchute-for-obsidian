@@ -2930,7 +2930,7 @@ export class ChatView extends ItemView {
     if (!draft || !hasMoreThanPictures(draft)) return undefined
     const record = run ?? tab.record
     // What was left by ■ is sent one at a time.
-const isStopped = record?.status === 'stopped' && !!chat && !tab.resuming && !this.isCopied(chat)
+    const isStopped = record?.status === 'stopped' && !!chat && !tab.resuming && !this.isCopied(chat)
     const each = isStopped ? [...chat.undeliveredEach, this.boxOf(tab)].filter((one): one is ChatDraft => isWritten(one)) : [draft]
     const outcome = this.manager?.keepWithoutNumber?.({ runId: tab.runId, host: tab.host, project: tab.origin?.project, taskPath: record?.taskPath || undefined, taskId: record?.taskId, cwd: record?.cwd, isStopped }, ...each) ?? 'unavailable'
     if (outcome === 'saved') this.forgetWritten(tab)
