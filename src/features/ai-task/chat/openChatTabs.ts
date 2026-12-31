@@ -58,6 +58,13 @@ export class OpenChatTabs {
     this.set({ ids, active: id })
   }
 
+  /** Keep a blank's position when it gets a run or changes agent. */
+  replace(before: string, after: string): void {
+    if (!this.ids.includes(before) || before === after) return
+    const ids = this.ids.filter(id => id !== after).map(id => id === before ? after : id)
+    this.set({ ids, active: this.active === before ? after : this.active })
+  }
+
   /** The one beside it comes to the front when it was there; after the last one there is a new one. */
   close(id: string): void {
     const at = this.ids.indexOf(id)

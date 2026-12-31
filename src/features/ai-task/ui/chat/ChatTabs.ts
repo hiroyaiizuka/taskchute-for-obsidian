@@ -5,7 +5,6 @@ import { iconButton } from './chatDom'
 import { openMenuAt } from './chatPicker'
 
 export interface ChatTab {
-  /** Of the chat; empty for a new one that no AI was started for yet. */
   id: string
   title: string
   state: 'waiting' | 'working' | 'interrupted' | 'idle' | 'none'
@@ -16,8 +15,7 @@ export interface ChatTabsHost {
   active(): string
   open(id: string): void
   close(tab: ChatTab): void
-  create(): void
-  history(): void
+  add(button: HTMLElement): void
   /** What the screen around the chats keeps at the end of the row. */
   drawEnd?(el: HTMLElement): void
 }
@@ -27,8 +25,8 @@ const MIN_TAB = 120
 const MAX_TAB = 180
 /** Below this the name of the chat on screen takes the place of the tabs. */
 const ONE_NAME = 340
-/** ＋, the past chats and the menu with the rest. */
-const BUTTONS = 104
+/** ＋ and the menu with the remaining tabs. */
+const BUTTONS = 72
 
 /** The open chats with one Bot, as a row of tabs. */
 export class ChatTabs {
@@ -68,6 +66,9 @@ export class ChatTabs {
     this.rowEl.empty()
     if (isNarrow) this.drawOne(tabs, active)
     else this.drawTabs(tabs, active, room)
+    const add = iconButton(this.rowEl, 'plus', t('aiChat.open', 'New chat or terminal'), (button) => this.host.add(button))
+    add.addClass('ai-chat__new')
+    this.focusable(add, 'new')
     if (focused) Array.from(this.rowEl.querySelectorAll<HTMLElement>('[data-focus]')).find((el) => el.dataset['focus'] === focused)?.focus()
   }
 
@@ -78,8 +79,6 @@ export class ChatTabs {
     if (current && !shown.includes(current)) shown[shown.length - 1] = current
     const list = this.rowEl.createDiv({ cls: 'ai-chat__tab-list', attr: { role: 'tablist' } })
     for (const tab of shown) this.drawTab(list, tab, tab.id === active)
-    this.focusable(iconButton(this.rowEl, 'plus', t('aiChat.newChat', 'New chat'), () => this.host.create()), 'new')
-    this.focusable(iconButton(this.rowEl, 'history', t('aiChat.past', 'Past chats'), () => this.host.history()), 'past')
     if (shown.length === tabs.length) return
     const more = iconButton(this.rowEl, 'chevron-down', t('aiChat.openChats', 'Open chats'), (button) => this.openMenu(tabs, active, button))
     this.focusable(more, 'more')
@@ -116,16 +115,10 @@ export class ChatTabs {
     createIconSpan(button, 'chevron-down')
     if (tabs.some(({ id, state }) => id !== active && state === 'waiting')) button.createSpan({ cls: 'ai-chat__state is-waiting' })
     this.focusable(button, 'more')
-    button.addEventListener('click', () => {
-      this.openMenu(tabs, active, button, (menu) => {
-        menu.addSeparator()
-        menu.addItem((item) => item.setTitle(t('aiChat.newChat', 'New chat')).setIcon('plus').onClick(() => this.host.create()))
-        menu.addItem((item) => item.setTitle(t('aiChat.past', 'Past chats')).setIcon('history').onClick(() => this.host.history()))
-      })
-    })
+    button.addEventListener('click', () => this.openMenu(tabs, active, button))
   }
 
-  private openMenu(tabs: readonly ChatTab[], active: string, button: HTMLElement, addMore?: (menu: Menu) => void): void {
+  private openMenu(tabs: readonly ChatTab[], active: string, button: HTMLElement): void {
     const menu = new Menu()
     menu.setUseNativeMenu(false)
     for (const tab of tabs) {
@@ -141,7 +134,6 @@ export class ChatTabs {
         })
       })
     }
-    addMore?.(menu)
     openMenuAt(menu, button)
   }
 
