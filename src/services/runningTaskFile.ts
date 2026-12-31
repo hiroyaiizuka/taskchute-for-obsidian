@@ -73,11 +73,11 @@ async function pathPredatesTimer(adapter: DataAdapter, path: string, start: numb
   const note = await adapter.stat(path)
   if (!note || !existedAtStart(note.ctime)) return false
 
-  // Editing the note is fine. Replacing it or any ancestor changes its parent's mtime.
+  // Restarting Obsidian can change the vault root's mtime even without a replacement.
   const parts = path.split('/')
-  while (parts.length) {
+  while (parts.length > 1) {
     parts.pop()
-    const folder = await adapter.stat(parts.join('/') || '/')
+    const folder = await adapter.stat(parts.join('/'))
     if (!folder || !existedAtStart(folder.mtime)) return false
   }
   return true
@@ -89,6 +89,8 @@ export async function startupTimers(plugin: Startup) {
   const { adapter } = vault
   const base = paths.peekGroupFolderPath?.('log')
   if (!base || paths.hasConflictingFolders?.('log')) return
+  const [topFolder] = base.split('/')
+  if (!topFolder) return
   const folder = vault.getAbstractFileByPath(base)
   const path = `${base}/running-task.json`
   const timerFile = vault.getAbstractFileByPath(path)
@@ -105,6 +107,7 @@ export async function startupTimers(plugin: Startup) {
     for (const row of entries as unknown[]) {
       if (!isRunningTaskRecord(row) || row.taskId || row.noteId || !row.instanceId) continue
       const { taskPath } = row
+      if (!taskPath.startsWith(`${topFolder}/`)) continue
       const file = vault.getAbstractFileByPath(taskPath)
       if (!(file instanceof TFile) || file.basename !== row.taskTitle) continue
       const start = Date.parse(row.startTime)
