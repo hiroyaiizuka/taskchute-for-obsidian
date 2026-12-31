@@ -9,6 +9,14 @@ type RowNote = { file?: TFile | null; taskId?: string }
 
 type NoteApp = { vault: { getAbstractFileByPath(path: string): unknown } }
 
+type CompletedNoteCheck = (row: TaskInstance, target?: TFile | null) => boolean
+
+const completedNoteChecks = new WeakMap<object, CompletedNoteCheck>()
+
+export function registerCompletedNoteCheck(vault: object, check: CompletedNoteCheck) {
+  completedNoteChecks.set(vault, check)
+}
+
 export class TaskNoteChanged extends Error {}
 
 export function notifyNoteChanged(error: unknown) {
@@ -24,7 +32,8 @@ export function requireTaskNote(
   const { file, taskId } = task
   const original = row?.state === 'done' ? startedNote(app, row.date, row.instanceId) : undefined
   if (file !== target || !(file instanceof TFile) || app.vault.getAbstractFileByPath(file.path) !== file ||
-      (original !== undefined && original !== file) || !fields ||
+      (original !== undefined && original !== file) ||
+      (row?.state === 'done' && completedNoteChecks.get(app.vault)?.(row, target)) || !fields ||
       extractTaskIdFromFrontmatter(fields) !== (taskId ?? lateIds.get(file))) {
     throw new TaskNoteChanged()
   }

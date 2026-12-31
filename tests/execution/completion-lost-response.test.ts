@@ -214,7 +214,7 @@ describe.each(['original', 'renamed', 'replacement'])('lost ID response on %s', 
       expect(reminder).not.toHaveBeenCalled()
       expect(runs()).toMatchObject([{ taskId: id, durationSec }])
       if (op === 'delete') {
-        expect(Notice).toHaveBeenCalledWith('記録とノートの対応が確認できないため、元の記録を保持しています。')
+        expect(Notice).toHaveBeenCalledWith('Could not confirm that this note belongs to the task. The original record was kept.')
       } else {
         expect(Notice).toHaveBeenCalledWith(expect.stringMatching(/could not confirm/i))
         expect(display!.dialog.isConnected).toBe(true)

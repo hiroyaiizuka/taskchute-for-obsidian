@@ -2795,7 +2795,7 @@ describe('note identity across row edits and deletion', () => {
     const locale = getCurrentLocale()
     const timerPath = 'TaskChute/Log/running-task.json'
     const dayPath = 'TaskChute/Log/2026-12-state.json'
-    const refusal = '記録とノートの対応が確認できないため、元の記録を保持しています。'
+    const refusal = 'Could not confirm that this note belongs to the task. The original record was kept.'
 
     beforeEach(() => setObsidianLanguage('en'))
     afterEach(() => {
@@ -3656,7 +3656,7 @@ describe('note identity across row edits and deletion', () => {
   })
 
   describe('deleting a row after the note changed', () => {
-    const refusal = '記録とノートの対応が確認できないため、元の記録を保持しています。'
+    const refusal = 'Could not confirm that this note belongs to the task. The original record was kept.'
     beforeEach(() => { (Notice as unknown as jest.Mock).mockClear() })
 
     test.each(['tc-B', 'tc-A', undefined])('the old row cannot trash a replacement with ID %s', async (id) => {

@@ -423,7 +423,7 @@ export default class TaskMutationService {
       }
       if (isDetachedTimer(inst) || (inst.task.path && protectedPath(this.host.app, inst.task.path) &&
           (!inst.task.file || inst.task.file !== this.host.app.vault.getAbstractFileByPath(inst.task.path)))) {
-        new Notice('記録とノートの対応が確認できないため、元の記録を保持しています。')
+        this.notifyTaskNoteChanged()
         return false
       }
       return inst.task.isRoutine
@@ -460,7 +460,7 @@ export default class TaskMutationService {
           !this.hasDetachedSibling(inst.task.path) || !inst.task.taskId || !inst.task.file ||
           inst.task.file !== this.host.app.vault.getAbstractFileByPath(inst.task.path) ||
           !belongs(this.host.app, inst.task.path, inst.task.taskId))) {
-        new Notice('記録とノートの対応が確認できないため、元の記録を保持しています。')
+        this.notifyTaskNoteChanged()
         return false
       }
       const note = this.deletionTrashesNote(inst) ? inst.task.file : null
@@ -617,7 +617,7 @@ export default class TaskMutationService {
       }
       this.safeRenderTaskList()
       if (error instanceof TaskNoteChanged) {
-        new Notice('記録とノートの対応が確認できないため、元の記録を保持しています。')
+        this.notifyTaskNoteChanged()
         return false
       }
       if (isAmbiguousFolderError(error)) return false
@@ -811,7 +811,7 @@ export default class TaskMutationService {
       const path = inst.task.path
       if (!inst.task.taskId && this.host.getCurrentDayState().slotOverrides[path] !== undefined &&
         !this.hasSeparateSlot(inst) && !slotPathForDay(this.host.app, pathManager, this.host.getCurrentDateString(), path)) {
-        new Notice('記録とノートの対応が確認できないため、元の記録を保持しています。')
+        this.notifyTaskNoteChanged()
         return
       }
       const targetSlot = newSlot || 'none'
@@ -993,6 +993,15 @@ export default class TaskMutationService {
   private getScheduledTime(task: TaskData): string | undefined {
     const candidate = (task as TaskData & { scheduledTime?: unknown }).scheduledTime
     return typeof candidate === 'string' ? candidate : undefined
+  }
+
+  private notifyTaskNoteChanged(): void {
+    new Notice(
+      this.host.tv(
+        'notices.taskNoteChanged',
+        'Could not confirm that this note belongs to the task. The original record was kept.',
+      ),
+    )
   }
 
   private safeRenderTaskList(): void {

@@ -1,4 +1,5 @@
 import { belongs, lateIds, protectedPath, settleOwner, type Owner, type RenameMatch } from '@/services/observedRename'
+import { registerCompletedNoteCheck } from '@/services/taskNoteIdentity'
 import type { PathService } from '@/services/PathService'
 import { TFile } from 'obsidian'
 import type {
@@ -971,6 +972,13 @@ export class RunningTasksService {
             rowBeforeReload: attempted && noteId && !instance.task.taskId && stopNoteIds.get(attempted) === noteId
               ? new WeakRef(instance) : undefined,
             protectedTimes: new Set([completionTimes(instance)]), taskId: replaced ? instance.task.taskId : noteId,
+          })
+          registerCompletedNoteCheck(this.plugin.app.vault, (row, target) => {
+            if (pendingReplacements.get(row)?.()) return true
+            const currentPaths = this.plugin.pathManager
+            const currentBase = currentPaths?.peekGroupFolderPath?.('log')
+            const matched = currentBase && matchingCompletion(currentPaths, currentBase, row)
+            return !!matched && matched.file.deref() !== (target ?? row.task.file)
           })
         } else stoppedOrigins.get(paths)?.delete(key)
       }
