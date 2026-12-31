@@ -233,13 +233,14 @@ describe('a timer started before the upgrade', () => {
     expect(await b.stop(view)).toEqual([expect.objectContaining({ project_path: PROJECT })])
   })
 
-  test('a rename during assignment leaves earlier unnumbered runs with the original note', async () => {
+  test.each(['before', 'after'])('a rename reported %s assignment completes keeps earlier runs with the note', async when => {
     const b = await legacy()
     const day = '2026-12-15'
     const moved = `${TASKS}/Moved.md`
     b.app.vault.put('TaskChute/Log/2026-12-tasks.json', JSON.stringify({ taskExecutions: { [day]: [{
       taskPath: PATH, taskTitle: 'Work', instanceId: 'past', startTime: '07:00:00', stopTime: '07:10:00', durationSec: 600,
     }] } }))
+    const open = when === 'before' ? await b.app.openView() : undefined
     const manager = b.app.plugin.app.fileManager
     const write = manager.processFrontMatter.bind(manager)
     jest.spyOn(manager, 'processFrontMatter').mockImplementationOnce(async (file, change) => {
@@ -247,10 +248,13 @@ describe('a timer started before the upgrade', () => {
       await b.app.vault.rename(PATH, moved)
     })
     await new TaskIdManager(b.app.plugin).ensureAllTaskIds()
-    const view = await b.app.openView()
-    await view['handleFileRename'](b.app.vault.files.get(moved)!.file, PATH)
+    const view = open ?? await b.app.openView()
+    if (!open) await view['handleFileRename'](b.app.vault.files.get(moved)!.file, PATH)
     await settled(view)
     expect(b.runs(day)).toEqual([expect.objectContaining({ taskPath: moved })])
+    const id = parseFrontmatterFromContent(b.text(moved)!)?.taskId
+    expect(id).toEqual(expect.any(String))
+    expect(b.timers()).toEqual([expect.objectContaining({ taskPath: moved, taskId: id })])
   })
 
   test.each(['create after layout', 'later edit', 'later folder change', 'different routine'])(

@@ -58,9 +58,12 @@ type Startup = Pick<TaskChutePluginLike, 'app' | 'pathManager' | '_log'>
 // A view can read the new note before running-task.json has caught up.
 const assigning = new WeakMap<TFile, { id: string; snapshots: Set<string>; current: () => boolean }>()
 
-export function assigningTimerId(plugin: Startup, row: RunningTaskRecord) {
+export function assigningTimerId(plugin: Startup, row: RunningTaskRecord, renamed?: TFile) {
   if (row.taskId || row.noteId) return
-  const file = plugin.app?.vault?.getAbstractFileByPath?.(row.taskPath)
+  const vault = plugin.app?.vault
+  const occupant = vault?.getAbstractFileByPath?.(row.taskPath)
+  if (renamed && (occupant || vault.getAbstractFileByPath(renamed.path) !== renamed)) return
+  const file = renamed ?? occupant
   const pending = file instanceof TFile && assigning.get(file)
   if (pending && pending.snapshots.has(JSON.stringify(row)) && pending.current()) return pending.id
 }
@@ -90,8 +93,14 @@ export async function startupTimers(plugin: Startup) {
       const file = vault.getAbstractFileByPath(taskPath)
       if (!(file instanceof TFile) || file.basename !== row.taskTitle) continue
       const start = Date.parse(row.startTime)
+      if (!couldHaveStartedHere(app, file, start)) continue
+      // Moving an older note here can preserve both of its dates, but changes the directory.
       const stat = await adapter.stat(taskPath)
-      if (!stat || !(stat.ctime > 0 && stat.ctime <= start) || !couldHaveStartedHere(app, file, start)) continue
+      const folderStat = await adapter.stat(taskPath.slice(0, taskPath.lastIndexOf('/')))
+      if (!stat || !folderStat || ![stat.ctime, stat.mtime, folderStat.mtime].every(time => time > 0 && time <= start)) continue
+      const fields = await readTaskFrontmatter(app, file)
+      if (!fields || extractTaskIdFromFrontmatter(fields) ||
+          (row.isRoutine !== undefined && row.isRoutine !== (fields.isRoutine === true))) continue
       const saved = snapshots.get(file) ?? { path: taskPath, rows: new Set<string>() }
       saved.rows.add(JSON.stringify(row))
       snapshots.set(file, saved)
@@ -107,7 +116,8 @@ export async function startupTimers(plugin: Startup) {
     if (!saved) return assign()
     const { path: taskPath, rows } = saved
     const sameFile = () => {
-      if (file.path === taskPath && vault.getAbstractFileByPath(taskPath) === file) return true
+      const occupant = vault.getAbstractFileByPath(taskPath)
+      if (vault.getAbstractFileByPath(file.path) === file && (!occupant || occupant === file)) return true
       replacedLegacyNote(app, taskPath)
       return false
     }
@@ -126,7 +136,13 @@ export async function startupTimers(plugin: Startup) {
           const matches = (latest as unknown[]).filter(isRunningTaskRecord)
             .filter(entry => rows.has(JSON.stringify(entry)))
           if (!matches.length) return raw
-          for (const entry of matches) entry.taskId = pending.id
+          for (const entry of matches) {
+            entry.taskId = pending.id
+            if (file.path !== taskPath) {
+              entry.taskPath = file.path
+              entry.taskTitle = file.basename
+            }
+          }
           return JSON.stringify(latest, null, 2)
         })
       })

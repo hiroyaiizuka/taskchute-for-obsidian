@@ -991,11 +991,14 @@ export class RunningTasksService {
           }
           if (entry.taskPath !== normalizedOld) return entry
           const live = liveTimer(this.plugin, entry, normalizedNew)
+          const pending = !live && options.file?.path === normalizedNew && options.matches
+            ? assigningTimerId(this.plugin, entry, options.file) : undefined
           if (live && options.file === live.file && (this.plugin.pathManager as Partial<PathService>).canVerify?.() !== false) {
             moved.push(live)
-          } else if (options.matches && !options.matches(entry.taskId ?? entry.noteId)) return entry
+          } else if (options.matches && !options.matches(entry.taskId ?? entry.noteId ?? pending)) return entry
           renamed.push(entry)
           const next: RunningTaskRecord = { ...entry, taskPath: normalizedNew };
+          if (pending) next.taskId = pending
           if (options.newTitle && typeof options.newTitle === 'string' && options.newTitle.trim().length > 0) {
             next.taskTitle = options.newTitle.trim();
           }
