@@ -316,6 +316,38 @@ describe.each(Object.keys(chats).filter((chat) => !chats[chat].ofBot))('%s: its 
     expect(sent()).toEqual(before)
   })
 
+  test('its AI says only in words that it is signed out: the message can be read in full, and Resend sends it once after signing in', async () => {
+    const words = `sent ${'and more '.repeat(60)}\nthe last line`
+    await start(chat)
+    await say(words)
+    const before = sent()
+    agent().auth = 'unauthenticated'
+    agent().isWorking = false
+    // What AcpClient makes of -32603 "Not logged in": unlike -32000, not a refusal.
+    agent().fail(new AcpAuthRequiredError('Not logged in', [], false))
+    await w.pass(1000)
+    expect(all('.ai-chat__user-text').at(-1)?.textContent).toBe(words)
+    agent().auth = 'authenticated'
+    await press(button('Check again'), 'Check again')
+    await w.pass(60_000)
+    // It may have been worked on, so it is not sent again by itself.
+    expect(waiting()).toEqual([`Delivery unconfirmed: ${words}`])
+    expect(sent()).toEqual(before)
+    await press(button('Resend'), 'Resend')
+    await press(button('Resend', w.confirm), 'the confirmation')
+    await w.pass(1000)
+    expect(sent()).toEqual([...before, words])
+    await answer()
+    expect(waiting()).toEqual([])
+    for (let n = 0; n < 2; n++) {
+      await restart()
+      await w.pass(60_000)
+      expect(copies()).toEqual([])
+      expect(kept()).not.toContain('the last line')
+      expect(sent()).toEqual([...before, words])
+    }
+  })
+
   test('what waited stays, and goes out after the next message, once', async () => {
     await start(chat)
     await say('sent')
@@ -2007,8 +2039,9 @@ describe('what is attached to a message that waits', () => {
 
     /** After ■ what waits and what is being written are never joined: each is read by itself, and goes out by itself when the person sends it. */
     const isApart = (way: string) => way !== 'while it answers'
-    async function sendApart(id: string, words: string, attached: readonly (typeof picture | typeof plan)[]) {
-      const [before, hasNote] = [sent(), attached.some(({ kind }) => kind === 'note')]
+    async function sendApart(id: string, before: readonly string[], words: string, attached: readonly (typeof picture | typeof plan)[]) {
+      const [hasPicture, hasNote] = [attached.includes(picture), attached.some(({ kind }) => kind === 'note')]
+      expect(sent()).toEqual(before)
       expect(boxOf().text).not.toMatch(/waits|half/u)
       await openRow()
       const mine = [words.trim(), hasNote ? 'Plan' : ''].filter(Boolean).join('\n')
@@ -2022,9 +2055,10 @@ describe('what is attached to a message that waits', () => {
       expect(lastPrompt()).not.toContain('Notes/Plan.md')
       const row = () => all('.ai-chat__queued').find((each) => each.textContent?.includes(mine))
       if (copies().length) await openRow()
-      if (row() && button('Send now', row())) await press(button('Send now', row()), 'Send now')
+      if (!hasPicture) await press(row() && button('Send now', row()), 'Send now')
       else {
         // A picture is not kept, so what it was attached to is looked at in the box first, once the copy and the chat are closed.
+        expect(row() && button('Send now', row())).toBeUndefined()
         await close()
         await close()
         expect(live()).toBeUndefined()
@@ -2062,7 +2096,7 @@ describe('what is attached to a message that waits', () => {
           jest.mocked(Notice).mockClear()
           await pastRow('past-bot')
           await pastRow(id)
-          if (isApart(way)) return sendApart(id, words, attached)
+          if (isApart(way)) return sendApart(id, before, words, attached)
           const text = ['waits', words].filter(Boolean).join('\n')
           expect(boxOf().text).toBe(text)
           expect(boxOf().attachments).toEqual(attached.filter(({ kind }) => kind === 'note'))
@@ -2112,6 +2146,7 @@ describe('what is attached to a message that waits', () => {
             if (how === 'throws') throw new Error('full')
             return storage
           }
+          const before = sent()
           const goOn = await closeBy(way, () => { inBox('half', plan); isFull = true })
           await goOn()
           expect(w.pane!.el.textContent).toContain('Not saved')
@@ -2121,7 +2156,7 @@ describe('what is attached to a message that waits', () => {
           expect(w.pane!.el.textContent).not.toContain('Not saved')
           await restart()
           await pastRow(id)
-          if (isApart(way)) return sendApart(id, 'half', [plan])
+          if (isApart(way)) return sendApart(id, before, 'half', [plan])
           expect(boxOf()).toMatchObject({ text: 'waits\nhalf', attachments: [plan] })
           expect(sent().filter((text) => text !== 'sent')).toEqual([])
         })
@@ -2142,7 +2177,7 @@ describe('what is attached to a message that waits', () => {
           await restart()
           await pastRow(id)
           // A blank with a note attached is something that is being written. A blank alone is not.
-          if (isApart(way) && attached.some(({ kind }) => kind === 'note')) return sendApart(id, '', attached)
+          if (isApart(way) && attached.some(({ kind }) => kind === 'note')) return sendApart(id, before, '', attached)
           expect(boxOf()).toMatchObject({ text: 'waits', attachments: attached.filter(({ kind }) => kind === 'note') })
           expect(sent()).toEqual(before)
           ACTIONS.send(w, w.pane!)
@@ -2534,22 +2569,23 @@ describe('what is attached to a message that waits', () => {
       })
     })
 
+    /** One more waits behind it, and the one before is told to go now. */
+    const steer = async (answered: () => Promise<unknown>) => {
+      await say('behind')
+      await say('more')
+      Object.assign(w.processes[w.processes.length - 1], { steering: answered })
+      w.manager!.getConversation(live()!.id)!['changed']()
+      await w.pass(500)
+      await press(button('Send now', all('.ai-chat__queued').find((row) => row.textContent?.includes('behind'))), 'Send now')
+      await w.pass(500)
+    }
+
     describe.each(['a new chat of a project', 'a new chat of a task'])('%s: its first message was sent from its copy and is not answered yet, and it is closed', (chat) => {
       const FULL = `behind ${'and more '.repeat(60)}\nthe last line`
       const sendWith = async (...attached: (typeof picture | typeof plan)[]) => {
         inBox('behind', ...attached)
         await w.pass(500)
         ACTIONS.send(w, w.pane!)
-        await w.pass(500)
-      }
-      /** One more waits behind it, and the one before is told to go now. */
-      const steer = async (answered: () => Promise<unknown>) => {
-        await say('behind')
-        await say('more')
-        Object.assign(w.processes[w.processes.length - 1], { steering: answered })
-        w.manager!.getConversation(live()!.id)!['changed']()
-        await w.pass(500)
-        await press(button('Send now', all('.ai-chat__queued').find((row) => row.textContent?.includes('behind'))), 'Send now')
         await w.pass(500)
       }
       const waits: Record<string, { rows: string[]; goes?: string[]; make: () => Promise<void> }> = {
@@ -3354,6 +3390,103 @@ describe('what is attached to a message that waits', () => {
         expect(waiting()).toEqual(['Not sent: first', 'Not sent: next', 'Not sent: half\nPlan'])
         expect(sent()).toEqual([])
       })
+    })
+
+    /** Nothing but the row of its copy leads to it: no task and no project has it in a list. */
+    describe('a chat of no task and no project, by the row of its copy alone', () => {
+      const reached = () => w.processes.flatMap(({ session, messages }) => messages.map(() => session?.id))
+      const inCopy = () => [...waiting(), ...(w.pane!.input?.value ? [`Draft: ${w.pane!.input.value}`] : [])]
+      /** One by one in that order, with Obsidian started again after each. `rows` is all that the copy shows. */
+      async function sendInOrder(rows: readonly string[], order: readonly number[]): Promise<void> {
+        const before = sent()
+        const waits = [...rows]
+        for (const text of order.map((n) => rows[n])) {
+          expect(copies()).toHaveLength(1)
+          await openRow()
+          await w.pass(60_000)
+          expect(inCopy()).toEqual(waits)
+          if (button('Resume conversation')) {
+            await press(button('Resume conversation'), 'Resume conversation')
+            await w.pass(1000)
+            await openRow()
+          }
+          const at = waits.indexOf(text)
+          const [name, yes] = text.startsWith('Draft') ? ['Send draft', 'Send text only'] : text.startsWith('Not sent') ? ['Send now', 'Send'] : ['Resend', 'Resend']
+          await press(button(name, text.startsWith('Draft') ? undefined : all('.ai-chat__queued')[at]), `${name} of ${text}`)
+          if (w.confirm) await press(button(yes, w.confirm), 'the confirmation')
+          await w.pass(1000)
+          const [words, ofNote] = text.replace(/^.*?: /, '').split('\n')
+          before.push(words === 'Plan' ? '' : words)
+          expect(sent()).toEqual(before)
+          expect(lastPrompt().includes(plan.path)).toBe(words === 'Plan' || ofNote === 'Plan')
+          await answer()
+          await w.pass(60_000)
+          waits.splice(at, 1)
+          await restart()
+          await w.pass(60_000)
+          expect(sent()).toEqual(before)
+        }
+        // All of it went to one chat.
+        expect(new Set(reached()).size).toBe(1)
+      }
+
+      test.each(Object.keys(drafts).flatMap((what) => [[0, 1, 2], drafts[what].includes(plan) ? [2, 1, 0] : [1, 2, 0]].map((order) => [what, order] as const)))(
+        'closed before it has a number, with %s: each goes out once, in the order %j', async (what, order) => {
+          const [words, ...attached] = drafts[what]
+          request = ''
+          share()
+          await openRight()
+          let give = () => undefined as void
+          const later = new Promise<void>((resolve) => { give = resolve })
+          const { newSession } = FakeAcpClient.prototype
+          jest.spyOn(FakeAcpClient.prototype, 'newSession').mockImplementationOnce(async function (this: FakeAcpClient) {
+            await later
+            return newSession.call(this)
+          })
+          await openNew('a new chat')
+          await say('first')
+          await say('next')
+          inBox(words, ...attached)
+          await w.pass(500)
+          jest.mocked(Notice).mockClear()
+          await close()
+          expect(w.pane!.el.textContent).not.toContain('Not saved')
+          expect(told()).toBe(attached.includes(picture) ? 1 : 0)
+          give()
+          await w.pass(60_000)
+          await restart()
+          await w.pass(60_000)
+          expect(sent()).toEqual([])
+          const mine = [words, attached.includes(plan) ? 'Plan' : ''].filter(Boolean).join('\n')
+          // Words that a picture was with, and no note, are a draft. It can be sent once another has started the chat.
+          await sendInOrder(['Not sent: first', 'Not sent: next', `${attached.includes(plan) ? 'Not sent' : 'Draft'}: ${mine}`], order)
+          expect(copies()).toEqual([])
+          expect(stored(FIRST) + stored(KEY)).not.toMatch(/first|next|half|Plan/u)
+        })
+
+      const behind: Record<string, { rows: string[]; make(): Promise<void> }> = {
+        'three messages': { rows: ['Not sent: behind', 'Not sent: more', 'Not sent: last'], make: async () => { for (const text of ['behind', 'more', 'last']) await say(text) } },
+        'the same words twice': { rows: ['Not sent: behind', 'Not sent: behind'], make: async () => { for (const text of ['behind', 'behind']) await say(text) } },
+        'one that may have arrived, and one more': { rows: ['Delivery unconfirmed: behind', 'Not sent: more'], make: () => steer(() => new Promise(() => undefined)) },
+        'one that the AI refused, and one more': { rows: ['Not sent: behind', 'Not sent: more'], make: () => steer(() => Promise.reject(new AcpRequestError(-32603, 'Overloaded'))) },
+      }
+      test.each(Object.keys(behind).flatMap((what) => [false, true].map((isBackwards) => [what, isBackwards] as const)))(
+        'closed after its first message was sent from its copy, and %s waits: each goes out once (from the last: %s)', async (what, isBackwards) => {
+          const { rows, make } = behind[what]
+          await sendFirst('a new chat', 'next')
+          await make()
+          await close()
+          await w.pass(60_000)
+          expect(w.pane!.el.textContent).not.toContain('Not saved')
+          expect(sent()).toEqual(['first'])
+          await restart()
+          await w.pass(60_000)
+          const all = ['Delivery unconfirmed: first', 'Not sent: next', ...rows]
+          const order = all.map((_, n) => n)
+          await sendInOrder(all, isBackwards ? order.reverse() : order)
+          expect(copies()).toEqual([])
+          expect(stored(FIRST) + stored(KEY)).not.toMatch(/first|next|behind|more|last/u)
+        })
     })
   })
 

@@ -2076,6 +2076,10 @@ describe('a chat is stopped before it has a number, and no copy can be written u
     fail((key) => isFull && (key === KEY || key === FIRST))
     await leavings[stop]()
     const isTold = (w.pane!.el.textContent + notices()).includes('Not saved')
+    if (isTold) {
+      const shown = [...all('.ai-chat__queued-text, .ai-chat__user-text').map(({ textContent }) => textContent), w.pane!.input?.value]
+      for (const text of ['first', 'waits']) expect(shown.some(has(text))).toBe(true)
+    }
     while (w.panes.length) w.closePane()
     w.reload()
     isFull = false
@@ -2244,11 +2248,23 @@ test('a chat that its AI had nothing of goes on under another number: what waits
   expect((await find('waits'))?.label).toBe('in the chat that was cut off')
 })
 
-test.each([['past-a', false], ['past-b', false], ['past-b', true]] as const)('%s: ■ kept what may have arrived, beside an earlier copy: %s: × of its tab says nothing of not saved', async (id, isEarlier) => {
+test.each([['past-a', false], ['past-a', true], ['past-b', false], ['past-b', true]] as const)('%s: ■ kept what may have arrived, beside an earlier copy: %s: × of its tab says nothing of not saved', async (id, isEarlier) => {
   share()
   await openRight()
   await goTo(id)
-  if (isEarlier) { await say('old'); await leavings['×'](); await over(); await goTo(id) }
+  if (isEarlier) {
+    await say('old')
+    // Without a project its own row is there beside that of its copy only while words with a picture are to go out from its box.
+    if (id === 'past-a') {
+      await leavings['■ of the chat']()
+      w.pane!.view['screen']!.composer.restore({ text: 'half', attachments: [{ kind: 'image', name: 'p.png', mimeType: 'image/png', data: 'AAAA' }] })
+      await w.pass(500)
+    }
+    await leavings['×']()
+    await over()
+    expect(copies()).toHaveLength(1)
+    await goTo(id)
+  }
   await say('last')
   await leavings['■ of the chat']()
   await leavings['■ of the task']()
