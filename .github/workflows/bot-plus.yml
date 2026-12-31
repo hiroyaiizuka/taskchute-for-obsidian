@@ -1,0 +1,44 @@
+name: Bot menu in disposable Obsidian
+on:
+  push:
+    branches: [verify/bot-plus-menu]
+    paths: ['.github/workflows/bot-plus.yml', '.github/bot-plus*']
+permissions:
+  contents: read
+env:
+  PRODUCT: b0a5343ad3c2041cd6da78ca8e6afa4e44ac1899
+  BASE: 885760ca549622fcdb2ac0d5d93012bada66daca
+jobs:
+  desktop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [before, after, regression]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Isolate home, build exact source and run Playwright
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 -o DPkg::Lock::Timeout=120 update -qq >/dev/null
+          sudo apt-get -o Acquire::Retries=3 -o DPkg::Lock::Timeout=120 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libnspr4 libasound2t64 >/dev/null
+          home="$(mktemp -d)"
+          env -i PATH="$PATH" HOME="$home" USERPROFILE="$home" bash -c 'test "$HOME" = "$USERPROFILE" && test -d "$HOME" && test "$HOME" != "$(getent passwd "$(id -u)" | cut -d: -f6)"'
+          env -i PATH="$PATH" HOME="$home" USERPROFILE="$home" LANG=C.UTF-8 SHELL=/bin/bash CI=true TZ=Asia/Tokyo \
+            PRODUCT="$PRODUCT" BASE="$BASE" JOB="${{ matrix.kind }}" bash .github/bot-plus.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: bot-plus-${{ matrix.kind }}
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 14
