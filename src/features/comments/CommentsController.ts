@@ -867,7 +867,7 @@ export class CommentsController {
    * it, as anywhere else. False when it was not taken: no log folder is chosen,
    * or the comment changed since.
    */
-  updateRunningComment(comment: DayComment, text: string, redraw: () => void): boolean {
+  updateRunningComment(comment: DayComment, text: string, redraw: (changedId?: string) => void): boolean {
     if (this.needsFolder('change')) return false
     const dateKey = this.host.getDateKey()
     const current = this.host.store.getComments({ dateKey, instanceId: comment.instanceId }).find(c => c.id === comment.id)
@@ -888,7 +888,7 @@ export class CommentsController {
     this.host.rerender()
     redraw()
     if (comment.instanceId) {
-      this.notifyOnceKept(updated, { type: 'update', dateKey, previous: comment, comment: updated })
+      this.notifyOnceKept(updated, { type: 'update', dateKey, previous: comment, comment: updated }, redraw)
     }
     return true
   }
@@ -924,7 +924,7 @@ export class CommentsController {
    * Tells once the save has ended, and not at all when it was refused. The list
    * can be read again meanwhile, so the task is taken now.
    */
-  private notifyOnceKept(saved: DayComment, change: RunningCommentChange): void {
+  private notifyOnceKept(saved: DayComment, change: RunningCommentChange, onFailure?: (id: string) => void): void {
     const instance = saved.instanceId ? this.host.getCommentInstance?.(saved.instanceId) : undefined
     if (!this.host.store.wasKept) {
       this.notifyRunningCommentChanged(change)
@@ -932,6 +932,7 @@ export class CommentsController {
     }
     void this.host.store.wasKept(saved).then((kept) => {
       if (kept) this.notifyRunningCommentChanged(change, instance)
+      else onFailure?.(saved.id)
     })
   }
 

@@ -26,7 +26,7 @@ export interface TaskCompletionControllerHost {
   /** Deletes one of them, asking first; `redraw` redraws the list once it is gone. */
   deleteRunningComment?: (inst: TaskInstance, comment: DayComment, redraw: () => void) => void
   /** Blank text asks to delete. Return false to leave the editor open with its draft. */
-  updateRunningComment?: (inst: TaskInstance, comment: DayComment, text: string, redraw: () => void) => boolean | void
+  updateRunningComment?: (inst: TaskInstance, comment: DayComment, text: string, redraw: (changedId?: string) => void) => boolean | void
 }
 
 /**
@@ -425,18 +425,26 @@ export default class TaskCompletionController {
     const recap = contentEl.createDiv({ cls: 'taskchute-comment-recap' })
     let editingId: string | null = null
     let releaseEscape: (() => void) | null = null
-    const draw = () => {
-      recap.empty()
-      releaseEscape?.()
-      releaseEscape = null
+    recap.createDiv({
+      cls: 'taskchute-comment-recap__title',
+      text: this.host.tv('comments.recapTitle', 'Comments while working'),
+    })
+    const list = recap.createEl('ul', { cls: 'taskchute-comment-list' })
+    const draw = (changedId?: string) => {
+      if (changedId === editingId) return
       const comments = this.host.getRunningComments?.(inst) ?? []
       recap.toggleAttribute('hidden', comments.length === 0)
-      recap.createDiv({
-        cls: 'taskchute-comment-recap__title',
-        text: this.host.tv('comments.recapTitle', 'Comments while working'),
-      })
-      const list = recap.createEl('ul', { cls: 'taskchute-comment-list' })
+      let previous: Element | undefined
+      if (changedId === undefined) {
+        list.empty()
+        releaseEscape?.()
+        releaseEscape = null
+      } else {
+        previous = Array.from(list.children).find(row => row.getAttribute('data-comment-id') === changedId)
+        if (!comments.some(comment => comment.id === changedId)) previous?.remove()
+      }
       for (const comment of comments) {
+        if (changedId !== undefined && comment.id !== changedId) continue
         if (comment.id === editingId) {
           const done = () => {
             editingId = null
@@ -460,7 +468,7 @@ export default class TaskCompletionController {
           releaseEscape = holdEscape(done)
           continue
         }
-        createCommentItem(list, comment, {
+        const item = createCommentItem(list, comment, {
           editLabel: this.host.tv('comments.editLabel', 'Edit this comment'),
           onEdit: this.host.updateRunningComment
             ? () => {
@@ -474,6 +482,7 @@ export default class TaskCompletionController {
           deleteLabel: this.host.tv('comments.deleteLabel', 'Delete this comment'),
           onDelete: () => this.host.deleteRunningComment?.(inst, comment, draw),
         })
+        previous?.replaceWith(item)
       }
     }
     draw()
