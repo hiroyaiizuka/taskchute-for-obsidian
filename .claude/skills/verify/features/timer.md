@@ -31,5 +31,6 @@ Preconditions: each spec makes its own task for today.
 ## Gotchas
 
 - The row changes before the log is written. Poll the log file instead of reading it once.
-- The button of a finished row (☑️) starts a new copy of the task. It does not go on with the old run.
+- A note without a `taskId` gets one when its timer starts, so the note changes a moment after ▶️.
+- The button of a finished row (☑️) starts a new copy of the task. It does not go on with the old run. On an AI task it can refuse, see [AI tasks](./ai-tasks.md).
 - `running-project.spec.ts` uses Japanese screens and an older vault whose log folder is `TaskChute/Log`.
