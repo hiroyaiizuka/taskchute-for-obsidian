@@ -10,7 +10,7 @@ import { AmbiguousFolderError, isAmbiguousFolderError } from './folderNames';
 import { getEffectiveDeletedAt, isDeleted as isDeletedEntry, isHidden as isHiddenEntry, isLegacyDeletionEntry, mergeDeletedInstances } from './dayState/conflictResolver';
 
 export interface DayStateStoreServiceOptions {
-  dayStateService: DayStateServiceAPI & { updateDay?: DayStatePersistenceService['updateDay'] };
+  dayStateService: DayStateServiceAPI & Partial<Pick<DayStatePersistenceService, 'updateDay' | 'inheritDayRead'>>;
   getCurrentDateString: () => string;
   parseDateString: (dateKey: string) => Date;
   cache?: Map<string, DayState>;
@@ -159,7 +159,7 @@ export class DayStateStoreService {
     const made = this.unread.get(key);
     this.unread.delete(key);
     if (!made) return stored;
-    return Object.assign(this.cache.get(key) ?? made, this.normalizeState({
+    const live = Object.assign(this.cache.get(key) ?? made, this.normalizeState({
       hiddenRoutines: [...stored.hiddenRoutines, ...made.hiddenRoutines],
       deletedInstances: mergeDeletedInstances(made.deletedInstances, stored.deletedInstances).merged,
       duplicatedInstances: [...stored.duplicatedInstances, ...made.duplicatedInstances],
@@ -170,6 +170,7 @@ export class DayStateStoreService {
       recipeProgress: { ...stored.recipeProgress, ...made.recipeProgress },
       comments: [...(stored.comments ?? []), ...(made.comments ?? [])],
     }));
+    return this.inheritDayRead(stored, live);
   }
 
   /**
@@ -207,7 +208,7 @@ export class DayStateStoreService {
     } else {
       const loaded = await this.options.dayStateService.loadDay(date);
       const working = this.cloneState(this.normalizeState(loaded));
-      persisted = this.normalizeState(mutator(working) ?? working);
+      persisted = this.inheritDayRead(working, this.normalizeState(mutator(working) ?? working));
       await this.options.dayStateService.saveDay(date, persisted);
     }
 
@@ -216,13 +217,13 @@ export class DayStateStoreService {
     if (pendingSnapshot) {
       const pendingResult = mutator(pendingSnapshot);
       if (pendingResult && pendingResult !== pendingSnapshot) {
-        this.pendingWriteSnapshots.set(dateKey, pendingResult);
+        this.pendingWriteSnapshots.set(dateKey, this.inheritDayRead(pendingSnapshot, pendingResult));
       }
     }
     if (liveState) {
       const result = mutator(liveState);
       if (result && result !== liveState) {
-        this.cache.set(dateKey, result);
+        this.cache.set(dateKey, this.inheritDayRead(liveState, result));
         if (this.currentKey === dateKey) this.currentState = result;
         return result;
       }
@@ -340,7 +341,7 @@ export class DayStateStoreService {
     const held = mergeDayComments(pending, comment ? [comment] : undefined).merged;
     if (held.length) day.comments = mergeDayComments(day.comments, held).merged;
     const comments = day.comments ? mergeDayComments(confirmed, held).merged : undefined;
-    this.pendingWriteSnapshots.set(key, this.cloneState({ ...day, comments }));
+    this.pendingWriteSnapshots.set(key, this.cloneState(this.inheritDayRead(day, { ...day, comments })));
   }
 
   private async persistChange(dateKey?: string, comment?: DayComment, check?: CommentWrite): Promise<void> {
@@ -381,7 +382,9 @@ export class DayStateStoreService {
       const state = this.cache.get(key) ?? requestedState;
       if (!comment && state.comments?.some(entry => this.unconfirmed.has(entry))) {
         const comments = state.comments.flatMap(entry => this.confirmedVersion(entry) ?? []);
-        await service.saveDay(date, { ...state, comments });
+        const filtered = this.inheritDayRead(state, { ...state, comments });
+        await service.saveDay(date, filtered);
+        this.inheritDayRead(filtered, state);
       } else {
         await service.saveDay(date, state);
       }
@@ -857,7 +860,7 @@ export class DayStateStoreService {
     if (state.comments && state.comments.length > 0) {
       normalized.comments = state.comments;
     }
-    return normalized;
+    return this.inheritDayRead(state, normalized);
   }
 
   private createEmptyState(): DayState {
@@ -870,8 +873,12 @@ export class DayStateStoreService {
     };
   }
 
+  private inheritDayRead(source: DayState, copy: DayState): DayState {
+    return this.options.dayStateService.inheritDayRead?.(source, copy) ?? copy;
+  }
+
   private cloneState(state: DayState): DayState {
-    return JSON.parse(JSON.stringify(state)) as DayState;
+    return this.inheritDayRead(state, JSON.parse(JSON.stringify(state)) as DayState);
   }
 
   private async syncCacheFromService(dateKeys: string[]): Promise<void> {

@@ -764,7 +764,15 @@ export class DayStatePersistenceService {
   /** The log folder each month was read from; null when its file there could not be read. */
   private readonly monthFolders = new WeakMap<MonthlyDayStateFile, string | null | undefined>();
   private readonly heldDays = new WeakSet<DayState>();
-  private readonly readsDuringWrite = new WeakMap<DayState, { dateKey: string; original: DayState }>();
+  private readonly dayReads = new WeakMap<DayState, { dateKey: string; original?: DayState }>();
+  /** A copy without a read marker may still refer to the day before a concurrent write. */
+  private readonly overlappingDays = new Set<string>();
+
+  inheritDayRead(source: DayState, copy: DayState): DayState {
+    const read = this.dayReads.get(source);
+    if (read) this.dayReads.set(copy, read);
+    return copy;
+  }
 
   isFolderHeld(): boolean {
     return Boolean(this.plugin.pathManager.peekGroupFolderPath && this.plugin.pathManager.peekGroupFolderPath('log') === null);
@@ -783,7 +791,9 @@ export class DayStatePersistenceService {
     const month = await this.loadMonth(monthKey);
     const original = month.days[dateKey] ?? createEmptyDayState();
     const day = cloneDayState(original);
-    if (this.monthWrites.has(monthKey)) this.readsDuringWrite.set(day, { dateKey, original });
+    const duringWrite = this.monthWrites.has(monthKey);
+    if (duringWrite) this.overlappingDays.add(dateKey);
+    this.dayReads.set(day, { dateKey, original: duringWrite ? original : undefined });
     if (held) this.heldDays.add(day);
     return day;
   }
@@ -793,12 +803,26 @@ export class DayStatePersistenceService {
       return;
     }
     const comments = state.comments;
-    const read = this.readsDuringWrite.get(state);
+    const dateKey = this.getDateKey(date);
+    const source = this.dayReads.get(state);
+    const read = source?.dateKey === dateKey ? source : undefined;
+    const detached = !read && this.overlappingDays.has(dateKey);
+    let submitted: DayState | undefined;
     await this.changeDay(date, (current, queued) => {
-      const before = read?.dateKey === this.getDateKey(date) ? read.original : queued;
+      // A detached copy cannot tell us which entries were deliberately removed.
+      const before = detached ? createEmptyDayState() : read?.original ?? queued;
       const next = { ...state };
+      if (detached) {
+        for (const key of ['orders', 'ordersMeta', 'slotOverrides', 'slotOverridesMeta'] as const) {
+          if (current[key]) Object.assign(next, { [key]: { ...current[key], ...state[key] } });
+        }
+        if (current.recipeProgress) {
+          next.recipeProgress = mergeRecipeProgress(current.recipeProgress, state.recipeProgress ?? {}).merged;
+        }
+      }
       // A task added while a check is being saved must not revert that check.
       if (before) {
+        submitted = cloneDayState(state);
         for (const key of Object.keys({ ...before, ...current }) as (keyof DayState)[]) {
           if (key === 'comments') continue;
           const original = JSON.stringify(before[key]);
@@ -816,18 +840,27 @@ export class DayStatePersistenceService {
           const existing = new Set(current.duplicatedInstances.map(item => item.instanceId));
           const additions = requested.slice(prior.length).filter(item => !existing.has(item.instanceId));
           next.duplicatedInstances = [...current.duplicatedInstances, ...additions];
+        } else if (JSON.stringify(requested) !== JSON.stringify(prior)) {
+          // Removing a duplicate from the view cannot remove one it never saw.
+          const seen = new Set([...prior, ...requested].map(item => item.instanceId));
+          const unseen = current.duplicatedInstances.filter(item => !seen.has(item.instanceId));
+          next.duplicatedInstances = [...unseen, ...requested];
         }
       }
       next.comments = current.comments?.length ? mergeDayComments(current.comments, comments).merged : comments;
       return next;
     }, false);
-    this.readsDuringWrite.delete(state);
+    // The view still holds what it submitted, not necessarily the merged day.
+    this.dayReads.set(state, { dateKey, original: submitted });
   }
 
   updateDay(
     date: Date, mutator: (state: DayState) => DayState | void, confirmWrite?: 'comment' | 'recipe',
   ): Promise<DayState> {
-    return this.changeDay(date, mutator, confirmWrite !== undefined);
+    return this.changeDay(date, mutator, confirmWrite !== undefined).then(day => {
+      this.dayReads.set(day, { dateKey: this.getDateKey(date) });
+      return day;
+    });
   }
 
   private async changeDay(
@@ -1002,6 +1035,7 @@ export class DayStatePersistenceService {
   clearCache(): void {
     this.cachedLogFolder = null;
     this.cache.clear();
+    this.overlappingDays.clear();
     this.unreadableMonths.clear();
     this.provisionalMonths.clear();
   }
@@ -1010,6 +1044,7 @@ export class DayStatePersistenceService {
     const date = this.getDateFromKey(dateKey);
     const monthKey = this.getMonthKey(date);
     this.cache.delete(monthKey);
+    this.overlappingDays.delete(dateKey);
   }
 
   /**
@@ -1398,7 +1433,7 @@ export class DayStatePersistenceService {
   }
 
   cloneDayState(state: DayState): DayState {
-    return cloneDayState(state);
+    return this.inheritDayRead(state, cloneDayState(state));
   }
 
   cloneMonthlyState(state: MonthlyDayStateFile): MonthlyDayStateFile {
