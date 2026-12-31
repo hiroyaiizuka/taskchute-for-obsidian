@@ -23,6 +23,8 @@ export type FakeStep =
   | { write: { file: string; text: string } }
 
 export interface FakeAgentOptions {
+  /** Write a readable first exchange for tests that reopen it without launching an agent. */
+  readable?: boolean
   /** Claude Code when left out. */
   host?: "claude" | "cursor" | "antigravity"
   /** One list for each message; the last one also answers what comes after. "Done." when left out. */
@@ -82,7 +84,7 @@ export const writes = (file: string, text: string): FakeStep[] => [
 const AGENT_SOURCE = String.raw`
 const fs = require("node:fs")
 const path = require("node:path")
-const { turns, answersTo, signedIn, steers, log, sessions, projects, models, quota, startsWith } = JSON.parse(fs.readFileSync(CONFIG, "utf8"))
+const { readable, turns, answersTo, signedIn, steers, log, sessions, projects, models, quota, startsWith } = JSON.parse(fs.readFileSync(CONFIG, "utf8"))
 const record = (entry) => fs.appendFileSync(log, JSON.stringify(entry) + "\n")
 const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n")
 record({
@@ -127,7 +129,7 @@ if (process.argv.includes("login")) {
       fs.mkdirSync(projects, { recursive: true })
       fs.writeFileSync(
         path.join(projects, sessionId + ".jsonl"),
-        line({ type: "user", cwd: process.cwd(), message: { role: "user", content } }) + line({ type: "ai-title", aiTitle: "Fake conversation" }),
+        line({ type: "user", ...(readable && { uuid: "first", parentUuid: null }), cwd: process.cwd(), message: { role: "user", content } }) + line({ type: "ai-title", aiTitle: "Fake conversation" }),
       )
     }
     const asked = prompt.map((block) => block.text || "").join("\n")
@@ -140,6 +142,11 @@ if (process.argv.includes("login")) {
         const over = await Promise.race([stopped, steered])
         if (over) return over
         continue
+      }
+      if (readable && !said && step.update?.sessionUpdate === "agent_message_chunk") {
+        const message = { id: "reply", role: "assistant", content: [step.update.content] }
+        const row = { type: "assistant", cwd: process.cwd(), uuid: require("node:crypto").randomUUID(), parentUuid: "first", message }
+        fs.appendFileSync(path.join(projects, sessionId + ".jsonl"), JSON.stringify(row) + "\n")
       }
       if (step.update) update(sessionId, step.update)
       if (step.write) fs.appendFileSync(step.write.file, step.write.text)
@@ -239,6 +246,7 @@ export function writeFakeAgent(home: string, options: FakeAgentOptions = {}): Fa
   fs.writeFileSync(
     config,
     JSON.stringify({
+      readable: options.readable,
       turns: options.turns ?? [[reply("Done.")]],
       answersTo: options.answersTo ?? {},
       signedIn: options.signedIn ?? true,
