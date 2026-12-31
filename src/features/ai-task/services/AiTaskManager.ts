@@ -3217,8 +3217,10 @@ export class AiTaskManager {
       this.unplaced = kept
       for (const [record, waiting] of moved) record.waiting = waiting
     } else {
-      // Another pane may already have replayed the interrupted run. It must not keep a second send button.
+      // Numbered runs share the same saved rows with the right pane. A resume
+      // must claim that revision before it can send from either pane.
       for (const [record, waiting] of moved) {
+        if (record.sessionId && this.interruptedBotCopy(record)) continue
         const chat = this.runs.get(record.id)?.chat
         if (!chat) continue
         for (const draft of chat.queue) {
@@ -3230,6 +3232,23 @@ export class AiTaskManager {
     }
     const copies = archive.list(bot)
     return [...copies, ...fallback.filter(c => !copies.some(e => copyKey(e.owner) === copyKey(c.owner)))]
+  }
+
+  private interruptedBotCopy(record: AiRunRecord) {
+    const { bot: room, botOwner } = record.origin ?? {}
+    if (!room || !botOwner || record.status !== 'interrupted' || !record.sessionId || record.waiting?.length) return
+    const bot = { ...botOwner, room }
+    const copy = this.botArchive().list(bot).find(c => c.owner.host === record.host && c.owner.sessionId === record.sessionId)
+    if (copy) return { bot, copy }
+  }
+
+  /** The board may already have moved this interrupted run to its own copy. */
+  takeInterruptedBot(record: AiRunRecord, from: ChatConversation, next: string): boolean {
+    const saved = this.interruptedBotCopy(record)
+    if (!saved) return true
+    const target = this.getRun(next)
+    return !!target && target.host === record.host && target.sessionId === record.sessionId &&
+      this.takeBotCopy(saved.bot, saved.copy, target, from, saved.copy.draft)
   }
 
   canResumeBot(copy: BotCopy, cwd: string): boolean {
@@ -3782,7 +3801,8 @@ export class AiTaskManager {
         sessionId: internal.record.sessionId,
         onWaiting: () => this.keepWaiting(internal),
       })
-      internal.chat.showEvents(internal.record.events, internal.record.undelivered, internal.record.requestHeld, internal.record.waiting)
+      internal.chat.showEvents(internal.record.events, internal.record.undelivered, internal.record.requestHeld,
+        internal.record.waiting ?? this.interruptedBotCopy(internal.record)?.copy.rows)
       internal.chat.onChange(() => this.keepWaiting(internal))
     }
     return internal.chat

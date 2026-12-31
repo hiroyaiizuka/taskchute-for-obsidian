@@ -2297,3 +2297,33 @@ test('281 before first stopped copy permits a draft when closed after migration'
   await openSaved()
   expect(visibleMessages()).toEqual({ heard: [], rows: ['held'], box: 'draft' })
 })
+
+test.each([false, true])('281 restoring the Bot board before the right chat keeps the same warning, picture=%s', async picture => {
+  await rightWithBot()
+  if (picture) w.pane!.view['screen']!.composer.restore({ text: '', attachments: [imageAttachment] })
+  await write('question', w.pane!.el)
+  w.processes.at(-1)!.die()
+  await wait()
+  await restart('reload')
+  await findRow('question')
+  const right = w.pane!.el
+  shown(right, '[data-run] .ai-chat__row-self').click()
+  await wait()
+  expect(lines(right)).toEqual(['question'])
+  button(right, 'Continue')!.click()
+  await wait()
+  await reply()
+  expect(lines(right)).toEqual(['question'])
+  expect(visible(right, '.ai-chat__queued')[0].textContent).toContain('Delivery unconfirmed')
+  expect(heard().filter(t => t === 'question')).toHaveLength(1)
+})
+
+test('281 a submission in the right Bot before agent startup survives a renderer reload', async () => {
+  await rightWithBot()
+  slowStart()
+  await write('before ready', w.pane!.el)
+  expect(heard()).toEqual([])
+  await restart('reload')
+  await findRow('before ready')
+  expect(heard()).toEqual([])
+})

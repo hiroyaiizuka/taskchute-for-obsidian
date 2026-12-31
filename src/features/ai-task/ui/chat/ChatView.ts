@@ -4018,6 +4018,10 @@ export class ChatView extends ItemView {
         }
       }
       if (next && started && started.phase.kind !== 'ended') {
+        if (!this.onlyBot && record?.origin?.bot && !manager.takeInterruptedBot(record, conversation, next)) {
+          manager.stopRun(next)
+          return this.warnDiscard()
+        }
         tab.resuming = undefined
         started.takeQueue(tab.conversation ?? conversation)
         const before = !this.onlyBot && sessionId !== undefined && started.phase.kind === 'opening' ? started.items.length : undefined
