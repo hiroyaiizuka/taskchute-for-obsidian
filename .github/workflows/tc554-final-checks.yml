@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  PRODUCT_SHA: 0aa8ba7252d649dac37c3305ad751364cff0fc20
+  PRODUCT_SHA: c25d9861c59898cc71370b0621d22a1c019298d9
   DEVELOPMENT_SHA: c07cf2f67eb6898f85c85b2d27870525ed412532
 
 # Reuse development's native suite from runs 52875497565 and 52877295260
@@ -122,7 +122,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: [candidate, development]
+        version: ${{ fromJSON(contains(github.event.head_commit.message, '[candidate]') && '["candidate"]' || '["candidate","development"]') }}
         part: [1, 2, 3]
     env:
       TC_GROUP: full-popover-${{ matrix.version }}

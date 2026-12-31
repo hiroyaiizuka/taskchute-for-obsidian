@@ -525,3 +525,123 @@ test.describe("the storage location is changed in the settings window", () => {
     }
   })
 })
+
+/** Renames a note as the file list does; the second name comes while the first rename is still being taken in. */
+async function rename(p: Page, from: string, names: string[], gap = 0) {
+  await p.evaluate(async ({ from, names, gap }) => {
+    const app = window.app as unknown as {
+      vault: { getAbstractFileByPath(path: string): unknown }
+      fileManager: { renameFile(file: unknown, path: string): Promise<void> }
+    }
+    const file = app.vault.getAbstractFileByPath(from)
+    for (const [i, name] of names.entries()) {
+      if (i) await new Promise(resolve => window.setTimeout(resolve, gap))
+      await app.fileManager.renameFile(file, name)
+    }
+  }, { from, names, gap })
+}
+
+test.describe("a note renamed twice at once", () => {
+  const months = Array.from({ length: 12 }, (_, k) => {
+    const first = new Date(Date.UTC(Number(date.slice(0, 4)), Number(date.slice(5, 7)) - 1 - k, 1))
+    return first.toISOString().slice(0, 7)
+  })
+  const run = (key: string, n: number) => ({
+    taskTitle: "Write report", taskPath: report, taskId: "tc-report", instanceId: key + "-" + n, slotKey: "none",
+    startTime: "10:00:00", stopTime: "10:10:00", durationSec: 600, isCompleted: true,
+  })
+  const PER_MONTH = 40
+  test.use({ seedVault: {
+    [data]: JSON.stringify({ dayCommentsEnabled: true, folderNames: { log: "Log" } }),
+    [report]: notes[report].replace("\n---\n", "\ntaskId: tc-report\n---\n"),
+    ...Object.fromEntries(months.map(month => ["TaskChute/Log/" + month + "-tasks.json", JSON.stringify({
+      taskExecutions: { [month + "-01"]: Array.from({ length: PER_MONTH }, (_, n) => run(month + "-01", n)) }, dailySummary: {},
+    })])),
+  } })
+  const last = TASK_FOLDER + "/Report as sent.md"
+  async function paths(s: ObsidianSession) {
+    const count: Record<string, number> = {}
+    for (const month of months) {
+      const file = path.join(s.vaultDir, "TaskChute/Log", month + "-tasks.json")
+      const { taskExecutions } = await readJsonFile<{ taskExecutions: Record<string, { instanceId: string; taskPath: string }[]> }>(file)
+      for (const { instanceId, taskPath } of Object.values(taskExecutions).flat()) {
+        if (instanceId.startsWith(month)) count[taskPath] = (count[taskPath] ?? 0) + 1
+      }
+    }
+    return count
+  }
+
+  for (const gap of [5, 30]) {
+    test("M11 keeps its past runs, " + gap + " ms apart", async ({ obsidian: s }) => {
+      expect(await start(s)).toBe(date)
+      const p = s.page
+      await expect(copies(p)).toHaveCount(1)
+      await waitForTaskListSettled(p)
+      expect(await paths(s)).toEqual({ [report]: months.length * PER_MONTH })
+      step("rename twice")
+      await rename(p, report, [TASK_FOLDER + "/Report draft.md", last], gap)
+      await expect(taskRow(p, last)).toBeVisible()
+      await expect.poll(() => paths(s), { timeout: 20000 }).toEqual({ [last]: months.length * PER_MONTH })
+      await waitForTaskListSettled(p)
+      expect(await paths(s)).toEqual({ [last]: months.length * PER_MONTH })
+      step("reopen")
+      await s.reopen()
+      await start(s)
+      await expect(taskRow(s.page, last)).toBeVisible()
+      expect(await paths(s)).toEqual({ [last]: months.length * PER_MONTH })
+      record("past runs", { runs: months.length * PER_MONTH })
+    })
+  }
+})
+
+test.describe("notes renamed before the log folder is chosen", () => {
+  const today = {
+    duplicatedInstances: [{ instanceId: "copy-1", originalPath: report, slotKey: "none", timestamp: at, createdMillis: at }],
+    hiddenRoutines: [{ path: stretch, instanceId: null, hiddenAt: at }],
+  }
+  test.use({ seedVault: {
+    [data]: JSON.stringify({ dayCommentsEnabled: true }),
+    ...notes,
+    "TaskChute/Log/first.md": "First\n",
+    ["TaskChute/Logs/" + month]: JSON.stringify({ days: { [date]: today } }),
+  } })
+
+  test("M12 keep their copy and their removal from today", async ({ obsidian: s }) => {
+    expect(await start(s)).toBe(date)
+    const p = s.page
+    const names = { report: TASK_FOLDER + "/Report as sent.md", stretch: TASK_FOLDER + "/Stretch at noon.md" }
+    await expect(copies(p)).toHaveCount(1)
+    step("rename")
+    await rename(p, report, [names.report])
+    await rename(p, stretch, [names.stretch])
+    await expect(taskRow(p, names.report).first()).toBeVisible()
+    await waitForTaskListSettled(p)
+    step("choose")
+    const panel = await day(p)
+    await input(panel).fill(draft)
+    await add(panel).click()
+    await choice(p, "Logs").click()
+    await expect(chooser(p)).toHaveCount(0)
+    const shown = async (page: Page) => {
+      await expect(taskRow(page, names.report)).toHaveCount(2)
+      await expect(copies(page)).toHaveCount(0)
+      await expect(taskRow(page, names.stretch)).toHaveCount(0)
+      await expect(taskRow(page, stretch)).toHaveCount(0)
+    }
+    const saved = async () => {
+      const file = path.join(s.vaultDir, "TaskChute/Logs", month)
+      const { days } = await readJsonFile<{ days: Record<string, { duplicatedInstances?: { originalPath: string }[]; hiddenRoutines?: { path: string }[] }> }>(file)
+      return { copies: days[date].duplicatedInstances?.map(c => c.originalPath), hidden: days[date].hiddenRoutines?.map(h => h.path) }
+    }
+    await shown(p)
+    await expect.poll(saved).toEqual({ copies: [names.report], hidden: [names.stretch] })
+    await waitForTaskListSettled(p)
+    await shown(p)
+    step("reopen")
+    await s.reopen()
+    await start(s)
+    await shown(s.page)
+    expect(await saved()).toEqual({ copies: [names.report], hidden: [names.stretch] })
+    record("the day of the renamed notes", { copies: 1, hidden: 1 })
+  })
+})
