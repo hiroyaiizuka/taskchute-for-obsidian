@@ -122,3 +122,12 @@ test('shows the empty message with no actionable rows', () => {
   expect(document.body.textContent).toContain('This project has no threads yet.')
   expect(document.querySelector('button')).toBeNull()
 })
+
+test('without action handlers only opens a thread and goes back, keeping the question visible', () => {
+  mountThreadPanel(document.body, { groups, waiting: 2 }, { mountConversation: () => () => {} })
+  expect(document.body.textContent).toContain(first.question)
+  expect(document.querySelectorAll('button:not(.tc-threads__open)')).toHaveLength(0)
+  button('News').click()
+  expect(Array.from(document.querySelectorAll('.tc-threads__detail button'), el => el.textContent))
+    .toEqual(['Back to list'])
+})

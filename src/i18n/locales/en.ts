@@ -2143,6 +2143,8 @@ export const en = {
     back: "Back to list",
     now: "Now",
     unavailable: "Summary unavailable",
+    loadFailed: "Could not refresh threads.",
+    historyUnavailable: "Chat history is unavailable on this device. Check the device where you started the chat.",
     empty: "This project has no threads yet.",
   },
   bot: {

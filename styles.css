@@ -15677,6 +15677,32 @@ body:not(.is-mobile) .bot-view__side .bot-section__fold {
 .tc-threads__slot {
   flex: 1;
   min-height: 0;
+  overflow-y: auto;
+}
+
+.tc-threads__message {
+  padding: 8px 12px;
+  overflow-wrap: anywhere;
+}
+
+.tc-threads__history {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  white-space: pre-wrap;
+  user-select: text;
+}
+
+.tc-threads__entry {
+  background: var(--background-primary);
+  border-radius: var(--radius-m);
+  padding: 8px 10px;
+}
+
+.tc-threads__activity {
+  grid-column: 2 / -1;
+  color: var(--text-accent);
+  font-size: var(--font-ui-smaller);
 }
 
 .tc-threads__bar,

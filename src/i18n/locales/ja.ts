@@ -2136,6 +2136,8 @@ export const ja = {
     back: "一覧に戻る",
     now: "いま",
     unavailable: "まとめを取得できません",
+    loadFailed: "スレッドの一覧を更新できませんでした。",
+    historyUnavailable: "この端末では会話の履歴を表示できません。会話を始めた端末で確認してください。",
     empty: "このプロジェクトにはまだスレッドがありません。",
   },
   bot: {

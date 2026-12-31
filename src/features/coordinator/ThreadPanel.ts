@@ -1,24 +1,13 @@
 import { setIcon } from 'obsidian'
 import { getCurrentLocale, t } from '@/i18n'
+import { THREAD_GROUPS as groups, type ThreadGroup as Group } from './projectThreads'
+import type { ThreadRow } from './threadList'
+import type { ThreadQuestion as Question } from './threadQuestions'
 
-const groups = ['waiting', 'pinned', 'working', 'resting', 'closed'] as const
-type Group = typeof groups[number]
+type Chat = ThreadRow['chat']
 
-interface Question {
-  readonly runId: string
-  readonly taskId: string
-  readonly itemId: string
-  readonly question: string
-  readonly options: readonly string[]
-  readonly recommend?: string
-}
-
-export interface PanelThread {
-  readonly chat: Readonly<{ id: string; host: string; name: string; updatedAt: number }>
-  readonly pinnedAt?: number
-  readonly questions: number
-  readonly summary?: string
-  readonly pendingQuestions: readonly Question[]
+export interface PanelThread extends Pick<ThreadRow, 'activity' | 'pinnedAt' | 'questions' | 'summary' | 'pendingQuestions'> {
+  readonly chat: Readonly<Pick<Chat, 'id' | 'host' | 'name' | 'updatedAt'> & Partial<Pick<Chat, 'startedAt' | 'task' | 'role'>>>
 }
 
 interface ThreadList<T> {
@@ -27,9 +16,9 @@ interface ThreadList<T> {
 }
 
 interface ThreadActions<T> {
-  readonly answer: (thread: T, question: Question, option: string) => void
-  readonly pin: (thread: T, pinned: boolean) => void
-  readonly resolve: (thread: T) => void
+  readonly answer?: (thread: T, question: Question, option: string) => void
+  readonly pin?: (thread: T, pinned: boolean) => void
+  readonly resolve?: (thread: T) => void
   readonly mountConversation: (slot: HTMLElement, thread: T) => () => void
 }
 
@@ -53,8 +42,9 @@ function button(parent: HTMLElement, cls: string, text: string): HTMLButtonEleme
   return parent.createEl('button', { cls: `tc-threads__${cls}`, text, attr: { type: 'button' } })
 }
 
-function showQuestion(parent: HTMLElement, question: Question, choose: (option: string) => void): void {
+function showQuestion(parent: HTMLElement, question: Question, choose?: (option: string) => void): void {
   parent.createDiv({ cls: 'tc-threads__question', text: question.question })
+  if (!choose) return
   const choices = parent.createDiv({
     cls: 'tc-threads__choices', attr: { role: 'group', 'aria-label': question.question },
   })
@@ -78,47 +68,91 @@ function drawRow<T extends PanelThread>(
   open.title = name
   open.createSpan({ cls: 'tc-threads__name', text: name })
   open.createSpan({ cls: 'tc-threads__time', text: lastActive(updatedAt, now) })
+  if (group === 'pinned' && thread.activity === 'working') {
+    open.createSpan({ cls: 'tc-threads__activity', text: label('working') })
+  }
   const questions = group === 'waiting' ? thread.pendingQuestions : []
   if (thread.summary || !questions.length) {
     const summary = thread.summary || t('threadPanel.unavailable')
     open.createSpan({ cls: 'tc-threads__summary', text: summary, attr: { title: summary } })
   }
+  const { answer, resolve: onResolve } = actions
   for (const question of questions) {
-    showQuestion(row, question, option => actions.answer(thread, question, option))
+    showQuestion(row, question, answer && (option => answer(thread, question, option)))
   }
-  if (group === 'pinned' || group === 'resting') {
+  if (onResolve && (group === 'pinned' || group === 'resting')) {
     const resolve = button(row, 'resolve', t('threadPanel.resolve'))
     resolve.setAttribute('aria-label', `${resolve.textContent} · ${name}`)
     resolve.onclick = () => {
       if (resolve.disabled || !resolve.isConnected || resolve.closest('[hidden]')) return
       resolve.disabled = true
-      actions.resolve(thread)
+      onResolve(thread)
     }
   }
   return open
 }
 
-/** One project snapshot. Revalidate actions and supply fresh facts before allowing a retry. */
+function keyOf({ chat }: PanelThread): string {
+  return JSON.stringify([chat.id, chat.host, chat.startedAt, chat.task, chat.role])
+}
+
 export function mountThreadPanel<T extends PanelThread>(
-  parent: HTMLElement, threads: ThreadList<T>, actions: ThreadActions<T>,
-): () => void {
+  parent: HTMLElement, initial: ThreadList<T> | undefined, actions: ThreadActions<T>,
+) {
   const panel = parent.createDiv('tc-threads')
   panel.createDiv('tc-threads__header').createSpan({ text: t('threadPanel.title') })
+  const message = panel.createDiv({ cls: 'tc-threads__message', attr: { role: 'status' } })
   const list = panel.createDiv('tc-threads__list')
-  const now = Date.now()
+  const sections = new Map<Group, HTMLDetailsElement>()
+  const rows = new Map<string, { open: HTMLButtonElement; group: Group; thread: T }>()
+  let selected: {
+    key: string; detail: HTMLElement; title: HTMLElement; status: HTMLElement; slot: HTMLElement
+  } | undefined
   let unmount: (() => void) | undefined
 
   function close(): void {
-    const release = unmount
+    unmount?.()
     unmount = undefined
-    release?.()
+    selected?.detail.remove()
+    selected = undefined
+    list.hidden = false
   }
 
-  function addThread(section: HTMLElement, group: Group, thread: T): void {
+  function focusRow(key: string): void {
+    const row = rows.get(key)
+    if (row) {
+      const section = sections.get(row.group)
+      if (section) section.open = true
+      row.open.focus()
+    } else {
+      list.focus()
+    }
+  }
+
+  function refreshDetail(): void {
+    if (!selected) return
+    const row = rows.get(selected.key)
+    if (!row) {
+      const focused = selected.detail.contains(panel.ownerDocument.activeElement)
+      close()
+      if (focused) list.focus()
+      return
+    }
+    const { thread, group } = row
+    selected.title.textContent = thread.chat.name
+    selected.status.textContent = group === 'pinned' && thread.activity === 'working'
+      ? `${label(group)} · ${label('working')}` : label(group)
+    unmount?.()
+    unmount = actions.mountConversation(selected.slot, thread)
+  }
+
+  function addThread(section: HTMLElement, group: Group, thread: T, now: number): void {
     const open = drawRow(section, group, thread, now, actions)
+    const key = keyOf(thread)
+    rows.set(key, { open, thread, group })
     let pinRequested = false
     open.onclick = () => {
-      if (!open.isConnected || list.hidden) return
+      if (!open.isConnected || list.hidden || !message.hidden) return
       list.hidden = true
       const detail = panel.createDiv('tc-threads__detail')
       const bar = detail.createDiv('tc-threads__bar')
@@ -126,11 +160,10 @@ export function mountThreadPanel<T extends PanelThread>(
       back.onclick = () => {
         if (!back.isConnected) return
         close()
-        detail.remove()
-        list.hidden = false
-        open.focus()
+        focusRow(key)
       }
-      if (group !== 'closed') {
+      const onPin = actions.pin
+      if (onPin && group !== 'closed') {
         const pinned = thread.pinnedAt !== undefined
         const pin = button(bar, 'pin', pinned ? t('projectScreen.menu.unpin') : t('projectScreen.menu.pin'))
         setIcon(pin.createSpan(), pinned ? 'pin-off' : 'pin')
@@ -139,35 +172,65 @@ export function mountThreadPanel<T extends PanelThread>(
           if (pinRequested || !pin.isConnected) return
           pinRequested = true
           pin.disabled = true
-          actions.pin(thread, !pinned)
+          onPin(thread, !pinned)
         }
       }
-      detail.createDiv({ cls: 'tc-threads__title', text: thread.chat.name })
-      detail.createDiv({ cls: 'tc-threads__status', text: label(group) })
+      selected = {
+        key, detail, title: detail.createDiv('tc-threads__title'),
+        status: detail.createDiv('tc-threads__status'), slot: detail.createDiv('tc-threads__slot'),
+      }
       back.focus()
-      unmount = actions.mountConversation(detail.createDiv('tc-threads__slot'), thread)
+      refreshDetail()
     }
   }
 
-  if (groups.every(group => !threads.groups[group].length)) {
-    list.createDiv({ cls: 'tc-threads__empty', text: t('threadPanel.empty') })
-  }
-  for (const group of groups) {
-    const rows = threads.groups[group]
-    if (!rows.length) continue
-    const section = list.createEl('details', { cls: `tc-threads__${group}` })
-    section.open = group !== 'closed'
-    const count = group === 'waiting' ? threads.waiting : rows.length
-    const heading = section.createEl('summary', { text: `${label(group)} · ${count}` })
-    if (group === 'closed') {
-      heading.createSpan({ cls: 'tc-threads__expand', text: t('common.expand') })
-      heading.createSpan({ cls: 'tc-threads__collapse', text: t('common.collapse') })
+  function update(threads: ThreadList<T>): void {
+    message.hidden = true
+    message.textContent = ''
+    const active = panel.ownerDocument.activeElement
+    const focused = Array.from(rows).find(([, row]) => row.open === active)?.[0]
+    const heading = Array.from(sections).find(([, section]) => section.firstElementChild === active)?.[0]
+    const scroll = list.scrollTop
+    list.replaceChildren()
+    rows.clear()
+    const now = Date.now()
+    for (const group of groups) {
+      const items = threads.groups[group]
+      if (!items.length) {
+        sections.delete(group)
+        continue
+      }
+      const section = list.createEl('details', { cls: `tc-threads__${group}` })
+      section.open = sections.get(group)?.open ?? group !== 'closed'
+      sections.set(group, section)
+      const count = group === 'waiting' ? threads.waiting : items.length
+      const summary = section.createEl('summary', { text: `${label(group)} · ${count}` })
+      if (group === 'closed') {
+        summary.createSpan({ cls: 'tc-threads__expand', text: t('common.expand') })
+        summary.createSpan({ cls: 'tc-threads__collapse', text: t('common.collapse') })
+      }
+      for (const thread of items) addThread(section, group, thread, now)
     }
-    for (const thread of rows) addThread(section, group, thread)
+    if (!rows.size) list.createDiv({ cls: 'tc-threads__empty', text: t('threadPanel.empty') })
+    list.scrollTop = scroll
+    if (focused) focusRow(focused)
+    if (heading) (sections.get(heading)?.querySelector('summary') ?? list).focus()
+    refreshDetail()
   }
 
-  return () => {
+  function fail(): void {
+    unmount?.()
+    unmount = undefined
+    message.hidden = false
+    message.textContent = t('threadPanel.loadFailed')
+    for (const { open } of rows.values()) open.setAttribute('aria-disabled', 'true')
+  }
+
+  list.tabIndex = -1
+  if (initial) update(initial)
+  else message.textContent = t('aiChat.loading')
+  return Object.assign(() => {
     close()
     panel.remove()
-  }
+  }, { update, fail })
 }
