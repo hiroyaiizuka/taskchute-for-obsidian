@@ -58,6 +58,17 @@ if (require.main === module) {
     skipped:rows.filter(r => r.ok && r.status === "skipped").length, failed:rows.filter(r => !r.ok).length}
   fs.writeFileSync(path.join(dir, "results.json"), JSON.stringify(summary))
   console.log(summary)
+  if (part === 1) {
+    const known = [
+      ["ac67ad1758296f32c717-d7a8f25efaf95b87e942", 109, 131],
+      ["a25876fcef1ac04b0a4e-14c77b7d52c1807f78e7", 177, 182],
+      ["b25ce5b3b8c2948eda81-4ce58f2e9af87e6c9969", 96, 130],
+    ]
+    const failures = rows.filter(r => !r.ok)
+    const newFailures = failures.filter(r => r.status !== "failed" || !known.some(([id, line, errorLine]) =>
+      r.id === id && r.line === line && r.errorLine === errorLine)).length
+    console.log({exactMatch: failures.length === known.length && newFailures === 0, newFailures})
+  }
   if (summary.failed || !summary.passed || process.argv[2] !== "0") process.exitCode = 1
 }
 module.exports = {coverage,inspect}
