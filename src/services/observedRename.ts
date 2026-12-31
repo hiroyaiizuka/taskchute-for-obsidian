@@ -1,5 +1,5 @@
 import { TFile, type App, type Plugin } from 'obsidian'
-import { extractTaskIdFromFrontmatter as idOf } from './TaskIdManager'
+import { extractTaskIdFromFrontmatter as idOf } from './taskIdFields'
 import { listFilesInFolder } from '@/utils/vaultFiles'
 import { readTaskFrontmatter } from '@/utils/taskFrontmatter'
 import type { DayState, RecipeProgressEntry, TaskChutePluginLike } from '@/types'
@@ -96,6 +96,7 @@ function rememberHolder(app: Context, path: string, id: string | undefined, file
 }
 
 // Since when a file has had its name, as seen here.
+const removed = new WeakMap<object, Map<string, number>>()
 const taken = new WeakMap<object, Map<string, { file: TFile; at: number }>>()
 
 function rememberTaken(app: Pick<App, 'vault'>, file: unknown) {
@@ -120,8 +121,12 @@ export function usedAgain(app: Pick<App, 'vault'>, path: string, file: TFile): b
 /** Also while no view is open: a note that leaves its name takes its ID with it. */
 export function watchNoteIds(plugin: Plugin) {
   const { app } = plugin
-  plugin.registerEvent(app.metadataCache.on('deleted', (file, cache) =>
-    rememberHolder(app, file.path, idOf(cache?.frontmatter), file)))
+  plugin.registerEvent(app.metadataCache.on('deleted', (file, cache) => {
+    rememberHolder(app, file.path, idOf(cache?.frontmatter), file)
+    const times = removed.get(app.vault) ?? new Map<string, number>()
+    times.set(file.path, Date.now())
+    removed.set(app.vault, times)
+  }))
   plugin.registerEvent(app.vault.on('create', (file) => rememberTaken(app, file)))
   plugin.registerEvent(app.vault.on('rename', (file, old) => {
     rememberTaken(app, file)
@@ -309,6 +314,15 @@ export function moveSlotOwner(app: Pick<App, 'vault'>, from: string, to: string)
     owners.set(to, file)
     assigned.get(file)?.forEach(entry => { if (entry.path === from) entry.path = to })
   }
+}
+
+export function couldHaveStartedHere(app: Context, file: TFile, start: number) {
+  return !protectedPath(app, file.path) && (removed.get(app.vault)?.get(file.path) ?? 0) < start &&
+    (takenSince(app, file.path, file) ?? 0) <= start
+}
+
+export function replacedLegacyNote(app: Context, path: string) {
+  protect(app, path, undefined, 'settled')
 }
 
 export function protectedPath(app: Pick<App, 'vault'>, path: string) {

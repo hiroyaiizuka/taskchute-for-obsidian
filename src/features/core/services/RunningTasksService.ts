@@ -1,3 +1,4 @@
+import { assigningTimerId, isRunningTaskRecord, serializeRunningTaskMutation } from '@/services/runningTaskFile'
 import { belongs, lateIds, protectedPath, settleOwner, type Owner, type RenameMatch } from '@/services/observedRename'
 import { registerCompletedNoteCheck } from '@/services/taskNoteIdentity'
 import type { PathService } from '@/services/PathService'
@@ -167,6 +168,8 @@ export function liveTimer(plugin: TaskChutePluginLike, row: RunningTaskRecord, d
 export async function timerOwner(plugin: TaskChutePluginLike, row: RunningTaskRecord, metadataOnly = false): Promise<Owner> {
   if (liveTimer(plugin, row)) return 'own'
   const replaced = startedHere(plugin, row) && plugin.app.vault.getAbstractFileByPath(row.taskPath) instanceof TFile
+  const pending = !replaced && assigningTimerId(plugin, row)
+  if (pending) row.taskId = pending
   // Also of a replaced note: its finished run stays apart from the new one by this.
   const owner = await settleOwner(plugin.app, row.taskPath, row.taskId, metadataOnly)
   return replaced ? 'other' : owner
@@ -328,40 +331,6 @@ export function taskFromRunningRecord(record: RunningTaskRecord): TaskData {
   }
 }
 
-/**
- * Every mounted TaskChute view owns a RunningTasksService instance, but they
- * share one vault file. Serialize read-modify-write mutations by adapter/path
- * so recovery in two leaves cannot overwrite each other's result.
- */
-const runningTaskMutationTails = new WeakMap<
-  object,
-  Map<string, Promise<void>>
->()
-
-async function serializeRunningTaskMutation<T>(
-  adapter: object,
-  dataPath: string,
-  operation: () => Promise<T>,
-): Promise<T> {
-  let byPath = runningTaskMutationTails.get(adapter)
-  if (!byPath) {
-    byPath = new Map()
-    runningTaskMutationTails.set(adapter, byPath)
-  }
-  const previous = byPath.get(dataPath) ?? Promise.resolve()
-  const run = previous.then(operation, operation)
-  const tail = run.then(
-    () => undefined,
-    () => undefined,
-  )
-  byPath.set(dataPath, tail)
-  try {
-    return await run
-  } finally {
-    if (byPath.get(dataPath) === tail) byPath.delete(dataPath)
-  }
-}
-
 export class RunningTasksService {
   private sectionConfig: SectionConfigService | null = null
   private readonly memoryOnlyTimers = new Set<string>()
@@ -393,19 +362,6 @@ export class RunningTasksService {
 
   getSectionConfig(): SectionConfigService | null {
     return this.sectionConfig
-  }
-
-  private isRunningTaskRecord(value: unknown): value is RunningTaskRecord {
-    if (!value || typeof value !== 'object') {
-      return false;
-    }
-    const record = value as Record<string, unknown>;
-    return (
-      typeof record.date === 'string' &&
-      typeof record.taskTitle === 'string' &&
-      typeof record.taskPath === 'string' &&
-      typeof record.startTime === 'string'
-    );
   }
 
   private captureTimerSource(base?: string | null) {
@@ -536,7 +492,7 @@ export class RunningTasksService {
             original.task !== runningInstances[0].task || original.instanceId !== records[0].instanceId)) {
         throw new TimerChangedError('Timer changed before restart')
       }
-      if (mode === 'start' && existing.some(entry => this.isRunningTaskRecord(entry) &&
+      if (mode === 'start' && existing.some(entry => isRunningTaskRecord(entry) &&
         records.some(next => next.date === entry.date && next.instanceId === entry.instanceId))) {
         throw new TimerChangedError('Timer already running on this board')
       }
@@ -544,7 +500,7 @@ export class RunningTasksService {
       // as deletes, without reconstructing the other view's timers.
       const preserved = existing.filter((r) => {
         if (mode === 'start') return true
-        if (!this.isRunningTaskRecord(r)) return mode === 'upsert'
+        if (!isRunningTaskRecord(r)) return mode === 'upsert'
         if (!datesToReplace.has(r.date)) return true
         return mode === 'upsert' && !records.some(next => next.date === r.date && next.instanceId && next.instanceId === r.instanceId)
       })
@@ -586,7 +542,7 @@ export class RunningTasksService {
         const entries = parseTimers(await adapter.read(dataPath))
         // Stopped, deleted or started anew meanwhile: that timer is not this one.
         const record = entries.find((entry): entry is RunningTaskRecord =>
-          this.isRunningTaskRecord(entry) && startedHere(this.plugin, entry) === live)
+          isRunningTaskRecord(entry) && startedHere(this.plugin, entry) === live)
         if (!record) return
         record.noteId = id
         await adapter.write(dataPath, JSON.stringify(entries, null, 2))
@@ -599,7 +555,7 @@ export class RunningTasksService {
   private byNoteId<T>(entries: T): T {
     if (!Array.isArray(entries)) return entries
     for (const entry of entries as unknown[]) {
-      if (!this.isRunningTaskRecord(entry)) continue
+      if (!isRunningTaskRecord(entry)) continue
       const live = liveTimer(this.plugin, { ...entry, taskId: undefined })
       // Another device saves the ID as the timer's own. Here it is still the timer of this file.
       if (live && entry.taskId && lateIds.get(live.file) === entry.taskId) {
@@ -636,7 +592,7 @@ export class RunningTasksService {
       const latest: unknown = JSON.parse(actual)
       if (!Array.isArray(latest)) throw error
       if (started?.instanceId) {
-        const matches = latest.filter((entry): entry is RunningTaskRecord => this.isRunningTaskRecord(entry) &&
+        const matches = latest.filter((entry): entry is RunningTaskRecord => isRunningTaskRecord(entry) &&
           entry.date === started.date && entry.instanceId === started.instanceId)
         if (matches.length === 1 && matches[0].startTime === started.startTime &&
           matches[0].taskPath === started.taskPath && matches[0].taskId === started.taskId) return
@@ -654,7 +610,7 @@ export class RunningTasksService {
     const adapter = this.plugin.app.vault.adapter
     await this.trackSave(() => serializeRunningTaskMutation(adapter, path, async () => {
       const entries = this.byNoteId(parseTimers(await adapter.read(path)))
-      const records = entries.filter((entry): entry is RunningTaskRecord => this.isRunningTaskRecord(entry))
+      const records = entries.filter(isRunningTaskRecord)
       const target = selectTimer(records, selector)
       const source = timerSources.get(inst)
       if (!target) throw new TimerChangedError('Timer changed before update')
@@ -716,10 +672,7 @@ export class RunningTasksService {
       if (!Array.isArray(parsed)) {
         throw new TypeError('running-task.json must contain an array')
       }
-      const records = parsed.filter(
-        (entry): entry is RunningTaskRecord =>
-          this.isRunningTaskRecord(entry),
-      )
+      const records = parsed.filter(isRunningTaskRecord)
       if (instanceId) {
         const exact = records.find(
           (record) => record.instanceId === instanceId,
@@ -768,7 +721,7 @@ export class RunningTasksService {
       }
 
       if (options.stoppedTimer) {
-        const records = parsed.filter((entry): entry is RunningTaskRecord => this.isRunningTaskRecord(entry))
+        const records = parsed.filter(isRunningTaskRecord)
         const target = selectTimer(records, options)
         if (!target || target.date === targetDate || records.some(record =>
           record.date === targetDate && record.instanceId === instanceId)) return 0
@@ -790,7 +743,7 @@ export class RunningTasksService {
       const entries: unknown[] = parsed
       const updated = entries.map((entry): unknown => {
         if (
-          !this.isRunningTaskRecord(entry) ||
+          !isRunningTaskRecord(entry) ||
           !matches(entry) ||
           entry.date === targetDate
         ) {
@@ -848,9 +801,7 @@ export class RunningTasksService {
       const parsed: unknown = this.byNoteId(JSON.parse(raw))
       if (!Array.isArray(parsed)) return 0
 
-      const records = parsed.filter(
-        (entry): entry is RunningTaskRecord => this.isRunningTaskRecord(entry),
-      )
+      const records = parsed.filter(isRunningTaskRecord)
       let filtered = records
       if (instanceId && stoppedTimer) {
         const target = selectTimer(records, options)
@@ -901,7 +852,7 @@ export class RunningTasksService {
       if (filtered.length === records.length) return 0
 
       const kept = new Set(filtered)
-      const retained = (parsed as unknown[]).filter(entry => !this.isRunningTaskRecord(entry) || kept.has(entry))
+      const retained = (parsed as unknown[]).filter(entry => !isRunningTaskRecord(entry) || kept.has(entry))
       beforeRemoval = raw
       attemptedWrite = JSON.stringify(retained, null, 2)
       await adapter.write(dataPath, attemptedWrite)
@@ -934,7 +885,7 @@ export class RunningTasksService {
             } else if (latest && attempted.instanceId) {
               const removed = attempted
               const timers = parseTimers(latest)
-              if (timers.every(t => this.isRunningTaskRecord(t) && (t.date !== removed.date ||
+              if (timers.every(t => isRunningTaskRecord(t) && (t.date !== removed.date ||
                   (t.instanceId ? t.instanceId !== removed.instanceId : t.taskPath !== removed.taskPath)))) {
                 await adapter.write(dataPath, JSON.stringify([...timers, removed], null, 2))
               }
@@ -1000,7 +951,7 @@ export class RunningTasksService {
       const raw = await this.plugin.app.vault.read(file);
       const parsed: unknown = this.byNoteId(JSON.parse(raw));
       if (!Array.isArray(parsed)) return [];
-      return parsed.filter((entry): entry is RunningTaskRecord => this.isRunningTaskRecord(entry));
+      return parsed.filter(isRunningTaskRecord);
     } catch {
       return [];
     }
@@ -1035,7 +986,7 @@ export class RunningTasksService {
         const moved: LiveTimer[] = []
         const renamed: RunningTaskRecord[] = []
         const updated = (parsed as unknown[]).map((entry) => {
-          if (!this.isRunningTaskRecord(entry)) {
+          if (!isRunningTaskRecord(entry)) {
             return entry;
           }
           if (entry.taskPath !== normalizedOld) return entry
@@ -1319,7 +1270,7 @@ export class RunningTasksService {
         let mutated = false
         const updated = (parsed as unknown[]).map((entry) => {
           if (
-            !this.isRunningTaskRecord(entry) ||
+            !isRunningTaskRecord(entry) ||
             entry.date !== dateString ||
             !this.sectionConfig
           ) {

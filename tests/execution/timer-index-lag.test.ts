@@ -200,6 +200,12 @@ async function board({ twoLogs = false, before, settings = {} }: {
 describe('a timer started before the upgrade', () => {
   const legacy = async () => {
     const b = await board({ before: app => app.vault.put(PATH, noteText(undefined, `project: ${LINK}\nai_task: true\nai_task_host: claude`)) })
+    const { adapter } = b.app.plugin.app.vault
+    adapter.process = async (path, change) => {
+      const next = change(await adapter.read(path))
+      await adapter.write(path, next)
+      return next
+    }
     b.saveTimer(undefined)
     return b
   }
@@ -207,7 +213,7 @@ describe('a timer started before the upgrade', () => {
   test('the startup ID keeps one running row through a rename and stop', async () => {
     const b = await legacy()
     await new TaskIdManager(b.app.plugin).ensureAllTaskIds()
-    const id = parseFrontmatterFromContent(b.text()!).taskId
+    const id = parseFrontmatterFromContent(b.text()!)?.taskId
     expect(id).toEqual(expect.any(String))
     const view = await b.app.openView()
     expect(b.rows(view)).toEqual([[id, 'running', 'note']])
@@ -238,11 +244,51 @@ describe('a timer started before the upgrade', () => {
     expect(b.runs(day)[0].taskId).toBeUndefined()
   })
 
-  test.each(['numbered', 'newer', 'during assignment'])('a %s replacement cannot inherit the timer', async when => {
+  test('two timers on the same note keep their own starts and the same new ID', async () => {
+    const b = await legacy()
+    const [first] = b.timers()
+    const second = { ...first, instanceId: 'copy', startTime: new Date(Date.now() - 60000).toISOString() }
+    b.app.vault.put('TaskChute/Log/running-task.json', JSON.stringify([first, second]))
+    await new TaskIdManager(b.app.plugin).ensureAllTaskIds()
+    const id = parseFrontmatterFromContent(b.text()!)?.taskId
+    expect(id).toEqual(expect.any(String))
+    expect(b.timers()).toEqual([{ ...first, taskId: id }, { ...second, taskId: id }])
+  })
+
+  test('a view reading the timer during assignment can still stop it after reload', async () => {
+    const b = await legacy()
+    const view = await b.app.openView()
+    const manager = b.app.plugin.app.fileManager
+    const write = manager.processFrontMatter.bind(manager)
+    jest.spyOn(manager, 'processFrontMatter').mockImplementationOnce(async (file, change) => {
+      await write(file, change)
+      await b.reload(view)
+    })
+    await new TaskIdManager(b.app.plugin).ensureAllTaskIds()
+    await b.reload(view)
+    expect(b.rows(view)).toEqual([[expect.any(String), 'running', 'note']])
+    expect(await b.stop(view)).toEqual([expect.objectContaining({ project_path: PROJECT })])
+  })
+
+  test('a timer replaced during assignment stays untouched', async () => {
+    const b = await legacy()
+    const manager = b.app.plugin.app.fileManager
+    const write = manager.processFrontMatter.bind(manager)
+    const newer = { ...b.timers()[0], startTime: new Date(Date.now() + 60000).toISOString() }
+    jest.spyOn(manager, 'processFrontMatter').mockImplementationOnce(async (file, change) => {
+      await write(file, change)
+      b.saveTimer(undefined, newer)
+    })
+    await new TaskIdManager(b.app.plugin).ensureAllTaskIds()
+    expect(b.timers()).toEqual([newer])
+  })
+
+  test.each(['numbered', 'newer', 'observed deletion', 'during assignment'])('the replacement cannot inherit the timer (%s)', async when => {
     const b = await legacy()
     if (when === 'numbered') b.replace('tc-B')
+    if (when === 'observed deletion') b.replace(undefined)
     if (when === 'newer') {
-      b.remove()
+      b.app.vault.files.delete(PATH)
       b.make(undefined)
     }
     if (when === 'during assignment') {
@@ -251,7 +297,6 @@ describe('a timer started before the upgrade', () => {
       jest.spyOn(manager, 'processFrontMatter').mockImplementationOnce(async (file, change) => {
         await write(file, change)
         b.replace(undefined)
-        b.app.vault.put(PATH, noteText(undefined, 'project: "[[TaskChute/Project/Other]]"'))
       })
     }
     await new TaskIdManager(b.app.plugin).ensureAllTaskIds()
