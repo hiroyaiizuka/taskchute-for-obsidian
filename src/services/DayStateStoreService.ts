@@ -225,6 +225,9 @@ export class DayStateStoreService {
 
     // When barrier is active, defer the write
     if (this.barrierDepth > 0) {
+      // A reload can leave earlier unsaved comments only in the pending snapshot.
+      const pendingComments = this.pendingWriteSnapshots.get(key)?.comments;
+      if (pendingComments?.length) requestedState.comments = mergeDayComments(pendingComments, requestedState.comments).merged;
       // ensure may have reloaded the day while this comment waited for its first read.
       if (comment) requestedState.comments = mergeDayComments(requestedState.comments, [comment]).merged;
       const monthKey = key.substring(0, 7); // "2026-02-19" → "2026-02"
