@@ -1,4 +1,4 @@
-import { TFile } from 'obsidian'
+import { type DataAdapter, TFile } from 'obsidian'
 import type { TaskChutePluginLike } from '@/types'
 import type { RunningTaskRecord } from '@/features/core/services/RunningTasksService'
 import { readTaskFrontmatter } from '@/utils/taskFrontmatter'
@@ -68,6 +68,21 @@ export function assigningTimerId(plugin: Startup, row: RunningTaskRecord, rename
   if (pending && pending.snapshots.has(JSON.stringify(row)) && pending.current()) return pending.id
 }
 
+async function pathPredatesTimer(adapter: DataAdapter, path: string, start: number) {
+  const existedAtStart = (time: number) => time > 0 && time <= start
+  const note = await adapter.stat(path)
+  if (!note || !existedAtStart(note.ctime)) return false
+
+  // Editing the note is fine. Replacing it or any ancestor changes its parent's mtime.
+  const parts = path.split('/')
+  while (parts.length) {
+    parts.pop()
+    const folder = await adapter.stat(parts.join('/') || '/')
+    if (!folder || !existedAtStart(folder.mtime)) return false
+  }
+  return true
+}
+
 export async function startupTimers(plugin: Startup) {
   const { app, pathManager: paths } = plugin
   const { vault } = app
@@ -94,10 +109,7 @@ export async function startupTimers(plugin: Startup) {
       if (!(file instanceof TFile) || file.basename !== row.taskTitle) continue
       const start = Date.parse(row.startTime)
       if (!couldHaveStartedHere(app, file, start)) continue
-      // Moving an older note here can preserve both of its dates, but changes the directory.
-      const stat = await adapter.stat(taskPath)
-      const folderStat = await adapter.stat(taskPath.slice(0, taskPath.lastIndexOf('/')))
-      if (!stat || !folderStat || ![stat.ctime, stat.mtime, folderStat.mtime].every(time => time > 0 && time <= start)) continue
+      if (!await pathPredatesTimer(adapter, taskPath, start)) continue
       const fields = await readTaskFrontmatter(app, file)
       if (!fields || extractTaskIdFromFrontmatter(fields) ||
           (row.isRoutine !== undefined && row.isRoutine !== (fields.isRoutine === true))) continue
