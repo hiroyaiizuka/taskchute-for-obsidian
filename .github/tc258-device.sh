@@ -121,11 +121,9 @@ case "$JOB_KIND" in
   second*)
     run after product after specs/tc258/use.spec.ts || failed=1
     ;;
-  quit)
-    export TC258_PROBE="$evidence/quit.jsonl"
-    cp "$root/tests/e2e/obsidian/launch.ts" "$tree/tests/e2e/obsidian/"
-    run on-dev dev probe specs/tc258/quit.spec.ts || failed=1
-    run on-product product probe specs/tc258/quit.spec.ts || failed=1
+  quit*)
+    run before dev before specs/tc258/quit.spec.ts || failed=1
+    run after product after specs/tc258/quit.spec.ts || failed=1
     ;;
   probe)
     export TC258_PROBE="$evidence/probe.jsonl"

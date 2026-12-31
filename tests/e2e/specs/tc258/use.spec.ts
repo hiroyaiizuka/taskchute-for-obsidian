@@ -457,7 +457,7 @@ for (const leave of ["×", "■ of the task", "Obsidian is closed"] as const) {
     if (leave === "×") await closeChat(old)
     if (leave === "■ of the task") {
       await openTaskChute(old)
-      await old.locator('.taskchute-view-root .taskchute-screen-buttons [data-screen="today"]').click()
+      await old.locator('.goal-tree-view__header [data-screen="today"]').click()
       await stopTask(old)
     }
     await old.waitForTimeout(1_000)

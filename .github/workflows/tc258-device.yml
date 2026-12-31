@@ -9,12 +9,12 @@ permissions:
   contents: read
 
 env:
-  # The pane on the right (aaca9c92) with release/3.2.0 (d3e2af48), and the fixes of both reviews.
-  PRODUCT_SHA: 299ce8f64081a47cd688077c0b03847af6634ee7
+  # The pane on the right with the fixes of both reviews and what is saved before Obsidian ends, with release/3.2.0 (a3888406).
+  PRODUCT_SHA: b8e70e9698ad91cf7447dec356ce4c459bc58403
   # The development version, before the change.
   DEV_SHA: c07cf2f67eb6898f85c85b2d27870525ed412532
   # release/3.2.0 as it is now, without the change.
-  RELEASE_SHA: d3e2af4807b0dc4086aff2af89e74961368df8dd
+  RELEASE_SHA: a3888406722810122e0ed4a62eff099013b115ae
   # The version whose copies have the earlier form.
   OLD_SHA: dd7dc0e24045ce3e16d03dba80a045877c3e6ac1
 
@@ -26,7 +26,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kind: [quit]
+        kind: [first-with-id, first-without-id, second-with-id, second-without-id, before-with-id, before-without-id, quit-with-id, quit-without-id, existing]
     steps:
       - uses: actions/checkout@v7
         with:

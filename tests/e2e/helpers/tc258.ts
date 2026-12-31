@@ -219,12 +219,9 @@ export interface Found {
   how: string
 }
 
-/** Opens every row of the list and says where `text` can be read. */
-export async function readable(page: Page, text: string, chat = pane(page)): Promise<Found[]> {
-  const found: Found[] = []
-  const rows = chat.locator(".ai-chat__list .ai-chat__row:visible")
-  const look = () =>
-    chat.evaluate((el, wanted) => {
+/** Where `text` is on the screen, in full, one entry for each time. */
+const look = (chat: Locator, text: string): Promise<string[]> =>
+  chat.evaluate((el, wanted) => {
       const has = (value: string | null | undefined) => !!value?.includes(wanted)
       const area = el.querySelector(".ai-chat__chat") ?? el
       return [
@@ -238,7 +235,12 @@ export async function readable(page: Page, text: string, chat = pane(page)): Pro
           .filter((said) => has(said.textContent))
           .map(() => "in the conversation"),
       ]
-    }, text)
+  }, text)
+
+/** Opens every row of the list and says where `text` can be read. */
+export async function readable(page: Page, text: string, chat = pane(page)): Promise<Found[]> {
+  const found: Found[] = []
+  const rows = chat.locator(".ai-chat__list .ai-chat__row:visible")
   await openList(page, chat)
   const count = await rows.count()
   for (let at = 0; at < count; at += 1) {
@@ -248,9 +250,50 @@ export async function readable(page: Page, text: string, chat = pane(page)): Pro
     const name = ((await row.locator(".nav-file-title-content").first().textContent()) ?? "").trim()
     await row.locator(".ai-chat__row-self").click()
     await page.waitForTimeout(1_500)
-    for (const how of await look()) found.push({ row: name, how })
+    for (const how of await look(chat, text)) found.push({ row: `row ${at}: ${name}`, how })
   }
   return found
+}
+
+/** The same, with the tabs that are open first. */
+export async function everywhere(page: Page, text: string): Promise<Found[]> {
+  const chat = pane(page)
+  const found: Found[] = []
+  if (await chat.isVisible().catch(() => false)) {
+    const tabs = chat.locator(".ai-chat__open-tab-button")
+    for (let at = 0; at < (await tabs.count()); at += 1) {
+      await tabs.nth(at).click()
+      await page.waitForTimeout(1_000)
+      const name = ((await tabs.nth(at).textContent()) ?? "").trim()
+      for (const how of await look(chat, text)) found.push({ row: `tab ${at}: ${name}`, how })
+    }
+  }
+  return [...found, ...(await readable(page, text))]
+}
+
+/** Shows `text` where a person can send it, in a box or among what waits, and says which. */
+export async function show(page: Page, text: string): Promise<string> {
+  const chat = pane(page)
+  const sendable = async () => (await look(chat, text)).find((how) => how === "in the box" || how.startsWith("waits"))
+  if (await chat.isVisible().catch(() => false)) {
+    const tabs = chat.locator(".ai-chat__open-tab-button")
+    for (let at = 0; at < (await tabs.count()); at += 1) {
+      await tabs.nth(at).click()
+      await page.waitForTimeout(1_000)
+      const how = await sendable()
+      if (how) return how
+    }
+  }
+  const rows = chat.locator(".ai-chat__list .ai-chat__row:visible")
+  await openList(page, chat)
+  for (let at = 0; at < (await rows.count()); at += 1) {
+    await openList(page, chat)
+    await rows.nth(at).locator(".ai-chat__row-self").click()
+    await page.waitForTimeout(1_500)
+    const how = await sendable()
+    if (how) return how
+  }
+  throw new Error(`Nothing can send ${text}`)
 }
 
 /** Writes what happened to the evidence: the AI's own list, the rows, the device. */

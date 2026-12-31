@@ -1,159 +1,143 @@
-import fs from "node:fs"
-import path from "node:path"
 import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
-import { PLUGIN_ID, enableAiTasks, openTaskChute } from "../../helpers/aiTask"
+import { enableAiTasks, openTaskChute } from "../../helpers/aiTask"
 import { reply } from "../../helpers/fakeAgent"
-import { TEXTS, box, closeChat, inRow, makeTask, openCopy, openList, pane, play, queued, readable, reopen, say, stopTask, strictAgent, waits } from "../../helpers/tc258"
+import {
+  Notes, TEXTS, box, closeChat, deliveries, everywhere, inRow, isBefore, makeTask, nothingGoesOut, openCopy, pane, play, queued, reached, reopen, say,
+  stopTask, strictAgent,
+} from "../../helpers/tc258"
 
-// What runs as the window closes, and what of it is still there when Obsidian
-// is opened again. Nothing here is a check of the change.
+// Obsidian ends while a message waits. Its window is closed, or its processes
+// are ended: 6 seconds later, when what was written has to be on the disk, or at
+// once, where only what waited for long has to be.
 
-const { first, second } = TEXTS
+const { first, second, third } = TEXTS
 const REQUEST = "Write the page itself."
 
-/** Everything that runs as the window goes, in order, and every write of the chats: how many messages, never the words. */
-async function watch(page: Page, log: string): Promise<void> {
-  await page.evaluate(([file, id]) => {
-    const disk = (window as unknown as { require(name: string): typeof import("fs") }).require("fs")
-    const start = Date.now()
-    const count = (value: string | null) => ((value ?? "").match(/\((first|second)\)/g) ?? []).length
-    const put = (what: string, more: object = {}) => disk.appendFileSync(file, `${JSON.stringify({ ms: Date.now() - start, what, ...more })}\n`)
-    const mark = (what: string) => {
-      put(what)
-      localStorage.setItem(`tc258-${what}`, "here")
-    }
-    for (const type of ["beforeunload", "pagehide", "unload"]) window.addEventListener(type, () => mark(type))
-    ;(window.app.workspace as unknown as { on(name: string, then: () => void): void }).on("quit", () => mark("quit"))
-    const set = Object.getOwnPropertyDescriptor(Storage.prototype, "setItem")!.value as (key: string, value: string) => void
-    Storage.prototype.setItem = function (key: string, value: string) {
-      set.call(this, key, value)
-      if (/recovery|session-state|drafts/.test(key)) put("write", { key: key.replace(/^[0-9a-z]+-/, ""), messages: count(value) })
-    }
-    type Any = Record<string, unknown>
-    const wrap = (on: Any | undefined, name: string) => {
-      const real = on?.[name] as ((...args: unknown[]) => unknown) | undefined
-      if (!on || typeof real !== "function") return put("is not there", { name })
-      on[name] = function (this: unknown, ...args: unknown[]) {
-        put(`> ${name}`)
-        const result = real.apply(this, args)
-        put(`< ${name}`, { result: typeof result === "string" || typeof result === "boolean" ? result : typeof result })
-        return result
-      }
-    }
-    const manager = (window.app.plugins.plugins[id] as { aiTaskManager?: Any }).aiTaskManager
-    for (const name of ["leaveChats", "captureStopped", "prepareChatClose", "keepWithoutNumber", "keepUnstarted", "persistSessionStateForRendererReload", "prepareForRendererReload"]) wrap(manager, name)
-    const store = (manager?.deps as Any | undefined)?.sessionState as Any | undefined
-    for (const name of ["saveBeforeFirst", "changeBeforeFirst", "writeClosed"]) wrap(store, name)
-  }, [log, PLUGIN_ID] as const)
-}
+const ENDS = [
+  { end: "its window is closed", by: "closed", killed: false, wait: 2_000 },
+  { end: "its processes are ended 6 seconds later", by: "killed", killed: true, wait: 6_000 },
+  { end: "its processes are ended at once", by: "at-once", killed: true, wait: 0 },
+] as const
 
-/** How many messages each key has. */
-const left = (page: Page) =>
-  page.evaluate(() =>
-    Object.fromEntries(
-      Object.keys(localStorage)
-        .filter((key) => /recovery|session-state|drafts|^tc258-/.test(key))
-        .map((key) => [key.replace(/^[0-9a-z]+-(?=taskchute)/, ""), ((localStorage.getItem(key) ?? "").match(/\((first|second)\)/g) ?? []).length]),
-    ),
-  )
+type Found = Awaited<ReturnType<typeof everywhere>>
 
-/** The boxes of the tabs that are open. */
-async function inTabs(page: Page, text: string): Promise<string[]> {
-  const found: string[] = []
-  const tabs = pane(page).locator(".ai-chat__open-tab-button")
-  for (let at = 0; at < (await tabs.count()); at += 1) {
-    await tabs.nth(at).click()
-    await page.waitForTimeout(1_000)
-    if (await pane(page).locator("textarea").evaluateAll((all, wanted) => all.some((each) => (each as HTMLTextAreaElement).value.includes(wanted)), text)) found.push(`the box of ${(await tabs.nth(at).textContent()) ?? ""}`)
-    if ((await waits(pane(page))).some((row) => row.includes(text))) found.push(`what waits in ${(await tabs.nth(at).textContent()) ?? ""}`)
-  }
+/** Where each text is read after the restart. */
+async function findAll(page: Page, texts: readonly string[]): Promise<Record<string, Found>> {
+  const found: Record<string, Found> = {}
+  for (const text of texts) found[text] = await everywhere(page, text)
   return found
 }
+/** Those that are in one and the same chat more than once. */
+const twice = (found: Found) => found.filter(({ row }, at) => found.findIndex((each) => each.row === row) !== at)
 
-const put = (value: object) => fs.appendFileSync(process.env.TC258_PROBE!, `${JSON.stringify({ built: process.env.TASKCHUTE_E2E_PLUGIN_DIR?.split("/").pop(), ...value })}\n`)
+const CASES = [
+  { name: "one waits while the AI starts", op: "starting", sent: [second] },
+  { name: "one waits behind a reply", op: "working", sent: [second] },
+  { name: "two were sent while the AI starts, and the task is stopped", op: "stopped", sent: [first, second] },
+] as const
 
-const cases = ["starting, and one waits", "working, and one waits", "stopped as it started", "asked to sign in, and closed"] as const
-for (const name of cases) {
-  for (const killed of [false, true]) {
-    test(`${name}: ${killed ? "its processes are ended after 6 seconds" : "its window is closed"}`, async ({ obsidian, home }) => {
-      test.setTimeout(150_000)
-      const { page } = obsidian
-      const log = path.join(home!, "quit.jsonl")
-      const never = path.join(home!, "never")
-      const agent = strictAgent(home!, name.startsWith("asked") ? { signedIn: false } : name.startsWith("working") ? { turns: [[reply("Working on it."), "until-stopped"]] } : { startsWith: never })
-      await enableAiTasks(page, agent.cli)
-      await makeTask(page, name.startsWith("stopped") || name.startsWith("asked") ? undefined : { prompt: REQUEST })
-      await openTaskChute(page)
-      await play(page)
-      await expect(box(pane(page))).toBeVisible({ timeout: 20_000 })
-      await watch(page, log)
-      if (name.startsWith("working")) await expect(page.locator(".ai-chat__reply", { hasText: "Working on it." })).toBeVisible({ timeout: 30_000 })
-      let sent = [second]
-      if (name.startsWith("asked")) {
-        sent = [first]
-        await say(pane(page), first)
-        await expect(page.locator(".ai-chat__card.is-sign-in")).toBeVisible({ timeout: 30_000 })
-        await closeChat(page)
-      } else {
-        if (name.startsWith("stopped")) sent = [first, second]
-        for (const text of sent) await say(pane(page), text)
-        await expect(queued(pane(page)).filter({ hasText: "(second)" })).toBeVisible()
-        if (name.startsWith("stopped")) await stopTask(page)
+for (const { name, op, sent } of CASES) {
+  for (const { end, by, killed, wait } of ENDS) {
+    test(`${name}, and ${end}: it is read in full, once, and nothing goes out`, async ({ obsidian, home }, testInfo) => {
+      test.setTimeout(180_000)
+      const { page: old } = obsidian
+      const agent = strictAgent(home!, op === "working" ? { turns: [[reply("Working on it."), "until-stopped"], [reply("Noted.")]] } : { startsWith: `${home!}/never` })
+      const notes = new Notes(`30-${op}-${by}`, agent, testInfo, sent)
+      await enableAiTasks(old, agent.cli)
+      await makeTask(old, op === "stopped" ? {} : { prompt: REQUEST })
+      await openTaskChute(old)
+      await play(old)
+      await expect(box(pane(old))).toBeVisible({ timeout: 20_000 })
+      if (op === "working") await expect(old.locator(".ai-chat__reply", { hasText: "Working on it." })).toBeVisible({ timeout: 30_000 })
+      for (const text of sent) await say(pane(old), text)
+      await expect(queued(pane(old)).filter({ hasText: "(second)" })).toBeVisible()
+      if (op === "stopped") await stopTask(old)
+      await old.waitForTimeout(wait)
+      if (wait) await notes.at(old, "it waits")
+
+      if (op !== "working") strictAgent(home!, { turns: [[reply("Noted.")]] })
+      const before = deliveries(agent).length
+      const page = await reopen(obsidian, agent, { killed })
+      await nothingGoesOut(page, agent, before)
+      const found = await findAll(page, sent)
+      await notes.at(page, "Obsidian was opened again", { found })
+      if (!isBefore && by !== "at-once") {
+        for (const text of sent) {
+          expect(found[text], `where "${text}" is read`).not.toEqual([])
+          expect(found[text].filter(({ how }) => how !== "waits: Not sent" && how !== "in the box"), "said otherwise").toEqual([])
+          expect(twice(found[text]), "more than once in one chat").toEqual([])
+        }
       }
-      await page.waitForTimeout(killed ? 6_000 : 2_000)
-      const before = await left(page)
-      await obsidian.reopen({ killed })
-      const again = obsidian.page
-      const atStart = await left(again)
-      await enableAiTasks(again, agent.cli)
-      await openTaskChute(again)
-      await again.waitForTimeout(3_000)
-      const settled = await left(again)
-      if (!(await pane(again).isVisible().catch(() => false))) await openList(again)
-      const found: Record<string, unknown> = {}
-      for (const text of sent) {
-        const tabs = await inTabs(again, text)
-        found[text.split("\n")[0]] = { tabs, rows: await readable(again, text) }
-      }
-      const lines = fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as object) : []
-      put({ name, killed, before, atStart, settled, found, lines })
-      obsidian.errors.length = 0
+      expect(deliveries(agent)).toHaveLength(before)
+      notes.end({ ...Object.fromEntries(sent.map((text) => [text, 0])), [REQUEST]: op === "working" ? 1 : 0 })
     })
   }
 }
 
+for (const { end, by, killed, wait } of ENDS) {
+  test(`two wait, the first goes to the AI, and ${end}: neither is lost, and neither is sent again`, async ({ obsidian, home }, testInfo) => {
+    test.setTimeout(180_000)
+    const { page: old } = obsidian
+    const agent = strictAgent(home!, { turns: [[reply("Working on it."), { waitMs: 15_000 }], [reply("I read it."), "until-stopped"], [reply("Noted.")]] })
+    const notes = new Notes(`31-handed-${by}`, agent, testInfo, [second, third])
+    await enableAiTasks(old, agent.cli)
+    await makeTask(old, { prompt: REQUEST })
+    await openTaskChute(old)
+    await play(old)
+    await expect(old.locator(".ai-chat__reply", { hasText: "Working on it." })).toBeVisible({ timeout: 30_000 })
+    await say(pane(old), second)
+    await say(pane(old), third)
+    await expect(queued(pane(old))).toHaveCount(2)
+    await expect.poll(() => reached(agent, second).length, { timeout: 30_000, intervals: [20] }).toBe(1)
+    if (wait) await old.waitForTimeout(wait)
+    const page = await reopen(obsidian, agent, { killed })
+    await nothingGoesOut(page, agent, 2)
+    const found = await findAll(page, [second, third])
+    await notes.at(page, "Obsidian was opened again", { found })
+    if (!isBefore) {
+      // Both waited for more than 5 seconds before, so neither is lost, whenever it ends.
+      for (const text of [second, third]) {
+        expect(found[text], `where "${text}" is read`).not.toEqual([])
+        expect(twice(found[text]), "more than once in one chat").toEqual([])
+      }
+      expect(found[third].filter(({ how }) => how !== "waits: Not sent"), "the one that waited").toEqual([])
+      if (by !== "at-once") expect(found[second].filter(({ how }) => how !== "waits: Delivery unconfirmed" && how !== "in the conversation"), "the one the AI has").toEqual([])
+    }
+    notes.end({ [REQUEST]: 1, [second]: 1, [third]: 0 })
+  })
+}
+
 for (const signedOut of [false, true]) {
-  test(`Resume conversation, and Send now after it, ${signedOut ? "signed out" : "signed in"}`, async ({ obsidian, home }) => {
-    test.skip(process.env.TASKCHUTE_E2E_PLUGIN_DIR?.split("/").pop() === "dev", "It has no copies.")
-    test.setTimeout(150_000)
+  test(`Resume conversation, and then Send now, ${signedOut ? "signed out" : "signed in"}`, async ({ obsidian, home }, testInfo) => {
+    test.skip(isBefore, "The version before has no copies.")
+    test.setTimeout(180_000)
     const agent = strictAgent(home!, { turns: [[reply("Working on it."), "until-stopped"], [reply("Noted.")]] })
+    const notes = new Notes(`32-resume-${signedOut ? "out" : "in"}`, agent, testInfo, [second])
     await enableAiTasks(obsidian.page, agent.cli)
     await makeTask(obsidian.page, { prompt: REQUEST })
     await openTaskChute(obsidian.page)
     await play(obsidian.page)
     await expect(obsidian.page.locator(".ai-chat__reply", { hasText: "Working on it." })).toBeVisible({ timeout: 30_000 })
+    const [own] = reached(agent, REQUEST)
     await say(pane(obsidian.page), second)
+    await expect(queued(pane(obsidian.page))).toHaveCount(1)
     await closeChat(obsidian.page)
     await obsidian.page.waitForTimeout(1_500)
     if (signedOut) strictAgent(home!, { signedIn: false })
     const page = await reopen(obsidian, agent)
+    await nothingGoesOut(page, agent, 1)
     await openCopy(page)
-    const button = inRow(pane(page), second, "Send now")
-    const seen: Record<string, unknown> = {}
-    const see = async (when: string) => {
-      seen[when] = { disabled: await button.isDisabled({ timeout: 2_000 }).catch(() => "not there"), card: await page.locator(".ai-chat__card").allTextContents(), notices: await page.locator(".notice").allTextContents() }
-    }
-    await see("before")
     await pane(page).getByRole("button", { name: "Resume conversation", exact: true }).click()
-    await page.waitForTimeout(1_500)
-    await see("1.5 s after")
-    await page.waitForTimeout(6_000)
-    await see("7.5 s after")
-    await openCopy(page).catch(() => undefined)
-    await page.waitForTimeout(1_500)
-    await see("its row was pressed again")
-    put({ name: "resume", signedOut, seen, methods: agent.received().map(({ method }) => method) })
-    obsidian.errors.length = 0
+    await expect(inRow(pane(page), second, "Send now")).toBeEnabled({ timeout: 30_000 })
+    await nothingGoesOut(page, agent, 1)
+    await notes.at(page, "it was resumed", { notices: await page.locator(".notice").allTextContents() })
+    if (!signedOut) {
+      await inRow(pane(page), second, "Send now").click()
+      await expect.poll(() => reached(agent, second), { timeout: 30_000 }).toEqual([own])
+      await page.waitForTimeout(3_000)
+    }
+    expect(reached(agent, second)).toEqual(signedOut ? [] : [own])
+    notes.end({ [REQUEST]: 1, [second]: signedOut ? 0 : 1 })
   })
 }
