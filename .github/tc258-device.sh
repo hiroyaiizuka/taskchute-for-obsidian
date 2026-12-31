@@ -64,7 +64,7 @@ build() {
 
 # Notes that have a number of their own, and those a person wrote by hand.
 export TC258_NOTE="with-id"
-if [[ "$JOB_KIND" = *-without-id || "$JOB_KIND" = trace-* ]]; then export TC258_NOTE="without-id"; fi
+if [[ "$JOB_KIND" = *-without-id || "$JOB_KIND" = trace-[abcd] ]]; then export TC258_NOTE="without-id"; fi
 echo "notes $TC258_NOTE" >>"$evidence/versions.txt"
 
 echo "verification commit=$(git rev-parse HEAD)" | tee -a "$evidence/versions.txt"
@@ -132,6 +132,10 @@ case "$JOB_KIND" in
     export TC258_PROBE="$evidence/probe.jsonl"
     run on-dev dev probe specs/tc258/probe.spec.ts || failed=1
     run on-product product probe specs/tc258/probe.spec.ts || failed=1
+    ;;
+  trace-e)
+    export TC258_TRACE="$evidence/trace.txt"
+    run after product after specs/tc258/use.spec.ts --repeat-each=5 -g "two chats have a copy each|while the AI of another chat goes on writing|note of a task is renamed after|another AI than its note says" || failed=1
     ;;
   trace-*)
     export TC258_TRACE="$evidence/trace.txt"

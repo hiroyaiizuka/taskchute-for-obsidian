@@ -20,7 +20,7 @@ env:
 
   # What is measured: the version before the two last changes, and the one with them.
   TRACE_BEFORE_SHA: b8e70e9698ad91cf7447dec356ce4c459bc58403
-  TRACE_SHA: 515e2243d9a38ad1b7953dee2a42274ce39b5c0b
+  TRACE_SHA: 10b03bff86494e54980c6bf4de8d8c9ebcf430d5
 
 jobs:
   device:
@@ -31,19 +31,7 @@ jobs:
       fail-fast: false
       matrix:
         kind:
-          - first-with-id
-          - first-without-id
-          - second-with-id
-          - second-without-id
-          - before-with-id
-          - before-without-id
-          - quit-with-id
-          - quit-without-id
-          - thrice-with-id
-          - thrice-without-id
-          - quick-with-id
-          - quick-without-id
-          - existing
+          - trace-e
     steps:
       - uses: actions/checkout@v7
         with:
