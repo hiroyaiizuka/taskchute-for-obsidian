@@ -723,19 +723,22 @@ export class AiRunSessionStateStore {
   }
 
   /** A note was renamed: what is kept of its chats goes with it. */
-  moveCopies(move: <T extends Recovery | BeforeFirst>(copy: T) => T): void {
+  moveCopies(move: <T extends Recovery | BeforeFirst>(copy: T) => T): false | void {
     const closed = this.readClosed() ?? []
     const first = this.readBeforeFirst() ?? []
     const next = closed.map(e => 'owner' in e ? move(e) : e)
+    let isMoved = true
     try {
       if (JSON.stringify(next) !== JSON.stringify(closed)) this.storage.saveLocalStorage(RECOVERY_KEY, next)
-    } catch { /* It is not found until the note is back. */ }
-    if (JSON.stringify(first.map(move)) !== JSON.stringify(first)) this.writeInitial(first, first.map(move))
+    } catch { isMoved = false }
+    if (JSON.stringify(first.map(move)) !== JSON.stringify(first) && this.writeInitial(first, first.map(move)) !== 'saved') isMoved = false
+    return isMoved ? undefined : false
   }
 
   private validInitial(raw: unknown): raw is BeforeFirst[] {
       return Array.isArray(raw) && raw.every((e: BeforeFirst) =>
-        exact(e, ['owner','revision','rows','botId','botCreatedAt','draft','unissued','targetRun']) &&
+        exact(e, ['owner','revision','rows','botId','botCreatedAt','draft','unissued','targetRun','cwd']) &&
+        (e.cwd === undefined || present(e.cwd)) &&
         (e.draft === undefined || typeof e.draft === 'string') &&
         (e.botCreatedAt === undefined || (!!e.owner?.bot && present(e.botCreatedAt))) &&
         exact(e.owner,['runId','tabId','host','surface','project','bot','sessionId','taskPath','taskId']) &&
