@@ -7,7 +7,7 @@ import { botView } from "../../helpers/bots"
 import { writeFakeAgent } from "../../helpers/fakeAgent"
 import { createNotes } from "../../helpers/vault"
 
-// LEV-816: Command center's project rows have a More menu (View details,
+// LEV-816: Command center's project rows have a More menu (Project details,
 // Open rules, Open memory, Pin/Unpin, Delete), and the project screen brings
 // Tasks, Outputs, Rules & memory (Pro), and Goal together in four tabs without
 // creating missing AI room files just by looking at them.
@@ -108,15 +108,15 @@ test.describe("Open project tabs and pin projects from the menu", () => {
     await expect(screen.locator('[data-goal-part="purpose"]')).toContainText("Teach practical skills")
     await expect(screen.locator('[data-goal-part="success-line"]')).toContainText("100 students enrolled")
 
-    // View details switches back to the four-column Tasks board.
-    await chooseProjectMenu(page, "Course site", "View details")
+    // Project details switches back to the four-column Tasks board.
+    await chooseProjectMenu(page, "Course site", "Project details")
     await expect(screen.locator('.project-screen__tabs [data-tab="tasks"]')).toHaveClass(/is-active/)
     await expect(screen.locator(".project-screen__column")).toHaveCount(4)
     await expect(screen.locator(".project-screen__card", { hasText: "Draft welcome post" })).toBeVisible()
 
     await screen.locator('.project-screen__tabs [data-tab="materials"]').click()
     await expect(screen.locator(".project-materials__row", { hasText: "Welcome outline" })).toBeVisible()
-    await chooseProjectMenu(page, "Newsletter", "View details")
+    await chooseProjectMenu(page, "Newsletter", "Project details")
     await expect(screen.locator(".project-screen__title")).toContainText("Newsletter")
     expect(fs.existsSync(path.join(vaultDir, ROOM_NEWSLETTER))).toBe(false)
 
