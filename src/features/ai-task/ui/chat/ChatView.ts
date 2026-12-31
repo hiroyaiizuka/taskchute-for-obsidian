@@ -2319,6 +2319,14 @@ export class ChatView extends ItemView {
     const title = manager.getChatThreads()?.find(item.host, item.id)?.name || item.title
     const chat: PastChat = { host: item.host, sessionId: item.id, cwd: item.cwd, title, item }
     if (this.onlyBot && !past?.items) {
+      // The sidebar may already be replaying exactly this conversation.
+      const replay = [...openViews].find(view => view.manager === manager && view.viewed?.host === item.host &&
+        view.viewed.sessionId === item.id)?.viewed
+      if (replay) {
+        this.viewed = replay
+        this.show({ kind: 'past', chat }, replay)
+        return true
+      }
       // A history reader that needs an agent must wait for an explicit send.
       const local = localChat(item.host, undefined, item.id)
       local.showItems([])

@@ -294,6 +294,17 @@ describe('1: what waited when the reply was stopped', () => {
 })
 
 describe('a chat with a Bot whose tab is closed after a message was given to it', () => {
+  async function reopenFirstChat(): Promise<void> {
+    const id = pane().shown
+    expect(pane().tabs[1].id).toBe(id)
+    await does('x:1')
+    if (world.confirm) await does('yes')
+    expect(pane().tabs.map(tab => tab.id)).not.toContain(id)
+    pane().list.querySelector<HTMLElement>('.bot-view__chat')!.click()
+    await world.pass(500)
+    expect(pane().shown).toBe(id)
+  }
+
   // What the Bot is told goes with the first one.
   const given = (): string[] => sent().map((text) => text.split('\n')[0])
   test.each([
@@ -311,11 +322,8 @@ describe('a chat with a Bot whose tab is closed after a message was given to it'
     await end()
     expect(waiting()).toEqual([`Delivery unconfirmed: ${texts[texts.length - 1]}`])
     jest.mocked(Notice).mockClear()
-    await does('x:0')
-    if (world.confirm) await does('yes')
+    await reopenFirstChat()
     expect(jest.mocked(Notice).mock.calls).toEqual([])
-    await does('past')
-    await does('past:first')
     expect(pane().input?.value).toBe('')
     expect(given()).toEqual(texts)
   })
@@ -326,10 +334,7 @@ describe('a chat with a Bot whose tab is closed after a message was given to it'
     await say('one', 'two')
     await stop()
     jest.mocked(Notice).mockClear()
-    await does('x:0')
-    if (world.confirm) await does('yes')
-    await does('past')
-    await does('past:first')
+    await reopenFirstChat()
     expect(pane().input?.value).toBe('two')
     expect(given()).toEqual(['one'])
   })

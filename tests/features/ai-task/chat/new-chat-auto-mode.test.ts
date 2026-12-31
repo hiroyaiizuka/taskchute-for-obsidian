@@ -488,6 +488,11 @@ async function openChat(host: AiTaskHost, surface = 'right sidebar + menu', conf
   const view = await openView({ defaultHost: host, bot })
   if (bot) {
     view.contentEl.querySelector<HTMLElement>('[data-focus="new"]')!.click()
+    mockMenu.get(chatAgentName(host))!()
+    await typeBeforeSending(view)
+    expect(peers).toHaveLength(0)
+    expect(manager.getRuns()).toHaveLength(0)
+    view.contentEl.querySelector<HTMLTextAreaElement>('.ai-chat__input')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
   } else if (surface === 'project + chat') {
     list().createIn('Projects/Alpha.md')
   } else {
@@ -502,7 +507,7 @@ async function openChat(host: AiTaskHost, surface = 'right sidebar + menu', conf
   expect(run.origin?.bot).toBe(bot?.room)
   expect(run.origin?.project).toBe(surface === 'project + chat' ? 'Projects/Alpha.md' : undefined)
   const chat = manager.getConversation(run.id)!
-  expect(chat.items.some((item) => item.kind === 'user')).toBe(false)
+  expect(chat.items.filter((item) => item.kind === 'user').map(item => item.text)).toEqual(bot ? ['Draft'] : [])
   if (!config.noAuto) expect(noticeTexts(chat)).toEqual([])
   return { chat, view, peer: peers[0], peers, manager }
 }
