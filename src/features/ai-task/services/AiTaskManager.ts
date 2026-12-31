@@ -3258,14 +3258,18 @@ export class AiTaskManager {
     return cwd === ('cwd' in copy && copy.cwd ? copy.cwd : folder)
   }
 
+  private markLostPictures(chat: ChatConversation, rows: BotCopy['rows']): void {
+    // showEvents restores text and notes. Keep the missing-image marker through takeQueue too.
+    for (const draft of chat.queue) {
+      const id = bound(chat, draft)?.id
+      if (rows.some(row => row.id === id && row.hasImage)) draft.hadImages = true
+    }
+  }
+
   botPreview(copy: BotCopy, host: AiTaskHost, cwd: string, record?: AiRunRecord): ChatConversation | undefined {
     const chat = this.deps.chat?.createConversation({ host, cwd, sessionId: copy.owner.sessionId })
     chat?.showEvents(record?.events ?? [], record?.undelivered, false, copy.rows)
-    // showEvents restores text and notes. Keep the missing-image marker through takeQueue too.
-    if (chat) for (const draft of chat.queue) {
-      const id = bound(chat, draft)?.id
-      if (copy.rows.some(row => row.id === id && row.hasImage)) draft.hadImages = true
-    }
+    if (chat) this.markLostPictures(chat, copy.rows)
     chat?.end()
     return chat
   }
@@ -3801,8 +3805,9 @@ export class AiTaskManager {
         sessionId: internal.record.sessionId,
         onWaiting: () => this.keepWaiting(internal),
       })
-      internal.chat.showEvents(internal.record.events, internal.record.undelivered, internal.record.requestHeld,
-        internal.record.waiting ?? this.interruptedBotCopy(internal.record)?.copy.rows)
+      const rows = internal.record.waiting ?? this.interruptedBotCopy(internal.record)?.copy.rows
+      internal.chat.showEvents(internal.record.events, internal.record.undelivered, internal.record.requestHeld, rows)
+      if (internal.record.origin?.bot && rows) this.markLostPictures(internal.chat, rows)
       internal.chat.onChange(() => this.keepWaiting(internal))
     }
     return internal.chat

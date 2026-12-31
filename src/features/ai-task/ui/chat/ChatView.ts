@@ -3627,6 +3627,10 @@ export class ChatView extends ItemView {
       const row = el.createDiv({ cls: 'ai-chat__queued' })
       const tracked = draft.isHeld && typeof conversation.transferredFrom === 'function'
       const delivery = tracked ? bound(conversation, draft) : undefined
+      const missing = () => {
+        row.addClass('has-warning')
+        row.createDiv({ text: t('aiChat.unsent.imagesLost', 'Images were not saved. Attach them again before sending.') })
+      }
       const preview = this.botPreviews.get(conversation)
       const saved = preview?.rows.find(r => r.id === delivery?.id)
       if (preview && saved) {
@@ -3637,7 +3641,8 @@ export class ChatView extends ItemView {
           row.addClass('has-warning')
           row.createDiv({ text: deliveryWarning() })
         }
-        if (!saved.hasImage) textButton(row, unknown ? t('aiChat.unsent.resend', 'Resend') : t('aiChat.sendNow', 'Send now'),
+        if (saved.hasImage) missing()
+        else textButton(row, unknown ? t('aiChat.unsent.resend', 'Resend') : t('aiChat.sendNow', 'Send now'),
           () => void this.resumeBot(conversation, preview, saved), 'ai-chat__queued-send').disabled = openingCopy
         continue
       }
@@ -3648,7 +3653,8 @@ export class ChatView extends ItemView {
         row.createSpan({ cls: 'ai-chat__queued-label', text: t('aiChat.unsent.unconfirmed', 'Delivery unconfirmed') })
         row.createSpan({ cls: 'ai-chat__queued-text', text: draft.text })
         row.createDiv({ text: reserved ? t('aiChat.unsent.lastUnknown', 'The last attempt could not be verified. Resend is unavailable.') : draft.deliveryWarning })
-        if (!reserved && individual && tab && run && conversation.sessionId && delivery?.evidence === 'unknown') {
+        if (draft.hadImages) missing()
+        else if (!reserved && individual && tab && run && conversation.sessionId && delivery?.evidence === 'unknown') {
           const resend = textButton(row, t('aiChat.unsent.resend', 'Resend'), () => void this.resendLive(tab, run, conversation, delivery, resend))
         }
         iconButton(row, 'x', t('aiChat.remove', 'Remove'), () => {
@@ -3660,8 +3666,15 @@ export class ChatView extends ItemView {
       }
       row.createSpan({ cls: 'ai-chat__queued-label', text: draft.isHeld ? t('aiChat.held', 'Not sent') : t('aiChat.sendLater', 'Send later') })
       row.createSpan({ cls: 'ai-chat__queued-text', text: draft.text || draft.attachments.map(({ name }) => name).join(', ') })
-      if (this.onlyBot && draft.hadImages) {
-        row.createDiv({ text: t('aiChat.unsent.imagesLost', 'Images were not saved. Attach them again before sending.') })
+      if (draft.hadImages && (this.onlyBot || run?.origin?.bot)) {
+        missing()
+        if (individual && delivery) iconButton(row, 'pencil', t('aiChat.edit', 'Edit'), () => {
+          if (this.conversation !== conversation || !conversation.queue.includes(draft) || isWritten(this.screen?.composer.draft)) return
+          this.pictureInBox.set(conversation, { id: delivery.id, text: draft.text, attempt: delivery.attempt,
+            evidence: 'notDelivered', intent: 'stopped', hasImage: true })
+          this.screen?.composer.restore(draft)
+          this.draw()
+        })
         continue
       }
       const stopped = individual && draft.isHeld && 'stopped' in draft && draft.stopped
@@ -3961,9 +3974,10 @@ export class ChatView extends ItemView {
       return
     }
     if (shown.kind === 'run' && conversation.phase.kind !== 'ended') {
-      if (submitted && this.currentBot() && tab.record?.origin?.bot) {
+      if (submitted && tab.record?.origin?.bot && (this.currentBot() || !this.onlyBot)) {
         const picture = this.pictureInBox.get(conversation)
         if (picture) {
+          if (!this.onlyBot && !attachedTo(draft, 'image')) return this.screen?.composer.restore({ ...draft, hadImages: true })
           const offered = conversation.queue.find(d => bound(conversation, d)?.id === picture.id)
           if (!offered) return this.screen?.composer.restore(draft)
           this.pictureInBox.delete(conversation)
