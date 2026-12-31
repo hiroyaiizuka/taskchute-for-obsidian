@@ -16,6 +16,7 @@ import { textButton } from '@/features/ai-task/ui/chat/chatDom'
 import { signInCard, setupCard } from '@/features/ai-task/ui/chat/ChatCards'
 
 const key = 'taskchute-plus.project-chat-ids'
+const takeovers = new WeakMap<App['vault'], Set<(id: string) => void>>()
 interface Link { path: string; ctime: number; subjectId: string; id: string; host: 'claude' | 'codex'; sessionId?: string; deleted?: true }
 function links(app: App): Link[] {
   const stored: unknown = app.loadLocalStorage(key)
@@ -46,12 +47,12 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
   file: TFile; path: string; signal: AbortSignal
 }, openSetup: () => void) {
   const { app, aiTaskManager: manager, aiTaskLifecycleGeneration: generation } = plugin
-  const lookup = () => links(app).find(link => link.path === path)
+  const lookup = (project = path) => links(app).find(link => link.path === project)
   let link = lookup()
   function remember(next: Link) {
     try {
-      app.saveLocalStorage(key, [...links(app).filter(item => item.path !== path), next])
-      if (JSON.stringify(lookup()) !== JSON.stringify(next)) return false
+      app.saveLocalStorage(key, [...links(app).filter(item => item.path !== next.path), next])
+      if (JSON.stringify(lookup(next.path)) !== JSON.stringify(next)) return false
       link = next
       return true
     } catch { return false }
@@ -65,24 +66,29 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     plugin.aiTaskLifecycleActive !== false && isAiTaskFeatureAvailable(plugin) &&
     file.path === path && app.vault.getFileByPath(path) === file
   const current = () => mounted() && replyOnlyHosts(plugin.settings).includes(host)
-  const threads = () => manager.getChatThreads()?.list().filter(thread =>
-    thread.id === link?.id || (thread.role === 'coordinator' && thread.project === path)) ?? []
+  const threads = (project = path) => manager.getChatThreads()?.list().filter(thread =>
+    thread.id === link?.id || (thread.role === 'coordinator' && thread.project === project)) ?? []
   let chat = link && manager.getConversation(link.id)
   let past: readonly ChatItem[] = []
-  function resolve(chatId: string): ConversationTarget | undefined {
-    const saved = lookup()
-    const known = threads()
+  function resolve(chatId: string, receiving?: ChatConversation): ConversationTarget | undefined {
+    const project = receiving ? file.path : path
+    const source = receiving ?? chat
+    if (receiving) {
+      if (manager?.getConversation(chatId) !== receiving || app.vault.getFileByPath(project) !== file) return
+    } else if (!current()) return
+    const saved = lookup(project)
+    const known = threads(project)
     const thread = known[0]
     const run = chatId ? manager?.getRun(chatId) : undefined
-    if (!current() || saved?.id !== link?.id || saved?.deleted || (saved?.sessionId && saved.sessionId !== thread?.sessionId) ||
+    if (saved?.id !== link?.id || saved?.deleted || (saved?.sessionId && saved.sessionId !== thread?.sessionId) ||
         (saved && (saved.ctime !== file.stat.ctime ||
         saved.host !== host || saved.subjectId !== subjectId)) || known.length > 1 ||
-        (thread && (thread.id !== chatId || thread.role !== 'coordinator' || thread.host !== host || thread.project !== path ||
-          thread.bot || thread.task || (chat?.sessionId && thread.sessionId !== chat.sessionId))) ||
-        (run && (run.origin?.role !== 'coordinator' || run.origin.project !== path || run.host !== host)) ||
-        (chat && chat.host !== host)) return
-    return { chatId, subjectId, host, role: 'coordinator', path, sessionId: thread?.sessionId ?? null,
-      history: historyOf(chat?.items ?? past) }
+        (thread && (thread.id !== chatId || thread.role !== 'coordinator' || thread.host !== host || thread.project !== project ||
+          thread.bot || thread.task || thread.goal || (source?.sessionId && thread.sessionId !== source.sessionId))) ||
+        (run && (run.origin?.role !== 'coordinator' || run.origin.project !== project || run.host !== host)) ||
+        (source && source.host !== host)) return
+    return { chatId, subjectId, host, role: 'coordinator', path: project, sessionId: thread?.sessionId ?? null,
+      history: historyOf(source?.items ?? past) }
   }
   const thread = threads()[0]
   if (thread && link && resolve(link.id) && !chat?.items.length) {
@@ -98,6 +104,8 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     }
   }
   const store = new ConversationStore(app.vault, app, resolve, mounted)
+  const windows = takeovers.get(app.vault) ?? new Set<(id: string) => void>()
+  takeovers.set(app.vault, windows)
   const containerEl = createDiv({ cls: 'ai-chat ai-chat__chat ai-chat__body project-conversation' })
   containerEl.createEl('strong', { text: projectDisplayName(plugin, file) })
   const messages = containerEl.createDiv({ cls: 'ai-chat__messages' })
@@ -158,10 +166,10 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     warning.textContent = message
     input.readOnly = send.disabled = true
   }
-  function show(result: ConversationResult) {
+  function show(result: ConversationResult, keepInput = false) {
     if (result.status !== 'cleared' && result.status !== 'missing' && !('view' in result)) { fail(); return false }
     view = 'view' in result ? result.view : undefined
-    if (input.value !== (view?.draft?.text ?? '')) input.value = view?.draft?.text ?? ''
+    if (!keepInput && input.value !== (view?.draft?.text ?? '')) input.value = view?.draft?.text ?? ''
     chips.empty()
     if (view?.draft?.needsImage) textButton(chips, images.get('')?.name ?? t('aiChat.unsent.attachAgain'), () => {
       images.delete('')
@@ -179,8 +187,13 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     if (!resolve(link?.id ?? '') || result.status === 'targetChanged') fail(t('aiChat.unsent.destinationUnknown'))
     if (result.status === 'elsewhere') {
       fail(t('aiChat.unsent.readOnly'))
-      textButton(rows, t('aiChat.takeOver'), () => show(store.takeOver(result.view)))
+      if (!keepInput) textButton(rows, t('aiChat.takeOver'), () => {
+        if (show(store.takeOver(result.view))) {
+          for (const notify of windows) if (notify !== refresh) notify(result.view.target.chatId)
+        }
+      })
     }
+    if (keepInput) fail()
     for (const row of view?.rows ?? []) {
       const el = rows.createDiv({ cls: 'ai-chat__item' })
       el.createDiv({ text: row.text, cls: 'ai-chat__user-text' })
@@ -301,13 +314,20 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     if (!show(result) || handoff.status !== 'send') return
     const { target, row } = handoff
     const attachments = [...(row.notes ?? []), ...(image && row.needsImage ? [image] : [])]
+    const { chatId, history: previousHistory } = target
+    const { attempt } = row
+    const { sessionId } = active
+    const run = manager?.getRun(chatId)
     if (!active.sendCoordinator({ text: row.text, attachments }, () => {
-      const sessionId = active.sessionId
-      if (chat !== active || !current() || !view || !sessionId || send.disabled ||
-          !view.rows.some(item => item.id === row.id && item.attempt === row.attempt)) return
-      if (!link || resolve(link.id)?.sessionId !== sessionId || (!link.sessionId && !remember({ ...link, sessionId }))) return fail()
-      show(store.received(view, { chatId: target.chatId, rowId, attempt: row.attempt, sessionId,
-        previousHistory: target.history, history: historyOf(active.items) }))
+      if (!sessionId || active.sessionId !== sessionId || !link || link.id !== chatId ||
+          manager?.getRun(chatId) !== run || (run && run.sessionId !== sessionId)) return
+      try {
+        const live = resolve(chatId, active)
+        if (live?.sessionId !== sessionId) return
+        if (!link.sessionId && !remember({ ...link, path: live.path, sessionId })) return fail()
+        const saved = store.recordReceipt(target, { chatId, rowId, attempt, sessionId, previousHistory, history: live.history })
+        if (saved.status === 'unsaved') fail()
+      } catch { fail() }
     })) warning.textContent = t('aiChat.unsent.resumeFailed')
   }
   if (!link) {
@@ -325,7 +345,17 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     probe.close()
   }
   show(link ? store.open(link.id) : { status: 'missing' })
+  function refresh(chatId: string) {
+    if (chatId !== link?.id || !mounted()) return
+    const unsaved = input.value !== (view?.draft?.text ?? '')
+    const readOnly = input.readOnly
+    const latest = store.open(chatId)
+    show(latest, unsaved)
+    if (!unsaved && readOnly && latest.status === 'missing') fail(t('aiChat.unsent.readOnly'))
+  }
+  windows.add(refresh)
+  const unsubscribe = store.onReceipt(refresh)
   off = chat?.onChange(draw)
   draw()
-  return { containerEl, dispose() { off?.(); store.close() } }
+  return { containerEl, dispose() { windows.delete(refresh); unsubscribe(); off?.(); store.close() } }
 }
