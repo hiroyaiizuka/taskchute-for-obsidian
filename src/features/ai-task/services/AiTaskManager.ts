@@ -3160,7 +3160,14 @@ export class AiTaskManager {
 
   stoppedBot(bot: BotIdentity, runId: string): BotCopy | undefined {
     const copy = this.unplaced.find(e => e.runId === runId)?.copy
-    if (copy && this.botArchive().owns(bot, copy)) return copy
+    if (!copy || !this.botArchive().owns(bot, copy)) return
+    // A second stop follows a retired revision. Show the saved revision that a send will verify.
+    if (copy.owner.sessionId && this.deps.sessionState?.readClosed?.()?.some(e =>
+      copyKey('owner' in e ? e.owner : e) === copyKey(copy.owner))) {
+      const saved = this.botCopies(bot).find(c => copyKey(c.owner) === copyKey(copy.owner))
+      if (saved && !this.unplaced.some(e => e.copy === copy)) return saved
+    }
+    return copy
   }
 
   closeBot(bot: BotIdentity, record: AiRunRecord, draft?: string): boolean {

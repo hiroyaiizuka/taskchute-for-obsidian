@@ -3729,7 +3729,8 @@ export class ChatView extends ItemView {
     const { host, sessionId } = from
     const shown = () => this.conversation === from && chatTab === this.chatTab
     const current = () => manager === this.host.manager() && (shown() ||
-      (draft && chatTab?.resuming?.draft === draft && !chatTab.isEnded && this.paneTabs.includes(chatTab))) &&
+      (draft && chatTab?.resuming?.draft === draft && !chatTab.isEnded &&
+        (this.paneTabs.includes(chatTab) || this.closed.has(chatTab)))) &&
       !!this.currentBot() && this.botCopies().some(e => JSON.stringify(e) === JSON.stringify(copy))
     if (!manager || !bot || !chatTab || this.resumingBot || !current()) {
       if (draft && this.conversation === from) this.screen?.composer.restore(draft)

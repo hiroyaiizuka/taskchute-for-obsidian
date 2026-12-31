@@ -1714,3 +1714,53 @@ test('an empty Bot chat can send its first message after restart and binds its t
   const thread = w.manager!.getChatThreads()!.find('codex', w.processes.at(-1)!.session!.id)
   expect(thread?.botOwner).toEqual({ id: coach.id, createdAt: coach.createdAt })
 })
+
+async function stopTaskRow() {
+  w.manager!.stopRun(runId())
+  await w.pass(1000)
+}
+
+test.each([true, false])('after a second task stop a new submission or a chosen row goes once, fresh=%s', async fresh => {
+  await plus()
+  await write('m0')
+  if (!fresh) await write('m1')
+  await stopTaskRow()
+  await write(fresh ? 'm1' : 'm2')
+  await stopTaskRow()
+  if (fresh) await write('m2')
+  else await sendOne('m1')
+  expect(visibleMessages()).toEqual({
+    box: '', heard: fresh ? ['m0', 'm1', 'm2'] : ['m0', 'm2', 'm1'],
+    rows: expect.arrayContaining(['m0', fresh ? 'm1' : 'm2']),
+  })
+  expect(lines()).toHaveLength(2)
+  await reply()
+  await restart('window')
+  await openSaved()
+  expect(inputText()).toBe('')
+  expect(lines()).not.toContain(fresh ? 'm2' : 'm1')
+  expect(heard()).toHaveLength(3)
+})
+
+test('an explicit Bot submission completes in its own chat when the board switches Bots during startup', async () => {
+  const other = await store.create('Other', 'all', { host: 'codex' })
+  await plus()
+  await write('m0')
+  const session = w.processes.at(-1)!.session!.id
+  await write('m1')
+  await stopTaskRow()
+  const release = slowStart()
+  await write('m2')
+  board['botId'] = other.id
+  board['drawMain']()
+  await wait()
+  release()
+  await wait()
+  expect(lines()).toEqual([])
+  expect(inputText() ?? '').toBe('')
+  board['botId'] = coach.id
+  board['drawMain']()
+  await wait()
+  expect(visibleMessages()).toEqual({ box: '', rows: ['m0', 'm1'], heard: ['m0', 'm2'] })
+  expect(w.processes.filter(p => p.messages.includes('m2')).map(p => p.session?.id)).toEqual([session])
+})
