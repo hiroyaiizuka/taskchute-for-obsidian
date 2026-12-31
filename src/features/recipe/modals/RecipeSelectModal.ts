@@ -1,3 +1,4 @@
+import { notifyNoteChanged } from '@/services/taskNoteIdentity'
 import { App, Modal, Notice } from 'obsidian'
 import type { TaskInstance } from '@/types'
 import { Recipe, RecipeService } from '../services/RecipeService'
@@ -488,8 +489,9 @@ export class RecipeSelectModal extends Modal {
 
   private async assign(recipe: Recipe): Promise<boolean> {
     try {
-      await this.options.service.assignRecipeToTask(this.options.instance.task.path, recipe.path)
+      await this.options.service.assignRecipeToTask(this.options.instance, recipe.path)
     } catch (error) {
+      if (notifyNoteChanged(error)) return false
       console.error('[RecipeSelectModal] Failed to assign recipe', error)
       new Notice(t('recipes.select.notices.assignFailed', 'Failed to set recipe'))
       return false
@@ -506,8 +508,9 @@ export class RecipeSelectModal extends Modal {
 
   private async unassign(): Promise<void> {
     try {
-      await this.options.service.unassignRecipeFromTask(this.options.instance.task.path)
+      await this.options.service.unassignRecipeFromTask(this.options.instance)
     } catch (error) {
+      if (notifyNoteChanged(error)) return
       console.error('[RecipeSelectModal] Failed to unassign recipe', error)
       new Notice(t('recipes.select.notices.unassignFailed', 'Failed to remove recipe'))
       return

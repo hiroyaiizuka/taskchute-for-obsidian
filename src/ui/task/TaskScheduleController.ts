@@ -1,3 +1,4 @@
+import { notifyNoteChanged, requireTaskNote, TaskNoteChanged } from '@/services/taskNoteIdentity'
 import { Notice, TFile } from 'obsidian'
 import TaskMoveCalendar, {
   TaskMoveCalendarFactory,
@@ -184,13 +185,14 @@ export default class TaskScheduleController {
         }
       } else {
         // For non-duplicate instances, modify the file's frontmatter (original behavior)
-        const file = this.resolveTaskFile(inst.task)
+        const file = inst.task.file
         if (file instanceof TFile) {
           await this.host.app.fileManager.processFrontMatter(file, (frontmatter) => {
+            requireTaskNote(this.host.app, inst.task, frontmatter, inst, file)
             frontmatter.target_date = dateStr
             return frontmatter
           })
-        }
+        } else throw new TaskNoteChanged()
         if (inst.task?.isRoutine !== true && this.host.moveNonRoutineSlotOverrideToDate) {
           await this.host.moveNonRoutineSlotOverrideToDate(inst, dateStr)
         }
@@ -243,6 +245,7 @@ export default class TaskScheduleController {
           )
         }
       }
+      if (notifyNoteChanged(error)) return false
       console.error('[TaskScheduleController] Failed to move task', error)
       new Notice(this.host.tv('notices.taskMoveFailed', 'Failed to move task'))
       return false

@@ -52,8 +52,10 @@ export async function setNoteGoal(
   app: Pick<App, 'fileManager' | 'metadataCache'>,
   file: TFile,
   goal: TFile | null,
+  check?: (fields: Record<string, unknown>) => void,
 ): Promise<void> {
   await app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
+    check?.(frontmatter)
     if (goal) {
       frontmatter[GOAL_LINK_KEY] = `[[${app.metadataCache.fileToLinktext(goal, file.path, true)}]]`
     } else {

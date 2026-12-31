@@ -6,7 +6,7 @@ import ScheduledTimeModal from '../modals/ScheduledTimeModal'
 import { createTimePicker } from './TimePickerFactory'
 import { resolveStopTimeDate } from '@/utils/resolveStopTimeDate'
 import type { ScopedTranslator } from '@/i18n'
-import { timerSaveErrorMessage } from '@/features/core/services/RunningTasksService'
+import { timerSaveErrorMessage, trackCompletionEdit } from '@/features/core/services/RunningTasksService'
 
 export interface TaskTimeControllerHost {
   tv: ScopedTranslator<'taskChuteView'>
@@ -16,7 +16,7 @@ export interface TaskTimeControllerHost {
   getInstanceDisplayTitle: (inst: TaskInstance) => string
   persistSlotAssignment: (inst: TaskInstance) => void
   executionLogService: {
-    saveTaskLog: (inst: TaskInstance, durationSec: number, options?: { preserveProject?: boolean }) => Promise<void>
+    saveTaskLog: (inst: TaskInstance, durationSec: number, options?: { preserveProject?: boolean; timeEdit?: ReturnType<typeof trackCompletionEdit>['prepare'] }) => Promise<void>
   }
   calculateCrossDayDuration: (start?: Date, stop?: Date) => number
   captureAiStop?: (inst: TaskInstance) => () => Promise<void>
@@ -364,6 +364,7 @@ export default class TaskTimeController {
     const displayTitle = this.host.getInstanceDisplayTitle(inst)
     const wasRunning = inst.state === 'running'
     const wasDone = inst.state === 'done'
+    const edit = wasDone ? trackCompletionEdit(inst) : undefined
     const stopAi = wasRunning ? this.host.captureAiStop?.(inst) : undefined
     if (wasRunning && !await this.persistTimerChange(inst)) return
     if (inst.state === 'idle' || inst.state === 'running') inst.state = 'done'
@@ -389,12 +390,17 @@ export default class TaskTimeController {
     let logError: unknown
     try {
       // Editing a past duration must not relabel it with today's project.
-      await this.host.executionLogService.saveTaskLog(inst, durationSec, { preserveProject: wasDone })
+      await this.host.executionLogService.saveTaskLog(inst, durationSec, { preserveProject: wasDone, timeEdit: edit?.prepare })
     } catch (error) {
       logFailed = true
       logError = error
     }
 
+    if (edit && !edit.finish() && !logFailed) {
+      this.host.renderTaskList()
+      new Notice(this.host.tv('notices.timerSaveFailed', 'Failed to save.'))
+      return
+    }
     let lifecycleFailed = false
     let lifecycleError: unknown
     if (wasRunning) {

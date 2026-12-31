@@ -1,4 +1,4 @@
-import { rememberRun, type RenameMatch } from '@/services/observedRename'
+import { forgetRun, rememberRun, type RenameMatch } from '@/services/observedRename'
 import { normalizePath, TFile, TFolder } from 'obsidian'
 ;
 import type { TaskChutePluginLike } from '@/types';
@@ -119,8 +119,9 @@ export class ExecutionLogService {
     return 'Untitled task';
   }
 
-  async saveTaskLog(inst: TaskInstance, durationSec: number, options?: { preserveProject?: boolean; stop?: StopDestination }): Promise<void> {
+  async saveTaskLog(inst: TaskInstance, durationSec: number, options?: { preserveProject?: boolean; stop?: StopDestination; timeEdit?: (paths: TaskChutePluginLike['pathManager']) => (() => void) | undefined }): Promise<void> {
     if (!inst.startTime || !inst.stopTime) return;
+    const confirmed = options?.timeEdit?.(this.plugin.pathManager)
     const deviceId = await this.deviceIdentity.getOrCreateDeviceId();
     const start = new Date(inst.startTime);
     const monthKey = this.getMonthKey(start);
@@ -146,10 +147,19 @@ export class ExecutionLogService {
       deviceId,
     };
 
-    await this.appendDeltaRecord({ monthKey, dateKey, entry: exec }, undefined, options?.stop);
+    const appended = await this.appendDeltaRecord({ monthKey, dateKey, entry: exec }, undefined, options?.stop);
+    if (appended && confirmed && this.plugin.app.vault.adapter) confirmed()
     if (options?.stop && ((this.plugin.pathManager as Partial<PathService>).canVerify?.() === false ||
         this.plugin.pathManager.peekGroupFolderPath?.('log') !== options.stop.base)) return;
     this.enqueueReconcile();
+    if (!appended && confirmed && exec.instanceId) {
+      // The adapter can reject after writing. Only follow the edit if it reached this run.
+      const saved = await this.loggedEntry(exec.instanceId, start).catch(() => null)
+      if (saved && saved.taskId === exec.taskId && saved.taskPath === exec.taskPath &&
+          saved.startTime === exec.startTime && saved.stopTime === exec.stopTime && saved.durationSec === durationSec) {
+        confirmed()
+      }
+    }
   }
 
   /** A run's record as it is in the log of the day it started; null when there is none to read. */
@@ -549,7 +559,7 @@ export class ExecutionLogService {
     dateKey: string;
     entry: ExecutionLogDeltaPayloadEntry;
     operation?: ExecutionLogDeltaOperation;
-  }, source?: 'rename', stop?: StopDestination): Promise<void> {
+  }, source?: 'rename', stop?: StopDestination): Promise<boolean> {
     try {
       await this.deltaWriter.appendEntry({
         monthKey: payload.monthKey,
@@ -557,11 +567,15 @@ export class ExecutionLogService {
         entry: payload.entry,
         operation: payload.operation,
       }, source, stop);
-      if (stop?.startedFile && 'instanceId' in payload.entry && payload.entry.instanceId) {
-        rememberRun(this.plugin, stop.startedFile, payload.dateKey, payload.entry.instanceId, stop.base, stop.isCurrent)
+      if (stop && 'instanceId' in payload.entry && payload.entry.instanceId) {
+        const { instanceId, taskId } = payload.entry
+        if (taskId) forgetRun(this.plugin.app, payload.dateKey, instanceId)
+        else if (stop.startedFile) rememberRun(this.plugin, stop.startedFile, payload.dateKey, instanceId, stop.base, stop.isCurrent)
       }
+      return true
     } catch (error) {
       console.warn('[ExecutionLogService] Failed to append delta record', error);
+      return false
     }
   }
 
