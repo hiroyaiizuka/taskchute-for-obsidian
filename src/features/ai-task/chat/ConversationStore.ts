@@ -19,6 +19,8 @@ interface Windows {
   busy: boolean
   owners: Map<string, Lease>
   sequence: number
+  listeners: Set<(chatId: string) => void>
+  pending: Map<string, { sent: ConversationTarget; receipt: ConversationReceipt }>
 }
 
 function shared(vault: object): Windows {
@@ -26,7 +28,11 @@ function shared(vault: object): Windows {
   if (!scope[registry]) Object.defineProperty(scope, registry, {
     value: { busy: false, owners: new Map<string, Lease>(), sequence: 0 },
   })
-  return scope[registry]!
+  const windows = scope[registry]!
+  // A previous plugin version may already have installed this vault's registry.
+  windows.listeners ??= new Set()
+  windows.pending ??= new Map()
+  return windows
 }
 
 type Records = Record<string, unknown>
@@ -98,13 +104,14 @@ export class ConversationStore {
     this.windows = shared(vault)
   }
 
-  private run(action: (all: Records) => ConversationResult): ConversationResult {
-    if (this.windows.busy || this.closed) return { status: 'stale' }
+  private run(action: (all: Records) => ConversationResult, scope: 'screen' | 'receipt' = 'screen'): ConversationResult {
+    if (this.windows.busy) return { status: scope === 'receipt' ? 'unsaved' : 'stale' }
     this.windows.busy = true
     try {
-      if (!this.isOpen()) return { status: 'stale' }
+      if (scope === 'screen' && !this.alive()) return { status: 'stale' }
       return action(this.load())
     } catch {
+      if (scope === 'receipt') return { status: 'unsaved' }
       this.seen = undefined
       return { status: 'unavailable' }
     } finally {
@@ -166,6 +173,9 @@ export class ConversationStore {
   }
 
   open(id: string): ConversationResult {
+    for (const { sent, receipt } of [...this.windows.pending.values()]) {
+      if (sent.chatId === id) this.recordReceipt(sent, receipt)
+    }
     return this.run(all => {
       const slot = locate(all, id)
       if (!slot) return { status: 'missing' }
@@ -244,7 +254,7 @@ export class ConversationStore {
     return local ? sameDestination(expected, live) : matches(expected, live) && expected.path === live.path
   }
 
-  private save(all: Records, next: ConversationRecord, scope: 'local' | 'delivery',
+  private save(all: Records, next: ConversationRecord, scope: 'local' | 'delivery' | 'receipt',
     expected: ConversationTarget | null = next.target): ConversationResult {
     const { chatId, subjectId } = next.target
     const slot = JSON.stringify([subjectId, chatId])
@@ -256,9 +266,11 @@ export class ConversationStore {
       updated[slot] = next
     }
     const written = JSON.stringify(updated)
-    if (JSON.stringify(this.load()) !== JSON.stringify(all)) return { status: 'stale' }
-    if (!this.stillAt(chatId, expected, scope === 'local') || !this.alive()) return { status: 'stale' }
-    this.seen = undefined
+    if (JSON.stringify(this.load()) !== JSON.stringify(all)) return { status: scope === 'receipt' ? 'unsaved' : 'stale' }
+    if (scope !== 'receipt') {
+      if (!this.stillAt(chatId, expected, scope === 'local') || !this.alive()) return { status: 'stale' }
+      this.seen = undefined
+    }
     try {
       this.storage.saveLocalStorage(key, clear && !Object.keys(updated).length ? null : JSON.parse(written))
       if (JSON.stringify(this.load()) !== written) return { status: 'unsaved' }
@@ -269,7 +281,7 @@ export class ConversationStore {
       this.windows.owners.delete(chatId)
       return { status: 'cleared' }
     }
-    return this.show(next)
+    return scope === 'receipt' ? { status: 'editable', view: next } : this.show(next)
   }
 
   discard(view: ConversationRecord, selection: 'record' | { rowId: string }): ConversationResult {
@@ -384,6 +396,49 @@ export class ConversationStore {
       if (!validTarget(live) || !matches(record.target, live) || !this.alive()) return { status: 'targetChanged', view }
       return { status: 'send', target: { ...live }, row }
     }))
+  }
+
+  onReceipt(listener: (chatId: string) => void): () => void {
+    this.windows.listeners.add(listener)
+    return () => { this.windows.listeners.delete(listener) }
+  }
+
+  recordReceipt(sent: ConversationTarget, receipt: ConversationReceipt): ConversationResult {
+    if (!validTarget(sent) || !present(receipt.rowId) || !Number.isSafeInteger(receipt.attempt) || receipt.attempt < 1 ||
+        !present(receipt.sessionId) || !present(receipt.history) || receipt.history === sent.history ||
+        !present(receipt.previousHistory) || receipt.previousHistory !== sent.history ||
+        receipt.chatId !== sent.chatId || (sent.sessionId !== null && sent.sessionId !== receipt.sessionId)) {
+      return { status: 'stale' }
+    }
+    const { chatId, rowId, attempt, sessionId, history } = receipt
+    const result = this.run(all => {
+      const slot = locate(all, chatId)
+      if (!slot) return { status: 'stale' }
+      const record = at(all, slot)
+      if (!record) return { status: 'unsaved' }
+      if (!matches(record.target, sent) ||
+          !record.rows.some(row => row.id === rowId && row.attempt === attempt && row.state === 'unconfirmed')) {
+        return { status: 'stale' }
+      }
+      return this.save(all, {
+        ...record, revision: crypto.randomUUID(), target: { ...record.target, sessionId, history },
+        rows: record.rows.filter(row => row.id !== rowId),
+      }, 'receipt')
+    }, 'receipt')
+    const proof = JSON.stringify([chatId, rowId, attempt, sent.subjectId, sent.role, sent.host, sent.sessionId, sent.history])
+    if (result.status === 'unsaved') {
+      this.windows.pending.set(proof, {
+        sent: { ...sent }, receipt: { chatId, rowId, attempt, sessionId, history, previousHistory: sent.history },
+      })
+    } else {
+      this.windows.pending.delete(proof)
+    }
+    if (result.status === 'cleared' || result.status === 'editable') {
+      for (const listener of [...this.windows.listeners]) {
+        try { listener(chatId) } catch { /* One window cannot prevent the others from refreshing. */ }
+      }
+    }
+    return result
   }
 
   received(view: ConversationRecord, receipt: ConversationReceipt): ConversationResult {

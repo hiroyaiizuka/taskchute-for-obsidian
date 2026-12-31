@@ -383,7 +383,7 @@ test.each(['closed', 'taken', 'typing'])('late receipt with the sender %s across
     }
     const receipt = { chatId: id, rowId, attempt: 1, previousHistory: 'h0', sessionId: 's1', history: 'h1' }
     Object.assign(disk.live, { sessionId: 's1', history: 'h1' })
-    const result = store.received(pending.view, receipt)
+    const result = store.recordReceipt(sent.target, receipt)
     check('late receipt', draft ? 'editable' : 'cleared', result.status)
     disk.now()
     const restored = other.open(id)
