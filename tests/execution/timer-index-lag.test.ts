@@ -197,6 +197,72 @@ async function board({ twoLogs = false, before, settings = {} }: {
   }
 }
 
+describe('a timer started before the upgrade', () => {
+  const legacy = async () => {
+    const b = await board({ before: app => app.vault.put(PATH, noteText(undefined, `project: ${LINK}\nai_task: true\nai_task_host: claude`)) })
+    b.saveTimer(undefined)
+    return b
+  }
+
+  test('the startup ID keeps one running row through a rename and stop', async () => {
+    const b = await legacy()
+    await new TaskIdManager(b.app.plugin).ensureAllTaskIds()
+    const id = parseFrontmatterFromContent(b.text()!).taskId
+    expect(id).toEqual(expect.any(String))
+    const view = await b.app.openView()
+    expect(b.rows(view)).toEqual([[id, 'running', 'note']])
+    expect(b.running(view).task.projectPath).toBe(PROJECT)
+    expect(matchesAiTaskBoardView(b.running(view), 'ai')).toBe(true)
+    const moved = `${TASKS}/Moved.md`
+    await b.app.vault.rename(PATH, moved)
+    await b.reload(view)
+    expect(b.running(view).task.path).toBe(moved)
+    expect(await b.stop(view)).toEqual([expect.objectContaining({ taskPath: moved, taskId: id, project_path: PROJECT })])
+    expect(b.timers()).toEqual([])
+    await b.reload(view)
+    expect(matchesAiTaskBoardView(b.app.row(moved, view), 'ai')).toBe(true)
+  })
+
+  test('earlier unnumbered runs keep their project and AI board', async () => {
+    const b = await legacy()
+    const day = '2026-12-15'
+    b.app.vault.put('TaskChute/Log/2026-12-tasks.json', JSON.stringify({ taskExecutions: { [day]: [{
+      taskPath: PATH, taskTitle: 'Work', instanceId: 'past', startTime: '07:00:00', stopTime: '07:10:00', durationSec: 600,
+    }] } }))
+    await new TaskIdManager(b.app.plugin).ensureAllTaskIds()
+    await b.app.openView()
+    const past = await b.app.openView(new Date(2026, 11, 15, 10))
+    const done = past.taskInstances.find(row => row.state === 'done')!
+    expect(done.task.projectPath).toBe(PROJECT)
+    expect(matchesAiTaskBoardView(done, 'ai')).toBe(true)
+    expect(b.runs(day)[0].taskId).toBeUndefined()
+  })
+
+  test.each(['numbered', 'newer', 'during assignment'])('a %s replacement cannot inherit the timer', async when => {
+    const b = await legacy()
+    if (when === 'numbered') b.replace('tc-B')
+    if (when === 'newer') {
+      b.remove()
+      b.make(undefined)
+    }
+    if (when === 'during assignment') {
+      const manager = b.app.plugin.app.fileManager
+      const write = manager.processFrontMatter.bind(manager)
+      jest.spyOn(manager, 'processFrontMatter').mockImplementationOnce(async (file, change) => {
+        await write(file, change)
+        b.replace(undefined)
+        b.app.vault.put(PATH, noteText(undefined, 'project: "[[TaskChute/Project/Other]]"'))
+      })
+    }
+    await new TaskIdManager(b.app.plugin).ensureAllTaskIds()
+    const view = await b.app.openView()
+    expect(b.running(view).task.file).toBeNull()
+    expect(b.running(view).task.projectPath).toBeUndefined()
+    expect(b.timers()[0].noteId).toBeUndefined()
+    expect(b.timers()[0].taskId).toBeUndefined()
+  })
+})
+
 test('a legacy timer stays visible on the AI board without taking control of the note or its new timer', async () => {
   const b = await board({ before: app => { app.aiTask('Work', 'tc-A') } })
   const yesterday = new Date(2026, 11, 15, 10)
