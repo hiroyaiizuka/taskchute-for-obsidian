@@ -3,7 +3,7 @@ set -euo pipefail
 old=caf848451766a9d91842177575084542eb160657
 case "$VERSION" in
   before) target=af9847b36f3d873338f0fadc34cd9009faada35a ;;
-  after) target=1153fb5a6e2d4b2df76625799ae60f964d91edef ;;
+  after) target=cb1c62a491d0302571d08ba0505c8470afc7acac ;;
   *) exit 1 ;;
 esac
 node -e 'if (require("os").homedir() !== process.env.HOME || !process.env.HOME.startsWith("/tmp/")) process.exit(1)'

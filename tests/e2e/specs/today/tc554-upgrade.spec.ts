@@ -1,5 +1,6 @@
 import fs from "node:fs"
 import path from "node:path"
+import type { Vault } from "obsidian"
 import { expect, test } from "../../fixtures"
 import { openTaskChute, rowState, taskRow, todayKey } from "../../helpers/aiTask"
 import { readJsonFile } from "../../helpers/readJsonFile"
@@ -28,6 +29,14 @@ test("tc554-upgrade keeps a running timer across a real application update", asy
   const logs = async () => (await readJsonFile<Log>(disk(`TaskChute/Logs/${today.slice(0, 7)}-tasks.json`))).taskExecutions?.[today] ?? []
   const screenshot = (name: string) => obsidian.page.screenshot({ path: path.join(output, name + ".png") })
   const row = (name: string) => taskRow(obsidian.page, name)
+  const folderTimes = async () => {
+    const folders = ["/", "TaskChute", "TaskChute/Tasks"]
+    const results = await obsidian.page.evaluate(async paths => {
+      const { adapter } = window.app.vault as unknown as Vault
+      return Promise.all(paths.map(async folder => (await adapter.stat(folder))?.mtime))
+    }, folders)
+    return folders.map((folder, i) => ({ folder, adapter: results[i], disk: fs.statSync(disk(folder)).mtimeMs }))
+  }
   const create = async (name: string) => {
     await obsidian.page.evaluate(async ([file, day]) => {
       const vault = window.app.vault as unknown as { create(path: string, text: string): Promise<unknown> }
@@ -51,6 +60,22 @@ test("tc554-upgrade keeps a running timer across a real application update", asy
     const [started] = await timers()
     expect(started.taskPath).toBe(note)
     expect(started.taskId ?? started.noteId ?? id(note)).toBeUndefined()
+    const memo = "Meeting notes written while the timer is running"
+    const start = Date.parse(started.startTime)
+    const beforeEdit = await folderTimes()
+    console.log("Folders before edit", beforeEdit, "timer start", start)
+    await obsidian.page.evaluate(async ([name, text]) => {
+      const vault = window.app.vault as unknown as Vault
+      const file = vault.getFileByPath(name)
+      if (!file) throw new Error("Running note missing")
+      await vault.append(file, text)
+    }, [note, memo] as const)
+    const edited = fs.statSync(disk(note)).mtimeMs
+    console.log("Memo saved", edited, "folders before exit", await folderTimes())
+    expect(edited).toBeGreaterThan(start)
+    expect(fs.readFileSync(disk(note), "utf8")).toContain(memo)
+    expect(id(note)).toBeUndefined()
+    expect(await timers()).toEqual([started])
     await screenshot("old-running")
     console.log("Old version, before exit", started, "note birth time", fs.statSync(disk(note)).birthtimeMs)
     console.log("Before exit errors", obsidian.errors)
@@ -59,6 +84,9 @@ test("tc554-upgrade keeps a running timer across a real application update", asy
     expect(obsidian.vaultDir).toBe(vaultDir)
     await expect.poll(() => id(note)).toBeTruthy()
     await open()
+    const after = await folderTimes()
+    console.log("Folders after update", after)
+    expect(fs.readFileSync(disk(note), "utf8")).toContain(memo)
     const rows = obsidian.page.locator(`.taskchute-view-root .task-item[data-task-path="${note}"]`)
     await expect(rows.locator(".play-stop-button.stop")).toHaveCount(1)
     const before = process.env.VERSION === "before"
@@ -66,6 +94,12 @@ test("tc554-upgrade keeps a running timer across a real application update", asy
     await expect(rows).toHaveCount(before ? 2 : 1)
     await screenshot(before ? "before" : "after")
     if (before) return
+    expect(after).toEqual(beforeEdit)
+    for (const time of after) {
+      expect(time.adapter).toBeGreaterThan(0)
+      expect(time.adapter).toBeLessThanOrEqual(start)
+      expect(Math.abs(Number(time.adapter) - time.disk)).toBeLessThan(2)
+    }
     await expect.poll(timers).toEqual([{ ...started, taskId: id(note) }])
     await expect(row(note).locator(".taskchute-project-name")).toContainText("Atlas")
     await row(note).locator(".play-stop-button.stop").click()
