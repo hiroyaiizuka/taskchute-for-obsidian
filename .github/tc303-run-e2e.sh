@@ -2,7 +2,7 @@
 set -euo pipefail
 
 root="$PWD"
-base=edb1f05d31b705cd81e9d75ab9b31abfb67a2131
+base=fe1443c831c27807cb0c791116c4bfab2c77b968
 [[ "$PRODUCT_SHA" =~ ^[0-9a-f]{40}$ && "$PRODUCT_SHA" != "$base" ]]
 [[ "$(git rev-parse --verify "${PRODUCT_SHA}^{commit}")" == "$PRODUCT_SHA" ]]
 git merge-base --is-ancestor "$base" "$PRODUCT_SHA"
