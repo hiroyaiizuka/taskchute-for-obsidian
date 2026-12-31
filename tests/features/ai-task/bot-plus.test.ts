@@ -198,15 +198,18 @@ function rows(pane: Pane) {
   return Array.from(pane.list.querySelectorAll<HTMLButtonElement>('.bot-view__chat'))
 }
 
-test.each([true, false])('a closed chat opens from its own row only once, without an AI (readable=%s)', async readable => {
+test.each([true, false])('a closed chat opens from its own row only once, loading from the AI only if needed (readable=%s)', async readable => {
   world.canRead = readable
   const bot = await open()
   expect(rows(bot)).toHaveLength(1)
   expect(bot.find('[aria-label="Past chats"]')).toBeUndefined()
+  expect(world.processes).toHaveLength(0)
   rows(bot)[0].click()
   await world.pass(500)
   expect(bot.shown).toBe('bot-run')
   expect(rows(bot)[0].getAttribute('aria-current')).toBe('true')
+  expect(bot.el.textContent).toContain('Question of past-bot')
+  expect(world.processes).toHaveLength(readable ? 0 : 1)
   rows(bot)[0].click()
   await world.pass(500)
   expect(bot.tabs).toHaveLength(1)
@@ -216,8 +219,40 @@ test.each([true, false])('a closed chat opens from its own row only once, withou
   rows(bot)[0].click()
   await world.pass(500)
   expect(bot.shown).toBe('bot-run')
-  if (readable) expect(bot.el.textContent).toContain('Question of past-bot')
-  expect(world.processes).toHaveLength(0)
+  expect(bot.el.textContent).toContain('Question of past-bot')
+  // The unchanged replay is now cached, even if the file itself was unreadable.
+  expect(world.processes).toHaveLength(readable ? 0 : 1)
+  expect(world.processes.filter(process => process.isAlive)).toHaveLength(0)
+  expect(world.processes.flatMap(process => process.sent)).toEqual([])
+})
+
+test.each(['Cursor', 'Antigravity'])('%s replays a closed chat once without sending and stops on leaving', async title => {
+  const bot = await open()
+  await add(bot, title)
+  await send(bot, 'Show my earlier answer')
+  const [original] = world.processes
+  original.reply()
+  await world.pass(800)
+  bot.tabs.find(tab => tab.id === bot.shown)!.close!.click()
+  await world.pass(500)
+  expect(original.isAlive).toBe(false)
+  expect(bot.el.textContent).not.toContain('Reply 1')
+  for (let i = 0; i < 2; i++) bot.list.querySelector<HTMLButtonElement>('.bot-view__fold')!.click()
+  await world.pass(500)
+  expect(world.processes).toHaveLength(1)
+  rows(bot).find(row => row.title === 'Show my earlier answer')!.click()
+  await world.pass(500)
+  expect(bot.el.textContent).toContain('Reply 1')
+  expect(world.processes).toHaveLength(2)
+  const replay = world.processes[1]
+  expect(replay.host).toBe(title.toLowerCase())
+  expect(replay.currentSessionId).toBe(original.session!.id)
+  expect(replay.sent).toEqual([])
+  expect(replay.isAlive).toBe(true)
+  await add(bot)
+  expect(replay.isAlive).toBe(false)
+  expect(world.processes).toHaveLength(2)
+  expect(replay.sent).toEqual([])
 })
 
 test('only the latest five are shown with times, a toggle and search, updated on send and close', async () => {
@@ -329,13 +364,19 @@ test.each(['close neighbor', 'reload then hold instructions'])('the selected bla
   expect(world.manager!.getRun(id)?.origin?.bot).toBe(BOT)
   if (action !== 'close neighbor') {
     world.holding = null
+    expect(world.processes.map(agent => agent.host)).toEqual(['codex'])
     rows(pane).find(row => row.title === 'past-bot')!.click()
     await world.pass(500)
+    expect(pane.el.textContent).toContain('Question of past-bot')
+    expect(world.processes[1].currentSessionId).toBe('past-bot')
     for (const wait of world.waits.splice(0)) wait.answer(false)
     await world.pass(800)
     await select(pane, id)
+    expect(world.processes[1].isAlive).toBe(false)
   }
-  expect(world.processes.map(agent => [agent.host, agent.messages])).toEqual([['codex', ['Only on this tab']]])
+  const expected = [['codex', ['Only on this tab']]]
+  if (action !== 'close neighbor') expected.push(['claude', []])
+  expect(world.processes.map(agent => [agent.host, agent.messages])).toEqual(expected)
   expect(world.manager!.getConversation(id)?.sessionId).toBe(world.processes[0].session!.id)
   expect(pane.el.textContent).toContain('Only on this tab')
 })
