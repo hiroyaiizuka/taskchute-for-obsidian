@@ -671,8 +671,8 @@ function validEntry(entry: unknown): entry is LocalEntry {
       Object.values(entry.place).some(v => typeof v !== 'string'))) return false
   const {owner, rows} = entry
   return validOwner(owner) && Array.isArray(rows) && rows.every((r: unknown) =>
-    exact(r, ['id','text','attempt','evidence','intent','hasImage','taskPrompt','notes','unconfirmed']) &&
-    (r.unconfirmed === undefined || r.unconfirmed === true) &&
+    exact(r, ['id','text','attempt','evidence','intent','hasImage','taskPrompt','notes','unconfirmed','stopped']) &&
+    [r.unconfirmed, r.stopped].every(v => v === undefined || v === true) &&
     (r.taskPrompt === undefined || (!!owner.taskPath && typeof r.taskPrompt === 'boolean')) &&
     (r.hasImage === undefined || typeof r.hasImage === 'boolean') &&
     (r.notes === undefined || (Array.isArray(r.notes) && r.notes.length > 0 && r.notes.every((n: unknown) => exact(n, ['kind','path','name','folder']) &&
