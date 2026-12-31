@@ -16,19 +16,24 @@ export interface EarlierChatHold {
   reason: 'open' | 'working' | 'asking' | 'unsent' | 'human'
   /** The human task that is still timed. */
   human?: string
+  /** A past chat in another tab already explained the refusal. */
+  notified?: boolean
 }
 
 /** When the last reply of a chat ended, or why the chat is still needed. */
-function lastReplyOf(run: AiRunRecord, manager: AiTaskManager, evenIfUsedToday = false): number | EarlierChatHold['reason'] {
+function lastReplyOf(run: AiRunRecord, manager: AiTaskManager, evenIfUsedToday = false, pressedAt?: number): number | EarlierChatHold['reason'] {
   const isLive = ACTIVE_STATUSES.has(run.status)
   const chat = isLive ? manager.getConversation(run.id) : undefined
   const phase = chat?.phase.kind
   // One whose agent ended by itself waits as well as an idle one.
   const isWaiting = phase === 'idle' || phase === 'interrupted'
-  if (isWaiting && chat?.queue.length) return 'unsent'
+  if (isWaiting && (chat?.queue.length || (phase === 'interrupted' && chat?.undelivered))) return 'unsent'
   if (!evenIfUsedToday && formatDate(new Date(run.usedAt ?? run.startedAt)) >= formatDate(new Date())) return 'open'
   if (chat && !isWaiting) return chat.needsUser ? 'asking' : 'working'
-  return isLive && !chat ? 'open' : run.replyEndedAt ?? 'open'
+  if (isLive && !chat) return 'open'
+  // Today's resumed timer includes the work after the reply. Only earlier days end at the reply.
+  if (isWaiting && pressedAt !== undefined) return pressedAt
+  return run.replyEndedAt ?? 'open'
 }
 
 /** Whether a chat that held today's AI back still does, by what is in memory. */
@@ -46,9 +51,14 @@ export function isStillHeld({ runId, reason }: EarlierChatHold, manager: AiTaskM
 export async function endEarlierDayRun(
   plugin: SessionTaskEndPlugin,
   run: AiRunRecord,
-  { evenIfUsedToday = false } = {},
+  { evenIfUsedToday = false, resumedToday = false, beforeEnd }: {
+    evenIfUsedToday?: boolean
+    resumedToday?: boolean
+    beforeEnd?: () => boolean
+  } = {},
 ): Promise<'ended' | 'failed' | EarlierChatHold> {
   const manager = plugin.aiTaskManager as AiTaskManager
+  const pressedAt = resumedToday ? Date.now() : undefined
   const service = new RunningTasksService(plugin as TaskChutePluginLike)
   const frontmatterOf = (path: string) => {
     const file = plugin.app.vault.getAbstractFileByPath(path)
@@ -68,7 +78,7 @@ export async function endEarlierDayRun(
       (link !== null && own.some((timer) => timer.date === date) && matchesObsidianTaskTitle(titleOf(taskPath, taskTitle), link) &&
         readAiTaskConfig(frontmatterOf(taskPath)) === null))
     if (human) return { runId: run.id, reason: 'human', human: titleOf(human.taskPath, human.taskTitle) }
-    const reply = lastReplyOf(run, manager, evenIfUsedToday)
+    const reply = lastReplyOf(run, manager, evenIfUsedToday, pressedAt)
     if (typeof reply === 'string') return { runId: run.id, reason: reply }
     const isKnown = own.length < 2 && own.every(({ startTime }) => Date.parse(startTime) <= reply)
     return isKnown ? reply : { runId: run.id, reason: 'open' }
@@ -85,6 +95,7 @@ export async function endEarlierDayRun(
     const reply = look(timers)
     if (typeof reply !== 'number') return reply
     if (isShared(timers)) return { runId: run.id, reason: 'open' }
+    if (beforeEnd && !beforeEnd()) return { runId: run.id, reason: 'open', notified: true }
     await stopTaskOfRun(plugin, run, new Date(reply))
     const left = await readTimers()
     if (left.some((timer) => isTimerOfRun(timer, run, manager.getRuns()))) return 'failed'

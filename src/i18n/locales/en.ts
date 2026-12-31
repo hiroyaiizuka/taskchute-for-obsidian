@@ -190,6 +190,8 @@ export const en = {
       collapsibleTimeSlotsDesc: "Click time slot headers to collapse/expand sections",
       dayComments: "Comments for the day",
       dayCommentsDesc: "Show a button at the bottom right of the task list that opens the comments for the day. Comments on a running task (💬 on its row) work either way.",
+      projectComments: "Show the comment button on projects",
+      projectCommentsDesc: "Show a button at the bottom right of each project to read and write comments.",
       rowComments: "Show comments in the task list",
       rowCommentsDesc: "Show comments left on a task while running and after completion under its name.",
     },
@@ -480,6 +482,13 @@ export const en = {
         alreadyRunning: "An AI run is already in progress for this task.",
         earlierChatOpen:
           '"{name}" was not started. Its chat from an earlier day is still open. If you are done with it, close it with × and press ▶ again.',
+        pastChatNeeded: {
+          open: '"{name}" was not started. Its resumed chat is still open. Close it with × and press ▶ again.',
+          human: '"{name}" was not started. "{human}" is still being timed. Press ■ on its row to end both timers.',
+          working: '"{name}" was not started. Its AI is still working in a past chat. Try again when it finishes.',
+          asking: '"{name}" was not started. A past chat is waiting for your answer.',
+          unsent: '"{name}" was not started. A message in a past chat was not sent yet.',
+        },
         earlierChatNeeded: {
           working: '"{name}" was not started. Its AI from an earlier day is still working. Press ▶ again when it is done.',
           asking:
@@ -977,8 +986,6 @@ export const en = {
     },
   },
   projectScreen: {
-    reorder: "Move project (drag, long press, or use ↑/↓)",
-    orderSaveFailed: "The project was created, but its position could not be saved.",
     putBack: "Moved \"{title}\" to {column}",
     undoFailed: "Could not undo the move.",
     comments: {
@@ -1516,7 +1523,7 @@ export const en = {
       notDiscarded: "Could not discard the proposal. It is still there.",
       already: "Already applied",
       manual: "Select only what you still need. Changes made manually or with tco may be missing from the record.",
-      caution: "The timing or application history is uncertain. Compare the proposal with the current note before applying it.",
+      caution: "Some items could not be verified. Compare them with your notes before applying them.",
       task: "Task · {name}",
       child: "Child goal · {name}",
       log: "Log · {date}",
@@ -1535,8 +1542,8 @@ export const en = {
       outdated: "The proposal or its destination changed while saving. Items already saved are marked as applied. Review the latest version before applying the rest.",
       imported: "Applied all remaining items.",
       unrecorded: "Some changes were made but could not be recorded safely. Check your notes before retrying to avoid duplicates.",
-      unapplied: "The AI proposal for “{name}” may still be pending.\nIt was not applied automatically. Check whether you already applied it manually.\n{path}",
-      uncertain: "Could not determine whether the AI proposal for “{name}” was applied.\nCompare the proposal with your notes to see what was already applied.\n{path}",
+      unapplied: "AI suggestions for “{name}” that differ from your notes ({count})",
+      uncertain: "Could not determine whether the AI proposal for “{name}” was applied.\nCompare the proposal with your notes to see what was already applied.",
       leftover: "Some or all of an earlier proposal is still not applied. If you need it, ask the AI in this conversation to send the same proposal again.",
       done: "Applied {count}.",
       partly: "Applied {count}. Could not apply: {names}",
@@ -1915,6 +1922,7 @@ export const en = {
     emptyArchived: "Nothing is archived.",
     noMatch: "No chats match.",
     unavailable: "AI is off, or this device cannot run it.",
+    chooseEnabledAgent: "This AI is turned off. Choose an enabled AI.",
     archive: "Archive",
     restore: "Take out of the archive",
     close: "Stop and close",
@@ -2006,6 +2014,7 @@ export const en = {
       list: "Open the list of chats",
       ask: "Continue",
     },
+    applyModel: "Apply",
     notice: {
       stopped: "Stopped.",
       refused: "{agent} declined to answer this.",
@@ -2013,6 +2022,8 @@ export const en = {
       notReplayed: "What was said before is not shown here, but {agent} remembers it.",
       noImages: "{agent} cannot take images, so the image was not sent.",
       model: "The chosen model is not available. The default one is used.",
+      modelUnchanged: "{agent} did not offer a model choice. The model was not changed.",
+      effortUnavailable: "The selected effort is unavailable. Choose another effort.",
       thought_level: "The chosen effort is not available. The default one is used.",
       mode: "The chosen way of asking for permission is not available. {agent} asks each time.",
     },
@@ -2189,6 +2200,16 @@ export const en = {
     screen: "Command center",
     title: "Bot",
     unarchive: "Back to the list",
+    item: {
+      back: "Home",
+      botReply: "Bot",
+      done: "Done",
+      history: "Conversation",
+      needsYou: "Needs your answer",
+      placeholder: "Write a reply…",
+      send: "Send",
+      you: "You",
+    },
     waiting: "Waiting for you",
   },
 };

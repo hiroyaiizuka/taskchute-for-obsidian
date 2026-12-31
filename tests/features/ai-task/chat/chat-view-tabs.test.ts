@@ -37,7 +37,7 @@ describe('a terminal that ends by itself', () => {
     await pane.pick('New terminal')
     await pane.change('shell 1', { ...changes, exitCode: null })
     expect(said()).toEqual([why])
-    expect(pane.tabs).toEqual([])
+    expect(pane.tabs).toEqual(['New chat'])
 
     await pane.close()
     await pane.open()
@@ -47,14 +47,14 @@ describe('a terminal that ends by itself', () => {
   test('one that the person left says nothing, also after a command that failed', async () => {
     await pane.pick('New terminal')
     await pane.change('shell 1', { status: 'failed', exitCode: 1, errorMessage: 'Process exited with code 1' })
-    expect(pane.tabs).toEqual([])
+    expect(pane.tabs).toEqual(['New chat'])
     expect(said()).toEqual([])
   })
 
   test('one that could not be reached when Obsidian started says nothing', async () => {
     await pane.pick('New terminal')
     await pane.change('shell 1', { status: 'interrupted', exitCode: null, terminalNotice: { kind: 'interrupted', message: 'Gone', seq: 1, quiet: true } })
-    expect(pane.tabs).toEqual([])
+    expect(pane.tabs).toEqual(['New chat'])
     expect(said()).toEqual([])
   })
 })
@@ -124,10 +124,12 @@ describe('a message that starts a past chat again', () => {
       await pane.send('for A')
     })
 
-    test('comes back before what was written since', async () => {
+    test('comes back before what was written since, and is not in the chat any more', async () => {
       pane.write('half')
+      expect(pane.talk).toEqual(['A', '', 'for A', 'Starting Claude'])
       await fail()
       expect(pane.input.value).toBe('for A\nhalf')
+      expect(pane.talk).toEqual(['A', ''])
     })
 
     test.each(places)('waits in its own tab while %s is on screen', async (place) => {
@@ -160,6 +162,180 @@ describe('a message that starts a past chat again', () => {
     await start()
     expect(sentTo('run of A')).toEqual(['for A'])
     await pane.open()
+  })
+})
+
+describe('a message to a past chat is in one place, whatever happens until its AI is started', () => {
+  const sentTo = (run: string): string[] | undefined => pane.talks.get(run)?.sent
+  /** How the start ends; one that gives no answer does not. */
+  const starts: Record<string, (() => Promise<void>) | undefined> = {}
+  const outcomes = ['starts', 'fails', 'is busy', 'gives no answer'] as const
+  const actions: Record<string, () => Promise<void>> = {
+    'nothing is done': () => Promise.resolve(),
+    'the pane is closed': () => pane.close(),
+    'the pane is closed and opened': async () => {
+      await pane.close()
+      await pane.open()
+    },
+    'the pane and the chat are closed and opened': async () => {
+      await pane.close()
+      await pane.open()
+      await pane.openPast('A')
+    },
+    'AI is turned off': () => pane.turnOff(),
+    'AI is turned off and on': async () => {
+      await pane.turnOff()
+      await pane.turnOn()
+    },
+    'the pane is closed and AI is turned off': async () => {
+      await pane.close()
+      await pane.turnOff()
+    },
+    'the tab is closed': () => pane.press('A', 'close'),
+    'the tab is closed and opened': async () => {
+      await pane.press('A', 'close')
+      await pane.openPast('A')
+    },
+    'another tab is opened': () => pane.openPast('B'),
+    'another tab is opened, and it again': async () => {
+      await pane.openPast('B')
+      await pane.press('A')
+    },
+  }
+
+  beforeEach(async () => {
+    pane.recorded.add('A')
+    await pane.openPast('A')
+    const task = pane.waits.hold('task')
+    starts['starts'] = () => task()
+    starts['fails'] = async () => {
+      const fail = pane.waits.hold('resume A')
+      await task()
+      await fail(new Error('no'))
+    }
+    starts['is busy'] = () => {
+      pane.taskOutcome = null
+      return task()
+    }
+    await pane.send('for A')
+  })
+
+  const cases = Object.keys(actions).flatMap((action) => outcomes.flatMap((outcome) => [[outcome, action, 'before'], [outcome, action, 'after']] as const))
+
+  test.each(cases)('it %s, and %s %s that', async (outcome, action, order) => {
+    const end = starts[outcome] ?? (() => Promise.resolve())
+    for (const step of order === 'before' ? [actions[action], end] : [end, actions[action]]) await step()
+
+    const places = (): number[] => [pane.talk.filter((text) => text === 'for A').length, pane.input.value === 'for A' ? 1 : 0]
+    if (pane.isOpen && pane.screen === 'chat A') expect(places().sort()).toEqual([0, 1])
+    if (!pane.manager) await pane.turnOn()
+    if (!pane.isOpen) await pane.open()
+    const run = pane.talks.has('run of A')
+    await (run ? pane.openRun('run of A') : pane.openPast('A'))
+    const [inChat, inInput] = places()
+    expect(inChat + inInput).toBe(1)
+    // On its way only while the AI may still start.
+    const stopped = action === 'the tab is closed' && order === 'before' && run
+    if (stopped) expect(pane.stopAsked).toContain('run of A')
+    expect(inInput).toBe((run && !stopped) || (outcome === 'gives no answer' && !action.includes('off')) ? 0 : 1)
+    expect(sentTo('run of A') ?? []).toEqual(run && !stopped ? ['for A'] : [])
+    // Whoever did not see it come back was told once where it is.
+    const isOnScreen = order === 'after' || ['nothing is done', 'the pane is closed and opened', 'the pane and the chat are closed and opened', 'the tab is closed and opened', 'another tab is opened, and it again'].includes(action)
+    const sawIt = isOnScreen && (outcome === 'fails' || outcome === 'is busy')
+    const told = said().filter((text) => text === 'Your message to “A” was not sent. It is still there when you open the chat again.')
+    expect(told).toHaveLength(inInput === 1 && !sawIt ? 1 : 0)
+  })
+})
+
+describe('a chat whose AI starts while the chat is opened again', () => {
+  test.each([
+    ['its file is looked for', 'A'],
+    ['it is read', 'read A'],
+  ])('goes on there, when that is while %s', async (_when, wait) => {
+    await pane.openPast('A')
+    const start = pane.waits.hold('resume A')
+    await pane.send('for A')
+    await pane.openPast('B')
+    const looked = pane.looked.length
+    const load = pane.waits.hold(wait)
+    await pane.press('A')
+    await start()
+    await load()
+    expect(pane.screen).toBe('chat A')
+    expect(pane.talk).toContain('for A')
+    expect(pane.looked).toHaveLength(looked)
+
+    await pane.send('more')
+    expect(Array.from(pane.talks, ([run, { sent }]) => [run, sent])).toEqual([['run of A', ['for A', 'more']]])
+  })
+
+  test('leaves on screen what was pressed since', async () => {
+    await pane.openPast('A')
+    const start = pane.waits.hold('resume A')
+    await pane.send('for A')
+    await pane.openPast('B')
+    const load = pane.waits.hold('A')
+    await pane.press('A')
+    await pane.press('B')
+    await start()
+    await load()
+    expect(pane.screen).toBe('chat B')
+  })
+})
+
+describe('a past chat that can be read without its AI', () => {
+  beforeEach(() => ['A', 'B'].forEach((id) => pane.recorded.add(id)))
+  const running = (): number => pane.looked.filter(({ isAlive }) => isAlive).length
+
+  test('is on screen at once, and nothing is said of an AI that starts', async () => {
+    await pane.openPast('A')
+    expect(pane.screen).toBe('chat A')
+    expect(pane.talk).toEqual(['A', ''])
+    expect(running()).toBe(0)
+  })
+
+  test('starts no AI when its tab is pressed again, or closed', async () => {
+    await pane.openPast('A')
+    await pane.openPast('B')
+    for (const tab of ['A', 'B', 'A']) {
+      await pane.press(tab)
+      expect(pane.screen).toBe(`chat ${tab}`)
+      expect(pane.talk).toEqual([tab, ''])
+      expect(running()).toBe(0)
+    }
+    await pane.press('A', 'close')
+    expect(pane.screen).toBe('chat B')
+    await pane.press('B', 'close')
+    expect(pane.screen).toBe('chat New chat')
+    expect(running()).toBe(0)
+    expect(pane.runs.size).toBe(0)
+  })
+
+  test('is not shown when something else was pressed while it was read', async () => {
+    await pane.openPast('B')
+    const read = pane.waits.hold('read A')
+    await pane.openPast('A')
+    await pane.pick('New terminal')
+    await read()
+    expect(pane.screen).toBe('terminal Terminal')
+    expect(pane.looked.map(({ sessionId }) => sessionId)).toEqual(['B'])
+  })
+
+  test('shows what is sent before its AI is started, also after another tab, and once when it is there', async () => {
+    await pane.openPast('A')
+    const start = pane.waits.hold('resume A')
+    await pane.send('go on')
+    const sent = ['A', '', 'go on', 'Starting Claude']
+    expect(pane.talk).toEqual(sent)
+    expect(pane.input.value).toBe('')
+    await pane.openPast('B')
+    expect(pane.talk).toEqual(['B', ''])
+    await pane.press('A')
+    expect(pane.talk).toEqual(sent)
+
+    await start()
+    expect(pane.talk).toEqual(['A', 'go on', 'Starting Claude'])
+    expect(pane.talks.get('run of A')?.sent).toEqual(['go on'])
   })
 })
 
@@ -204,10 +380,14 @@ describe('what was pressed last is on screen', () => {
     expect(pane.looked.filter(({ isAlive }) => isAlive).map(({ sessionId }) => sessionId)).toEqual(['C'])
   })
 
-  test('a terminal, though a new chat has started since; the empty chat is not kept', async () => {
+  test('a terminal, though a new chat has started since; the empty chat is closed', async () => {
     const start = pane.waits.hold('start')
     await pane.pick('Claude')
+    pane.write('x')
+    pane.write('')
+    await settle()
     await pane.press('Terminal')
+    await pane.press('New chat', 'close')
     await start()
     expect(pane.screen).toBe('terminal Terminal')
     expect(pane.tabs).toEqual(['Terminal', 'A'])
@@ -225,6 +405,36 @@ describe('what was pressed last is on screen', () => {
     expect(pane.stopAsked).toEqual([])
   })
 
+  test.each(['before', 'after'])('a new chat, though something was sent in the empty one before it; that one goes on (sent %s the new one was asked for)', async (order) => {
+    await pane.pick('Claude')
+    pane.write('x')
+    pane.write('')
+    await settle()
+    const [[id, empty]] = pane.talks
+    const send = async (): Promise<void> => {
+      await pane.send('do this')
+      await settle(100)
+    }
+    if (order === 'before') await send()
+    const start = pane.waits.hold('start')
+    if (order === 'after') await pane.press('A')
+    pane.view.openNew({ project: 'Course.md' })
+    pane.write('x')
+    pane.write('')
+    if (order === 'after') {
+      await pane.press('New chat')
+      await send()
+    }
+    await start()
+    if (order === 'after') await pane.press('New chat')
+    expect(empty.sent).toEqual(['do this'])
+    expect(pane.stopAsked).toEqual([])
+    expect(pane.runs.get(id)?.status).toBe('running')
+    expect(pane.tabs).toEqual(['Terminal', 'A', 'do this', 'New chat'])
+    await pane.press('do this')
+    expect(pane.talk).toContain('do this')
+  })
+
   test('a terminal, though a chat was begun with a message; that one goes on', async () => {
     const start = pane.waits.hold('start')
     pane.view.openNew({ send: 'Good morning' })
@@ -237,6 +447,9 @@ describe('what was pressed last is on screen', () => {
 
   test('a message for a chat that is open already does not go to the one pressed since', async () => {
     await pane.pick('Claude')
+    pane.write('x')
+    pane.write('')
+    await settle()
     const empty = Array.from(pane.talks.values())[0]
     await pane.press('A')
     const read = pane.waits.hold('instructions')
@@ -322,7 +535,7 @@ describe('what was pressed last is on screen', () => {
 
   test.each([
     ['another tab', ['B', 'A'], 'chat A'],
-    ['the list', ['A'], 'list'],
+    ['a fresh input', ['A'], 'chat New chat'],
   ] as const)('%s, when a terminal is closed and the chat beside it is gone', async (_what, chats, screen) => {
     await pane.close()
     pane.runs.clear()
@@ -336,7 +549,7 @@ describe('what was pressed last is on screen', () => {
     await pane.press('Terminal', 'close')
     await settle(1000)
     expect(pane.screen).toBe(screen)
-    expect(pane.tabs).toEqual(chats.slice(1))
+    expect(pane.tabs).toEqual(chats.length === 1 ? ['New chat'] : chats.slice(1))
   })
 
   test('something is on screen when a chat that was pressed is gone, and the one before was closed', async () => {
@@ -439,12 +652,12 @@ describe('while it is found out what runs in a terminal', () => {
     await pane.change('shell 1', { status: 'succeeded', exitCode: 0 })
     await answer()
     expect(asked).not.toHaveBeenCalled()
-    expect(pane.tabs).toEqual([])
+    expect(pane.tabs).toEqual(['New chat'])
   })
 
   test('one that another pane has begun to stop is not asked about', async () => {
     pane.stubborn.add('shell 1')
-    pane.manager.stopRun('shell 1')
+    pane.manager?.stopRun('shell 1')
     await answer()
     expect(asked).not.toHaveBeenCalled()
   })
@@ -527,8 +740,8 @@ test('a terminal goes on while the pane is closed, has its tab again when it is 
   await pane.press('Terminal 2', 'close')
   await settle(1000)
   expect(pane.aliveShells).toEqual([])
-  expect(pane.tabs).toEqual([])
-  expect(pane.screen).toBe('list')
+  expect(pane.tabs).toEqual(['New chat'])
+  expect(pane.screen).toBe('chat New chat')
 })
 
 describe('the AI that was started to look at a past chat', () => {
@@ -1039,8 +1252,8 @@ describe('what is said to be given to the AI', () => {
     await pane.press('New chat', 'close')
     await pane.press('A', 'close')
     await pane.writeNotes('Course.md', ['Rooms/CLAUDE.md'])
-    expect(pane.screen).toBe('list')
-    expect(pane.tabs).toEqual([])
+    expect(pane.screen).toBe('chat New chat')
+    expect(pane.tabs).toEqual(['New chat'])
     const { contentEl } = pane.view
     await pane.close()
     await pane.writeNotes('Course.md', ['Rooms/AGENTS.md'])
@@ -1135,8 +1348,40 @@ describe('the chats with a Bot, in the middle', () => {
     expect(said()).toContainEqual(expect.stringContaining('was not sent'))
   })
 
+  test('a message to a chat that nothing was sent in before is in it again, once it could not be started and another tab is open', async () => {
+    await pane.close()
+    const run = pane.addRun('E', '', 'session E')
+    await pane.open(['A', 'B'])
+    pane.view.openRun('E')
+    run.phase = { kind: 'ended' }
+    await pane.change('E', { status: 'interrupted' })
+    const start = pane.waits.hold('resume session E')
+    await pane.send('to E')
+    tab('B').click()
+    await settle()
+    await start(new Error('No agent'))
+    expect(pane.input.value).toBe('')
+    tab('E').click()
+    await settle()
+    expect(pane.input.value).toBe('to E')
+  })
+
+  test('a message that could not be sent is in its chat, once the Bot is looked at again before that is known', async () => {
+    const start = pane.waits.hold('resume A')
+    await pane.send('to A')
+    await pane.close()
+    await pane.open(['A', 'B'])
+    await start(new Error('No agent'))
+    expect(pane.input.value).toBe('to A')
+    tab('B').click()
+    await settle()
+    tab('A').click()
+    await settle()
+    expect(pane.input.value).toBe('to A')
+  })
+
   test('the terminals are left to the right pane, which says why one ended', async () => {
-    pane.manager.startShellSession({ name: 'Terminal' })
+    pane.manager?.startShellSession({ name: 'Terminal' })
     await pane.change('shell 1', { status: 'failed', exitCode: null, terminalNotice: { kind: 'start-failed', message: 'Node.js was not found.', seq: 1 } })
     expect(said()).toEqual([])
     await pane.close()

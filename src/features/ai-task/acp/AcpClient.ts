@@ -25,7 +25,7 @@ import type {
 import type { AgentCapabilities as UnstableCapabilities, QuotaStatusResponse } from '@agentclientprotocol/sdk/unstable'
 import { stableTimeoutSource } from '@/utils/stableTimer'
 import type { ProcessGateway, SpawnedProcessHandle } from '../services/NodeProcessGateway'
-import type { AcpLaunch } from './acpAgents'
+import { manualModeForNewChat, type AcpLaunch } from './acpAgents'
 import { AcpConnection, AcpRequestError } from './AcpConnection'
 
 const PROTOCOL_VERSION = 1
@@ -44,7 +44,7 @@ export interface AcpClientEvents {
   onPermission(request: RequestPermissionRequest, signal: AbortSignal): Promise<RequestPermissionOutcome>
   /** The agent ended without being told to. */
   onExit(error: AcpExitError): void
-  onConfig?(options: SessionConfigOption[]): void
+  onConfig?(options: SessionConfigOption[], changedMode?: string): void
   /** What is left of the account's plan changed. */
   onQuota?(status: QuotaStatusResponse): void
 }
@@ -106,6 +106,9 @@ export class AcpClient {
   private stderr = ''
   private stopping = false
   private sessionId: string | null = null
+  private manualMode?: SessionConfigOption
+  private confirmedModeRevision = 0
+  private configRevision = 0
   /** While a conversation is being opened: what arrived about others than the current one. */
   private early: SessionNotification[] | null = null
   private readonly openPermissions = new Set<AbortController>()
@@ -264,7 +267,7 @@ export class AcpClient {
         mcpServers: [],
         ...(meta ? { _meta: meta } : {}),
       })
-      return { id: session.sessionId, configOptions: session.configOptions }
+      return { id: session.sessionId, configOptions: session.configOptions, manualMode: manualModeForNewChat(this.options.launch) }
     })
   }
 
@@ -273,29 +276,31 @@ export class AcpClient {
    * tells whether the agent sent what was said in it, through `onUpdate`,
    * before this resolved.
    */
-  async resumeSession(sessionId: string, meta?: Readonly<Record<string, unknown>>): Promise<{ replayed: boolean }> {
+  async resumeSession(sessionId: string, meta?: Readonly<Record<string, unknown>>, keepManualMode = false): Promise<{ replayed: boolean }> {
     const replayed = Boolean(this.capabilities.loadSession)
     await this.openSession(async () => {
       const session = await this.request<LoadSessionResponse | null>(
         replayed ? 'session/load' : 'session/resume',
         { sessionId, cwd: this.options.cwd, mcpServers: [], ...(meta ? { _meta: meta } : {}) },
       )
-      return { id: sessionId, configOptions: session?.configOptions }
+      const manualMode = keepManualMode ? manualModeForNewChat(this.options.launch) : undefined
+      return { id: sessionId, configOptions: session?.configOptions, manualMode }
     })
     return { replayed }
   }
 
   /** Until `open` is done, the conversation before goes on as it was. */
   private async openSession(
-    open: () => Promise<{ id: string; configOptions?: SessionConfigOption[] | null }>,
+    open: () => Promise<{ id: string; configOptions?: SessionConfigOption[] | null; manualMode?: SessionConfigOption }>,
   ): Promise<string> {
     const early: SessionNotification[] = []
     this.early = early
     try {
-      const { id, configOptions } = await open()
+      const { id, configOptions, manualMode } = await open()
       if (this.sessionId !== null && this.sessionId !== id) this.leaveSession(this.sessionId)
       this.sessionId = id
-      this.setConfig(configOptions)
+      this.manualMode = manualMode
+      this.setConfig(configOptions ?? (manualMode ? [] : undefined))
       this.early = null
       for (const update of early) this.receiveUpdate(update)
       return id
@@ -328,15 +333,12 @@ export class AcpClient {
   /**
    * Hands a message over to the turn that is running, which reads it at its next
    * step and does not stop for it. False when no turn is running any more: the
-   * message is not taken then.
+   * message is not taken then. `onTaken` runs before anything said after it.
    */
-  async steer(prompt: ContentBlock[]): Promise<boolean> {
-    const { outcome } = await this.request<{ outcome: string }>(STEER_METHOD, {
-      sessionId: this.requireSession(),
-      prompt,
-      _meta: { steering: { idleBehavior: 'promptRequired' } },
-    })
-    return outcome !== 'promptRequired'
+  async steer(prompt: ContentBlock[], onTaken: () => void): Promise<boolean> {
+    const params = { sessionId: this.requireSession(), prompt, _meta: { steering: { idleBehavior: 'promptRequired' } } }
+    const isTaken = ({ outcome }: { outcome: string }): boolean => outcome !== 'promptRequired'
+    return isTaken(await this.request<{ outcome: string }>(STEER_METHOD, params, undefined, (answer) => isTaken(answer) && onTaken()))
   }
 
   /** Ends the current turn; `prompt` then resolves with 'cancelled'. */
@@ -347,14 +349,34 @@ export class AcpClient {
     this.settlePermissions()
   }
 
-  async setConfigOption(configId: string, value: string | boolean): Promise<void> {
+  async setConfigOption(configId: string, value: string | boolean, observeMode?: (mode: string | undefined) => void): Promise<void> {
     const sessionId = this.requireSession()
+    if (this.manualMode?.id === configId && this.manualMode.currentValue === value) return
+    const changesMode = this.configOptions.some((option) => option.id === configId && option.category === 'mode')
+    const revision = ++this.configRevision
     const { configOptions } = await this.request<SetSessionConfigOptionResponse>('session/set_config_option', {
       sessionId,
       configId,
       ...(typeof value === 'boolean' ? { type: 'boolean', value } : { value }),
     })
-    if (sessionId === this.sessionId) this.setConfig(configOptions)
+    if (sessionId !== this.sessionId) return
+    // A concurrent change can disagree with this response even if its snapshot is superseded below.
+    if (observeMode) {
+      const mode = configOptions?.find((option) => option.category === 'mode')
+      observeMode(mode?.type === 'select' ? mode.currentValue : undefined)
+    }
+    if (!configOptions) return
+    // Even a model change can confirm a mode. A later request alone may still be refused.
+    if (revision > this.confirmedModeRevision) {
+      if (configOptions.some((option) => option.category === 'mode')) this.confirmedModeRevision = revision
+      if (changesMode) this.setConfig(configOptions)
+      else this.updateConfig(configOptions)
+    } else if (!changesMode) {
+      // A delayed response for another setting may include a superseded permission mode.
+      const mode = this.configOptions.find((option) => option.category === 'mode')
+      const others = configOptions.filter((option) => option.category !== 'mode')
+      this.setConfig(mode && mode !== this.manualMode ? [...others, mode] : others)
+    }
   }
 
   /** Ends the process. Nothing is reported through the events after this. */
@@ -391,8 +413,17 @@ export class AcpClient {
       return
     }
     const { update } = notification
-    if (update.sessionUpdate === 'config_option_update') this.setConfig(update.configOptions)
+    if (update.sessionUpdate === 'config_option_update') this.updateConfig(update.configOptions, true)
     this.options.events.onUpdate(update)
+  }
+
+  private updateConfig(options: SessionConfigOption[], notification = false): void {
+    const mode = options.find((option) => option.category === 'mode')
+    const previous = this.configOptions.find((option) => option.category === 'mode')
+    const changedMode = previous?.type === 'select' && previous !== this.manualMode &&
+      mode?.type === 'select' && mode.currentValue !== previous.currentValue ? mode.currentValue : undefined
+    if (notification && changedMode !== undefined) this.confirmedModeRevision = ++this.configRevision
+    this.setConfig(options, changedMode)
   }
 
   private async askPermission(
@@ -419,16 +450,18 @@ export class AcpClient {
     for (const permission of this.openPermissions) permission.abort()
   }
 
-  private setConfig(options: SessionConfigOption[] | null | undefined): void {
+  private setConfig(options: SessionConfigOption[] | null | undefined, changedMode?: string): void {
     if (!options) return
-    this.configOptions = options
-    this.options.events.onConfig?.(options)
+    // An agent can report its own mode after session/new. From then on it owns the setting.
+    if (options.some((option) => option.category === 'mode' || option.id === 'mode')) this.manualMode = undefined
+    this.configOptions = this.manualMode ? [...options, this.manualMode] : options
+    this.options.events.onConfig?.(this.configOptions, changedMode)
   }
 
-  private async request<T>(method: string, params: unknown, signal?: AbortSignal): Promise<T> {
+  private async request<T>(method: string, params: unknown, signal?: AbortSignal, onAnswer?: (answer: T) => void): Promise<T> {
     if (!this.connection) throw new AcpExitError('', null)
     try {
-      return await this.connection.request<T>(method, params, signal)
+      return await this.connection.request<T>(method, params, signal, onAnswer)
     } catch (error) {
       if (error instanceof AcpRequestError && (error.code === AUTH_REQUIRED || AUTH_MESSAGE.test(error.message))) {
         throw new AcpAuthRequiredError(error.message, this.methods)

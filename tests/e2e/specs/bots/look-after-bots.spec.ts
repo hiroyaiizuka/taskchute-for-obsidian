@@ -57,18 +57,21 @@ test("a Bot is made for a project, and its question is answered", async ({ obsid
     [ITEM]: `---\nschemaVersion: 1\nitemId: c-stalled1\nkind: card\nstatus: needs_you\ncreatedAt: "2026-12-22T00:00:00.000Z"\nbot: ${settings.id}\ndedupeKey: "stalled:Projects/Course site.md"\nquestion: Shall we go on this week?\noptions:\n  - This week\n  - Next week\nanswer:\nansweredAt:\nansweredVia:\n---\nNothing has moved since 12/15.\n`,
   })
   await view(page).locator('.bot-view__tabs [data-tab="home"]').click()
-  const card = view(page).locator(".bot-card")
-  await expect(card).toContainText("Nothing has moved since 12/15.")
+  const question = view(page).locator(".tc-bot-item-row", { hasText: "Shall we go on this week?" })
+  await expect(question).toBeVisible()
   await expect(row(page, "Course site").first().locator(".bot-badge")).toHaveText("1")
 
   // Of another goal it is not shown.
   await view(page).locator(".bot-goal").click()
   await page.locator(".menu-item", { hasText: "Publish the course" }).click()
-  await expect(card).toBeVisible()
+  await expect(question).toBeVisible()
   await expect(view(page).locator(".bot-goal__name")).toHaveText("🎯 Publish the course")
 
+  await question.click()
+  const card = view(page).locator(".tc-bot-item-card")
+  await expect(card).toContainText("Nothing has moved since 12/15.")
   await card.getByRole("button", { name: "This week" }).click()
-  await expect(card.locator(".bot-card__state")).toBeVisible()
+  await expect(card.locator(".tc-bot-item-card__waiting")).toBeVisible()
   await expect(row(page, "Course site").first().locator(".bot-badge")).toBeHidden()
   const answered = fs.readFileSync(path.join(vaultDir, ITEM), "utf8")
   expect(answered).toContain("status: in_progress")

@@ -40,3 +40,33 @@ describe('the open chats of a Bot', () => {
     expect([again.ids, again.active]).toEqual([['a', 'b'], 'b'])
   })
 })
+
+it('remembers the sidebar order and last conversation separately from every Bot', () => {
+  const app = storage()
+  new OpenChatTabs(app, 'right').show('bot')
+  new OpenChatTabs(app).remember(['A', 'B'], 'B')
+  const right = new OpenChatTabs(app)
+  expect([right.ids, right.active]).toEqual([['A', 'B'], 'B'])
+  expect(new OpenChatTabs(app, 'right').active).toBe('bot')
+  expect(app.loadLocalStorage('taskchute-plus.bot-chat-tabs.v1')).toEqual({ right: { ids: ['bot'], active: 'bot' } })
+})
+
+it('only restores a true independent flag on new sidebar inputs', () => {
+  const app = storage()
+  const ids = ['new:claude:1', 'new:codex:2', 'new:claude:3', 'claude:session']
+  const tabs = {
+    ids, active: ids[1],
+    blanks: {
+      [ids[0]]: { project: 'A.md' },
+      [ids[1]]: { independent: true },
+      [ids[2]]: { independent: 'true' },
+      [ids[3]]: { independent: true },
+    },
+  }
+  app.saveLocalStorage('taskchute-plus.right-chat-tabs.v1', tabs)
+  app.saveLocalStorage('taskchute-plus.bot-chat-tabs.v1', { bot: tabs })
+  const right = new OpenChatTabs(app)
+  expect(right.blank(ids[0])).toEqual({ project: 'A.md' })
+  expect(ids.map((id) => right.blank(id)?.independent)).toEqual([undefined, true, undefined, undefined])
+  expect(new OpenChatTabs(app, 'bot').blank(ids[1])?.independent).toBeUndefined()
+})

@@ -6,6 +6,7 @@ import {
   HiddenRoutine,
   DeletedInstance,
   ReminderManagerLike,
+  DuplicatedInstance,
   SlotOverrideEntry,
 } from '@/types'
 import type DayStateStoreService from '@/services/DayStateStoreService'
@@ -27,6 +28,7 @@ type DuplicatedEntry = {
   originalTaskId?: string
   scheduledTime?: string | null
   reminderTime?: string | null
+  changedAt?: DuplicatedInstance['changedAt']
 }
 
 export interface DuplicateInstanceOptions {
@@ -564,7 +566,7 @@ export default class TaskMutationService {
     }
   }
 
-  async deleteTaskLogsByInstanceId(taskPath: string, instanceId: string): Promise<number> {
+  async deleteTaskLogsByInstanceId(taskPath: string, instanceId: string, inst?: TaskInstance): Promise<number> {
     try {
       if (!instanceId) {
         return 0
@@ -574,7 +576,11 @@ export default class TaskMutationService {
         return 0
       }
 
-      const dateKey = this.extractDateKeyFromInstanceId(instanceId) ?? this.host.getCurrentDateString()
+      // A finished run is logged on the day it started, not on the day of its row.
+      const start = inst?.state === 'done' ? inst.startTime : undefined
+      const dateKey = start
+        ? [start.getFullYear(), start.getMonth() + 1, start.getDate()].map((n) => String(n).padStart(2, '0')).join('-')
+        : this.extractDateKeyFromInstanceId(instanceId) ?? this.host.getCurrentDateString()
       await this.host.removeTaskLogForInstanceOnDate(instanceId, dateKey, undefined, taskPath)
       return 1
     } catch (error) {
@@ -589,9 +595,10 @@ export default class TaskMutationService {
     const taskId = typeof inst.task.taskId === 'string' ? inst.task.taskId : undefined
     const slotKeyValue = inst.slotKey || 'none'
     const scheduledTime = this.getScheduledTime(inst.task)
-    let shouldPersistDayState = false
+    // A copy keeps its slot in its own entry; an original saved among the copies is read from the override.
+    const isCopy = (inst.isDuplicate || this.isDuplicatedTask(inst)) && !inst.instanceId.endsWith('_base')
 
-    const overrideKey = taskId ?? taskPath
+    const overrideKey = isCopy ? undefined : taskId ?? taskPath
 
     if (overrideKey) {
       if (inst.task.isRoutine) {
@@ -640,11 +647,16 @@ export default class TaskMutationService {
         if (taskId && taskPath && overrideKey !== taskPath) {
           delete dayState.slotOverridesMeta[taskPath]
         }
-        shouldPersistDayState = true
       }
     }
 
-    if (shouldPersistDayState) {
+    const duplicateEntry = dayState.duplicatedInstances.find((entry) => entry.instanceId === inst.instanceId)
+    if (duplicateEntry) {
+      duplicateEntry.slotKey = inst.slotKey
+      duplicateEntry.changedAt = { ...duplicateEntry.changedAt, slotKey: Date.now() }
+    }
+
+    if (isCopy || overrideKey) {
       const dateKey = this.host.getCurrentDateString()
       void this.host.persistDayState(dateKey).catch((error) => {
         console.warn('[TaskMutationService] persistSlotAssignment persistDayState failed', error)
@@ -655,10 +667,6 @@ export default class TaskMutationService {
       const key = this.host.getOrderKey(inst)
       if (key && dayState.orders && dayState.orders[key] != null) {
         // Keep existing order entry when present
-      }
-      const duplicateEntry = dayState.duplicatedInstances.find((entry) => entry.instanceId === inst.instanceId)
-      if (duplicateEntry) {
-        duplicateEntry.slotKey = inst.slotKey
       }
     }
   }
@@ -756,7 +764,7 @@ export default class TaskMutationService {
   private async deleteNonRoutineTask(inst: TaskInstance): Promise<boolean> {
     const deleted = await this.deleteInstance(inst)
     if (deleted && inst.instanceId) {
-      await this.deleteTaskLogsByInstanceId(inst.task.path, inst.instanceId)
+      await this.deleteTaskLogsByInstanceId(inst.task.path, inst.instanceId, inst)
     }
     return deleted
   }
@@ -839,7 +847,7 @@ export default class TaskMutationService {
       }
 
       if (inst.instanceId) {
-        await this.deleteTaskLogsByInstanceId(inst.task.path, inst.instanceId)
+        await this.deleteTaskLogsByInstanceId(inst.task.path, inst.instanceId, inst)
       }
       return true
     } catch (error) {

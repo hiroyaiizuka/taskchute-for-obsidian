@@ -18,6 +18,7 @@ import { resumeChatTask } from "@/features/goal/resumeSessionTask"
 import { openCreateProject } from "@/features/project/createProjectFromDialog"
 import { openProjectInstructionsEditor, projectDisplayName } from "@/features/project/instructions/openProjectInstructionsEditor"
 import { listOpenProjects, watchPinnedProjects } from "@/features/project/openProjects"
+import { projectMenuActions } from "@/features/project/projectMenuActions"
 import { chatScreenChanged } from "@/features/ai-task/chat/chatScreen"
 import { chatThreadStoreOf } from "@/features/ai-task/chat/ChatThreadStore"
 import { SharedChatStore } from "@/features/ai-task/chat/SharedChatStore"
@@ -31,6 +32,8 @@ import { ensureRequiredFolders, initializeServices } from "./serviceFactory"
 import { isRendererReloadRequested } from "@/features/ai-task/registerProcessCleanup"
 import { DEFAULT_SETTINGS } from "../settings"
 import type { TaskChuteSettings } from "../types"
+import { createProjectCommentsInitializer } from "@/features/project/services/initialProjectComments"
+import { ProjectCommentsWindow } from "@/features/project/ui/ProjectCommentsWindow"
 import { ProjectView } from "@/features/project/ui/ProjectView"
 import ProjectBoardView from "../ui/project/ProjectBoardView"
 import {
@@ -65,6 +68,8 @@ export async function prepareSettings(
   if (typeof settings.showTaskCreationAdvancedSettings !== "boolean") {
     settings.showTaskCreationAdvancedSettings = false
   }
+  // Leave the choice unset until the project folder is available at layout ready.
+  if (loaded.projectCommentsEnabled === undefined) delete settings.projectCommentsEnabled
   if (typeof loaded.estimateEnabled !== "boolean") {
     // Always on until 3.2.0-beta.14: who set a time to end by goes on using it.
     settings.estimateEnabled = Array.isArray(settings.desiredEndTimes) && settings.desiredEndTimes.some(Boolean)
@@ -169,6 +174,7 @@ export async function bootstrapPlugin(
 ): Promise<PluginContext> {
   const { pathManager, dayStateService, routineAliasService } =
     await initializeServices(plugin)
+  const initializeProjectComments = createProjectCommentsInitializer(plugin, () => pathManager.getProjectFolderForCommentCheck())
 
   // A window that is about to reload (an update from before LEV-391) gets no
   // settings writes: one cut short leaves data.json half-written.
@@ -192,6 +198,14 @@ export async function bootstrapPlugin(
     if (unloaded) return
     void (async () => {
       await ensureRequiredFolders(pathManager)
+      if (unloaded) return
+      try {
+        if (await initializeProjectComments(() => !unloaded && pathManager.canSaveSettingsNow())) {
+          ProjectCommentsWindow.settingsChanged(plugin.app)
+        }
+      } catch (error) {
+        plugin._log?.("warn", "Failed to initialize the project comments setting", error)
+      }
       if (unloaded) return
       try {
         settingTab?.update()
@@ -294,6 +308,7 @@ export async function bootstrapPlugin(
       const file = plugin.app.vault.getFileByPath(path)
       if (file) void openProjectInstructionsEditor(plugin, file)
     },
+    projectMenu: projectMenuActions(plugin),
     bots: () => plugin.bots?.chats,
     sharedChats: () => plugin.sharedChats,
   }
@@ -312,6 +327,7 @@ export async function bootstrapPlugin(
       // Also while AI is off: the chats are there again once it is on.
       const threads = plugin.aiTaskManager?.getChatThreads() ?? chatThreadStoreOf(plugin.app)
       threads.rename(oldPath, file.path)
+      ChatView.renameRightTabs(plugin.app, oldPath, file.path)
       sharedChats.rename(oldPath, file.path).catch((error: unknown) => console.error("[AiTask] Could not follow a rename in the chats", error))
       chatScreenChanged(plugin.app)
     }),

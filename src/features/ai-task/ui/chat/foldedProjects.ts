@@ -1,5 +1,4 @@
 import type { App } from 'obsidian'
-import { chatProjectComparator, onProjectOrderChange } from '@/features/project/openProjects'
 
 const STORAGE_KEY = 'taskchute-plus.ai-chat-folded-projects'
 
@@ -10,14 +9,6 @@ export class FoldedProjects {
   constructor(private readonly app: App) {
     const stored: unknown = app.loadLocalStorage(STORAGE_KEY)
     this.folded = new Set(Array.isArray(stored) ? stored.filter((path) => typeof path === 'string') : [])
-  }
-
-  projectComparator(): ((a: string, b: string) => number) | undefined {
-    return chatProjectComparator(this.app)
-  }
-
-  onOrderChange(listener: () => void): () => void {
-    return onProjectOrderChange(this.app, listener)
   }
 
   has(project: string): boolean {

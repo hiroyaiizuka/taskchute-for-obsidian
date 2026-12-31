@@ -187,6 +187,8 @@ export const ja = {
       collapsibleTimeSlotsDesc: "セクションヘッダーをクリックして折りたためるようにします",
       dayComments: "今日のコメント",
       dayCommentsDesc: "タスク一覧の右下に、その日のコメントを開くボタンを出します。実行中のタスクへのコメント（行の 💬）は、この設定に関係なく使えます。",
+      projectComments: "プロジェクトにコメントボタンを表示する",
+      projectCommentsDesc: "プロジェクトを開いたときに、右下にコメントの読み書きができるボタンを表示します。",
       rowComments: "タスク一覧にコメントを表示する",
       rowCommentsDesc: "実行中や実行後に残したコメントを、タスク名の下に表示します。",
     },
@@ -474,6 +476,13 @@ export const ja = {
         alreadyRunning: "このタスクのAI実行はすでに進行中です。",
         earlierChatOpen:
           "「{name}」は始めていません。前の日の会話が開いたままです。終わっていたら × で閉じて、もう一度 ▶ を押してください。",
+        pastChatNeeded: {
+          open: "「{name}」は始めていません。再開した会話が開いたままです。× で閉じて、もう一度 ▶ を押してください。",
+          human: "「{name}」は始めていません。「{human}」を計測中です。その行の ■ を押すと、両方の計測が終わります。",
+          working: "「{name}」は始めていません。過去の会話で AI がまだ動いています。終わってから、もう一度 ▶ を押してください。",
+          asking: "「{name}」は始めていません。過去の会話で AI があなたの返事を待っています。",
+          unsent: "「{name}」は始めていません。過去の会話に未送信のメッセージがあります。",
+        },
         earlierChatNeeded: {
           working: "「{name}」は始めていません。前の日の AI がまだ動いています。終わってから、もう一度 ▶ を押してください。",
           asking:
@@ -970,8 +979,6 @@ export const ja = {
     },
   },
   projectScreen: {
-    reorder: "プロジェクトを移動（ドラッグ、長押し、または ↑/↓）",
-    orderSaveFailed: "プロジェクトは作成しましたが、並び順を保存できませんでした",
     putBack: "「{title}」を{column}に戻しました",
     undoFailed: "元に戻せませんでした。",
     comments: {
@@ -1509,7 +1516,7 @@ export const ja = {
       notDiscarded: "案を片づけられませんでした。案は残っています。",
       already: "反映済み",
       manual: "必要な項目だけ選んでください。手動や tco で反映した内容は記録に残らないことがあります。",
-      caution: "更新時刻や反映記録からは未反映と判断できません。現在のノートと見比べてください。",
+      caution: "反映済みか確認できない項目があります。取り込む前にノートと見比べてください。",
       task: "タスク · {name}",
       child: "子ゴール · {name}",
       log: "記録 · {date}",
@@ -1528,8 +1535,8 @@ export const ja = {
       outdated: "保存の途中で案か宛先が書き換わりました。保存できた項目は「反映済み」になっています。最新の内容を確認してから続きを取り込んでください。",
       imported: "残りの項目をすべて反映しました。",
       unrecorded: "反映結果を安全に記録できませんでした。重複を避けるため、再試行前にノートを確認してください。",
-      unapplied: "「{name}」宛ての AI 案は未反映の可能性があります。\n自動反映はしていません。手動で反映済みかご確認ください。\n{path}",
-      uncertain: "「{name}」宛ての AI 案が未反映かどうか確認できません。\n反映済みの項目がないか、案とノートを見比べてください。\n{path}",
+      unapplied: "「{name}」で今のノートと一致しない AI の案が {count} 件あります。",
+      uncertain: "「{name}」宛ての AI 案が未反映かどうか確認できません。\n反映済みの項目がないか、案とノートを見比べてください。",
       leftover: "前に届いた案に、まだ反映されていないものがあります。必要なら、この会話の AI に「さっきの案をもう一度出して」と頼んでください。",
       done: "{count} 件を反映しました。",
       partly: "{count} 件を反映しました。反映できなかったもの：{names}",
@@ -1908,6 +1915,7 @@ export const ja = {
     emptyArchived: "アーカイブした会話はありません。",
     noMatch: "一致する会話はありません。",
     unavailable: "AI がオフか、この端末では動かせません。",
+    chooseEnabledAgent: "この AI はオフです。有効な AI を選び直してください。",
     archive: "アーカイブ",
     restore: "アーカイブから戻す",
     close: "止めて閉じる",
@@ -1999,6 +2007,7 @@ export const ja = {
       list: "会話の一覧を開く",
       ask: "続けて",
     },
+    applyModel: "適用",
     notice: {
       stopped: "停止しました。",
       refused: "{agent} はこの依頼に答えませんでした。",
@@ -2006,6 +2015,8 @@ export const ja = {
       notReplayed: "前のやりとりはここに出ませんが、{agent} は覚えています。",
       noImages: "{agent} は画像を受け取れないので、画像は送っていません。",
       model: "選んだモデルが使えないので、標準のモデルで動かします。",
+      modelUnchanged: "{agent} からモデルの選択肢が届かなかったため、モデルを変更できませんでした。",
+      effortUnavailable: "選んだ思考量は使えません。別の思考量を選んでください。",
       thought_level: "選んだ思考量が使えないので、標準の思考量で動かします。",
       mode: "選んだ許可の方法が使えないので、{agent} は毎回確認します。",
     },
@@ -2182,6 +2193,16 @@ export const ja = {
     screen: "司令塔",
     title: "Bot",
     unarchive: "一覧に戻す",
+    item: {
+      back: "ホーム",
+      botReply: "Bot",
+      done: "終わった",
+      history: "これまでのやり取り",
+      needsYou: "返事待ち",
+      placeholder: "自由に入力して返信…",
+      send: "送信",
+      you: "あなた",
+    },
     waiting: "あなた待ち",
   },
 };

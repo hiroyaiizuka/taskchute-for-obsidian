@@ -32,7 +32,6 @@ export interface TaskChuteSettings {
   projectBoardView?: 'board' | 'bases'
   /** LEV-816: project note paths pinned to the top of Command center's project list. */
   pinnedProjects?: string[]
-  projectOrder?: string[]
   /** LEV-420: goals (one note per goal, nested by `parent_goal`). Off by default. */
   goalFeatureEnabled?: boolean
   /** Folder holding the goal notes; can be unset. */
@@ -95,6 +94,7 @@ export interface TaskChuteSettings {
 
   // The box of the day's comments above the task list (#181); default false
   dayCommentsEnabled?: boolean
+  projectCommentsEnabled?: boolean
 
   // A task's comments (while running and after completion), listed under its row (LEV-412, LEV-463); default false
   rowCommentsEnabled?: boolean
@@ -319,6 +319,8 @@ export interface DuplicatedInstance {
   scheduledTime?: string | null
   /** Per-duplicate reminder override. null explicitly clears inherited reminder_time. */
   reminderTime?: string | null
+  /** When each of these was last changed here (epoch ms). The newer one wins on merge, as for an original's slot. */
+  changedAt?: { slotKey?: number; scheduledTime?: number; reminderTime?: number }
   /** Timestamp when the duplicate was removed. If restoredAt > createdMillis, duplicate is removed. */
   restoredAt?: number
 }

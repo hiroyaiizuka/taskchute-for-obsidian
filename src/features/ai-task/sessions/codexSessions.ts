@@ -6,11 +6,14 @@
  * `response_item` lines of role user / assistant; the user's lines that wrap
  * context in <tags> are skipped. Codex is moving sessions to a new history
  * format (`codex migrate-rollouts`), so anything unrecognised is skipped
- * rather than guessed at. Verified on 0.150.1.
+ * rather than guessed at; to show a conversation see codexConversation.
+ * Verified on 0.150.1.
  */
 
 import type { AgentSessionFile, AgentSessionSource, AgentSessionSummary, SessionFileSystem } from './AgentSessionTypes'
 import { checkedSessionId, joinSessionPath } from './AgentSessionTypes'
+import { codexUpdates } from './codexConversation'
+import { readConversation } from './conversationRecords'
 import { isRecord, readJsonLineEnds, readSmallText, type JsonRecord } from './jsonLines'
 import { lastMessage, sessionSummary } from './sessionSummary'
 import { forEachJsonLine, joinMessages, lastJsonLine, lineTime } from './sessionText'
@@ -120,6 +123,8 @@ export function createCodexSessions(): AgentSessionSource {
   },
 
   conversationMessages: conversationMessagesOf,
+
+  conversationUpdates: (fs, file) => readConversation(fs, file, codexUpdates),
 
   resumeArgs: (id) => ['resume', checkedSessionId(id)],
   }
