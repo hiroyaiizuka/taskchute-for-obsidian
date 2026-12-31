@@ -42,6 +42,23 @@ test.each(['Tasks', 'cancel'])('Review asks which task folder to use before show
   s.stop()
 })
 
+test('Review shows a read error when the task folders cannot be listed', async () => {
+  const s = fixture()
+  const lookup = s.vault.getAbstractFileByPath
+  const folder = Object.assign(Object.create(TFolder.prototype) as TFolder, { path: 'TaskChute/Task', children: [] })
+  s.vault.getAbstractFileByPath = p => p === folder.path ? folder : lookup(p)
+  Object.assign(s.host, { pathManager: new PathService(s.host as unknown as ConstructorParameters<typeof PathService>[0]) })
+  await tick()
+  s.adapter.list.mockRejectedValue(Object.assign(new Error('Permission denied'), { code: 'EPERM' }))
+  const notice = s.notify.mock.calls[0][0] as DocumentFragment
+  notice.querySelector('button')!.click()
+  await tick()
+  expect(document.body.textContent).toContain('Could not read the proposal, application record, or destination.')
+  expect(s.files.get(path)).toBe(s.text)
+  expect(s.create).not.toHaveBeenCalled()
+  s.stop()
+})
+
 test.each(['cancel', 'close', 'backdrop', 'unload'])('opening and %s write nothing', async action => {
   const s = fixture()
   const before = [...s.files]
