@@ -86,6 +86,59 @@ async function edit(root: HTMLElement) {
   input.dispatchEvent(new Event('input'))
 }
 
+test('the completion recap restores a failed edit and deletes the saved row on the first try', async () => {
+  const { root } = await tab(true)
+  await edit(root)
+  jest.spyOn(vault.app.vault, 'modify').mockRejectedValueOnce(new Error('refused'))
+  save(root)
+  await jest.advanceTimersByTimeAsync(100)
+  expect(saved()).toEqual([original])
+  const copy = document.querySelector('.taskchute-comment-entry-modal')!
+  expect(copy.querySelector('textarea')?.value).toBe(draft)
+  copy.remove()
+
+  const recap = root.querySelector('.taskchute-comment-recap')!
+  const shown = recap.querySelector('.taskchute-comment-text')?.textContent
+  jest.mocked(Notice).mockClear()
+  recap.querySelector<HTMLButtonElement>('.taskchute-comment-delete')!.click()
+  await jest.advanceTimersByTimeAsync(100)
+  expect({ shown, disk: await reread() }).toEqual({
+    shown: original.text,
+    disk: [{ ...original, updatedAt: expect.any(Number), deletedAt: expect.any(Number) }],
+  })
+  expect(Notice).not.toHaveBeenCalledWith(changedElsewhereText())
+})
+
+test.each(['target', 'second'])('the completion recap keeps the open editor on %s when a save fails', async id => {
+  const second = { ...original, id: 'second', at: at - 1000, text: 'second' }
+  vault.write(month, JSON.stringify({ days: { [day]: { comments: [original, second] } } }))
+  const { root } = await tab(true)
+  const recap = root.querySelector<HTMLElement>('.taskchute-comment-recap')!
+  const notes = recap.parentElement!.createEl('textarea')
+  notes.value = 'completion notes'
+  await edit(recap)
+  const writing = gate()
+  jest.spyOn(vault.app.vault, 'modify').mockImplementationOnce(async () => {
+    await writing.wait
+    throw new Error('refused')
+  })
+  save(recap)
+  await jest.advanceTimersByTimeAsync(10)
+  recap.querySelector<HTMLButtonElement>(`[data-comment-id="${id}"] .taskchute-comment-edit`)!.click()
+  const input = editor(recap)!
+  input.value = 'still writing'
+  input.dispatchEvent(new Event('input'))
+  writing.release()
+  await jest.advanceTimersByTimeAsync(100)
+  document.querySelector('.taskchute-comment-entry-modal')?.remove()
+  expect(editor(recap)).toBe(input)
+  expect(input.value).toBe('still writing')
+  expect(notes.isConnected).toBe(true)
+  expect(notes.value).toBe('completion notes')
+  if (id === 'target') input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+  expect(recap.querySelector('[data-comment-id="target"] .taskchute-comment-text')?.textContent).toBe(original.text)
+})
+
 test('the completion recap keeps the draft if another tab deletes the comment', async () => {
   const { view, root } = await tab(true)
   const second = await tab(true)
