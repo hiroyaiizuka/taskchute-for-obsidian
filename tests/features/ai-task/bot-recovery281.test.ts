@@ -1975,15 +1975,15 @@ test.each(['window', 'kill'] as const)('Bot startup boundary after %s: handed me
   expect(heard()).toEqual(['m0', 'm1'])
 })
 
-test('Bot startup boundary after a failed connection returns only the input and removes the temporary row', async () => {
+test('Bot startup boundary after a failed connection keeps a retryable row instead of losing the submission', async () => {
   await plus()
   await write('m0')
   await stopTaskRow()
   jest.spyOn(FakeAcpClient.prototype, 'resumeSession').mockRejectedValueOnce(new Error('unavailable'))
   await write('m1')
-  expect(visibleMessages()).toEqual({ heard: ['m0'], box: 'm1', rows: ['m0'] })
-  expect(w.manager!.botCopies(coach).flatMap(c => c.rows.map(r => r.text))).toEqual(['m0'])
-  await hit('.ai-chat__send')
+  expect(visibleMessages()).toEqual({ heard: ['m0'], box: '', rows: ['m0', 'm1'] })
+  expect(w.manager!.botCopies(coach).flatMap(c => c.rows.map(r => r.text))).toEqual(['m0', 'm1'])
+  await sendOne('m1')
   await reply()
   expect(heard()).toEqual(['m0', 'm1'])
 })
@@ -2179,4 +2179,91 @@ test('281 reattached picture submitted during opening survives the next submissi
   await reply()
   expect(heard()).toEqual(['m0', 'm1', 'picture', 'new'])
   expect(JSON.stringify(w.processes.at(-1)!.prompts[1])).toContain('AAAA')
+})
+
+describe('281 start failure', () => {
+  test.each(['window', 'kill', 'close', 'retry'])('both submissions stay in their rows after %s', async how => {
+    await plus()
+    await write('first')
+    await write('held')
+    await stopTaskRow()
+    const notice = jest.spyOn(jest.requireMock('obsidian'), 'Notice')
+    const release = slowStart()
+    jest.spyOn(FakeAcpClient.prototype, 'resumeSession').mockRejectedValueOnce(new Error('offline'))
+    await write('one')
+    await write('two')
+    release()
+    await wait()
+    expect(notice.mock.calls.some(([text]) => text === 'offline')).toBe(true)
+    if (how === 'close') await close()
+    if (how !== 'retry') {
+      await restart(how === 'kill' ? 'kill' : 'window')
+      await openSaved()
+    }
+    expect(visibleMessages()).toEqual({ box: '', rows: ['first', 'held', 'one', 'two'], heard: ['first'] })
+    await sendOne('two')
+    await reply()
+    expect(heard()).toEqual(['first', 'two'])
+    expect(lines()).toEqual(['first', 'held', 'one'])
+  })
+
+  test.each([false, true])('sign in on a selected row, cancelled=%s', async cancel => {
+    await plus()
+    await write('first')
+    await write('one')
+    await write('two')
+    await stopTaskRow()
+    const start = FakeAcpClient.prototype.start
+    jest.spyOn(FakeAcpClient.prototype, 'start').mockImplementationOnce(async function (this: FakeAcpClient) {
+      this.auth = 'unauthenticated'
+      this.signInMethods = [{ id: 'browser', name: 'Browser' }]
+      await start.call(this)
+    })
+    if (cancel) jest.spyOn(FakeAcpClient.prototype, 'signIn').mockImplementationOnce(() => new Promise(() => {}))
+    await sendOne('one')
+    button(screen(), 'Sign in')!.click()
+    await wait()
+    if (cancel) {
+      button(screen(), 'Cancel')!.click()
+      await wait()
+      expect(lines()).toContain('one')
+      expect(heard()).toEqual(['first'])
+    } else {
+      await reply()
+      expect(heard()).toEqual(['first', 'one'])
+      expect(lines()).toContain('two')
+    }
+  })
+
+  test('a reattached picture can be retried on the same tab', async () => {
+    await stoppedPicture('picture')
+    jest.spyOn(FakeAcpClient.prototype, 'resumeSession').mockRejectedValueOnce(new Error('offline'))
+    const attach = () => chat()['screen']!.composer.restore({ text: '', attachments: [imageAttachment] })
+    attach()
+    await hit('.ai-chat__send')
+    expect(inputText()).toBe('picture')
+    expect(lines()).not.toContain('picture')
+    attach()
+    await hit('.ai-chat__send')
+    await reply()
+    expect(heard()).toEqual(['m0', 'picture'])
+    expect(JSON.stringify(w.processes.at(-1)!.prompts)).toContain('AAAA')
+  })
+})
+
+test('281 missing setup is visible and never releases a pending message', async () => {
+  await queue()
+  await stopTaskRow()
+  const factory = w.manager!['deps'].chat!
+  const create = factory.createConversation.bind(factory)
+  jest.spyOn(factory, 'createConversation').mockImplementationOnce(options => {
+    const reader = create(options)
+    jest.spyOn(reader['deps'], 'checkSetup').mockResolvedValue([{ id: 'cli', state: { kind: 'missing' } }])
+    return reader
+  })
+  jest.spyOn(FakeAcpClient.prototype, 'start').mockRejectedValueOnce(new Error('missing'))
+  await sendOne('waiting A')
+  expect(shown(screen(), '.ai-chat__card.is-setup').textContent).toContain('was not found')
+  expect(lines()).toContain('waiting A')
+  expect(heard()).toEqual(['first'])
 })

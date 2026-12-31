@@ -3557,7 +3557,8 @@ export class ChatView extends ItemView {
     screen.messages.render()
     if (chatTab?.conversation) this.drawQueue(chatTab.conversation, screen.queueEl)
     else screen.queueEl.empty()
-    this.drawEnd(conversation)
+    const opening = this.resumingBot?.tab === chatTab ? this.resumingBot?.target : undefined
+    this.drawEnd(opening?.phase.kind === 'signIn' || opening?.phase.kind === 'setup' ? opening : conversation)
     this.containerEl.toggleClass('has-quota', screen.quota.draw(conversation))
     screen.composer.setOptions(this.composerOptions(conversation))
     screen.messages.follow()
@@ -3587,7 +3588,7 @@ export class ChatView extends ItemView {
     }
     const ask = t('aiChat.interrupted.ask', 'Continue')
     if (this.chatTab?.resuming) screen.messages.drawSent(endEl, this.chatTab.resuming.draft)
-    if (this.chatTab?.resuming || phase.kind === 'working' || (phase.kind === 'opening' && (this.shown?.kind === 'past' || hasMessages(conversation)))) {
+    if ((this.chatTab?.resuming && phase.kind !== 'signIn' && phase.kind !== 'setup') || phase.kind === 'working' || (phase.kind === 'opening' && (this.shown?.kind === 'past' || hasMessages(conversation)))) {
       workingRow(endEl, conversation)
     } else if (phase.kind === 'setup') setupCard(endEl, conversation, phase, cards)
     else if (phase.kind === 'signIn') signInCard(endEl, conversation, phase, cards)
@@ -3767,7 +3768,7 @@ export class ChatView extends ItemView {
     return !!copy.owner.sessionId || ('unissued' in copy && !copy.draft && !this.pictureInBox.has(chat))
   }
 
-  private resumingBot?: { runId?: string; tab: PaneChat; copy: BotCopy; saved?: boolean; stopped?: boolean; following: Map<string, ChatDraft> }
+  private resumingBot?: { runId?: string; target?: ChatConversation; tab: PaneChat; copy: BotCopy; saved?: boolean; stopped?: boolean; following: Map<string, ChatDraft> }
 
   private async resumeBot(from: ChatConversation, copy: BotCopy, row?: Row, draft?: ChatDraft, submitted = false): Promise<void> {
     const { manager, chatTab } = this
@@ -3789,6 +3790,7 @@ export class ChatView extends ItemView {
     if (draft) chatTab.resuming = { draft, manager }
     this.draw()
     const cwd = this.shownRecord()?.cwd ?? manager.getSessionHistory()?.folder
+    let changedOwner = false
     let next: AiRunRecord | undefined
     try {
       if (!cwd || (row?.evidence === 'unknown' && !(await showConfirmModal(this.host.app, {
@@ -3813,13 +3815,32 @@ export class ChatView extends ItemView {
       pending.runId = next.id
       if (pending.stopped) return
       const target = manager.getConversation(next.id)
-      if (target?.phase.kind === 'opening') await new Promise<void>(resolve => {
-        const off = target.onChange(() => { if (target.phase.kind !== 'opening') { off(); resolve() } })
-      })
+      if (target) {
+        pending.target = target
+        await new Promise<void>(resolve => {
+          const check = () => {
+            const phase = target.phase
+            if (phase.kind === 'opening') return
+            if (phase.kind === 'setup' || (phase.kind === 'signIn' && phase.problem?.kind !== 'cancelled')) {
+              if (shown()) this.draw()
+              return
+            }
+            off()
+            if (phase.kind === 'interrupted' && !pending.stopped) {
+              new Notice(phase.message || t('aiChat.interrupted.cause', 'The connection was lost and the AI stopped.'))
+            }
+            resolve()
+          }
+          const off = target.onChange(check)
+          check()
+        })
+      }
+      // Return a submission only if its intended destination changed during a successful start.
+      changedOwner = target?.phase.kind === 'idle' && !current()
       const offeredPicture = this.pictureInBox.get(from)
       const picture = offeredPicture && !pending.following.has(offeredPicture.id) ? offeredPicture : undefined
       const writing = shown() ? this.screen?.composer.draft : this.drafts.get(copy.owner.runId)
-      if (!target || target.phase.kind !== 'idle' || !current() || (sessionId && sessionId !== target.sessionId) ||
+      if (!target || target.phase.kind !== 'idle' || changedOwner || (sessionId && sessionId !== target.sessionId) ||
           !manager.takeBotCopy(bot, pending.copy, next, from, picture && !submitted ? undefined : writing?.text)) return
       const started = next
       next = undefined
@@ -3886,7 +3907,7 @@ export class ChatView extends ItemView {
       if (draft && chatTab.resuming?.draft === draft) {
         const pane = this.paneOf(chatTab)
         const writing = pane.chatTab === chatTab ? pane.screen?.composer.draft : this.drafts.get(copy.owner.runId)
-        const restored = staged && !pending.stopped && !isWritten(writing) && staged.undo()
+        const restored = staged && changedOwner && !pending.stopped && !isWritten(writing) && staged.undo()
         if (!staged || restored) {
           if (restored) this.botPreviews.set(from, restored)
           pane.giveBack(chatTab, draft)
