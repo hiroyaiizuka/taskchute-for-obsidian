@@ -1,4 +1,5 @@
 import { Notice, type CachedMetadata, type Plugin, type TFile } from 'obsidian'
+import type DayStatePersistenceService from '@/services/DayStatePersistenceService'
 import type { MonthlyDayStateFile, TaskInstance } from '@/types'
 import { flush } from '@tests/features/ai-task/aiRunTurnsHarness'
 import { Obsidian, TASKS } from '@tests/features/ai-task/renamedNoteHarness'
@@ -377,6 +378,17 @@ function pause() {
 async function editing(mode: string) {
   const ui = await launch(mode, plain)
   expect(await ui.tryStep(ui.row(work), 'initial', 'a')).toEqual(['a'])
+  if (mode === 'metadata') {
+    const service = ui.app.plugin.dayStateService as DayStatePersistenceService
+    await service.mergeExternalChange('2026-12')
+    ui.view.dayStateManager.clear(ui.app.today)
+    await ui.view.dayStateManager.ensure(ui.app.today)
+    const data = JSON.parse(ui.raw()!) as MonthlyDayStateFile
+    data.metadata.lastUpdated = new Date(Date.now() + 1).toISOString()
+    ui.app.vault.put(month, JSON.stringify(data))
+    const { affectedDateKeys } = await service.mergeExternalChange('2026-12')
+    expect(affectedDateKeys).toEqual([])
+  }
   await ui.start(ui.row(work))
   const source = ui.progress()[key(work)]
   expect(source.checkedStepIds).toEqual(['step-3t3a'])
@@ -389,7 +401,11 @@ async function editing(mode: string) {
       writes.push(text)
       if (process.env.RECIPE_TRACE) process.stdout.write('WRITE ' + JSON.stringify({ mode, path: file.path, text }) + '\n')
       if (mode === 'write') await gate.wait
-      if (mode === 'error') throw new Error('month write refused')
+      if (mode === 'lost reply' && writes.length === 1) {
+        await modify(file, text, options)
+        throw new Error('lost reply')
+      }
+      if (mode === 'error' && writes.length === 1) throw new Error('month write refused')
     }
     return modify(file, text, options)
   })
@@ -567,4 +583,36 @@ test('late edit stays on its day when the header advances during reload', async 
     }),
   })
   expect(ui.writes).toHaveLength(1)
+})
+
+test.each(['error', 'lost reply', 'write', 'metadata'])('late check and a later comment after %s', async mode => {
+  const ui = await editing(mode)
+  const service = ui.app.plugin.dayStateService as DayStatePersistenceService
+  const date = service.getDateFromKey(ui.app.today)
+  const initial = ui.progress()
+  expect(await ui.show(ui.row(work), 'open')).toEqual(['a'])
+  jest.mocked(Notice).mockClear()
+  await ui.click('b')
+  if (mode === 'write') {
+    expect(ui.writes).toHaveLength(1)
+    service.clearCacheForDate(ui.app.today)
+    expect((await service.loadDay(date)).recipeProgress).toEqual(initial)
+    ui.gate.resume()
+    await flush()
+  }
+  const after = ui.progress()
+  const cached = (await service.loadDay(date)).recipeProgress
+  const notices = jest.mocked(Notice).mock.calls.length
+  const store = ui.view.dayStateManager
+  await store.addCommentAndPersist({ text: 'later' }, '2026-12-15')
+  const later = (JSON.parse(ui.raw()!) as MonthlyDayStateFile).days['2026-12-15']
+  expect(later.comments?.map(c => c.text)).toEqual(['later'])
+  const id = ui.app.plugin.app.metadataCache.getFileCache(ui.row(work).task.file!)?.frontmatter?.taskId as string
+  expect(id).toEqual(expect.any(String))
+  const expected = mode === 'error' ? initial : {
+    [key(id)]: expect.objectContaining({ checkedStepIds: ['step-3t3a', 'step-3t3b'] }),
+  }
+  expect({ after, cached, later: ui.progress(), notices }).toEqual({
+    after: expected, cached: expected, later: expected, notices: mode === 'error' ? 1 : 0,
+  })
 })

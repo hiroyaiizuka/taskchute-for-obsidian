@@ -208,3 +208,120 @@ test.each(['stay', 'reload', 'next day', 'other row', 'reject'])('running edit d
   })
   if (refused) expect(editor(root)?.value).toBe(draft)
 })
+
+async function wideTab() {
+  const result = await tab()
+  jest.spyOn(result.root, 'getBoundingClientRect').mockReturnValue({ width: 1000 } as DOMRect)
+  result.view.renderTaskList()
+  return result
+}
+
+const composer = (root: HTMLElement) => root.querySelector<HTMLTextAreaElement>('.taskchute-comment-composer textarea')!
+function post(root: HTMLElement, text: string) {
+  composer(root).value = text
+  composer(root).dispatchEvent(new Event('input'))
+  root.querySelector<HTMLButtonElement>('.taskchute-comment-composer__add')!.click()
+}
+
+describe.each(['post', 'edit', 'delete'])('saving a running comment: %s', action => {
+  test.each(['before', 'after', 'remote', 'unknown'])('write fails %s', async failure => {
+    const { view, root } = await wideTab()
+    if (action === 'edit') await edit(root)
+    const files = vault.app.vault
+    const read = files.read.bind(files)
+    const modify = files.modify.bind(files)
+    let unreadable = false
+    jest.spyOn(files, 'read').mockImplementation(async file => {
+      if (unreadable && file.path === month) throw new Error('cannot verify')
+      return read(file)
+    })
+    jest.spyOn(files, 'modify').mockImplementationOnce(async (file, data) => {
+      expect(file.path).toBe(month)
+      if (failure !== 'before') await modify(file, data)
+      if (failure === 'remote') {
+        const changed = JSON.parse(data) as MonthlyDayStateFile
+        changed.days[day].comments!.push({ ...original, id: 'remote', text: 'remote' })
+        vault.files.get(month)!.text = JSON.stringify(changed)
+      }
+      unreadable = failure === 'unknown'
+      throw new Error('write failed')
+    })
+    jest.mocked(Notice).mockClear()
+    vault.noteWrites.length = 0
+    if (action === 'post') post(root, draft)
+    else if (action === 'edit') save(root)
+    else root.querySelector<HTMLButtonElement>('.taskchute-comment-delete')!.click()
+    await jest.advanceTimersByTimeAsync(100)
+    const confirmed = failure === 'after' || failure === 'remote'
+    const first = {
+      notified: jest.mocked(Notice).mock.calls.length > 0,
+      project: projectWrites().length,
+      draft: action === 'edit' ? editor(root)?.value ?? '' : composer(root).value,
+      visible: view.dayStateManager.getComments({ instanceId: original.instanceId }).map(c => c.text).sort(),
+    }
+    unreadable = false
+    const store = view.dayStateManager
+    await store.addCommentAndPersist({ text: 'later' }, tomorrow)
+    const beforeRetry = saved()
+    if (!confirmed) {
+      if (action === 'post') post(root, composer(root).value)
+      else if (action === 'edit') save(root)
+      else root.querySelector<HTMLButtonElement>('.taskchute-comment-delete')?.click()
+      await jest.advanceTimersByTimeAsync(100)
+    }
+    const result = action === 'delete' ? [] : action === 'edit' ? [draft] : ['original', draft]
+    if (failure === 'remote') result.push('remote')
+    const visible = (comments: typeof beforeRetry) => comments?.filter(c => !c.deletedAt).map(c => c.text).sort()
+    expect({ first, beforeRetry: visible(beforeRetry), disk: visible(await reread()), project: projectWrites().length }).toEqual({
+      first: {
+        notified: !confirmed, project: confirmed ? 1 : 0, draft: !confirmed && action !== 'delete' ? draft : '',
+        visible: confirmed ? result.sort() : ['original'],
+      },
+      beforeRetry: failure === 'before' ? ['original'] : result.sort(),
+      disk: result.sort(), project: 1,
+    })
+    expect(saved(tomorrow)?.map(c => c.text)).toEqual(['keep', 'later'])
+  })
+})
+
+test.each(['Escape', 'other editor'])('a failed edit can be copied after %s during save', async action => {
+  const { root, view } = await wideTab()
+  await view.dayStateManager.addCommentAndPersist({ text: 'second', instanceId: original.instanceId }, day)
+  view.renderTaskList()
+  await edit(root)
+  const writing = gate()
+  jest.spyOn(vault.app.vault, 'modify').mockImplementationOnce(async () => {
+    await writing.wait
+    throw new Error('refused')
+  })
+  save(root)
+  await jest.advanceTimersByTimeAsync(10)
+  if (action === 'Escape') editor(root)!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+  else root.querySelector<HTMLButtonElement>('.taskchute-comment-edit')!.click()
+  writing.release()
+  await jest.advanceTimersByTimeAsync(100)
+  expect(editor(root)?.value).toBe(action === 'Escape' ? undefined : 'second')
+  expect(document.querySelector<HTMLTextAreaElement>('.taskchute-comment-entry-modal textarea')?.value).toBe(draft)
+  expect(saved()?.map(c => c.text)).toEqual(['original', 'second'])
+  document.body.querySelector('.taskchute-comment-entry-modal')?.remove()
+})
+
+test('a refused post held for reload stays out of later saves and the project note', async () => {
+  const { root, view } = await wideTab()
+  const store = view.dayStateManager
+  const files = vault.app.vault
+  const modify = files.modify.bind(files)
+  files.modify = async () => { throw new Error('disk full') }
+  store.beginWriteBarrier()
+  post(root, draft)
+  await jest.advanceTimersByTimeAsync(1)
+  vault.noteWrites.length = 0
+  await store.endWriteBarrier().catch(() => undefined)
+  files.modify = modify
+  await jest.advanceTimersByTimeAsync(100)
+  store.beginWriteBarrier()
+  await store.endWriteBarrier()
+  expect({ text: composer(root).value, disk: saved(), writes: projectWrites() }).toEqual({
+    text: draft, disk: [original], writes: [],
+  })
+})

@@ -157,3 +157,15 @@ test.each(['modify rejected', 'write barrier'])('Today restores the input after 
     panel.destroy()
   }
 })
+
+test.each(['update', 'remove'])('a refused project %s never reaches the note or another save', async action => {
+  const { vault, project, saved, onChanged } = await setup()
+  jest.spyOn(vault.app.vault, 'modify').mockRejectedValueOnce(new Error('disk full'))
+  const change = action === 'update' ? project.update(morning, 'rewrite') : project.remove(morning)
+  const rejected = change.then(() => false, () => true)
+  await jest.advanceTimersByTimeAsync(50)
+  expect(await rejected).toBe(true)
+  expect(onChanged).not.toHaveBeenCalled()
+  await project.add('later')
+  expect(saved().comments).toEqual([morning, expect.objectContaining({ text: 'later' })])
+})

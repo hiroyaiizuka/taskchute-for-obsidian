@@ -98,6 +98,43 @@ describe('A comment whose log folder changes before it is written', () => {
     jest.useRealTimers()
   })
 
+  test('a failed hide does not return a later saved post when the folder changes', async () => {
+    const { modify } = vault.app.vault
+    vault.app.vault.modify = async () => { throw new Error('disk full') }
+    store().beginWriteBarrier()
+    hide('b.md')
+    await expect(store().endWriteBarrier()).rejects.toThrow()
+    vault.app.vault.modify = modify
+    add('saved')
+    await pass(SETTLE_MS)
+    expect(comments(HERE)).toEqual(['here', 'saved'])
+    move()
+    store().clear()
+    await store().ensure(TODAY)
+    store().beginWriteBarrier()
+    await store().endWriteBarrier()
+    await pass(SETTLE_MS)
+    expect(input().value).toBe('')
+    expect(comments(THERE)).toEqual(['there'])
+  })
+
+  test.each(['reload', 'next day'])('a refused day post survives %s and retries once', async action => {
+    jest.spyOn(vault.app.vault, 'modify').mockRejectedValueOnce(new Error('disk full'))
+    add('mine')
+    await pass(100)
+    if (action === 'next day') view.currentDate = new Date(2026, 11, 17)
+    void view.reloadTasksAndRestore({ runBoundaryCheck: true, clearDayStateCache: 'all' })
+    await pass(SETTLE_MS)
+    view.currentDate = new Date(2026, 11, 16)
+    void view.reloadTasksAndRestore({ runBoundaryCheck: true, clearDayStateCache: 'all' })
+    await pass(SETTLE_MS)
+    expect(input().value).toBe('mine')
+    expect(comments(HERE)).toEqual(['here'])
+    add(input().value)
+    await pass(SETTLE_MS)
+    expect(comments(HERE)).toEqual(['here', 'mine'])
+  })
+
   test('waiting behind another save: the text is back in the input, and Add again saves it once in the folder now used', async () => {
     await startSave()
     add('mine')
