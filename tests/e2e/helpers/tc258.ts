@@ -106,11 +106,24 @@ export async function say(chat: Locator, text: string): Promise<void> {
   await box(chat).press("Enter")
 }
 
+/** A notice comes over the buttons of the pane, and stays for as long as the mouse is on it. The mouse goes elsewhere, as a person's does. */
+export async function noNotice(page: Page): Promise<void> {
+  const notice = page.locator(".notice")
+  if (!(await notice.count())) return
+  await page.mouse.move(400, 500)
+  await expect(notice).toHaveCount(0, { timeout: 15_000 }).catch(() => undefined)
+  // One that stays is pressed away.
+  for (let left = await notice.count(); left > 0; left -= 1) await notice.first().click({ timeout: 2_000 }).catch(() => undefined)
+}
+
 export async function openList(page: Page, chat = pane(page)): Promise<void> {
   const list = chat.locator(".ai-chat__list")
   if (!(await list.isVisible().catch(() => false))) {
     const back = chat.locator(".ai-chat__back")
-    if (await back.isVisible().catch(() => false)) await back.click()
+    if (await back.isVisible().catch(() => false)) {
+      await noNotice(page)
+      await back.click()
+    }
     else await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-session-history`)
   }
   await expect(list).toBeVisible()
@@ -161,6 +174,7 @@ export async function answerDialog(page: Page, name: string): Promise<void> {
 
 /** × on the tab that is shown. */
 export async function closeChat(page: Page, chat = pane(page), asks = true): Promise<void> {
+  await noNotice(page)
   await chat.locator(".ai-chat__open-tab.is-active .ai-chat__open-tab-close").click()
   if (asks) await answerDialog(page, "Stop and close")
 }
@@ -352,6 +366,7 @@ export async function everywhere(page: Page, text: string): Promise<Found[]> {
   if (await chat.isVisible().catch(() => false)) {
     const tabs = chat.locator(".ai-chat__open-tab-button")
     for (let at = 0; at < (await tabs.count()); at += 1) {
+      await noNotice(page)
       await tabs.nth(at).click()
       await page.waitForTimeout(1_000)
       const name = ((await tabs.nth(at).textContent()) ?? "").trim()
