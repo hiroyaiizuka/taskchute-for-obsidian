@@ -35,6 +35,8 @@ export interface ThreadInput {
 }
 
 export interface ThreadSource extends Pick<ThreadFacts, 'chat' | 'activity' | 'completion'> {
+  record?: Run
+  ambiguous?: boolean
   sessionId?: string
   live?: ThreadRun['live']
   summary?: string
@@ -133,7 +135,7 @@ export function threadSources(input: ThreadInput): ThreadSource[] {
         (local.startedAt !== undefined && local.startedAt !== chat.startedAt))) continue
     if (!shared && local?.startedAt === undefined && (!current || !matches(chat, local, current))) continue
 
-    const source: ThreadSource = { chat: { ...chat }, questions: [] }
+    const source: ThreadSource = { chat: { ...chat }, questions: [], ambiguous: true }
     const stop = input.stops?.get(id)
     if (stop) source.completion = threadCompletion(chat, stop.execution, stop.month)
     result.push(source)
@@ -147,8 +149,10 @@ export function threadSources(input: ThreadInput): ThreadSource[] {
       r.instanceId === first.instanceId
     const verified = !local?.sessions && current && valid.includes(current) && owners.get(currentRunId(current.record)) === id &&
       (!current.record.taskPath || sameTask(current.record)) ? current : undefined
+    source.ambiguous = !!runs.length && !verified
     if (verified) {
       const { record, live } = verified
+      source.record = record
       source.chat.updatedAt = Math.max(chat.updatedAt, record.startedAt, record.turns?.startedAt ?? 0,
         record.replyEndedAt ?? 0, record.resumedAt ?? 0, record.usedAt ?? 0)
       source.live = live

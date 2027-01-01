@@ -6,6 +6,7 @@ import type { ChatItem } from '@/features/ai-task/chat/ChatTranscript'
 import type { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
 import type { TaskChutePluginLike } from '@/types'
 import { THREAD_GROUPS } from './projectThreads'
+import { bindActions, type ThreadAction, type ThreadActionResult } from './threadActions'
 import { ThreadListStore, type ThreadList, type ThreadRow } from './threadList'
 import { lastReply, threadSources, type ThreadInput, type ThreadRun, type ThreadSource } from './threadSources'
 
@@ -65,8 +66,23 @@ async function historyFor(manager: AiTaskManager, only: Set<string>, current: ()
   return current() ? items : []
 }
 
-type Binding = { plugin: TaskChutePluginLike; source: ThreadSource; current: () => boolean; superseded: () => boolean }
+export type { ThreadAction } from './threadActions'
+type Binding = {
+  plugin: TaskChutePluginLike
+  source: ThreadSource
+  current: () => boolean
+  superseded: () => boolean
+  apply: ReturnType<typeof bindActions>
+}
 const bindings = new WeakMap<ThreadRow, Binding>()
+
+export async function applyThreadAction(
+  plugin: TaskChutePluginLike, project: string, row: ThreadRow, action: ThreadAction,
+): Promise<ThreadActionResult> {
+  const binding = bindings.get(row)
+  if (!binding || binding.plugin !== plugin || row.chat.project !== project) return 'stale'
+  return binding.apply(action)
+}
 
 /** Null means a newer list is taking over this same chat. Undefined means no verified history. */
 export async function readThreadItems(
@@ -143,7 +159,12 @@ export function watchProjectThreads(
             const summary = previews.get(key)
             if (summary) row = Object.freeze({ ...row, summary })
           }
-          bindings.set(row, { plugin, source, current, superseded })
+          const apply = bindActions(plugin, store, row, source, {
+            current, refresh,
+            latest: () => !disposed && available() && file
+              ? threadSources(snapshot(plugin, project, manager)).find(s => s.chat.id === id) : undefined,
+          })
+          bindings.set(row, { plugin, source, current, superseded, apply })
           return row
         })
       }

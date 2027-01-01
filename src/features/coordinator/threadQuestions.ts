@@ -118,7 +118,9 @@ export class ThreadQuestionStore {
     }
   }
 
-  async answer(source: QuestionSource, question: ThreadQuestion, answer: string): Promise<AnswerResult> {
+  async answer(
+    source: QuestionSource, question: ThreadQuestion, answer: string, owns: () => boolean = () => true,
+  ): Promise<AnswerResult> {
     const snapshot = this.shown.get(question)
     if (!snapshot || source.runId !== question.runId || source.taskId !== question.taskId) return 'stale'
     if (!question.options.includes(answer)) return 'invalid'
@@ -130,7 +132,7 @@ export class ThreadQuestionStore {
       if (!sameFile()) return 'stale'
       let expected: string | undefined
       await this.vault.process(file, (current) => {
-        if (!sameFile() || file.stat.mtime !== mtime || file.stat.ctime !== ctime || current !== snapshot.text) throw stale
+        if (!owns() || !sameFile() || file.stat.mtime !== mtime || file.stat.ctime !== ctime || current !== snapshot.text) throw stale
         const live = pending(current, path, ownersOf([source]))
         if (!live?.options.includes(answer)) throw stale
         expected = answered(current, answer)

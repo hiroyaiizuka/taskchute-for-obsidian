@@ -34,8 +34,8 @@ interface Paths {
 
 /** One reader per list. Replace the input snapshot on project, run or evidence changes. */
 export class ThreadListStore {
-  private readonly marks: ThreadMarkStore
-  private readonly questions: ThreadQuestionStore
+  readonly marks: ThreadMarkStore
+  readonly questions: ThreadQuestionStore
   private revision = 0
   private shown?: { current: () => boolean; rows: ReadonlyMap<ThreadRow, ThreadSource> }
 
@@ -80,8 +80,9 @@ export class ThreadListStore {
         const pendingQuestions = questions.flatMap(({ runId }) => byRun.get(runId) ?? [])
         const marks = await this.marks.read(chat.id)
         const text = report && await readThreadReport(this.vault, () => logs, report)
-        return Object.freeze({ chat: Object.freeze(chat), activity, completion, ...marks, summary: text ?? summary,
-          questions: pendingQuestions.length, pendingQuestions })
+        return Object.freeze({ chat: Object.freeze(chat), activity, completion, ...marks,
+          markedChatId: marks.closedAt === undefined ? undefined : chat.id, summary: text ?? summary,
+          questions: pendingQuestions.length, pendingQuestions: Object.freeze(pendingQuestions) })
       }))
       if (!current()) return null
       this.shown = { current, rows: new Map(rows.map((row, index) => [row, sources[index]])) }

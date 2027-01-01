@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { stringify } from 'yaml'
 import { SharedChatStore } from '@/features/ai-task/chat/SharedChatStore'
-import { readThreadItems, watchProjectThreads } from '@/features/coordinator/threadFeed'
+import { applyThreadAction, readThreadItems, watchProjectThreads } from '@/features/coordinator/threadFeed'
 import type { ThreadList } from '@/features/coordinator/threadList'
 import { ThreadMarkStore } from '@/features/coordinator/threadMarks'
 import type { TaskChutePluginLike } from '@/types'
@@ -38,6 +38,7 @@ beforeEach(() => {
   world = new World()
   world.canRead = true
   files = new BotVault()
+  files.app.loadLocalStorage = () => null
   files.add(project, '')
   files.add(other, '')
   files.app.vault.readBinary = async file => new TextEncoder().encode(files.text(file.path)).buffer
@@ -232,6 +233,105 @@ function addQuestion() {
   files.add(path, text)
   return { question, path, text }
 }
+
+test('pins a row with a history preview, rereads a failed unpin and rejects detached rows', async () => {
+  world.manager!.getChatThreads()!.keep({ ...chat, sessionId })
+  watch()
+  await world.pass(100)
+  const row = latest().groups.resting[0]
+  expect(row.summary).toContain('npm test')
+  expect(await applyThreadAction(plugin, project, row, { kind: 'pin', pinned: true })).toBe('saved')
+  await world.settle()
+  const pinned = latest().groups.pinned[0]
+  const process = jest.spyOn(files.app.vault, 'process').mockRejectedValueOnce(new Error('No write'))
+  const unpin = { kind: 'pin', pinned: false } as const
+  expect(await applyThreadAction(plugin, project, pinned, unpin)).toBe('failed')
+  await world.settle()
+  expect(latest().groups.pinned[0]).not.toBe(pinned)
+  expect(await applyThreadAction(plugin, project, latest().groups.pinned[0], unpin)).toBe('saved')
+  await world.settle()
+  stop()
+  expect(await applyThreadAction(plugin, project, latest().groups.resting[0], unpin)).toBe('stale')
+  expect(process).toHaveBeenCalledTimes(2)
+})
+
+test.each(['saved', 'changed', 'disposed', 'copied'] as const)('answers only the shown question inside Vault.process: %s', async state => {
+  const manager = world.manager!
+  manager.getChatThreads()!.keep({ ...chat, task, sessionId })
+  const record = { ...original, events: [] }
+  jest.spyOn(manager, 'getRuns').mockReturnValue([record])
+  const { path, text } = addQuestion()
+  watch()
+  await world.pass(100)
+  const row = latest().groups.waiting[0]
+  const [question] = row.pendingQuestions
+  const process = files.app.vault.process
+  jest.spyOn(files.app.vault, 'process').mockImplementationOnce(async (file, change) => {
+    if (state === 'disposed') stop()
+    if (state === 'changed') manager.getChatThreads()!.rename(project, other)
+    return process(file, change)
+  })
+  const result = await applyThreadAction(plugin, project, row, {
+    kind: 'question', question: state === 'copied' ? { ...question } : question, option: 'A',
+  })
+  expect(result).toBe(state === 'saved' ? 'saved' : 'stale')
+  if (state !== 'saved') return expect(files.text(path)).toBe(text)
+  expect(files.text(path)).toContain('answer: "A"')
+  await world.settle()
+  expect(latest().waiting).toBe(0)
+  expect(await applyThreadAction(plugin, project, row, { kind: 'question', question, option: 'B' })).toBe('stale')
+  expect(files.app.vault.process).toHaveBeenCalledTimes(1)
+})
+
+test.each(['allow_once', 'reject_once', 'allow_always', 'changed', 'duplicate', 'old turn'] as const)(
+  'selects only a unique one-time option in the same live permission: %s', async choice => {
+    watch()
+    const manager = world.manager!
+    const record = await manager.startAgentSession({ host, name: 'Chat', project, cwd: '/vault', prompt: 'Hello' })
+    await world.pass(300)
+    const agent = world.processes[0]
+    const abort = new AbortController()
+    const option = { optionId: 'ok', name: 'Choice', kind: choice === 'reject_once' || choice === 'allow_always' ? choice : 'allow_once' as const }
+    const pending = agent.events.onPermission({ sessionId: record.sessionId!, toolCall: { toolCallId: 'one', title: 'Publish' },
+      options: choice === 'duplicate' ? [option, option] : [option] }, abort.signal)
+    await world.pass(100)
+    const row = latest().groups.waiting[0]
+    const item = (await readThreadItems(plugin, project, row))!.find(i => i.kind === 'permission')!
+    const answer = jest.spyOn(manager.getConversation(record.id)!, 'answer')
+    if (choice === 'changed') option.name = 'Different choice'
+    if (choice === 'old turn') record.turns = { runId: id, startedAt: 50, earlierRunIds: [record.id] }
+    const action = { kind: 'permission', item, optionId: 'ok' } as const
+    const result = await applyThreadAction(plugin, project, row, action)
+    abort.abort()
+    const outcome = await pending
+    const saved = choice === 'allow_once' || choice === 'reject_once'
+    expect(result).toBe(saved ? 'saved' : 'stale')
+    expect(outcome.outcome).toBe(saved ? 'selected' : 'cancelled')
+    expect(await applyThreadAction(plugin, project, row, action)).toBe('stale')
+    expect(answer).toHaveBeenCalledTimes(saved ? 1 : 0)
+  })
+
+test.each(['stopped', 'no-op', 'exception'] as const)('requires a confirmed stop before closing a live chat: %s', async state => {
+  watch()
+  const manager = world.manager!
+  const record = await manager.startAgentSession({ host, name: 'Chat', project, cwd: '/vault', prompt: 'Hello' })
+  await world.pass(300)
+  world.processes[0].reply()
+  await world.pass(300)
+  const row = latest().groups.resting[0]
+  const halt = jest.spyOn(manager, 'stopRun')
+  if (state === 'no-op') halt.mockImplementationOnce(() => undefined)
+  if (state === 'exception') halt.mockImplementationOnce(() => { throw new Error('Stop failed') })
+  const resolve = () => applyThreadAction(plugin, project, row, { kind: 'resolve' })
+  const first = resolve()
+  expect(await resolve()).toBe('stale')
+  expect(await first).toBe(state === 'stopped' ? 'saved' : state === 'exception' ? 'failed' : 'unverified')
+  await world.pass(100)
+  expect(halt).toHaveBeenCalledTimes(1)
+  expect(halt).toHaveBeenCalledWith(record.id)
+  expect(latest().groups.closed).toHaveLength(state === 'stopped' ? 1 : 0)
+  expect(world.processes[0].messages).toEqual(['Hello'])
+})
 
 test('the question survives a reload with both sign-in sessions and a stopped task run', async () => {
   const threads = world.manager!.getChatThreads()!
