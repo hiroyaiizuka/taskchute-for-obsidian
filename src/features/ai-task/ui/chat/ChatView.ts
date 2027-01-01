@@ -2150,9 +2150,12 @@ export class ChatView extends ItemView {
     const initial = tab.initialQueue
     const submit = () => source ? chat.send(input, source) : chat.send(input)
     const saved = tab.saved
-    if (this.onlyBot && source && saved?.text && !tab.sendingBotDraft && saved.text.trim() === input.text &&
-        saved.id === this.rememberedId(tab)) {
-      const sending: NonNullable<PaneChat['sendingBotDraft']> = { original: saved.text, saved }
+    // The user can already be writing again while resumeTask is starting the run.
+    const edited = this.thread ? this.boxOf(tab)?.text ?? '' : undefined
+    const joined = edited && saved?.text === input.text + '\n' + edited
+    if ((this.onlyBot || this.thread) && source && saved?.text && !tab.sendingBotDraft &&
+        (joined || saved.text.trim() === input.text) && saved.id === this.rememberedId(tab)) {
+      const sending: NonNullable<PaneChat['sendingBotDraft']> = { original: joined ? input.text : saved.text, saved, edited }
       tab.sendingBotDraft = sending
       const submitBot = () => {
         tab.sendingBotDraft = undefined
@@ -2178,7 +2181,8 @@ export class ChatView extends ItemView {
       const off = chat.onChange(() => {
         if (chat.phase.kind === 'opening') return
         off()
-        if (chat.phase.kind === 'idle' && !tab.isEnded && tab.conversation === chat) return submitBot()
+        if ((chat.phase.kind === 'idle' || (this.thread && chat.phase.kind === 'working')) &&
+            !tab.isEnded && tab.conversation === chat && this.matchesThread(chat) && this.threadEnabled(chat)) return submitBot()
         cancel()
       })
       sending.cancel = () => {
@@ -3786,10 +3790,15 @@ export class ChatView extends ItemView {
     return projectName === undefined ? titleOf(record?.taskName ?? fallback, conversation) : `${projectName} › ${chatAgentName(conversation.host)}`
   }
 
+  private threadEnabled(chat: ChatConversation): boolean {
+    return !this.thread || getEnabledAiHosts(this.host.settings()).includes(chat.host)
+  }
+
   private matchesThread(chat: ChatConversation): boolean {
     if (!this.thread) return true
     const thread = chat.sessionId && this.manager?.getChatThreads()?.find(chat.host, chat.sessionId)
     return !!thread && thread.id === this.thread.id && thread.project === this.thread.project &&
+      thread.sessionId === chat.sessionId && thread.host === chat.host &&
       !thread.bot && !thread.goal && thread.role !== 'coordinator' && openViews.has(this)
   }
 
@@ -3984,7 +3993,8 @@ export class ChatView extends ItemView {
       manager.stopRun(runId)
       started.takeQueue(preview)
       Object.assign(tab, { runId: id, record, conversation: started })
-      if (!held) started.send(draft, source)
+      if (!held && this.thread) this.submitRight(tab, started, draft, source)
+      else if (!held) started.send(draft, source)
       const pane = this.paneOf(tab)
       if (pane.chatTab === tab) pane.fill(tab, { kind: 'run', runId: id, record }, started)
       pane.oneTabOf(tab, id)
@@ -4027,7 +4037,13 @@ export class ChatView extends ItemView {
       hosts: this.thread ? [conversation.host] : getEnabledAiHosts(this.host.settings()),
       settings: this.host.settings(),
       catalog: this.manager?.getModelCatalog?.(),
-      ...(this.thread ? { placeholder: t('threadPanel.reply') } : {}),
+      ...(this.thread ? {
+        placeholder: t('threadPanel.reply'),
+        readOnly: !this.threadEnabled(conversation) || !this.matchesThread(conversation),
+        canStopWithDraft: () => !!record && conversation.canStop && this.conversation === conversation &&
+          this.manager === this.host.manager() && this.manager?.getConversation(record.id) === conversation &&
+          this.manager.getRun(record.id) === record && this.matchesThread(conversation),
+      } : {}),
       ...(bot ? { placeholder: t('aiChat.messageBot', 'Talk to the bot') } : {}),
       onInput: this.shown?.kind === 'new' ? () => {
         if (this.chatTab?.local === conversation) this.startInput(this.chatTab)
@@ -4204,9 +4220,9 @@ export class ChatView extends ItemView {
     // A past chat has no run to send them in: they go along when it goes on.
     const waits = conversation.queue.length > 0 && conversation.phase.kind === 'idle' && this.shown?.kind === 'run'
     // Left alone while it stays the same, so that its buttons can be pressed.
-    const { isOver } = this.composerOptions(conversation)
+    const { isOver, readOnly } = this.composerOptions(conversation)
     const queue = conversation.queue
-    const state = JSON.stringify([this.answer?.saved.text, this.answer?.busy, queue.map((draft) => [draft.id, draft.isHeld, !!draft.deliveryWarning, conversation.canSendNow(draft)]), waits, isOver])
+    const state = JSON.stringify([readOnly, this.answer?.saved.text, this.answer?.busy, queue.map((draft) => [draft.id, draft.isHeld, !!draft.deliveryWarning, conversation.canSendNow(draft)]), waits, isOver])
     if (state === el.dataset['drawn'] && queue.every((draft, i) => draft === this.shownQueue[i])) return
     this.shownQueue = queue
     el.dataset['drawn'] = state
@@ -4300,6 +4316,7 @@ export class ChatView extends ItemView {
     if (waits && !checked && (!individual || queue.some(draft => !draft.deliveryWarning && !('stopped' in draft && draft.stopped)))) {
       textButton(el.createDiv({ cls: 'ai-chat__queue-send' }), t('aiChat.sendNow', 'Send now'), () => conversation.sendQueued())
     }
+    if (readOnly) el.querySelectorAll('button').forEach(button => { button.disabled = true })
   }
 
   /** Takes what waits out of its copy on this device first: it would come back otherwise. */
@@ -4390,7 +4407,8 @@ export class ChatView extends ItemView {
   private async send(draft: ChatDraft, source?: 'user'): Promise<void> {
     const { conversation, shown, manager, chatTab: tab } = this
     if (!conversation || !shown || !manager || !tab) return
-    if (!this.matchesThread(conversation) || !this.botMatches(this.shownOrigin().bot, !conversation.isBlank && !!conversation.sessionId)) {
+    if (!this.threadEnabled(conversation) || !this.matchesThread(conversation) ||
+        !this.botMatches(this.shownOrigin().bot, !conversation.isBlank && !!conversation.sessionId)) {
       this.screen?.composer.restore(draft)
       notifyGone()
       return
@@ -4398,7 +4416,7 @@ export class ChatView extends ItemView {
     if (shown.kind === 'new') return this.startInput(tab, draft)
     this.screen?.messages.showEnd()
     // The one before is not with the AI yet, though it may run already.
-    if (tab.resuming) {
+    if (tab.resuming || (this.thread && tab.sendingBotDraft)) {
       this.screen?.composer.restore(draft)
       return
     }
@@ -4479,7 +4497,7 @@ export class ChatView extends ItemView {
         }
         tab.resuming = undefined
         const before = !this.onlyBot && sessionId !== undefined && started.phase.kind === 'opening' ? started.items.length : undefined
-        if (this.onlyBot) this.submitRight(tab, started, draft, source)
+        if (this.onlyBot || this.thread) this.submitRight(tab, started, draft, source)
         else started.send(draft, source)
         const added = before === undefined ? undefined : started.items[before]
         if (added?.kind === 'user') openingMessages.set(started, { item: added, returned: false })
@@ -4701,7 +4719,7 @@ export class ChatView extends ItemView {
         this.scheduleList(change === 'persisted')
         this.scheduleDraw()
       }) ?? null
-    void this.settleTerminals()
+    if (!this.thread) void this.settleTerminals()
   }
 
   /** Windows is asked whether terminals work, which takes a moment. */

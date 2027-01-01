@@ -391,3 +391,97 @@ test('closing the thread during task startup revokes only the newly started time
   const again = await openThread()
   expect(again.contentEl.querySelector('textarea')?.value).toBe('wait for me')
 })
+
+function draftsHere() {
+  return Object.values((w['app'].loadLocalStorage('taskchute-plus.ai-chat-drafts.v1') ?? {}) as Record<string, string>)
+}
+
+function waitingHere() {
+  return w.manager!['deps'].sessionState!.load().flatMap(s => s.record.waiting?.map(row => row.text) ?? [])
+}
+
+test.each(['resuming', 'opening', 'close', 'queued', 'preparing'])('the fixed thread has one owner for a submitted draft during %s', async stage => {
+  const thread = await openThread()
+  let ready!: () => void
+  jest.spyOn(FakeAcpClient.prototype, 'start').mockImplementationOnce(function (this: FakeAcpClient) {
+    return new Promise<void>(resolve => { ready = () => { this.isRunning = true; resolve() } })
+  })
+  if (stage === 'resuming') {
+    submit(thread, 'Only once')
+    type(thread, 'Next draft')
+  } else if (stage === 'opening' || stage === 'close') submit(thread, 'Only once')
+  else connect(thread)
+  await w.pass(300)
+  const chat = thread['conversation']!
+  let prepared: (() => void) | undefined
+  if (stage === 'preparing') chat['deps'].readNote = () => new Promise(resolve => { prepared = () => resolve('context') })
+  if (stage === 'preparing' || stage === 'queued') {
+    ready()
+    await w.pass(300)
+    if (stage === 'queued') {
+      submit(thread, 'Busy')
+      await w.pass(300)
+    }
+    if (stage === 'preparing') thread['screen']!.composer.restore({
+      text: '', attachments: [{ kind: 'note', path: 'Context.md', name: 'Context.md' }],
+    })
+    submit(thread, 'Only once')
+    await w.pass(300)
+    if (stage === 'preparing') expect(prepared).toBeDefined()
+  }
+  type(thread, 'Next draft')
+  await w.pass(300)
+  const count = (rows: string[]) => rows.join('\n').split('Only once').length - 1
+  const inDraft = stage === 'resuming' || stage === 'opening' || stage === 'close'
+  expect([count(draftsHere()), count(waitingHere())]).toEqual(inDraft ? [1, 0] : [0, 1])
+  expect(draftsHere().join('\n')).toContain('Next draft')
+  if (stage === 'close') await views.pop()!.onClose()
+  if (inDraft) ready()
+  if (stage === 'preparing') prepared!()
+  if (stage === 'queued') w.processes[0].reply()
+  await w.pass(300)
+  const sent = w.processes.flatMap(agent => agent.messages)
+  expect(count(sent)).toBe(stage === 'close' ? 0 : 1)
+  expect(count(draftsHere())).toBe(stage === 'close' ? 1 : 0)
+  expect(draftsHere().join('\n')).toContain('Next draft')
+})
+
+test.each(['same', 'project', 'session'])('a disabled agent still has a guarded stop button in its thread (%s)', async change => {
+  const first = await openThread()
+  submit(first, 'working')
+  await w.pass(300)
+  submit(first, 'queued')
+  type(first, 'draft')
+  await w.pass(300)
+  await views.pop()!.onClose()
+  Object.assign(w, { hosts: ['codex'] })
+  const next = await openThread()
+  const input = next.contentEl.querySelector('textarea')!
+  expect(input.value).toBe('draft')
+  expect(input.readOnly).toBe(true)
+  expect(next.contentEl.querySelector('.ai-chat__send:disabled')).not.toBeNull()
+  const stop = next.contentEl.querySelector<HTMLButtonElement>('button[aria-label="Stop"]:enabled')!
+  expect(stop).not.toBeNull()
+  const target = w.manager!.getChatThreads()!.find('claude', 'past-b')!
+  if (change === 'project') target.project = 'Other.md'
+  if (change === 'session') target.sessionId = 'different'
+  stop.click()
+  await w.pass(300)
+  expect(w.processes[0].cancelled).toBe(change === 'same' ? 1 : 0)
+  expect(w.processes).toHaveLength(1)
+  expect(w.processes[0].messages).toEqual(['working'])
+  expect(input.value).toBe('draft')
+  expect(next.contentEl.textContent).toContain('queued')
+})
+
+test('a delayed terminal capability check cannot add terminal actions to a fixed thread', async () => {
+  let ready!: () => void
+  const pending = new Promise<void>(resolve => { ready = resolve })
+  const supports = jest.spyOn(w.manager!, 'supportsShellSessions').mockReturnValue(false)
+  jest.spyOn(w.manager!, 'settleShellSessionSupport').mockReturnValue(pending)
+  const thread = await openThread()
+  supports.mockReturnValue(true)
+  ready()
+  await w.pass(300)
+  expect(thread['screen']!.messages['toTerminal']).toBeUndefined()
+})
