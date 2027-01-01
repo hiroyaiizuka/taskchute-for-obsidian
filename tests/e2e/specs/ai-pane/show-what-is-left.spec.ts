@@ -17,9 +17,9 @@ const weekly = (poolId: string, label: string, usedPercent: number): QuotaPool =
 })
 
 async function talk(page: Page): Promise<void> {
-  await botView(page).getByRole("button", { name: "Talk" }).click()
-  await page.locator(".ai-chat textarea").fill("Hello")
-  await page.locator(".ai-chat textarea").press("Enter")
+  const input = botView(page).locator(".ai-chat__input")
+  await input.fill("Hello")
+  await input.press("Enter")
 }
 
 test("little left is told over the message box and beside the Bot, with the AI's logo", async ({ obsidian, home }, testInfo) => {

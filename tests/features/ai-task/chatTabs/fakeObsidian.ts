@@ -1,6 +1,6 @@
 /** Obsidian's own parts the chats need, over what the shared mock has. Imports nothing of `src`, as it is made before that is loaded. */
 
-type Item = { title: string; isLabel: boolean; press: () => void }
+type Item = { dom: HTMLElement; title: string; isLabel: boolean; press: () => void }
 
 /** A menu that is open; the last one opened is the one on screen. */
 class Menu {
@@ -8,8 +8,9 @@ class Menu {
   readonly items: Item[] = []
 
   addItem(fill: (item: unknown) => void): this {
-    const made: Item = { title: '', isLabel: false, press: () => undefined }
+    const made: Item = { dom: document.createElement('div'), title: '', isLabel: false, press: () => undefined }
     const item = {
+      dom: made.dom,
       setTitle: (title: string) => ((made.title = title), item),
       setIcon: () => item,
       setChecked: () => item,
@@ -19,6 +20,14 @@ class Menu {
     fill(item)
     this.items.push(made)
     return this
+  }
+
+  setUseNativeMenu(): this {
+    return this
+  }
+
+  hide(): void {
+    closeMenu()
   }
 
   addSeparator(): this {
@@ -117,10 +126,10 @@ class FuzzySuggestModal {
 }
 
 /** Chooses the first; false when there is none. */
-export function chooseFirst(): boolean {
+export function chooseFirst(title?: string): boolean {
   const modal = FuzzySuggestModal.last
   FuzzySuggestModal.last = null
-  const [first] = modal?.getItems() ?? []
+  const first = modal?.getItems().find(item => title === undefined || (item as { title: string }).title === title)
   if (first !== undefined) modal?.onChooseItem?.(first)
   return first !== undefined
 }

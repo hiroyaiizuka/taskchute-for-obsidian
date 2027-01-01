@@ -140,7 +140,7 @@ const open = new Set<Pane>()
 class Pane {
   readonly view: ChatView
 
-  constructor(room?: string) {
+  constructor(private readonly room?: string) {
     this.view = new ChatView({ app } as unknown as WorkspaceLeaf, host, room === undefined ? undefined : { id: room, room })
     open.add(this)
     void this.view.onOpen()
@@ -163,10 +163,19 @@ class Pane {
   }
 
   async press(selector: string, at = 0): Promise<void> {
+    if (selector === TALK) {
+      this.view.openNew({ bot: this.room })
+      await settle()
+      return
+    }
     const el = this.view.contentEl.querySelectorAll<HTMLElement>(selector)[at]
     if (!el) throw new Error(`No ${selector} on screen`)
     el.click()
     if (selector === PLUS) mockMenu.get('Claude')!()
+    if (selector === CLOSE_TAB) {
+      await settle()
+      Array.from(document.querySelectorAll<HTMLButtonElement>('.taskchute-confirm-modal button')).find(b => b.textContent === 'Close')?.click()
+    }
     await settle()
   }
 
@@ -214,7 +223,7 @@ class Pane {
   }
 }
 
-const TALK = '.ai-chat__start-button'
+const TALK = 'start ordinary Bot chat'
 const PLUS = '[data-focus="new"]'
 const TAB = '.ai-chat__tab-open'
 const CLOSE_TAB = '.ai-chat__tab-close'
@@ -288,12 +297,12 @@ describe('a new chat on the right, while something is half written to a Bot', ()
     await bot.send('How are things?')
     await bot.press(PLUS)
     bot.write('half in the second')
-    await bot.press(TAB, 0)
+    await bot.press(TAB, 1)
     expect(bot.input?.value).toBe('')
     await new Pane().newChat()
 
-    expect(bot.tabs).toEqual(['How are things?', 'New chat'])
-    await bot.press(TAB, 1)
+    expect(bot.tabs).toEqual(['Home chat', 'How are things?', 'New chat'])
+    await bot.press(TAB, 2)
     expect(bot.input?.value).toBe('half in the second')
   })
 
@@ -354,7 +363,7 @@ describe('a Bot that is made, with a chat that begins by itself', () => {
     await before.paste('plan.png')
     await before.close()
     const made = await madeBot(b)
-    expect(made.tabs).toEqual(['Settle your role'])
+    expect(made.tabs).toEqual(['Home chat', 'Settle your role'])
     expect(made.input?.value).toBe('')
     made.write('half for B')
     await made.paste('role.png')
@@ -382,8 +391,8 @@ describe('what is being written goes along', () => {
     await settle()
     await bot.pick('Claude')
     expect(bot.input?.value).toBe('second')
-    expect(bot.tabs).toHaveLength(2)
-    await bot.press(TAB, 0)
+    expect(bot.tabs).toHaveLength(3)
+    await bot.press(TAB, 1)
     expect(bot.input?.value).toBe('first')
   })
 
@@ -394,7 +403,7 @@ describe('what is being written goes along', () => {
     await bot.paste('plan.png')
     await bot.pick('Codex')
     expect(live()).toEqual([])
-    expect(bot.tabs).toEqual(['New chat', 'New chat'])
+    expect(bot.tabs).toEqual(['Home chat', 'New chat'])
     expect(bot.images).toEqual(['plan.png'])
     await bot.press(TAB, 0)
     expect(bot.images).toEqual([])
@@ -417,7 +426,7 @@ describe('what is being written goes along', () => {
     bot.write('half for the bot')
     await bot.pick('Codex')
     expect(bot.input?.value).toBe('half for the bot')
-    expect(bot.tabs).toEqual(['New chat'])
+    expect(bot.tabs).toEqual(['Home chat', 'New chat'])
     expect(live()).toEqual(['run-2'])
   })
 
@@ -495,8 +504,16 @@ async function draftsWith(room: string): Promise<[string | undefined, (string | 
   const pane = new Pane(room)
   await settle()
   const found: [string | undefined, (string | null)[]][] = []
-  for (let at = 0; at < pane.tabs.length; at += 1) {
-    await pane.press(TAB, at)
+  // A missing run selects a neighbour. Count each resulting tab once, including the home.
+  const seen = new Set<string>()
+  for (const tab of Array.from(pane.view.contentEl.querySelectorAll<HTMLElement>('.ai-chat__tab'))) {
+    const id = tab.dataset['chat']
+    const current = Array.from(pane.view.contentEl.querySelectorAll<HTMLElement>('.ai-chat__tab')).find(el => el.dataset['chat'] === id)
+    current?.querySelector<HTMLElement>(TAB)?.click()
+    await settle()
+    const shown = pane.view.contentEl.querySelector<HTMLElement>('.ai-chat__tab.is-active')?.dataset['chat']
+    if (!shown || seen.has(shown)) continue
+    seen.add(shown)
     if (pane.input?.value || pane.images.length > 0) found.push([pane.input?.value, pane.images])
   }
   return found
@@ -550,9 +567,9 @@ describe.each([
     ['when a new chat is asked for', async (bot) => {
       await bot.press(PLUS)
       expect([bot.input?.value, bot.images]).toEqual(['', []])
-      await bot.press(TAB, 0)
+      await bot.press(TAB, 1)
     }, 'half', ['plan.png']],
-    ['when its own tab is pressed', (bot) => bot.press(TAB), 'half', ['plan.png']],
+    ['when its own tab is pressed', (bot) => bot.press(TAB, 1), 'half', ['plan.png']],
   ])('%s', async (_when, act, text, images) => {
     const [room, bot] = await halfWritten()
     await slowly(slow, async () => {
@@ -584,7 +601,7 @@ describe('what is written to a Bot stays when a past chat is pressed, and the em
     await bot.pick('Claude')
     bot.write('half')
     await bot.paste('plan.png')
-    expect(bot.tabs).toEqual(['New chat', 'Of last week', 'New chat'])
+    expect(bot.tabs).toEqual(['Home chat', 'Of last week', 'New chat', 'New chat'])
     await slowly('readInstructions', async () => {
       await bot.pick('Codex')
       await bot.press(TAB, 1)
@@ -696,7 +713,18 @@ test('a chat with a Bot that was closed with × or sent to holds nothing back', 
   await bot.send('How are things?')
   // An empty one after it.
   await bot.press(PLUS)
-  await bot.press(TAB, 0)
+  await bot.press(TAB, 1)
   await new Pane().newChat()
   expect(live()).toEqual(['run-2', 'run-3'])
+})
+
+test('what is being written in Home goes along to the other AI and stays in one Home tab', async () => {
+  const bot = new Pane(newBot())
+  await settle()
+  bot.write('half in home')
+  await settle()
+  await bot.pick('Codex')
+  expect(bot.input?.value).toBe('half in home')
+  expect(bot.tabs).toEqual(['Home chat'])
+  expect(live()).toEqual(['run-2'])
 })

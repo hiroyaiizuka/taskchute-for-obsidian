@@ -68,14 +68,14 @@ const KEPT: readonly (readonly Step[])[] = [
   ['new', 'write', 'row:a', 'middle', 'new', 'write', 'pane:other', 'tab:0', 'send', 'reply', 'pane:other', 'send'],
   ['middle', 'new', 'write', 'past', 'past:first', 'pane:other', 'new', 'pane:other', 'tab:1', 'send'],
   ['middle', 'new', 'write', 'send', 'reply', 'new', 'write', 'tab:1', 'write', 'tab:2', 'send', 'x:1', 'x:1', 'yes'],
-  ['middle', 'past', 'past:first', 'write', 'new', 'write', 'tab:0', 'send', 'reply', 'tab:1', 'new:codex', 'send'],
+  ['middle', 'past', 'past:first', 'write', 'new', 'write', 'tab:1', 'send', 'reply', 'tab:2', 'new:codex', 'send'],
   ['row:a', 'write', 'middle', 'past', 'past:first', 'write', 'put', 'pane:other', 'enter', 'tab:0', 'send', 'reply'],
   ['middle', 'past', 'past:first', 'put', 'reload', 'close', 'middle', 'write', 'send'],
   // One that nothing was sent in before is not among the chats that are known yet.
   ['middle', 'new', 'reload', 'write', '~send', 'past', 'past:first', 'disk:no'],
   ['files', 'middle', 'past', 'past:first', 'write', '~send', 'close', 'middle', 'disk:no'],
   // A tab in the middle that was not opened since its pane was made.
-  ['files', 'close', 'middle', 'past', 'past:first', 'write', 'send', 'write', 'send', 'new', 'reload', 'x:0'],
+  ['files', 'close', 'middle', 'past', 'past:first', 'write', 'send', 'write', 'send', 'new', 'reload', 'x:1'],
   // A chat with the Bot is closed on the right, while another one is open in the middle.
   ['files', 'middle', 'new', 'pane:other', 'row:bot', 'write', 'send', 'write', 'send', 'row:close', 'yes'],
   // The buttons of a waiting message are pressed twice before the row is drawn again.

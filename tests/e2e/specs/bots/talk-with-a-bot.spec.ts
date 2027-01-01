@@ -12,7 +12,7 @@ test.use({ isolatedHome: true })
 
 const chat = (page: Page): Locator => page.locator(".ai-chat")
 
-const startChat = (page: Page): Promise<void> => botView(page).getByRole("button", { name: "Talk to the bot" }).click()
+const startChat = (page: Page): Promise<void> => botView(page).locator(".ai-chat__input").click()
 
 test("Send and Stop stay equally inset in the Bot composer", async ({ obsidian, home }) => {
   const { page } = obsidian
@@ -101,6 +101,8 @@ test("what a Bot made is below its reply, and among its outputs", async ({ obsid
   await say("Compare them")
   const products = chat(page).locator(".ai-chat__products")
   await expect(products.locator(".ai-product")).toHaveText(["PricesNote", "Compare the pricesArtifact"])
+  await expect(chat(page).locator(".ai-chat__work > summary")).toHaveText("2 steps")
+  await expect(chat(page).locator(".ai-chat__work .ai-chat__products")).toHaveCount(0)
   await say("Change it")
   await expect(products.last().locator(".ai-product")).toHaveText(["Compare the pricesArtifact · Updated, version 2"])
 
@@ -120,8 +122,8 @@ test("a Bot uses its tools for what the user asks, once the user allows it", asy
   await enableAiTasks(page, agent.cli)
   await makeBot(page)
   await startChat(page)
-  await expect(chat(page).locator(".ai-chat-mode__trigger")).toHaveText("Auto")
   await chat(page).locator("textarea").fill("Show me my tasks with tco")
+  await expect(chat(page).locator(".ai-chat-mode__trigger")).toHaveText("Auto")
   await chat(page).locator("textarea").press("Enter")
   const card = page.locator(".ai-chat__card", { hasText: "tco list" })
   await expect(card).toBeVisible()
@@ -286,6 +288,7 @@ test("the chat and what waits are side by side, and where it is narrow the rest 
   await expect(botView(page).locator(".tc-bot-item-row")).toHaveCount(1)
   await botView(page).locator(".tc-bot-item-row").click()
   await startChat(page)
+  await chat(page).locator("textarea").fill("Draft for the bot")
   const pickers = chat(page).locator(".ai-chat__pickers")
   await expect(pickers.locator(".ai-chat-mode__trigger")).toHaveText("Auto")
 
@@ -334,26 +337,29 @@ test("the chats with a Bot are tabs: a new one, back to the first, closed and op
   const agent = writeFakeAgent(home!, { readable: true, turns: [[reply("Hello.")]] })
   await enableAiTasks(page, agent.cli)
   await makeBot(page)
+  await page.setViewportSize({ width: 1920, height: 900 })
   const tabs = chat(page).locator(".ai-chat__tab")
   const input = chat(page).locator("textarea")
-  await expect(tabs).toHaveText(["New chat"])
-  await startChat(page)
+  await expect(tabs).toHaveText(["Home chat"])
+  await expect(tabs.first().locator(".ai-chat__tab-close")).toHaveCount(0)
+  await chat(page).locator(".ai-chat__new").click()
+  await page.locator(".menu-item", { hasText: "Claude" }).first().click()
   await input.fill("How are things?")
   await input.press("Enter")
   await expect(chat(page).locator(".ai-chat__reply")).toHaveText("Hello.")
-  await expect(tabs).toHaveText(["How are things?"])
+  await expect(tabs).toHaveText(["Home chat", "How are things?"])
 
   // Each chat has an AI of its own.
   writeFakeAgent(home!, { turns: [[reply("Let me see."), "until-stopped"]] })
   await input.fill("Half written")
   await chat(page).locator(".ai-chat__new").click()
   await page.locator(".menu-item", { hasText: "Claude" }).first().click()
-  await expect(tabs).toHaveText(["How are things?", "New chat"])
+  await expect(tabs).toHaveText(["Home chat", "How are things?", "New chat"])
   await expect(input).toHaveValue("")
   await input.fill("Look around")
   await input.press("Enter")
   await expect(tabs.last().locator(".ai-chat__state")).toHaveClass(/is-working/)
-  await tabs.first().getByRole("tab").click()
+  await tabs.nth(1).getByRole("tab").click()
   await expect(input).toHaveValue("Half written")
   await expect(chat(page).locator('[data-kind="user"]')).toHaveText("How are things?")
 
@@ -374,11 +380,11 @@ test("the chats with a Bot are tabs: a new one, back to the first, closed and op
   await tabs.last().getByRole("button", { name: "Close" }).click()
   const modal = page.locator(".modal", { hasText: "Look around" })
   await modal.getByRole("button", { name: "Cancel" }).click()
-  await expect(tabs).toHaveCount(2)
+  await expect(tabs).toHaveCount(3)
   await tabs.last().hover()
   await tabs.last().getByRole("button", { name: "Close" }).click()
   await modal.getByRole("button", { name: "Stop and close" }).click()
-  await expect(tabs).toHaveText(["How are things?"])
+  await expect(tabs).toHaveText(["Home chat", "How are things?"])
   const live = () =>
     page.evaluate((id) => {
       const manager = (window.app.plugins.plugins[id] as { aiTaskManager: { getRuns(): { status: string }[] } }).aiTaskManager
@@ -386,13 +392,16 @@ test("the chats with a Bot are tabs: a new one, back to the first, closed and op
     }, PLUGIN_ID)
   await expect.poll(live).toBe(1)
 
-  // Nothing is going on in this one: closed at once, and there again from the past ones.
-  await tabs.first().getByRole("button", { name: "Close" }).click()
-  await expect(tabs).toHaveText(["New chat"])
+  // The unsent draft is included in the close confirmation.
+  await tabs.nth(1).hover()
+  await tabs.nth(1).getByRole("button", { name: "Close" }).click()
+  await page.locator(".taskchute-confirm-modal").getByRole("button", { name: "Close", exact: true }).click()
+  await expect(tabs).toHaveText(["Home chat"])
   await expect.poll(live).toBe(0)
   const starts = agent.starts()
-  await botView(page).locator(".bot-view__chat", { hasText: "How are things?" }).click()
-  await expect(tabs).toHaveText(["How are things?"])
+  await botView(page).locator(".bot-view__all-chats").click()
+  await botView(page).locator(".bot-view__history-chat", { hasText: "How are things?" }).click()
+  await expect(tabs).toHaveText(["Home chat", "How are things?"])
   await expect(chat(page).locator(".ai-chat__reply")).toHaveText("Hello.")
   expect(agent.starts()).toEqual(starts)
 })
@@ -402,7 +411,7 @@ test("no agent starts before the user wants to talk, and the chats on the right 
   const agent = writeFakeAgent(home!, { turns: [[reply("Hello.")]] })
   await enableAiTasks(page, agent.cli)
   await makeBot(page)
-  const start = botView(page).getByRole("button", { name: "Talk to the bot" })
+  const start = botView(page).locator(".ai-chat__input")
   await start.evaluate((el) => el.setAttribute("data-first", ""))
   expect(agent.starts()).toEqual([])
 

@@ -71,7 +71,7 @@ test("a command of a Bot in the middle is put in a terminal of the pane on the r
   writePlainPrompt(home!)
   await enableAiTasks(page, writeFakeAgent(home!, { turns: [[reply(ONE_LINE)]] }).cli)
   await makeBot(page)
-  await botView(page).getByRole("button", { name: "Talk to the bot" }).click()
+  await botView(page).locator(".ai-chat__input").click()
   const middle = botView(page).locator(".ai-chat")
   await input(page).fill("How do I see its version?")
   await input(page).press("Enter")
