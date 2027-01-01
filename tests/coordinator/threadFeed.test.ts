@@ -368,7 +368,7 @@ test('a concurrent refusal refreshes the other subscription even when the first 
   } finally { off() }
 })
 
-test.each(['copy', 'failed copy', 'queued'] as const)('resolving during a reply protects the one outstanding message: %s', async state => {
+test.each(['copy', 'failed copy', 'missing copy', 'queued'] as const)('resolving during a reply protects the one outstanding message: %s', async state => {
   watch()
   const manager = world.manager!
   const run = await manager.startAgentSession({ host, name: 'Chat', project, cwd: '/vault', prompt: 'Hello' })
@@ -378,6 +378,7 @@ test.each(['copy', 'failed copy', 'queued'] as const)('resolving during a reply 
   expect(message).toMatchObject({ text: 'Hello', handed: true, attempt: 1, evidence: 'unknown' })
   if (state === 'queued') live.send({ text: 'Not yet', attachments: [] }, 'user')
   if (state === 'failed copy') jest.spyOn(manager, 'prepareChatClose').mockReturnValue('unsaved')
+  if (state === 'missing copy') jest.spyOn(manager, 'prepareChatClose').mockReturnValue('saved')
   await world.pass(100)
   const halt = jest.spyOn(manager, 'stopRun')
   const result = await applyThreadAction(plugin, project, latest().groups.working[0], { kind: 'resolve' })
@@ -517,12 +518,13 @@ test.each(['released', 'retained', 'foreign', 'replacement'] as const)('a resume
   expect((await answer).outcome).toBe('selected')
 })
 
-test.each(['exact', 'sibling', 'later', 'changed', 'not stopped', 'no evidence', 'draft', 'uncaptured', 'old completion', 'unknown start'] as const)(
+test.each(['exact', 'sibling', 'later', 'changed', 'not stopped', 'no evidence', 'draft', 'uncaptured',
+  'old completion', 'unknown start', 'unverified copy'] as const)(
   'resolves only the timer of the shown run: %s', async state => {
     const manager = world.manager!
     const run = await manager.startAgentSession({ host, name: 'Chat', project, cwd: '/vault', prompt: 'Hello' })
     await world.pass(300)
-    world.processes[0].reply()
+    if (state !== 'unverified copy') world.processes[0].reply()
     await world.pass(300)
     const thread = manager.getChatThreads()!.find(host, run.sessionId)!
     const instanceId = 'instance'
@@ -556,9 +558,11 @@ test.each(['exact', 'sibling', 'later', 'changed', 'not stopped', 'no evidence',
     if (state === 'draft') files.app.loadLocalStorage = () => ({ ['run:' + run.id]: 'unsent' })
     watch()
     await world.pass(100)
-    const result = await applyThreadAction(plugin, project, latest().groups.resting[0], { kind: 'resolve' })
+    const group = state === 'unverified copy' ? 'working' : 'resting'
+    const result = await applyThreadAction(plugin, project, latest().groups[group][0], { kind: 'resolve' })
     expect(fallback).not.toHaveBeenCalled()
-    expect(stopTimer).toHaveBeenCalledTimes(['sibling', 'later', 'draft', 'uncaptured', 'old completion', 'unknown start'].includes(state) ? 0 : 1)
+    const unsafe = ['sibling', 'later', 'draft', 'uncaptured', 'old completion', 'unknown start', 'unverified copy']
+    expect(stopTimer).toHaveBeenCalledTimes(unsafe.includes(state) ? 0 : 1)
     if (stopTimer.mock.calls.length) expect(stopTimer.mock.calls[0][2].timer).toEqual(timer)
     expect(result).toBe(state === 'exact' ? 'saved' : state === 'changed' ? 'stale' : 'unverified')
     expect(halt).toHaveBeenCalledTimes(state === 'exact' ? 1 : 0)
