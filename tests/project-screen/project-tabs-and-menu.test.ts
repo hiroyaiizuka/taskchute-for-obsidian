@@ -967,7 +967,11 @@ function rightList(plugin: TaskChutePluginLike, project = zeta) {
     createIn, createForGoal, chooseProject: jest.fn(),
   })
   list.render()
-  const row = (path: string) => list.el.querySelector<HTMLElement>(`[data-note="${path}"] .ai-chat__group-head`)!
+  const row = (path: string) => {
+    const kind = path === goal ? 'goals' : 'projects'
+    list.el.querySelector<HTMLButtonElement>(`.ai-chat__kinds [data-kind="${kind}"][aria-pressed="false"]`)?.click()
+    return list.el.querySelector<HTMLElement>(`[data-note="${path}"] .ai-chat__group-head`)!
+  }
   const notes = () => Array.from(list.el.querySelectorAll<HTMLElement>('[data-note]'), el => el.dataset.note)
   const menu = () => row(project).querySelector('button')!.click()
   return { row, notes, list, menu, createIn, createForGoal }
