@@ -2193,6 +2193,9 @@ export const en = {
     copied: "Copied",
   },
   projectConversation: {
+    planQuestion: "Proceed with this plan?",
+    proceed: "Proceed · {mode}",
+    keepPlanning: "Keep planning",
     greeting: "What would you like to work on?",
     waitingHint: "Waiting messages stay here until you send them.",
     hold: "Add to waiting messages",

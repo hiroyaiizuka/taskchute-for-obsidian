@@ -3692,8 +3692,8 @@ describe('project settings across turns', () => {
     }
   }
 
-  async function started() {
-    const { launch, plugin, app } = await throughManager('claude')
+  async function started(host: 'claude' | 'codex' = 'claude') {
+    const { launch, plugin, app } = await throughManager(host)
     const screen = await launch(configure)
     screen.submit('start')
     await flush()
@@ -3717,37 +3717,107 @@ describe('project settings across turns', () => {
     client.events.onConfig?.(client.configOptions, value)
   }
 
-  async function answerPlan(optionId: string, rejectMapped = false, bypassKind: PermissionOption['kind'] = 'allow_always') {
-    const screen = await started()
+  const planText = '1. 内容を整理する。\n2. 案内文を作る。'
+  async function requestPlan(variant: string, locale: 'ja' | 'en' = 'en') {
+    setObsidianLanguage(locale)
+    const screen = await started(variant === 'codex' ? 'codex' : 'claude')
     const { client, root, submit } = screen
-    chooseMode(root, 'plan')
+    chooseMode(root, locale === 'ja' ? '計画' : 'plan')
     await flush()
     submit('make a plan')
     await flush()
+    const names: Record<string, string> = variant === 'missing names' ? { plan: 'Plan' } : {
+      plan: 'Plan', default: variant === 'custom' ? 'Always ask' : 'Manual', auto: 'Auto', acceptEdits: 'Accept edits',
+    }
+    client.configOptions[2] = {
+      ...client.configOptions[2], type: 'select', currentValue: 'plan',
+      options: Object.entries(names).map(([value, name]) => ({ value, name })),
+    }
+    notifyMode(client, 'plan')
     const options: PermissionOption[] = [
-      { optionId: 'exit-plan-auto', name: 'Auto', kind: rejectMapped ? 'reject_once' : 'allow_always' },
-      { optionId: 'exit-plan-bypass', name: 'Bypass permissions', kind: bypassKind },
-      { optionId: 'exit-plan-default', name: 'Manual', kind: 'allow_once' },
-      { optionId: 'reject', name: 'Keep planning', kind: 'reject_once' },
+      { optionId: 'exit-plan-auto', name: 'Yes, and use auto mode', kind: 'allow_always' },
+      { optionId: 'exit-plan-bypass', name: 'Yes, and bypass permissions', kind: 'allow_always' },
+      { optionId: 'exit-plan-default', name: 'Yes, manually approve edits', kind: 'allow_once' },
+      { optionId: 'reject', name: 'No, keep planning', kind: 'reject_once' },
     ]
-    if (optionId === 'exit-plan-accept-edits') options[0] = { optionId, name: 'Accept edits', kind: 'allow_always' }
-    if (optionId === 'other') options[0] = { optionId, name: 'Other', kind: 'allow_once' }
-    const answer = client.events.onPermission({
-      sessionId: 'session-1', toolCall: { toolCallId: 'plan', title: 'ExitPlanMode' },
-      options,
-    }, new AbortController().signal)
+    if (variant === 'edits') options.splice(0, 2, { optionId: 'exit-plan-accept-edits', name: 'Yes, auto-accept edits', kind: 'allow_always' })
+    if (variant === 'bypass first') [options[0], options[1]] = [options[1], options[0]]
+    if (variant === 'unknown') options.push({ optionId: 'other', name: 'Other', kind: 'allow_once' })
+    if (variant === 'duplicate') options.push(options[0])
+    if (variant === 'mapped rejection') options[0].kind = 'reject_once'
+    if (variant === 'one-time bypass') options[1].kind = 'allow_once'
+    const title = variant === 'custom' ? 'Ready to code?' : variant === 'missing names' ? 'ExitPlanMode' : 'Approve Plan'
+    const toolCall = { toolCallId: 'plan', title }
+    const content = [{ type: 'content' as const, content: { type: 'text' as const, text: planText } }]
+    const update = variant === 'bypass first'
+    client.events.onUpdate({ sessionUpdate: 'tool_call', ...toolCall, kind: 'switch_mode',
+      content: update || variant === 'no text' ? [] : content })
+    if (update) client.events.onUpdate({ sessionUpdate: 'tool_call_update', ...toolCall, kind: 'switch_mode', content })
+    const answer = client.events.onPermission({ sessionId: 'session-1', toolCall, options }, new AbortController().signal)
     await flush()
-    const buttons = Array.from(root.querySelectorAll<HTMLButtonElement>('.ai-chat__permission button'))
-    const visible = options.filter(option => option.optionId !== 'exit-plan-bypass')
-    expect(buttons.map(button => button.textContent)).toEqual(visible.map(option =>
-      (option.kind === 'reject_once' ? 'Do not allow' : 'Allow') + ' · ' + option.name))
-    buttons[visible.findIndex(option => option.optionId === optionId)].click()
+    const card = root.querySelector<HTMLElement>('.ai-chat__permission')!
+    const buttons = Array.from(card.querySelectorAll('button'))
+    return { screen, card, buttons, answer }
+  }
+
+  async function answerPlan(optionId: string, variant = 'auto', locale: 'ja' | 'en' = 'en') {
+    const edits = optionId === 'exit-plan-accept-edits'
+    const { screen, card, buttons, answer } = await requestPlan(edits ? 'edits' : variant, locale)
+    const labels = buttons.map(button => button.textContent)
+    if (variant === 'unknown' || variant === 'mapped rejection') {
+      expect(card.firstElementChild?.textContent).toBe('Allow this?')
+      expect(card.textContent).toContain('Approve Plan')
+      expect(card.textContent).not.toContain('bypass')
+      buttons[variant === 'unknown' ? 3 : 0].click()
+    } else {
+      const ja = locale === 'ja'
+      expect(card.firstElementChild?.textContent).toBe(ja ? 'この計画で進めますか？' : 'Proceed with this plan?')
+      expect(card.textContent).not.toMatch(/Approve Plan|ExitPlanMode|Ready to code/)
+      expect(card.querySelector('pre')?.textContent).toBe(planText)
+      expect(labels).toEqual(ja
+        ? ['進める · 毎回確認', edits ? '進める · 編集を自動で許可' : '進める · 自動', '計画を続ける']
+        : [variant === 'custom' ? 'Proceed · Always ask' : 'Proceed · Manual', edits ? 'Proceed · Accept edits' : 'Proceed · Auto', 'Keep planning'])
+      buttons[optionId === 'reject' ? 2 : optionId === 'exit-plan-default' ? 0 : 1].click()
+    }
     expect(await answer).toEqual({ outcome: 'selected', optionId })
     return screen
   }
 
-  test('the plan card also hides bypass if offered as a one-time permission', async () => {
-    const { view, manager } = await answerPlan('reject', false, 'allow_once')
+  test.each(['ja', 'en'] as const)('plan card orders Claude choices and returns each answer by id in %s', async locale => {
+    for (const [id, variant] of [['exit-plan-auto', 'auto'], ['exit-plan-default', 'bypass first'],
+      ['exit-plan-accept-edits', 'edits'], ['reject', 'bypass first'], ['exit-plan-auto', 'missing names'], ['exit-plan-default', 'custom']]) {
+      const { view, manager } = await answerPlan(id, variant, locale)
+      await view.onClose()
+      manager.dispose()
+    }
+  })
+
+  test.each(['one-time bypass', 'duplicate', 'codex', 'no text'])('plan card keeps the original prompt for %s', async variant => {
+    const { screen, card, buttons, answer } = await requestPlan(variant)
+    expect(card.firstElementChild?.textContent).toBe('Allow this?')
+    expect(card.textContent).toContain('Approve Plan')
+    expect(card.textContent).not.toContain('bypass')
+    expect(buttons.map(b => b.textContent)).toContain('Allow · Yes, manually approve edits')
+    buttons[buttons.length - 1].click()
+    expect(await answer).toEqual({ outcome: 'selected', optionId: 'reject' })
+    await screen.view.onClose()
+    screen.manager.dispose()
+  })
+
+  test.each(['Edit Brief.md', 'Run command'])('ordinary permission card keeps its labels for %s', async title => {
+    const { client, root, submit, view, manager } = await started()
+    submit('start a task')
+    await flush()
+    const answer = client.events.onPermission({
+      sessionId: 'session-1', toolCall: { toolCallId: 'task', title,
+        content: [{ type: 'content', content: { type: 'text', text: 'Details' } }] },
+      options: [{ optionId: 'yes', name: 'Yes', kind: 'allow_once' }, { optionId: 'reject', name: 'No', kind: 'reject_once' }],
+    }, new AbortController().signal)
+    await flush()
+    const card = root.querySelector<HTMLElement>('.ai-chat__permission')!
+    expect(Array.from(card.children, el => el.textContent)).toEqual(['Allow this?', title, 'Details', 'Allow', 'Do not allow'])
+    card.querySelector('button')!.click()
+    expect(await answer).toEqual({ outcome: 'selected', optionId: 'yes' })
     await view.onClose()
     manager.dispose()
   })
@@ -3780,7 +3850,8 @@ describe('project settings across turns', () => {
     ['after reply', 'exit-plan-auto'], ['after reconnect', 'exit-plan-auto'],
     ['display mismatch', 'exit-plan-default'], ['keep planning', 'reject'], ['mapped rejection', 'exit-plan-auto'],
   ])('plan card cannot authorize %s', async (reason, id) => {
-    const { client, agents, root, submit, view, manager } = await answerPlan(id, reason === 'mapped rejection')
+    const variant = reason === 'mapped rejection' ? reason : id === 'other' ? 'unknown' : 'auto'
+    const { client, agents, root, submit, view, manager } = await answerPlan(id, variant)
     client.say('working')
     if (reason === 'after reconnect') {
       client.die()

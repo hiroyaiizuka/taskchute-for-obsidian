@@ -5,7 +5,8 @@ import { showConfirmModal } from '@/ui/modals/ConfirmModal'
 import { projectDisplayName } from '@/features/project/instructions/openProjectInstructionsEditor'
 import { isAiTaskFeatureAvailable } from '@/features/ai-task/availability'
 import { replyOnlyHost, replyOnlyHosts } from '@/features/ai-task/acp/replyOnlyHost'
-import { chatAgentName, permissionText, toolTitle } from '@/features/ai-task/chat/chatWording'
+import { choicesOf } from '@/features/ai-task/chat/chatLaunchSettings'
+import { agentText, chatAgentName, permissionText, toolTitle } from '@/features/ai-task/chat/chatWording'
 import { deliveryWarning, type ChatConversation } from '@/features/ai-task/chat/ChatConversation'
 import { threadKey } from '@/features/ai-task/chat/ChatThreadStore'
 import type { ChatAttachment, ChatItem } from '@/features/ai-task/chat/ChatTranscript'
@@ -21,6 +22,32 @@ import { signInCard, setupCard } from '@/features/ai-task/ui/chat/ChatCards'
 import { links, projectLinks, type Link } from './projectLinks'
 
 const projectWindows = new WeakMap<TFile, { subjectId: string; windows: Set<(id: string) => void> }>()
+
+function planLabels(active: ChatConversation, item: Extract<ChatItem, { kind: 'permission' }>) {
+  if (active.host !== 'claude' || !['Approve Plan', 'ExitPlanMode', 'Ready to code?'].includes(item.title)) return
+  const [body] = item.content
+  if (item.content.length !== 1 || body.type !== 'content' || body.content.type !== 'text' || !body.content.text.trim()) return
+  const choices = [
+    ['exit-plan-default', 'allow_once', 'default', 'Manual'],
+    ['exit-plan-accept-edits', 'allow_always', 'acceptEdits', 'Accept edits'],
+    ['exit-plan-auto', 'allow_always', 'auto', 'Auto'],
+    ['reject', 'reject_once'],
+    ['exit-plan-bypass', 'allow_always'],
+  ] as const
+  const options = new Map(item.options.map(option => [option.optionId, option]))
+  if (options.size !== item.options.length ||
+      item.options.some(option => !choices.some(([id, kind]) => id === option.optionId && kind === option.kind))) return
+  const modes = active.options.filter(option => option.category === 'mode').flatMap(choicesOf)
+  const labels = new Map<typeof item.options[number], string>()
+  for (const [id, , value, fallback] of choices) {
+    const option = options.get(id)
+    if (!option || id === 'exit-plan-bypass') continue
+    labels.set(option, value ? t('projectConversation.proceed', undefined, {
+      mode: agentText(modes.find(mode => mode.value === value)?.name ?? fallback),
+    }) : t('projectConversation.keepPlanning'))
+  }
+  return labels
+}
 
 function historyOf(items: readonly ChatItem[]) {
   let hash = 5381
@@ -485,24 +512,26 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     const run = manager?.getRun(id)
     const snapshot = JSON.stringify(item)
     const card = log.createDiv({ cls: 'ai-chat__card ai-chat__permission' })
-    card.createDiv({ text: t('aiChat.permission.title') })
-    card.createDiv({ text: toolTitle(item.title) })
+    const plan = planLabels(active, item)
+    card.createDiv({ text: t(plan ? 'projectConversation.planQuestion' : 'aiChat.permission.title') })
+    if (!plan) card.createDiv({ text: toolTitle(item.title) })
     let known = !!item.title.trim()
     for (const part of item.content) {
       if (part.type === 'diff') card.createEl('pre', { text: part.path + '\n' + (part.oldText ?? '') + '\n→\n' + part.newText })
-      else if (part.type === 'content' && part.content.type === 'text') card.createEl('pre', { text: part.content.text })
+      else if (part.type === 'content' && part.content.type === 'text') card.createEl('pre', { cls: plan ? 'ai-chat__plain' : '', text: part.content.text })
       else known = false
     }
-    for (const option of item.options) {
+    for (const option of plan?.keys() ?? item.options) {
       // Full access must be confirmed in the permission picker, never on the plan card.
-      if (active.host === 'claude' && option.optionId === 'exit-plan-bypass') continue
+      if (option.optionId === 'exit-plan-bypass') continue
       const planChoice = active.host === 'claude' && option.kind === 'allow_always' &&
         ['exit-plan-auto', 'exit-plan-accept-edits'].includes(option.optionId)
       if (option.kind !== 'reject_once' && !(known && (option.kind === 'allow_once' || planChoice))) continue
       if (!option.optionId.trim() || item.options.filter(o => o.optionId === option.optionId).length !== 1) continue
       const action = t(option.kind === 'reject_once' ? 'aiChat.permission.reject' : 'aiChat.permission.allow')
       const detail = permissionText(option, item.options)
-      const choice = textButton(card, !detail || detail === action ? action : action + ' · ' + detail, () => {
+      const label = plan?.get(option) ?? (!detail || detail === action ? action : action + ' · ' + detail)
+      const choice = textButton(card, label, () => {
         if (!run || !view || readOnly || !log.contains(card) || chat !== active || active.phase.kind !== 'working' ||
             !active.items.includes(item) || JSON.stringify(item) !== snapshot || !sessionId || active.sessionId !== sessionId ||
             manager?.getRun(id) !== run || manager.getConversation(id) !== active || run.sessionId !== sessionId ||

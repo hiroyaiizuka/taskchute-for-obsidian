@@ -2186,6 +2186,9 @@ export const ja = {
     copied: "コピーしました",
   },
   projectConversation: {
+    planQuestion: "この計画で進めますか？",
+    proceed: "進める · {mode}",
+    keepPlanning: "計画を続ける",
     greeting: "何を進めますか？",
     waitingHint: "「今すぐ送る」を押すまで送信を保留します。",
     hold: "待つ文に追加",
