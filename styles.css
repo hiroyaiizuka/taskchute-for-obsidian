@@ -14872,6 +14872,8 @@ body.is-mobile .bot-view__chat-line > button.bot-view__chat-close {
 }
 
 .bot-view__history {
+  --bot-chat-row-height: 28px;
+  --bot-chat-row-indent: 44px;
   max-height: 36vh;
   overflow-y: auto;
 }
@@ -14883,18 +14885,13 @@ body.is-mobile .bot-view__chat-line > button.bot-view__chat-close {
   gap: var(--size-4-1);
   justify-content: space-between;
   width: 100%;
-  height: 26px;
+  height: var(--bot-chat-row-height, 26px);
   padding-block: 0;
-  padding-inline: 32px 8px;
+  padding-inline: var(--bot-chat-row-indent, 32px) 8px;
   background: none;
   box-shadow: none;
   color: var(--text-muted);
   font-size: var(--font-ui-small);
-}
-
-.bot-view__history > button {
-  height: 28px;
-  padding-inline-start: 44px;
 }
 
 body.is-mobile .bot-view__history > button {
