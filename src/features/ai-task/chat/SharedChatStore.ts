@@ -152,8 +152,9 @@ export class SharedChatStore {
     return normalizePath(`${this.folder()}/${id.replace(/[^\w-]/gu, '_')}.json`)
   }
 
-  private isOurs(path: string): boolean {
-    return path.startsWith(`${this.folder()}/`)
+  private isOurs(path: string, folder = this.folder()): boolean {
+    const marks = `${folder}/marks`
+    return path.startsWith(`${folder}/`) && path !== marks && !path.startsWith(`${marks}/`)
   }
 
   private scheduleReload(): void {
@@ -164,7 +165,8 @@ export class SharedChatStore {
   }
 
   private async readAll(): Promise<void> {
-    const files = listFilesInFolder(this.app, this.folder()).filter(({ extension }) => extension === 'json')
+    const folder = this.folder()
+    const files = listFilesInFolder(this.app, folder).filter(({ extension, path }) => extension === 'json' && this.isOurs(path, folder))
     const chats = new Map<string, SharedChat>()
     for (const file of files) {
       const { mtime, size } = file.stat

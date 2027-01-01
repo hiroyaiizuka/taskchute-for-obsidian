@@ -1983,6 +1983,7 @@ export const ja = {
     sendLater: "あとで送る",
     sendNow: "今すぐ送る",
     held: "未送信",
+    sending: "送信中",
     unsent: {
       draft: "下書き",
       unconfirmed: "送信未確認",
@@ -2126,6 +2127,19 @@ export const ja = {
     recheck: "もう一度確かめる",
     copy: "コピー",
     copied: "コピーしました",
+  },
+  threadPanel: {
+    title: "スレッド",
+    working: "作業中",
+    resting: "ひと区切り",
+    closed: "解決済み",
+    resolve: "解決",
+    back: "一覧に戻る",
+    now: "いま",
+    unavailable: "まとめを取得できません",
+    loadFailed: "スレッドの一覧を更新できませんでした。",
+    historyUnavailable: "この端末では会話の履歴を表示できません。会話を始めた端末で確認してください。",
+    empty: "このプロジェクトにはまだスレッドがありません。",
   },
   bot: {
     edit: "編集",

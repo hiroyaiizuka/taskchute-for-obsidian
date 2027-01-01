@@ -1990,6 +1990,7 @@ export const en = {
     sendLater: "Send later",
     sendNow: "Send now",
     held: "Not sent",
+    sending: "Sending",
     unsent: {
       draft: "Draft",
       unconfirmed: "Delivery unconfirmed",
@@ -2133,6 +2134,19 @@ export const en = {
     recheck: "Check again",
     copy: "Copy",
     copied: "Copied",
+  },
+  threadPanel: {
+    title: "Threads",
+    working: "Working",
+    resting: "Ready to review",
+    closed: "Resolved",
+    resolve: "Resolve",
+    back: "Back to list",
+    now: "Now",
+    unavailable: "Summary unavailable",
+    loadFailed: "Could not refresh threads.",
+    historyUnavailable: "Chat history is unavailable on this device. Check the device where you started the chat.",
+    empty: "This project has no threads yet.",
   },
   bot: {
     edit: "Edit",

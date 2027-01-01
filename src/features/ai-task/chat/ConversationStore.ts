@@ -185,19 +185,24 @@ export class ConversationStore {
   }
 
   /** Only "editable" saved this input. Keep the screen text on every other result. */
-  reserve(subjectId: string, input: ConversationInput, existingChatId?: string): ConversationResult {
+  reserve(subjectId: string, input: ConversationInput, existingChatId?: string, reservedId?: string): ConversationResult {
+    if (reservedId !== undefined && (existingChatId !== undefined || !present(reservedId))) return { status: 'stale' }
     return this.run(all => {
       if (existingChatId === undefined) {
         for (const slot of Object.keys(all)) {
           if (address(slot)?.[0] !== subjectId) continue
           const record = at(all, slot)
           if (!record) return { status: 'corrupt' }
-          if (record.target.sessionId === null && !record.needsSession) return this.existing(record)
+          if (record.target.sessionId === null && !record.needsSession) {
+            if (reservedId !== undefined && record.target.chatId !== reservedId) return { status: 'stale' }
+            return this.existing(record)
+          }
         }
       }
-      const id = existingChatId ?? this.runId()
+      const id = existingChatId ?? reservedId ?? this.runId()
       const slot = locate(all, id)
       if (slot) {
+        if (reservedId !== undefined) return { status: 'stale' }
         const record = at(all, slot)
         if (!existingChatId || !record || record.target.subjectId !== subjectId) return { status: 'corrupt' }
         return this.existing(record)

@@ -2,6 +2,7 @@ import { ItemView, Menu, Notice, setIcon, type TFile, type ViewStateResult, type
 import { t } from '@/i18n'
 import { VIEW_TYPE_BOT } from '@/types'
 import { isAiTaskFeatureAvailable, isAiTaskLicensed } from '@/features/ai-task/availability'
+import { mountProjectThreadPanel } from '@/features/coordinator/projectThreadPanel'
 import type { ChatView, OnlyBot } from '@/features/ai-task/ui/chat/ChatView'
 import { chatScreenChanged, type ChatScope } from '@/features/ai-task/chat/chatScreen'
 import { iconButton, textButton } from '@/features/ai-task/ui/chat/chatDom'
@@ -639,7 +640,7 @@ export class BotView extends ItemView {
       project.unload()
     }
     this.built = ''
-    this.mainEl.removeClasses(['is-project', 'is-bot'])
+    this.mainEl.removeClasses(['is-project', 'is-bot', 'has-threads'])
     this.mainEl.empty()
   }
 
@@ -661,11 +662,12 @@ export class BotView extends ItemView {
   private buildProject(path: string, hosts: string): void {
     const options = this.pendingProjectOptions
     this.pendingProjectOptions = undefined
-    this.openListButton(this.mainEl.createDiv({ cls: 'bot-view__bar' }))
+    const bar = this.mainEl.createDiv({ cls: 'bot-view__bar' })
+    this.openListButton(bar)
     if (hosts && this.projectRow && this.prepareProjectConversation) {
       const controller = new AbortController()
       this.conversation = controller
-      void this.openConversation(this.prepareProjectConversation, this.projectRow, hosts, controller.signal)
+      void this.openConversation(this.prepareProjectConversation, this.projectRow, hosts, controller.signal, bar)
       return
     }
     // The screen of the project, as in a tab of its own.
@@ -684,7 +686,9 @@ export class BotView extends ItemView {
     this.showWhenReady(project, path, options)
   }
 
-  private async openConversation(prepare: PrepareProjectConversation, file: TFile, hosts: string, signal: AbortSignal): Promise<void> {
+  private async openConversation(
+    prepare: PrepareProjectConversation, file: TFile, hosts: string, signal: AbortSignal, bar: HTMLElement,
+  ): Promise<void> {
     const { path } = file
     const current = () => !signal.aborted && this.projectRow === file && path === file.path &&
       this.isOpenProject(file) && hosts === this.conversationHosts()
@@ -696,7 +700,28 @@ export class BotView extends ItemView {
         return
       }
       signal.addEventListener('abort', () => view.dispose(), { once: true })
-      this.mainEl.appendChild(view.containerEl)
+      if (typeof this.plugin.aiTaskManager?.onChange !== 'function') {
+        this.mainEl.appendChild(view.containerEl)
+        return
+      }
+      this.mainEl.addClass('has-threads')
+      const columns = this.mainEl.createDiv('bot-view__columns')
+      columns.appendChild(view.containerEl)
+      columns.createDiv('bot-view__shade').addEventListener('click', () => this.toggleSide())
+      const side = columns.createDiv('bot-view__side')
+      side.addEventListener('keydown', event => {
+        if (event.key !== 'Escape' || !this.isDrawerOpen) return
+        event.stopPropagation()
+        this.toggleSide()
+      })
+      const close = iconButton(side, 'x', t('common.close'), () => this.toggleSide())
+      close.addClass('bot-view__close-side')
+      this.sideButton = textButton(bar, t('threadPanel.title'), () => {
+        this.toggleSide()
+        if (this.isDrawerOpen) close.focus()
+      }, 'bot-view__threads-toggle')
+      this.showSide()
+      signal.addEventListener('abort', mountProjectThreadPanel(side, this.plugin, path), { once: true })
     } catch (error) {
       if (signal.aborted) return
       if (current()) {
@@ -751,6 +776,7 @@ export class BotView extends ItemView {
   }
 
   private get isSideOpen(): boolean {
+    if (this.conversation) return this.isWide || this.isDrawerOpen
     if (!this.chat) return true
     return this.isWide ? this.app.loadLocalStorage(SIDE_CLOSED_STORAGE_KEY) !== true : this.isDrawerOpen
   }
