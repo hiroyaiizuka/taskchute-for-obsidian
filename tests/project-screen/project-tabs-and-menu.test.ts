@@ -12,7 +12,7 @@ import { ConversationStore } from '@/features/ai-task/chat/ConversationStore'
 import { Device, flush } from '@tests/features/ai-task/aiRunTurnsHarness'
 import { AcpAuthRequiredError, AcpExitError } from '@/features/ai-task/acp/AcpClient'
 import { AcpRequestError } from '@/features/ai-task/acp/AcpConnection'
-import { fakeConversation, type FakeAcpClient } from '@tests/features/ai-task/chat/fakeAcpClient'
+import { fakeConversation, FakeAcpClient } from '@tests/features/ai-task/chat/fakeAcpClient'
 import { ChatThreadStore, type ChatThread } from '@/features/ai-task/chat/ChatThreadStore'
 import type { ChatItem } from '@/features/ai-task/chat/ChatTranscript'
 import { BotView } from '@/features/bot/ui/BotView'
@@ -4642,6 +4642,39 @@ describe('project settings across turns', () => {
     expect(agents[1].configOptions[2].currentValue).toBe('acceptEdits')
     expect(agents[1].prompts).toHaveLength(1)
     expect(agents[1].lastPrompt).toBe('after sign-in')
+    await view.onClose()
+    manager.dispose()
+  })
+
+  test('choosing Auto during project sign-in cancels pending full access before the agent answers', async () => {
+    const { client, chat, submit, click, agents, root, view, manager } = await started()
+    pickPermission(root, 'bypassPermissions')
+    await flush()
+    submit('second')
+    await flush()
+    client.signInMethods = [{ id: 'login', name: 'Login' }]
+    client.fail(new AcpAuthRequiredError('expired', client.signInMethods))
+    await flush()
+    pickPermission(root, 'bypassPermissions')
+    await flush()
+    expect(chat.permissionChange).toEqual({ kind: 'pending', value: 'bypassPermissions' })
+    let finish!: () => void
+    jest.spyOn(client, 'setConfigOption').mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve }))
+    pickPermission(root, 'auto')
+    await flush()
+    expect(chat.permissionChange).toEqual({ kind: 'pending', value: 'auto' })
+    expect(chat['coordinatorChoices']?.get('mode')?.value).toBe('auto')
+    expect(chat['openingMode']?.value).not.toBe('bypassPermissions')
+    const writes = jest.spyOn(FakeAcpClient.prototype, 'setConfigOption')
+    click('Sign in')
+    await flush()
+    finish()
+    await flush()
+    expect(writes.mock.calls.map(([, value]) => value)).not.toContain('bypassPermissions')
+    expect(agents[1].prompts).toHaveLength(0)
+    expect(chat.permissionChange?.kind).toBe('unconfirmed')
+    expect(root.querySelectorAll('.ai-chat__queued')).toHaveLength(1)
+    expect(root.querySelector('.ai-chat__queued')?.textContent).toContain('second')
     await view.onClose()
     manager.dispose()
   })

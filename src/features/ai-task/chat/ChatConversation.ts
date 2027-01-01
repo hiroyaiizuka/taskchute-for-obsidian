@@ -1407,6 +1407,10 @@ export class ChatConversation {
       return
     }
     if (option?.category === 'mode' && client) {
+      if (this.openingMode?.explicit && !this.canRetryMode(this.openingMode.value)) {
+        this.openingMode = undefined
+        this.modeUnconfirmed = true
+      }
       return this.changeMode(client, id, value, option.currentValue, source)
     }
     try {
