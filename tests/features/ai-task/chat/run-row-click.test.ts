@@ -2,7 +2,7 @@ import { ChatThreadStore } from '@/features/ai-task/chat/ChatThreadStore'
 import { flush } from '../aiRunTurnsHarness'
 import { EarlierChat } from '../earlierChatHarness'
 import { forgetElements } from '../chatTabs/fakeObsidian'
-import { ChatPane, settle } from './chatPane'
+import { ChatPane, past, settle } from './chatPane'
 import { FakeAcpClient } from './fakeAcpClient'
 
 jest.mock('obsidian', () =>
@@ -122,3 +122,126 @@ test.each(['another conversation', 'restarted task', 'another task', 'different 
     }
   },
 )
+
+describe('pressing a live row while the list changes', () => {
+  let pane: ChatPane
+  let first: HTMLElement
+  const pointer = (target: EventTarget, type: string) =>
+    target.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, pointerId: 1, isPrimary: true }))
+  const click = (target: HTMLElement) => target.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
+
+  beforeEach(async () => {
+    jest.useFakeTimers()
+    pane = new ChatPane()
+    emptyHistory(pane)
+    pane.addRun('run', title)
+    await pane.open()
+    pane.view.showList()
+    await settle(400)
+    first = row(pane)
+  })
+
+  afterEach(async () => {
+    if (pane.isOpen) await pane.close()
+  })
+
+  test.each(['run update', 'history refresh'])('%s between down and up opens once without sending', async cause => {
+    const talk = pane.talks.get('run')!
+    pane.view.openRun('run')
+    pane.write('Half a thought')
+    Object.assign(talk, { canSendNow: () => false })
+    talk.queue.push({ text: 'waiting', attachments: [] })
+    pane.view.showList()
+    await settle(400)
+    first = row(pane)
+    const open = jest.spyOn(pane.view, 'openRun')
+    pointer(first, 'pointerdown')
+    if (cause === 'run update') await pane.change('run', {})
+    else await pane.view['list']!.refresh()
+    expect(open).not.toHaveBeenCalled()
+    expect(talk.sent).toEqual([])
+    const released = row(pane)
+    pointer(released, 'pointerup')
+    // The browser emits click only if the original target survived.
+    if (first === released) click(released)
+    await settle(400)
+    expect(open).toHaveBeenCalledTimes(1)
+    expect(open).toHaveBeenCalledWith('run')
+    expect(pane.screen).toBe('chat ' + title)
+    expect(pane.input.value).toBe('Half a thought')
+    expect(talk.queue.map(item => item.text)).toEqual(['waiting'])
+    expect(talk.sent).toEqual([])
+  })
+
+  test('history already loading and repeated changes draw the latest rows once after release', async () => {
+    const list = pane.view['list']!
+    const history = pane.manager!.getSessionHistory()!.history
+    const active = jest.spyOn(list['host'], 'active')
+    let resume!: () => void
+    const gate = new Promise<void>(resolve => { resume = resolve })
+    history.page = async () => {
+      await gate
+      return { items: [{ ...past('earlier'), updatedAt: Date.now() }], nextCursor: null }
+    }
+    const loading = list.refresh()
+    await settle()
+    pointer(first, 'pointerdown')
+    resume()
+    await loading
+    await pane.change('run', { taskName: 'Intermediate' })
+    await list.refresh()
+    await pane.change('run', { taskName: 'Latest' })
+    expect(active).not.toHaveBeenCalled()
+    expect(row(pane)).toBe(first)
+    pointer(document.body, 'pointerup')
+    await settle()
+    expect(active).toHaveBeenCalledTimes(1)
+    expect(row(pane).textContent).toContain('Latest')
+    expect(list.el.querySelector('[data-session="earlier"]')).not.toBeNull()
+  })
+
+  test.each(['outside', 'close', 'drag', 'pointercancel', 'blur', 'outside window'])(
+    'release or cancellation on %s does not open and leaves updates working', async where => {
+      const open = jest.spyOn(pane.view, 'openRun')
+      const text = first.querySelector<HTMLElement>('.tree-item-inner')!
+      pointer(text, 'pointerdown')
+      await pane.change('run', { taskName: 'Updated' })
+      expect(row(pane)).toBe(first)
+      if (where === 'blur') window.dispatchEvent(new Event('blur'))
+      if (where === 'pointercancel') pointer(text, 'pointercancel')
+      if (where === 'outside window') pointer(text, 'pointerout')
+      if (where === 'outside') pointer(document.body, 'pointerup')
+      if (where === 'drag') text.dispatchEvent(new Event('dragstart', { bubbles: true }))
+      if (where === 'close') {
+        pointer(first.querySelector('button')!, 'pointerup')
+        // The row head is the common ancestor of the title and the close button.
+        click(first.querySelector<HTMLElement>('.ai-chat__row-head')!)
+      }
+      await settle(400)
+      expect(open).not.toHaveBeenCalled()
+      expect(pane.screen).toBe('list')
+      expect(row(pane).textContent).toContain('Updated')
+      await pane.change('run', { taskName: 'Latest' })
+      expect(row(pane).textContent).toContain('Latest')
+      expect(pane.talks.get('run')!.sent).toEqual([])
+    },
+  )
+
+  test('closing the pane discards a pending redraw and the new pane handles clicks', async () => {
+    pointer(first, 'pointerdown')
+    await pane.change('run', { taskName: 'Renamed' })
+    expect(row(pane)).toBe(first)
+    const old = pane.view['list']!
+    const render = jest.spyOn(old, 'render')
+    await pane.close()
+    pointer(window, 'pointerup')
+    await settle(400)
+    expect(render).not.toHaveBeenCalled()
+    await pane.open()
+    pane.view.showList()
+    await settle(400)
+    expect(row(pane).textContent).toContain('Renamed')
+    row(pane).click()
+    expect(pane.screen).toBe('chat Renamed')
+  })
+})
