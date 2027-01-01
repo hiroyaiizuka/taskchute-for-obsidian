@@ -757,13 +757,17 @@ export class ChatConversation {
     if (last?.kind === 'user-text' && last !== request && !waiting.some(({ shown, text }) => shown && text === last.text)) this.transcript.add({ kind: 'notice', tone: 'error', text: deliveryWarning() })
     addEvents(this.transcript, said.slice(sent))
     if (sent < said.length) this.transcript.add({ kind: 'notice', tone: 'info', text: t('aiChat.held', 'Not sent') })
+    this.restoreWaiting(waiting)
+    this.phase_ = { kind: 'ended' }
+    this.changed()
+  }
+
+  restoreWaiting(waiting: readonly Waiting[]): void {
     for (const { id, attempt, text, notes = [], evidence, shown, hasImage } of waiting) {
       const draft = this.accept({ text, attachments: notes })
       this.record(draft, { id, attempt, evidence, handed: evidence === 'unknown', intent: 'stopped' })
       this.queue_ = [...this.queue_, { ...draft, id: this.nextDraftId++, isHeld: true, stopped: true, shown, isLeft: true, ...(hasImage ? { hadImages: true } : {}), ...(evidence === 'unknown' ? { deliveryWarning: deliveryWarning() } : {}) }]
     }
-    this.phase_ = { kind: 'ended' }
-    this.changed()
   }
 
   /** Shows a past conversation without its agent. */
@@ -1024,6 +1028,12 @@ export class ChatConversation {
   /** What the user wrote and the agent never got, and so does not know of when the chat is gone on with. */
   get undelivered(): ChatDraft | undefined {
     return joinDrafts(this.undeliveredEach)
+  }
+
+  /** A pending Send now has already reached the transport, even before leaveClient marks it. */
+  get unsentBotDraft(): ChatDraft | undefined {
+    return joinDrafts([this.unreceived, ...this.queue_.filter(draft =>
+      !draft.deliveryWarning && !this.isOwnRequest(draft) && this.handing.get(draft.id) !== 'pending')])
   }
 
   get undeliveredEach(): (ChatDraft | undefined)[] {

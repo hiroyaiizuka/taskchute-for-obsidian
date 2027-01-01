@@ -141,6 +141,7 @@ export class ChatList {
   private searchTimer: number | undefined
   private readonly unwatchPins?: () => void
   private readonly menuLifetime = new AbortController()
+  private press?: { dispose(): void; pending?: 'render' | 'refresh' }
 
   constructor(
     parent: HTMLElement,
@@ -220,6 +221,7 @@ export class ChatList {
   }
 
   destroy(): void {
+    this.press?.dispose()
     this.visibility?.disconnect()
     this.menuLifetime.abort()
     this.unwatchPins?.()
@@ -240,8 +242,59 @@ export class ChatList {
     }
   }
 
+  /** Removing the pressed row before click loses the click, even when the new row looks identical. */
+  private holdRow(row: HTMLElement, down: PointerEvent): void {
+    if (down.button !== 0 || !down.isPrimary || this.menuLifetime.signal.aborted) return
+    const pending = this.press?.pending
+    this.press?.dispose()
+    const win = row.win
+    const listeners = new AbortController()
+    const options = { capture: true, signal: listeners.signal }
+    let timer: number | undefined
+    const dispose = () => {
+      listeners.abort()
+      win.clearTimeout(timer)
+      this.press = undefined
+    }
+    this.press = { dispose, pending }
+    // The browser dispatches click after pointerup, sometimes on the common
+    // ancestor of the title and ×. Crossing between them must do neither action.
+    const button = row.querySelector('button')
+    const onButton = (event: Event) => button && event.composedPath().includes(button)
+    const startedOnButton = onButton(down)
+    let cancelled = false
+    const release = (cancel: boolean) => {
+      cancelled ||= cancel
+      if (timer !== undefined) return
+      timer = win.setTimeout(() => {
+        const update = this.press?.pending
+        dispose()
+        if (update === 'refresh') void this.refresh()
+        else if (update === 'render') this.render()
+      }, 0)
+    }
+    win.addEventListener('pointerup', event => {
+      if (event.pointerId === down.pointerId) release(!event.composedPath().includes(row) || startedOnButton !== onButton(event))
+    }, options)
+    win.addEventListener('pointercancel', event => {
+      if (event.pointerId === down.pointerId) release(true)
+    }, options)
+    win.addEventListener('pointerout', event => {
+      if (event.pointerId === down.pointerId && !event.relatedTarget && timer === undefined) release(true)
+    }, options)
+    win.addEventListener('blur', () => release(true), { signal: listeners.signal })
+    row.addEventListener('dragstart', () => release(true), options)
+    row.addEventListener('click', event => {
+      if (cancelled && event.detail) event.stopImmediatePropagation()
+    }, options)
+  }
+
   /** Draws the chats that are going on, and which row is open. */
   render(): void {
+    if (this.press) {
+      this.press.pending ??= 'render'
+      return
+    }
     if (this.host.history() && this.filling() !== this.filledWith) {
       void this.reload()
       return
@@ -287,6 +340,10 @@ export class ChatList {
 
   /** Reads the agents' own files again. */
   async refresh(): Promise<void> {
+    if (this.press) {
+      this.press.pending = 'refresh'
+      return
+    }
     const found = this.host.history()
     if (!found) {
       this.clear()
@@ -588,6 +645,11 @@ export class ChatList {
       if (generation !== this.generation) return
       const rest = await found.history.page({ ...request, ...ofNothing(known, wanted), limit })
       if (generation !== this.generation) return
+      // A history read started before pointerdown can also replace the active rows.
+      if (this.press) {
+        this.press.pending = 'refresh'
+        return
+      }
       this.listedQuery = request.query
       const groups = new Map(filled.map(({ id, items }) => [id, items]))
       groups.set(SESSIONS, rest.items)
@@ -714,6 +776,7 @@ export class ChatList {
       isOpen: this.host.selected().runId === chat.runId,
     })
     row.el.dataset['run'] = chat.runId
+    row.el.addEventListener('pointerdown', event => this.holdRow(row.el, event))
     if (chat.state === 'waiting') {
       const text = t('aiChat.waiting', 'Needs you')
       row.tagsEl.createSpan({ cls: 'ai-chat__waiting-tag', text, attr: { title: text } })
