@@ -2149,6 +2149,7 @@ export class ChatConversation {
     }
     this.unsent = draft
     this.given = null
+    this.transcript.endText()
     this.transcript.endPlan()
     this.replyText = ''
     this.turn = { injected: [] }
@@ -2359,7 +2360,7 @@ export class ChatConversation {
     }
     if (this.muted) return
     if (this.phase_.kind === 'working') this.log(update)
-    if ((this.replay ?? this.transcript).apply(update)) this.changed()
+    if ((this.replay ?? this.transcript).apply(update, !this.replay && this.phase_.kind !== 'working')) this.changed()
   }
 
   private log(update: SessionUpdate): void {

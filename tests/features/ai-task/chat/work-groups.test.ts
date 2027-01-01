@@ -1,5 +1,6 @@
 import type { ChatItem, NewChatItem } from '@/features/ai-task/chat/ChatTranscript'
 import { workGroups } from '@/features/ai-task/chat/workGroups'
+import { fakeConversation } from './fakeAcpClient'
 
 const reply = { kind: 'reply', text: 'Checking.' } as const
 const tool = { kind: 'tool', title: 'Read', callId: 'x', toolKind: 'read', content: [], status: 'completed' } as const
@@ -35,18 +36,36 @@ test.each(['# Heading', 'Heading\n===', '* item', '2. list', '| a | b |', '~~~co
   expect(rowsOf([{ ...reply, text }, tool, reply], true)[0].kind).toBe('reply')
 })
 
-test('all sequences of up to four items preserve order, failures, decisions and the last answer of each finished turn', () => {
-  function check(items: ChatItem[]) {
+test('all sequences of up to four items preserve order, failures, decisions and the last answer of each finished turn', async () => {
+  const { chat, clients } = fakeConversation({ shown: [{ kind: 'user', id: 10, text: 'seed', attachments: [] }] })
+  chat.start({ text: 'start', attachments: [] })
+  await new Promise(resolve => setTimeout(resolve, 0))
+  clients[0].finish()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  const idleReplies: ChatItem[] = []
+  for (let i = 0; i < 4; i++) {
+    clients[0].say(reply.text)
+    chat.finishReply()
+    idleReplies.push(chat.items[chat.items.length - 1])
+  }
+  const idleSet = new Set(idleReplies)
+
+  function verify(items: ChatItem[]) {
     for (const working of [false, true]) {
       const { rows, lastReplies } = workGroups(items, working)
       const flat = rows.flatMap(r => r.kind === 'work' ? r.items : [r])
       const visible = rows.flatMap(r => r.kind === 'work' ? r.failures : [r])
       if (flat.length !== items.length || flat.some((item, i) => item !== items[i])) throw Error('Order changed')
-      for (const item of items) {
+      for (const [index, item] of items.entries()) {
         if (item.kind === 'thought' || (item.kind === 'tool' && item.status !== 'failed')) continue
         if (item.kind === 'reply') {
-          const rest = items.slice(item.id + 1)
-          const stop = rest.findIndex(next => next.kind === 'user')
+          if (idleSet.has(item)) {
+            if (!visible.includes(item)) throw Error('Hidden idle reply: ' + JSON.stringify({ items, item, working }))
+            if (!lastReplies.has(item.id)) throw Error('Wrong idle copy target')
+            continue
+          }
+          const rest = items.slice(index + 1)
+          const stop = rest.findIndex(next => next.kind === 'user' || idleSet.has(next))
           const turn = stop < 0 ? rest : rest.slice(0, stop)
           const last = !turn.some(next => next.kind === 'reply')
           if (lastReplies.has(item.id) !== last) throw Error('Wrong copy target')
@@ -56,6 +75,17 @@ test('all sequences of up to four items preserve order, failures, decisions and 
         }
         if (!visible.includes(item)) throw Error('Hidden: ' + JSON.stringify({ items, item, working }))
       }
+    }
+  }
+
+  function check(items: ChatItem[]) {
+    verify(items)
+    const positions = items.flatMap((item, i) => item.kind === 'reply' && item.text === reply.text ? [i] : [])
+    for (let mask = 1; mask < (1 << positions.length); mask++) {
+      verify(items.map((item, i) => {
+        const bit = positions.indexOf(i)
+        return bit >= 0 && (mask & (1 << bit)) ? idleReplies[i] : item
+      }))
     }
     if (items.length < 4) for (const item of alphabet) check([...items, { ...item, id: items.length }])
   }

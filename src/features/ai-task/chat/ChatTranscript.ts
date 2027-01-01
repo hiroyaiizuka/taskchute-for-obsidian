@@ -65,6 +65,8 @@ export const wasStopped = (item: ChatItem): boolean => stopped.has(item)
 // knows where the previous answer finished.
 const finalReplies = new WeakSet<ChatItem>()
 export const wasFinalReply = (item: ChatItem): boolean => finalReplies.has(item)
+const idleReplies = new WeakSet<ChatItem>()
+export const wasIdleReply = (item: ChatItem): boolean => idleReplies.has(item)
 
 export class ChatTranscript {
   private list: ChatItem[] = []
@@ -154,12 +156,12 @@ export class ChatTranscript {
   }
 
   /** False when the update shows nothing. */
-  apply(update: SessionUpdate): boolean {
+  apply(update: SessionUpdate, idle = false): boolean {
     switch (update.sessionUpdate) {
       case 'user_message_chunk':
         return this.appendUser(update.content)
       case 'agent_message_chunk':
-        return this.appendReply(update.content)
+        return this.appendReply(update.content, idle)
       case 'agent_thought_chunk':
         return update.content.type === 'text' && this.appendText('thought', update.content.text)
       case 'tool_call':
@@ -196,22 +198,28 @@ export class ChatTranscript {
     return true
   }
 
-  private appendReply(content: ContentBlock): boolean {
-    if (content.type === 'text') return this.appendText('reply', content.text)
-    if (content.type === 'resource_link') return this.appendText('reply', `[${content.title ?? content.name}](${content.uri})`)
+  private appendReply(content: ContentBlock, idle = false): boolean {
+    if (content.type === 'text') return this.appendText('reply', content.text, idle)
+    if (content.type === 'resource_link') return this.appendText('reply', `[${content.title ?? content.name}](${content.uri})`, idle)
     if (content.type !== 'image') return false
     this.add({ kind: 'image', mimeType: content.mimeType, data: content.data })
     return true
   }
 
-  private appendText(kind: 'user' | 'reply' | 'thought', text: string): boolean {
+  private appendText(kind: 'user' | 'reply' | 'thought', text: string, idle = false): boolean {
     if (text.length === 0) return false
     const open = this.openItem()
     if (open?.kind === kind) {
-      this.change(open.id, () => ({ ...open, text: open.text + text }))
+      this.change(open.id, () => {
+        const next = { ...open, text: open.text + text }
+        if (finalReplies.has(open)) finalReplies.add(next)
+        if (idle || idleReplies.has(open)) idleReplies.add(next)
+        return next
+      })
       return true
     }
     const id = this.add(kind === 'user' ? { kind, text, attachments: [] } : { kind, text })
+    if (idle) idleReplies.add(this.list[this.list.length - 1])
     this.open = id
     return true
   }

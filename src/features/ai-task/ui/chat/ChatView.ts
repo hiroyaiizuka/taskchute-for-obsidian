@@ -363,6 +363,7 @@ export class ChatView extends ItemView {
   private conversation: ChatConversation | null = null
   /** The chat of another device on screen, instead of `shown`. */
   private elsewhere: SharedChat | null = null
+  private stopClearance?: () => void
   /** What is on screen of `conversation`. */
   private screen: { messages: ChatMessages; composer: ChatComposer; queueEl: HTMLElement; quota: ChatQuota; drawnStart: string | null; drawnEnd: string } | null = null
   private manager: AiTaskManager | undefined
@@ -877,7 +878,7 @@ export class ChatView extends ItemView {
   private fillElsewhere(chat: SharedChat): void {
     this.leaveChat()
     this.elsewhere = chat
-    drawSharedChat(this.chatEl, chat, {
+    this.stopClearance = drawSharedChat(this.chatEl, chat, {
       app: this.host.app,
       openFile: (path) => this.host.openNote(path),
       startedText: dayAndTime(chat.startedAt),
@@ -3726,6 +3727,8 @@ export class ChatView extends ItemView {
     if (this.chatTab && last?.phase.kind === 'ended' && last.queue.length === 0 && last.sessionId !== undefined) this.chatTab.conversation = undefined
     this.chatTab = null
     this.elsewhere = null
+    this.stopClearance?.()
+    this.stopClearance = undefined
     this.chatEl.empty()
     this.containerEl.removeClass('has-quota')
   }

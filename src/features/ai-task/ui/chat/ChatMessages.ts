@@ -76,7 +76,7 @@ export class ChatMessages extends Component {
   /** What was made in a reply, by the item it is below. */
   private readonly products = new Map<number, { el: HTMLElement; drawn: string }>()
   private readonly unfolded = new Set<number>()
-  private readonly work = new WorkRows()
+  private readonly work: WorkRows
   activeWork = false
   private readonly reading: WorkReading
   private atEnd = true
@@ -95,15 +95,18 @@ export class ChatMessages extends Component {
     super()
     this.el = parent.createDiv({ cls: 'ai-chat__messages' })
     this.reading = new WorkReading(this.el)
+    this.work = new WorkRows(this.reading)
     this.startEl = this.el.createDiv({ cls: 'ai-chat__start' })
     this.itemsEl = this.el.createDiv({ cls: 'ai-chat__items', attr: { role: 'log', 'aria-live': 'off' } })
     this.endEl = this.el.createDiv({ cls: 'ai-chat__end' })
-    this.el.addEventListener('scroll', () => {
-      const { scrollTop, scrollHeight, clientHeight } = this.el
-      this.atEnd = scrollHeight - scrollTop - clientHeight < END_DISTANCE
-    })
+    this.el.addEventListener('scroll', () => this.updateAtEnd())
     // Before Obsidian's own handling, which would look for the full path in the vault.
     this.el.addEventListener('click', (event) => this.openLink(event), { capture: true })
+  }
+
+  private updateAtEnd(): void {
+    const { scrollTop, scrollHeight, clientHeight } = this.el
+    this.atEnd = scrollHeight - scrollTop - clientHeight < END_DISTANCE
   }
 
   render(waiting = false): void {
@@ -262,6 +265,7 @@ export class ChatMessages extends Component {
       this.unfolded.add(item.id)
       text.removeClass('is-clamped')
       more.remove()
+      this.updateAtEnd()
     }, 'ai-chat__show-all')
   }
 

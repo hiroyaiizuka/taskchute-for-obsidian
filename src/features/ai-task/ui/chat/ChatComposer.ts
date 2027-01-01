@@ -1,5 +1,5 @@
 import type { ChatConnectionState } from '@/features/ai-task/chat/ChatCommandStore'
-import { Menu, Notice, type App } from 'obsidian'
+import { Menu, Notice, type App, type EventRef } from 'obsidian'
 import { t } from '@/i18n'
 import { applyIcon } from '@/ui/icons'
 import { ChatModelPicker, type ChatModelPickerOptions } from './ChatModelPicker'
@@ -60,6 +60,7 @@ export class ChatComposer {
   private readonly slash: ChatSlashMenu
   private readonly mention: ChatMentionMenu
   private readonly stopClearance: () => void
+  private readonly cssChange?: EventRef
   private readonly resizing: ResizeObserver
   private attachments: ChatAttachment[] = []
   private destroyed = false
@@ -157,12 +158,14 @@ export class ChatComposer {
       else this.stop()
     })
     // The height follows the text, also when the pane gets narrower.
-    this.resizing = new ResizeObserver(() => {
+    const refit = () => {
       this.fitHeight()
       onResize?.()
-    })
+    }
+    this.resizing = new ResizeObserver(refit)
     this.resizing.observe(this.boxEl)
-    this.stopClearance = observeClearance(this.boxEl, options.app)
+    this.cssChange = options.app.workspace?.on?.('css-change', refit)
+    this.stopClearance = observeClearance(this.boxEl, options.app, onResize)
     this.render()
   }
 
@@ -172,6 +175,7 @@ export class ChatComposer {
     this.modelPicker.close()
     this.modePicker.close()
     this.resizing.disconnect()
+    if (this.cssChange) this.options.app.workspace?.offref(this.cssChange)
     this.stopClearance()
   }
 

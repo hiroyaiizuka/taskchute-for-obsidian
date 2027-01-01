@@ -1553,3 +1553,146 @@ describe('the list', () => {
     expect(opened?.dataset.session).toBe(action === 'removed' || action === 'manual scroll' ? undefined : String(hit))
   })
 })
+
+describe('work folds under split decisions, background replies and unfolded prompts', () => {
+  test.each([
+    ['permission', false],
+    ['question', false],
+    ['plan', false],
+    ['permission', true],
+    ['question', true],
+    ['plan', true],
+  ] as const)('a Bot chat follows %s after an open fold splits (reading=%s)', async (kind, reading) => {
+    const { chat, clients } = fakeConversation()
+    chat.start({ text: 'first', attachments: [] })
+    await flush()
+    const el = document.createElement('div')
+    const screen = new ChatMessages(el, { vault: { adapter: {} } } as unknown as App, chat, (card, block) => {
+      card.textContent = JSON.stringify(block)
+    })
+    const client = clients[0]
+    for (const [index, note] of ['確認します。', '次にテストを見ます。'].entries()) {
+      client.say(note)
+      client.events.onUpdate({ sessionUpdate: 'tool_call', toolCallId: `t${index}`, title: 'Read', status: 'completed' })
+    }
+    screen.render()
+    await flush()
+    const pane = screen.el
+    let height = 600
+    let top = reading ? 80 : 300
+    Object.defineProperties(pane, {
+      clientHeight: { value: 300 }, scrollHeight: { get: () => height },
+      scrollTop: { get: () => top, set: (value: number) => { top = Math.min(value, height - 300) } },
+    })
+    const rectSpy = jest.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return (this === pane ? { top: 0, bottom: 300, height: 300 } : { top: 100, bottom: 290, height: 190 }) as DOMRect
+    })
+    try {
+      pane.dispatchEvent(new Event('scroll'))
+      const group = pane.querySelector<HTMLDetailsElement>('.ai-chat__work')!
+      group.open = true
+      group.dispatchEvent(new Event('toggle'))
+      height = 1000
+      screen.render()
+      await flush()
+      expect(top).toBe(reading ? 80 : 300)
+
+      height = 1300
+      if (kind === 'question') {
+        screen.render(true)
+      } else {
+        const title = kind === 'plan' ? 'Approve Plan' : 'Write'
+        const options = kind === 'plan'
+          ? [
+              { optionId: 'exit-plan-default', name: 'Manual', kind: 'allow_once' as const },
+              { optionId: 'exit-plan-auto', name: 'Auto', kind: 'allow_always' as const },
+              { optionId: 'reject', name: 'Reject', kind: 'reject_once' as const },
+            ]
+          : [{ optionId: 'y', name: 'Allow', kind: 'allow_once' as const }]
+        void client.events.onPermission({
+          sessionId: 's', toolCall: { toolCallId: 'q', title, content: [{ type: 'content', content: { type: 'text', text: '# Plan' } }] },
+          options,
+        }, new AbortController().signal)
+        screen.render()
+      }
+      await flush()
+      const folds = Array.from(pane.querySelectorAll<HTMLDetailsElement>('.ai-chat__work'))
+      expect(folds).toHaveLength(2)
+      expect(folds.every(fold => fold.open)).toBe(true)
+      expect(top).toBe(reading ? 80 : 1000)
+    } finally {
+      rectSpy.mockRestore()
+    }
+  })
+
+  test('multiple background replies streamed outside working stay visible without altering recorded events', async () => {
+    const events: unknown[] = []
+    const { chat, clients } = fakeConversation({ onEvent: event => events.push(event) })
+    chat.start({ text: 'run checks', attachments: [] })
+    await flush()
+    const el = document.createElement('div')
+    const screen = new ChatMessages(el, { vault: { adapter: {} } } as unknown as App, chat)
+    const client = clients[0]
+    const draw = async () => {
+      screen.render()
+      await flush()
+    }
+    client.say('裏で2つ始めました。')
+    client.finish()
+    await flush()
+    await draw()
+    const recordedAfterTurn = events.length
+
+    client.events.onUpdate({ sessionUpdate: 'tool_call', toolCallId: 'a', title: 'Test', status: 'completed' })
+    let first = ''
+    for (const ch of 'テストは失敗しました。') {
+      first += ch
+      client.say(ch)
+      await draw()
+      expect(Array.from(el.querySelectorAll('.ai-chat__reply'), row => row.textContent)).toEqual(['裏で2つ始めました。', first])
+    }
+    client.events.onUpdate({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'ビルドを確認' } })
+    await draw()
+    expect(Array.from(el.querySelectorAll('.ai-chat__reply'), row => row.textContent))
+      .toEqual(['裏で2つ始めました。', 'テストは失敗しました。'])
+    let second = ''
+    for (const ch of 'ビルドは成功です。') {
+      second += ch
+      client.say(ch)
+      await draw()
+      expect(Array.from(el.querySelectorAll('.ai-chat__reply'), row => row.textContent))
+        .toEqual(['裏で2つ始めました。', 'テストは失敗しました。', second])
+    }
+    expect(el.querySelectorAll('.ai-chat__item-actions')).toHaveLength(3)
+    expect(events).toHaveLength(recordedAfterTurn)
+  })
+
+  test('unfolding a long prompt with Show all does not jump to the bottom when the composer grows', async () => {
+    const { chat, clients } = fakeConversation()
+    chat.start({ text: Array.from({ length: 30 }, (_, i) => `line ${i}`).join('\n'), attachments: [] })
+    await flush()
+    const el = document.createElement('div')
+    const screen = new ChatMessages(el, { vault: { adapter: {} } } as unknown as App, chat)
+    clients[0].say('はい。')
+    clients[0].finish()
+    await flush()
+    screen.render()
+    await flush()
+
+    const pane = screen.el
+    let clientHeight = 300
+    let scrollHeight = 300
+    let top = 0
+    Object.defineProperties(pane, {
+      clientHeight: { get: () => clientHeight },
+      scrollHeight: { get: () => scrollHeight },
+      scrollTop: { get: () => top, set: (value: number) => { top = Math.min(value, scrollHeight - clientHeight) } },
+    })
+    const showAll = button(pane, 'Show all')
+    scrollHeight = 1697
+    showAll.click()
+    clientHeight = 276
+    screen.follow()
+    expect(top).toBe(0)
+  })
+})

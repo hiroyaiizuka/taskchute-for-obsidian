@@ -598,3 +598,66 @@ test('a thread keeps the answer to a pending question visible and the product ou
   expect(panel.querySelector('.ai-chat__items > .ai-chat__products')?.textContent).toContain('Review')
   await view.onClose()
 })
+
+test.each([
+  ['question', false],
+  ['permission', false],
+  ['plan', false],
+  ['question', true],
+  ['permission', true],
+  ['plan', true],
+] as const)('a project thread follows %s when an open fold splits (reading=%s)', async (kind, reading) => {
+  const { panel, questions, agent, view } = await workingThread()
+  for (const [index, note] of ['確認します。', '次にテストを見ます。'].entries()) {
+    agent.say(note)
+    agent.events.onUpdate({ sessionUpdate: 'tool_call', toolCallId: `t${index}`, title: 'Read', kind: 'read', status: 'completed' })
+  }
+  await world.pass(300)
+  const log = panel.querySelector<HTMLElement>('.ai-chat__messages')!
+  let height = 800
+  let top = reading ? 80 : 400
+  Object.defineProperties(log, {
+    clientHeight: { value: 400 },
+    scrollHeight: { get: () => height },
+    scrollTop: { get: () => top, set: (value: number) => { top = Math.min(value, height - 400) } },
+  })
+  const rectSpy = jest.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    return (this === log ? { top: 0, bottom: 400, height: 400 } : { top: 100, bottom: 350, height: 250 }) as DOMRect
+  })
+  try {
+    log.dispatchEvent(new Event('scroll'))
+    const group = log.querySelector<HTMLDetailsElement>('.ai-chat__work')!
+    group.open = true
+    group.dispatchEvent(new Event('toggle'))
+    height = 1200
+    await world.pass(100)
+    expect(top).toBe(reading ? 80 : 400)
+
+    height = 1500
+    if (kind === 'question') {
+      questions(1)
+    } else {
+      const title = kind === 'plan' ? 'Approve Plan' : 'Edit Review.md'
+      const options = kind === 'plan'
+        ? [
+            { optionId: 'exit-plan-default', name: 'Manual', kind: 'allow_once' as const },
+            { optionId: 'exit-plan-auto', name: 'Auto', kind: 'allow_always' as const },
+            { optionId: 'reject', name: 'Reject', kind: 'reject_once' as const },
+          ]
+        : [{ optionId: 'yes', name: 'Allow', kind: 'allow_once' as const }]
+      void agent.events.onPermission({
+        sessionId: 'session-1',
+        toolCall: { toolCallId: 'q', title, content: [{ type: 'content', content: { type: 'text', text: '# Plan' } }] },
+        options,
+      }, new AbortController().signal)
+    }
+    await world.pass(300)
+    const folds = Array.from(log.querySelectorAll<HTMLDetailsElement>('.ai-chat__work'))
+    expect(folds).toHaveLength(2)
+    expect(folds.every(fold => fold.open)).toBe(true)
+    expect(top).toBe(reading ? 80 : 1100)
+  } finally {
+    rectSpy.mockRestore()
+    await view.onClose()
+  }
+})

@@ -1,6 +1,7 @@
 import type { App } from 'obsidian'
 import type { TaskChuteSettings } from '@/types'
 import { ChatComposer } from '@/features/ai-task/ui/chat/ChatComposer'
+import { drawSharedChat } from '@/features/ai-task/ui/chat/sharedChatPane'
 import { fakeConversation } from './fakeAcpClient'
 
 beforeAll(() => {
@@ -158,4 +159,107 @@ test('the composer clears only the overlapping part of the status bar and releas
   left = 390
   resize()
   expect(clearance()).toBe('')
+})
+
+test('css-change refits the empty input height when the font size shrinks from 16px to 12px', () => {
+  const listeners = new Map<string, Set<() => void>>()
+  const app = {
+    workspace: {
+      on: (name: string, cb: () => void) => {
+        if (!listeners.has(name)) listeners.set(name, new Set())
+        listeners.get(name)!.add(cb)
+        return { name, cb }
+      },
+      offref: (ref: { name: string; cb: () => void }) => {
+        listeners.get(ref.name)?.delete(ref.cb)
+      },
+    },
+  } as unknown as App
+  const { chat } = fakeConversation()
+  const parent = document.body.createDiv()
+  let lineHeight = 24
+  const padding = 8
+  const inputProto = HTMLTextAreaElement.prototype
+  const scrollSpy = jest.spyOn(inputProto, 'scrollHeight', 'get').mockImplementation(function (this: HTMLTextAreaElement) {
+    const fixed = this.style.getPropertyValue('--ai-chat-input-height')
+    return fixed && fixed !== 'auto' ? parseInt(fixed) : lineHeight + padding
+  })
+  const clientSpy = jest.spyOn(inputProto, 'clientHeight', 'get').mockImplementation(function (this: HTMLTextAreaElement) {
+    const fixed = this.style.getPropertyValue('--ai-chat-input-height')
+    return fixed && fixed !== 'auto' ? parseInt(fixed) : lineHeight + padding
+  })
+  const onResize = jest.fn()
+  try {
+    const composer = new ChatComposer(parent, {
+      conversation: chat, app, recordsFolder: () => '', isOver: false, hosts: ['claude'] as const,
+      settings: {} as TaskChuteSettings, onOpenNewTab: jest.fn(), onSend: jest.fn(() => false),
+    }, onResize)
+    const input = parent.querySelector('textarea')!
+    expect(Math.abs(input.clientHeight - lineHeight - padding)).toBe(0)
+
+    // Shrinking --font-text-size from 16px (lineHeight 24) to 12px (lineHeight 18) leaves a 6px mismatch until css-change refits.
+    lineHeight = 18
+    expect(Math.abs(input.clientHeight - lineHeight - padding)).toBe(6)
+    listeners.get('css-change')?.forEach(cb => cb())
+    expect(Math.abs(input.clientHeight - lineHeight - padding)).toBeLessThanOrEqual(1)
+    expect(onResize).toHaveBeenCalledTimes(1)
+
+    composer.destroy()
+    expect(listeners.get('css-change')?.size ?? 0).toBe(0)
+  } finally {
+    scrollSpy.mockRestore()
+    clientSpy.mockRestore()
+  }
+})
+
+test('clearance changes notify onResize and also protect bottom panes without a visible composer', () => {
+  const bar = document.body.createDiv({ cls: 'status-bar' })
+  const rect = (left: number, top: number, width: number, height: number) =>
+    ({ left, top, width, height, right: left + width, bottom: top + height } as DOMRect)
+  jest.spyOn(bar, 'getBoundingClientRect').mockImplementation(() => rect(100, 574, 300, 26))
+
+  // 1. Live composer notifies onResize only when clearance actually changes.
+  const { chat } = fakeConversation()
+  const parent = document.body.createDiv()
+  const onResize = jest.fn()
+  const options = {
+    conversation: chat, app: {} as App, recordsFolder: () => '', isOver: false, hosts: ['claude'] as const,
+    settings: {} as TaskChuteSettings, onOpenNewTab: jest.fn(), onSend: jest.fn(() => false),
+  }
+  const composer = new ChatComposer(parent, options, onResize)
+  const box = parent.querySelector<HTMLElement>('.ai-chat__composer')!
+  const clearance = () => parent.style.getPropertyValue('--ai-chat-clearance')
+  jest.spyOn(box, 'getBoundingClientRect').mockImplementation(() =>
+    box.classList.contains('is-hidden')
+      ? rect(0, 0, 0, 0)
+      : rect(100, 520 - (parseInt(clearance() || '12') - 12), 300, 68))
+  jest.spyOn(parent, 'getBoundingClientRect').mockImplementation(() => rect(100, 540, 300, 60))
+  window.dispatchEvent(new Event('resize'))
+  expect(clearance()).toBe('26px')
+  expect(onResize).toHaveBeenCalledTimes(1)
+  window.dispatchEvent(new Event('resize'))
+  expect(onResize).toHaveBeenCalledTimes(1)
+
+  // 2. Ended chat (isOver: true) hides the composer box, but queued rows in parent still clear the status bar.
+  parent.style.removeProperty('--ai-chat-clearance')
+  composer.setOptions({ ...options, isOver: true })
+  window.dispatchEvent(new Event('resize'))
+  expect(clearance()).toBe('26px')
+  composer.destroy()
+
+  // 3. Shared chat from another device clears the status bar and cleans up.
+  const pane = document.body.createDiv({ cls: 'ai-chat__chat' })
+  const stop = drawSharedChat(pane, { id: 's', host: 'claude', name: 'Elsewhere', startedAt: 0, updatedAt: 0, outputs: [] }, {
+    app: { vault: { getAbstractFileByPath: () => null } } as unknown as App,
+    openFile: jest.fn(),
+    startedText: 'Today',
+  })
+  const sharedCard = pane.querySelector<HTMLElement>('.ai-chat__card')!
+  const sharedBottom = pane.querySelector<HTMLElement>('.ai-chat__bottom')!
+  jest.spyOn(sharedCard, 'getBoundingClientRect').mockImplementation(() =>
+    rect(100, 520 - (parseInt(sharedBottom.style.getPropertyValue('--ai-chat-clearance') || '12') - 12), 300, 68))
+  window.dispatchEvent(new Event('resize'))
+  expect(sharedBottom.style.getPropertyValue('--ai-chat-clearance')).toBe('26px')
+  stop()
+  expect(sharedBottom.style.getPropertyValue('--ai-chat-clearance')).toBe('')
 })

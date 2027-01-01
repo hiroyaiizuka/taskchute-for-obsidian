@@ -40,6 +40,7 @@ export async function checkComposer(chat: Locator, agent: FakeAgent): Promise<vo
       await chat.evaluate((el, { font, narrow }) => {
         el.style.setProperty("--font-text-size", `${font}px`)
         el.style.maxWidth = narrow ? "300px" : ""
+        ;(window.app.workspace as unknown as { trigger(name: string): void }).trigger("css-change")
       }, { font, narrow })
       await expect(input).toHaveCSS("font-size", `${font}px`)
       const width = async () => (await box.boundingBox())!.width

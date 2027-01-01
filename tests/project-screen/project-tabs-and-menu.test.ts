@@ -5113,3 +5113,125 @@ test('the sent row returns if its current bubble disappears during the same turn
   expect(root.querySelector('.ai-chat__queued-text')?.textContent).toBe('Keep visible')
   await view.onClose()
 })
+
+test.each([
+  ['permission', false],
+  ['plan', false],
+  ['permission', true],
+  ['plan', true],
+] as const)('the project center follows %s when an open fold splits across two progress notes (reading=%s)', async (kind, reading) => {
+  const { launch } = await throughManager('claude')
+  const first = await launch()
+  first.submit('Check')
+  await flush()
+  const agent = first.agents[0]
+  for (const [index, note] of ['確認します。', '次にテストを見ます。'].entries()) {
+    agent.say(note)
+    agent.events.onUpdate({ sessionUpdate: 'tool_call', toolCallId: `t${index}`, title: 'Read', kind: 'read', status: 'completed' })
+  }
+  await flush()
+  await flush()
+  const pane = first.root.querySelector<HTMLElement>('.project-conversation .ai-chat__messages')!
+  const height = () => 600 +
+    pane.querySelectorAll('.ai-chat__items > *').length * 50 +
+    pane.querySelectorAll('.ai-chat__items .markdown-rendered').length * 60
+  let top = 0
+  Object.defineProperties(pane, {
+    clientHeight: { configurable: true, value: 300 },
+    scrollHeight: { configurable: true, get: height },
+    scrollTop: { configurable: true, get: () => top, set: (value: number) => { top = Math.max(0, Math.min(value, height() - 300)) } },
+  })
+  const rectSpy = jest.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    return (this === pane ? { top: 0, bottom: 300, height: 300 } : { top: 100, bottom: 290, height: 190 }) as DOMRect
+  })
+  try {
+    const group = pane.querySelector<HTMLDetailsElement>('.ai-chat__work')!
+    group.open = true
+    group.dispatchEvent(new Event('toggle'))
+    top = reading ? 80 : height() - 300
+    pane.dispatchEvent(new Event('scroll'))
+    const title = kind === 'plan' ? 'Approve Plan' : 'Edit Brief.md'
+    const options = kind === 'plan'
+      ? [
+          { optionId: 'exit-plan-default', name: 'Manual', kind: 'allow_once' as const },
+          { optionId: 'exit-plan-auto', name: 'Auto', kind: 'allow_always' as const },
+          { optionId: 'reject', name: 'Reject', kind: 'reject_once' as const },
+        ]
+      : [{ optionId: 'yes', name: 'Allow', kind: 'allow_once' as const }]
+    void agent.events.onPermission({
+      sessionId: 'session-1',
+      toolCall: { toolCallId: 'q', title, content: [{ type: 'content', content: { type: 'text', text: '# Plan' } }] },
+      options,
+    }, new AbortController().signal)
+    await flush()
+    await flush()
+    await flush()
+    const folds = Array.from(pane.querySelectorAll<HTMLDetailsElement>('.ai-chat__work'))
+    expect(folds).toHaveLength(2)
+    expect(folds.every(fold => fold.open)).toBe(true)
+    expect(pane.querySelector('.ai-chat__permission')).not.toBeNull()
+    expect(top).toBe(reading ? 80 : height() - 300)
+  } finally {
+    rectSpy.mockRestore()
+    await first.view.onClose()
+    first.manager.dispose()
+  }
+})
+
+test('opening a previous project conversation keeps the reading position when the composer grows and styles error notices', async () => {
+  const Observer = window.ResizeObserver
+  const callbacks: (() => void)[] = []
+  window.ResizeObserver = class {
+    constructor(private callback: ResizeObserverCallback) {}
+    observe(el: Element) {
+      if (el.matches('.project-conversation .ai-chat__composer')) callbacks.push(() => this.callback([], this))
+    }
+    disconnect() {}
+    unobserve() {}
+  }
+  try {
+    const { submit, receipts, phase, view, app, manager, mount } = await center('claude')
+    submit('before restart')
+    receipts[0]()
+    phase({ kind: 'idle' })
+    await view.onClose()
+    await app.fileManager.trashFile(app.vault.getFileByPath(alpha)!)
+    await app.vault.create(alpha, '')
+    Object.assign(manager, {
+      getConversation: () => undefined,
+      getSessionHistory: () => ({ history: { refresh: jest.fn(), page: () => ({ items: [{ host: 'claude', id: 'session' }] }) } }),
+      readPastChat: () => ({
+        items: [
+          { kind: 'reply', id: 1, text: 'from history' },
+          { kind: 'notice', id: 2, tone: 'error', text: 'API failed' },
+        ],
+      }),
+    })
+    const next = await mount()
+    next.click('Start a new conversation')
+    await flushAsync()
+
+    const pane = next.root.querySelector<HTMLElement>('.project-conversation .ai-chat__messages')!
+    let clientHeight = 300
+    let scrollHeight = 300
+    let top = 0
+    Object.defineProperties(pane, {
+      clientHeight: { get: () => clientHeight },
+      scrollHeight: { get: () => scrollHeight },
+      scrollTop: { get: () => top, set: (value: number) => { top = Math.min(value, scrollHeight - clientHeight) } },
+    })
+    const old = next.root.querySelector<HTMLDetailsElement>('.project-conversation details')!
+    scrollHeight = 2000
+    old.open = true
+    old.dispatchEvent(new Event('toggle'))
+    await flushAsync()
+
+    clientHeight = 200
+    callbacks.forEach(notify => notify())
+    expect(top).toBe(0)
+    expect(old.querySelector('.ai-chat__notice')?.classList.contains('is-error')).toBe(true)
+    await next.view.onClose()
+  } finally {
+    window.ResizeObserver = Observer
+  }
+})

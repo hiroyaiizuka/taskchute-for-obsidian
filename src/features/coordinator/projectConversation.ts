@@ -137,6 +137,7 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
   let atEnd = true
   messages.addEventListener('scroll', () => { atEnd = atBottom() })
   const archive = messages.createDiv()
+  archive.addEventListener('toggle', () => { atEnd = atBottom() }, true)
   const hint = messages.createDiv('project-conversation__empty')
   drawChatGreeting(hint, name, t('projectConversation.greeting', 'What would you like to work on?'))
   const log = messages.createDiv({ cls: 'ai-chat__items', attr: { role: 'log' } })
@@ -276,12 +277,13 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
           for (const item of rows) {
             if (item.kind === 'work') transcript.append(folds.get(item)!)
             else if (item.kind === 'image') image(transcript, item)
-            else if (item.kind === 'notice') transcript.createDiv({ cls: 'ai-chat__notice', text: item.text })
+            else if (item.kind === 'notice') transcript.createDiv({ cls: `ai-chat__notice is-${item.tone}`, text: item.text })
             else if (item.kind === 'user' || item.kind === 'reply') {
               transcript.createEl('pre', { text: item.text })
               if (lastReplies.has(item.id)) copyButton(transcript, () => item.text)
             }
           }
+          atEnd = atBottom()
         })
       }, { once: true })
       if ('view' in record && record.view.target.subjectId === old.subjectId) {
@@ -576,7 +578,7 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     return card
   }
   let busy: { chat: ChatConversation; kind: string; active: boolean } | undefined
-  const work = new WorkRows()
+  const work = new WorkRows(reading)
   const drawn: { item: ChatItem; el?: HTMLElement; chat?: ChatConversation; owner?: Component; rendering?: Component }[] = []
   function trim(keep: number) {
     for (const row of drawn.splice(keep)) {
@@ -749,6 +751,7 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
       }
     }
     reading.resume()
+    atEnd = true
     messages.scrollTop = messages.scrollHeight
   }
   showPrevious()

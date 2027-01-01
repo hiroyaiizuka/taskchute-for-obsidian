@@ -1,4 +1,4 @@
-import { wasFinalReply, wasStopped, type ChatItem } from './ChatTranscript'
+import { wasFinalReply, wasIdleReply, wasStopped, type ChatItem } from './ChatTranscript'
 export type Step = Extract<ChatItem, { kind: 'tool' | 'thought' | 'reply' }>
 export type Tool = Extract<ChatItem, { kind: 'tool' }>
 export type Work = { kind: 'work'; items: Step[]; failures: Tool[]; active: boolean }
@@ -27,13 +27,14 @@ export function workGroups(source: readonly ChatItem[], working: boolean, waitin
   let replyAhead = false
   for (let i = items.length - 1; i >= 0; i--) {
     const item = items[i]
-    if (item.kind === 'user' || wasFinalReply(item)) live = question = workAhead = replyAhead = false
+    const idle = wasIdleReply(item)
+    if (item.kind === 'user' || wasFinalReply(item) || idle) live = question = workAhead = replyAhead = false
     if (item.kind === 'permission' && item.answer === undefined) question = true
     else if (item.kind === 'tool' || item.kind === 'thought') workAhead = true
     else if (item.kind === 'reply') {
       if (!replyAhead) lastReplies.add(item.id)
       if (workAhead && !question && (replyAhead || live) && aside(item.text)) notes.add(item.id)
-      replyAhead = true
+      if (!idle) replyAhead = true
     }
   }
 
@@ -51,7 +52,7 @@ export function workGroups(source: readonly ChatItem[], working: boolean, waitin
       latest = group
     } else {
       group = undefined
-      if (item.kind === 'user' || wasFinalReply(item)) latest = undefined
+      if (item.kind === 'user' || wasFinalReply(item) || wasIdleReply(item)) latest = undefined
       rows.push(item)
     }
   }

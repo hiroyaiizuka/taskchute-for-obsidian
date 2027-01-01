@@ -154,6 +154,8 @@ export class WorkRows {
   private steps = new Map<number, Entry>()
   private failures = new Map<number, Entry>()
 
+  constructor(private readonly reading?: WorkReading) {}
+
   render(groups: Work[]): Map<Work, HTMLElement> {
     const folds = new Map<number, Fold>()
     const steps = new Map<number, Entry>()
@@ -165,7 +167,12 @@ export class WorkRows {
       const row = previous.find(old => old && !used.has(old) && old.el.contains(old.el.ownerDocument.activeElement))
         ?? previous.find(old => old && !used.has(old)) ?? fold()
       used.add(row)
-      if (previous.some(old => old?.details.open)) row.details.open = true
+      if (previous.some(old => old?.details.open)) {
+        row.details.open = true
+        if (previous.some(old => old?.details.open && this.reading?.isResumed(old.details))) {
+          this.reading?.keepResumed(row.details)
+        }
+      }
       row.summary.toggleClass('ai-chat__working', group.active)
       const text = label(group)
       const failed = group.failures.length > 0
@@ -211,6 +218,14 @@ export class WorkReading {
 
   resume(): void {
     this.pane.querySelectorAll(this.selector).forEach(el => this.resumed.add(el))
+  }
+
+  isResumed(el: Element): boolean {
+    return this.resumed.has(el)
+  }
+
+  keepResumed(el: Element): void {
+    this.resumed.add(el)
   }
 
   newQuestion(items: readonly ChatItem[], waiting = false): boolean {
