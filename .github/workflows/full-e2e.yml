@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: dbea2cfad7c7f2cbd6fbb70ba204e184f9f94068
+  PRODUCT_SHA: cd845ad7742c14c109d8a9fbb372a67affc1a1da
 jobs:
   full:
     name: full-${{ matrix.part }}
@@ -61,12 +61,17 @@ jobs:
           export PLAYWRIGHT_JSON_OUTPUT_NAME="$PWD/proof/results.json"
           code=0
           xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:e2e -- --shard="$PART/6" --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
+          mkdir -p proof/screens
+          find e2e-results/output -type f -name markdown.png -exec cp {} proof/screens/ \; || true
           if [ "$code" != 0 ]; then
             mkdir -p proof/failed
             cp -R e2e-results/output proof/failed/ || true
             # What Obsidian had on disk once it had closed: whether a switch made in the failed test was saved.
             (cd e2e-results/output && find . -type f \( -path '*/.obsidian/plugins/taskchute-plus/data.json' -o -path '*/.obsidian/community-plugins.json' \) -print0) |
               while IFS= read -r -d '' file; do
+                root=${file#./}
+                root=${root%%/*}
+                [ -e "e2e-results/output/$root/error-context.md" ] || continue
                 mkdir -p "proof/saved-settings/$(dirname "$file")"
                 cp "e2e-results/output/$file" "proof/saved-settings/$file"
                 echo "SAVED $file $(tr -d '\n' < "e2e-results/output/$file" | cut -c1-2000)"

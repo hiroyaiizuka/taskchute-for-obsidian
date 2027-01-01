@@ -775,3 +775,23 @@ test('an old list failure cannot replace an update, and a reused project path ca
   expect(lists).toHaveLength(1)
   expect(error).toHaveBeenCalledTimes(1)
 })
+
+test.each(['saved', 'changed', 'detached', 'failed'])('cancels only the same pending note for a saved free reply: %s', async state => {
+  const manager = world.manager!
+  manager.getChatThreads()!.keep({ ...chat, task, sessionId })
+  jest.spyOn(manager, 'getRuns').mockReturnValue([{ ...original, events: [] }])
+  const { path, text } = addQuestion()
+  watch()
+  await world.pass(100)
+  const row = latest().groups.waiting[0]
+  const process = files.app.vault.process
+  jest.spyOn(files.app.vault, 'process').mockImplementationOnce(async (file, change) => {
+    if (state === 'failed') throw Error('offline')
+    return process(file, current => change(state === 'changed' ? current + 'updated' : current))
+  })
+  const result = await applyThreadAction(plugin, project, row, {
+    kind: 'cancelQuestion', question: row.pendingQuestions[0], owns: () => state !== 'detached',
+  })
+  expect(result).toBe(state === 'saved' || state === 'failed' ? state : 'stale')
+  expect(files.text(path)).toBe(state === 'saved' ? text.replace('status: needs_you', 'status: canceled') : text)
+})

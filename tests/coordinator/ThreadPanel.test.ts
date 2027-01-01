@@ -115,11 +115,13 @@ test('requests pin, unpin and resolve only for their own rows and ignores stale 
   const oldAnswer = button('Yes')
   button('News').click()
   oldAnswer.click()
+  document.querySelector<HTMLElement>('.tc-threads__menu summary')!.click()
   const oldPin = button('Pin')
   oldPin.click()
   button('Back to list').click()
   button('Beta').click()
   oldPin.click()
+  document.querySelector<HTMLElement>('.tc-threads__menu summary')!.click()
   button('Unpin').click()
   button('Back to list').click()
   const done = button('Resolve')
@@ -160,7 +162,7 @@ test('without action handlers only opens a thread and goes back, keeping the que
     .toEqual(['Back to list'])
 })
 
-test('shows a pinned working thread’s full title, activity and summary on hover and in detail', () => {
+test('shows a pinned working thread’s full title, activity and list summary without repeating the summary in detail', () => {
   const { dispose } = render()
   const name = 'Review the course registration page with the editorial team'
   const active = thread(name, { pinnedAt: 1, activity: 'working', summary: 'Checking links' })
@@ -172,9 +174,10 @@ test('shows a pinned working thread’s full title, activity and summary on hove
   const detail = document.querySelector('.tc-threads__detail')!
   expect(detail.textContent).toContain(name)
   expect(detail.textContent).toContain('Pinned · Working')
-  expect(detail.textContent).toContain('Checking links')
+  expect(detail.textContent).not.toContain('Checking links')
   dispose.update({ groups: { ...groups, pinned: [pinned, { ...active, summary: 'Links checked' }] }, waiting: 2 })
-  expect(detail.textContent).toContain('Links checked')
+  expect(document.querySelectorAll<HTMLButtonElement>('.tc-threads__pinned .tc-threads__open')[1].title).toContain('Links checked')
+  expect(detail.textContent).not.toContain('Links checked')
   expect(detail.textContent).not.toContain('Checking links')
 })
 
@@ -193,17 +196,18 @@ test('keeps resolved threads available below the no-active-threads hint', () => 
   expect(document.querySelector('.tc-threads__title')?.textContent).toBe('Archive')
 })
 
-test('keeps the selected summary when only another thread changes', () => {
-  const { dispose } = render()
+test('the open menu cannot pin or resolve a stale thread after a refresh', () => {
+  const { dispose, pin, resolve } = render()
   button('Beta').click()
-  const summary = document.querySelector('.tc-threads__detail .tc-threads__summary')!
-  const selection = window.getSelection()!
-  selection.selectAllChildren(summary)
-  expect(selection.toString()).toBe('Two fixes left')
-  dispose.update({ groups: { ...groups, resting: [thread('Another task')] }, waiting: 2 })
-  expect(selection.toString()).toBe('Two fixes left')
-  dispose.update({ groups: { ...groups, pinned: [{ ...pinned, summary: undefined }] }, waiting: 2 })
-  expect(summary.textContent).toBe('')
+  document.querySelector<HTMLElement>('.tc-threads__menu summary')!.click()
+  const old = button('Unpin')
+  const done = document.querySelector<HTMLButtonElement>('.tc-threads__bar .tc-threads__resolve')!
+  dispose.update({ groups: { ...groups, pinned: [], waiting: [{ ...pinned, activity: 'waiting' }] }, waiting: 1 })
+  old.click()
+  done.click()
+  expect(pin).not.toHaveBeenCalled()
+  expect(resolve).not.toHaveBeenCalled()
+  expect(document.querySelector('.tc-threads__bar .tc-threads__resolve')).toBeNull()
 })
 
 test('every heading keeps its count and arrow in both positions', () => {
@@ -280,4 +284,26 @@ test('refresh keeps focus on the same group heading and leaves its fold unchange
   dispose.update({ groups: { ...groups, pinned: [] }, waiting: 2 })
   expect(document.activeElement).toBe(review().querySelector('summary'))
   expect(review().open).toBe(false)
+})
+
+test('a thread refresh leaves the mounted conversation, selection and focus alone', () => {
+  const { dispose, mountConversation, release } = render()
+  button('Beta').click()
+  const input = document.querySelector<HTMLElement>('.tc-threads__slot')!.createEl('textarea')
+  const log = input.parentElement!.createDiv({ text: 'History' })
+  log.scrollTop = 47
+  input.value = 'Still typing'
+  input.focus()
+  input.setSelectionRange(1, 4)
+  dispose.update({ groups: { ...groups, pinned: [{ ...pinned, activity: 'working' }] }, waiting: 2 })
+  expect(mountConversation).toHaveBeenCalledTimes(1)
+  expect(release).not.toHaveBeenCalled()
+  expect(log.isConnected && log.textContent).toBe('History')
+  expect(log.scrollTop).toBe(47)
+  expect(document.activeElement).toBe(input)
+  expect(input.value.slice(input.selectionStart, input.selectionEnd)).toBe('til')
+  expect(document.querySelector('.tc-threads__bar')?.textContent).toContain('Beta')
+  expect(document.querySelector('.tc-threads__bar')?.textContent).toContain('Working')
+  dispose()
+  expect(release).toHaveBeenCalledTimes(1)
 })

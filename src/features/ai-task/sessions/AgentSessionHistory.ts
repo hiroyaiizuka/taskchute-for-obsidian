@@ -114,7 +114,7 @@ async function mapLimited<T, R>(items: readonly T[], limit: number, map: (item: 
 }
 
 /** Folder paths compared the way the OS does: `\\` as `/`, case-blind on Windows drives. */
-function normalizeFolder(path: string): string {
+export function normalizeFolder(path: string): string {
   const slashed = path.replace(/\\/gu, '/').replace(/\/+$/u, '')
   return /^[a-z]:\//iu.test(slashed) ? slashed.toLowerCase() : slashed
 }

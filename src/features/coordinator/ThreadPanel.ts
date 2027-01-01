@@ -20,6 +20,7 @@ interface ThreadActions<T> {
   readonly answer?: (thread: T, question: Question, option: string) => void
   readonly pin?: (thread: T, pinned: boolean) => void
   readonly resolve?: (thread: T) => void
+  readonly refreshConversation?: (thread: T) => void
   readonly mountConversation: (slot: HTMLElement, thread: T) => () => void
 }
 
@@ -116,7 +117,8 @@ export function mountThreadPanel<T extends PanelThread>(
   parent: HTMLElement, initial: ThreadList<T> | undefined, actions: ThreadActions<T>,
 ) {
   const panel = parent.createDiv('tc-threads')
-  panel.createDiv('tc-threads__header').createSpan({ text: t('threadPanel.title') })
+  const header = panel.createDiv('tc-threads__header')
+  header.createSpan({ text: t('threadPanel.title') })
   const message = panel.createDiv({ cls: 'tc-threads__message', attr: { role: 'status' } })
   const feedback = panel.createDiv({ cls: 'tc-threads__feedback', attr: { role: 'status' } })
   const list = panel.createDiv('tc-threads__list')
@@ -125,7 +127,7 @@ export function mountThreadPanel<T extends PanelThread>(
   const rows = new Map<string, { open: HTMLButtonElement; group: Group; thread: T }>()
   let selected: {
     key: string; detail: HTMLElement; bar: HTMLElement; back: HTMLButtonElement
-    title: HTMLElement; status: HTMLElement; summary: HTMLElement; slot: HTMLElement
+    title: HTMLElement; status: HTMLElement; slot: HTMLElement
   } | undefined
   let unmount: (() => void) | undefined
   let busy = false
@@ -147,6 +149,7 @@ export function mountThreadPanel<T extends PanelThread>(
     unmount = undefined
     selected?.detail.remove()
     selected = undefined
+    header.hidden = false
     list.hidden = false
   }
 
@@ -173,27 +176,40 @@ export function mountThreadPanel<T extends PanelThread>(
     const { thread, group } = row
     const { bar, back } = selected
     const active = panel.ownerDocument.activeElement
-    const restore = active !== back && selected.detail.contains(active)
+    const restore = active !== back && bar.contains(active)
     const focusedPin = active?.classList.contains('tc-threads__pin')
-    for (const el of Array.from(bar.children)) if (el !== back) el.remove()
+    const old = bar.querySelector('details')
+    const expanded = old?.open
+    old?.remove()
     const { pin: onPin, resolve: onResolve } = actions
     let pin: HTMLButtonElement | undefined
-    if (onPin && group !== 'closed') {
-      const pinned = thread.pinnedAt !== undefined
-      const text = t(pinned ? 'projectScreen.menu.unpin' : 'projectScreen.menu.pin')
-      pin = actionButton(bar, 'pin', text, () => onPin(thread, !pinned))
-      setIcon(pin.createSpan(), pinned ? 'pin-off' : 'pin')
-    }
-    if (onResolve && group !== 'closed' && group !== 'waiting') {
-      actionButton(bar, 'resolve', t('threadPanel.resolve'), () => onResolve(thread))
+    if (group !== 'closed' && (onPin || (onResolve && group !== 'waiting'))) {
+      const menu = bar.createEl('details', { cls: 'tc-threads__menu' })
+      menu.open = !!expanded
+      const trigger = menu.createEl('summary', { attr: { 'aria-label': t('threadPanel.actions') } })
+      setIcon(trigger, 'ellipsis')
+      const choices = menu.createDiv('tc-threads__actions')
+      if (onPin) {
+        const pinned = thread.pinnedAt !== undefined
+        const text = t(pinned ? 'projectScreen.menu.unpin' : 'projectScreen.menu.pin')
+        pin = actionButton(choices, 'pin', text, () => onPin(thread, !pinned))
+      }
+      if (onResolve && group !== 'waiting') {
+        actionButton(choices, 'resolve', t('threadPanel.resolve'), () => onResolve(thread))
+      }
+      menu.onkeydown = event => {
+        if (event.key === 'Escape') {
+          event.stopPropagation()
+          menu.open = false
+          trigger.focus()
+        }
+      }
     }
     if (restore) (focusedPin && pin && !busy ? pin : back).focus({ preventScroll: true })
     selected.title.textContent = thread.chat.name
     selected.status.textContent = statusLabel(group, thread)
-    const summary = thread.summary ?? ''
-    if (selected.summary.textContent !== summary) selected.summary.textContent = summary
-    unmount?.()
-    unmount = actions.mountConversation(selected.slot, thread)
+    if (!unmount) unmount = actions.mountConversation(selected.slot, thread)
+    else actions.refreshConversation?.(thread)
     if (busy) syncButtons()
   }
 
@@ -203,18 +219,23 @@ export function mountThreadPanel<T extends PanelThread>(
     rows.set(key, { open, thread, group })
     open.onclick = () => {
       if (!open.isConnected || list.hidden || !message.hidden) return
+      header.hidden = true
       list.hidden = true
       const detail = panel.createDiv('tc-threads__detail')
       const bar = detail.createDiv('tc-threads__bar')
       const back = button(bar, 'back', t('threadPanel.back'))
+      const backLabel = back.textContent
+      back.empty()
+      setIcon(back.createSpan(), 'chevron-left')
+      back.createSpan({ cls: 'tc-threads__sr-only', text: backLabel ?? '' })
       back.onclick = () => {
         if (!back.isConnected) return
         close()
         focusRow(key)
       }
       selected = {
-        key, detail, bar, back, title: detail.createDiv('tc-threads__title'),
-        status: detail.createDiv('tc-threads__status'), summary: detail.createDiv('tc-threads__summary'),
+        key, detail, bar, back, title: bar.createDiv('tc-threads__title'),
+        status: bar.createDiv('tc-threads__status'),
         slot: detail.createDiv('tc-threads__slot'),
       }
       back.focus()

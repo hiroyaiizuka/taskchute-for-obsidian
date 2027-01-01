@@ -5,6 +5,11 @@ import { applyThreadAction, readThreadItems, sameThreadAction, watchProjectThrea
 import { showConfirmModal } from '@/ui/modals/ConfirmModal'
 import type { ThreadList, ThreadRow } from '@/features/coordinator/threadList'
 
+jest.mock('obsidian', () => ({
+  ...jest.requireActual('obsidian'),
+  MarkdownRenderer: { render: async (_app: unknown, text: string, el: HTMLElement) => { el.textContent = text } },
+}))
+
 jest.mock('@/features/coordinator/threadFeed', () => ({
   readThreadItems: jest.fn(), watchProjectThreads: jest.fn(), applyThreadAction: jest.fn(), sameThreadAction: jest.fn(),
 }))
@@ -44,6 +49,8 @@ function mount(path = project) {
 }
 
 function button(name: string): HTMLButtonElement {
+  const menu = document.querySelector<HTMLDetailsElement>('.tc-threads__menu')
+  if (menu && !menu.open && ['Pin', 'Unpin', 'Resolve'].includes(name)) menu.querySelector('summary')!.click()
   const found = Array.from(document.querySelectorAll('button')).find(el =>
     !el.closest('[hidden]') && el.textContent?.startsWith(name))
   if (!found) throw new Error(`Missing ${name}`)
@@ -56,7 +63,7 @@ function delayedRead() {
   read.mockReturnValueOnce(pending)
   return (text: string) => {
     finish([{ kind: 'reply', id: 1, text }])
-    return pending
+    return pending.then(() => Promise.resolve())
   }
 }
 
@@ -107,7 +114,7 @@ test('opens only the selected row, removes actions on closure and returns to its
   const detail = document.querySelector('.tc-threads__detail')!
   expect(detail.textContent).toMatch(/Renamed.*Resolved.*New answer/)
   expect(detail.textContent).not.toContain('Stale answer')
-  expect(detail.querySelectorAll('button, input, textarea')).toHaveLength(1)
+  expect(detail.querySelectorAll('.tc-threads__bar button, input, textarea')).toHaveLength(1)
   expect(document.activeElement).toBe(back)
   back.click()
   expect(document.activeElement).toBe(button('Renamed'))
@@ -149,8 +156,9 @@ test('renders untrusted text literally and offers only the pending question opti
   ])
   button('Release').click()
   await read.mock.results[0].value
+  await Promise.resolve()
   const detail = document.querySelector('.tc-threads__detail')!
-  expect(detail.textContent).toMatch(/You.*Review.*A.md.*Cursor.*<button>reply<\/button>.*Allow access\?.*Publish\?/)
+  expect(detail.textContent).toMatch(/A.md.*Review.*<button>reply<\/button>.*Allow access\?.*Publish\?/)
   expect(detail.textContent).not.toContain('Old permission')
   expect(detail.querySelectorAll('.tc-threads__choice')).toHaveLength(1)
   button('Yes').click()
@@ -469,7 +477,7 @@ test('keeps selected text on an identical redraw and shows changes to the reply'
   button('Release').click()
   await first('Copy this')
   const selection = document.getSelection()!
-  selection.selectAllChildren(document.querySelector('.tc-threads__entry > div')!)
+  selection.selectAllChildren(document.querySelector('.ai-chat__reply')!)
   expect(selection.toString()).toBe('Copy this')
   const same = delayedRead()
   update(list({ resting: [row('one')] }))
@@ -478,7 +486,7 @@ test('keeps selected text on an identical redraw and shows changes to the reply'
   const next = delayedRead()
   update(list({ resting: [row('one')] }))
   await next('Updated')
-  expect(document.querySelector('.tc-threads__entry')?.textContent).toContain('Updated')
+  expect(document.querySelector('.ai-chat__reply')?.textContent).toContain('Updated')
 })
 
 test('reports unavailable history, blocks stale rows on refresh failure and recovers', async () => {
@@ -528,4 +536,26 @@ test('drops late history after back, replacement and disposal, even for a same-n
   expect(document.body.textContent).not.toMatch(/Wrong|Release|Could not refresh/)
   next.dispose()
   expect(document.body.childElementCount).toBe(0)
+})
+
+test.each([1, 2])('free reply cancels only a single confirmed question (%i pending)', async count => {
+  watch.mockReturnValueOnce(jest.fn())
+  const create = jest.fn(() => undefined as never)
+  const dispose = mountProjectThreadPanel(document.body, plugin, project, create)
+  const update = watch.mock.calls.at(-1)![2]
+  const pendingQuestions = [question, { ...question, itemId: 'another' }].slice(0, count)
+  const thread = { ...row('one'), pendingQuestions, questions: count }
+  update(list({ waiting: [thread] }))
+  button('Release').click()
+  const [fixed] = create.mock.calls[0] as unknown as [import('@/features/ai-task/ui/chat/ChatView').FixedThread]
+  const cancel = fixed.pendingQuestion?.()
+  if (count === 1) {
+    await cancel!(() => true)
+    expect(apply).toHaveBeenCalledWith(plugin, project, thread,
+      { kind: 'cancelQuestion', question, owns: expect.any(Function) })
+  } else {
+    expect(cancel).toBeUndefined()
+    expect(apply).not.toHaveBeenCalled()
+  }
+  dispose()
 })

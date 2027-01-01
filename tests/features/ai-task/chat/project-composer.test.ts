@@ -106,3 +106,28 @@ test.each(['paste', 'drop'])('a pending %s cannot send the preceding image or at
   expect(input.value).toBe('elsewhere')
   composer.destroy()
 })
+
+test.each(['project', 'sidebar', 'task', 'bot'])('the %s composer keeps its existing hints without a thread question', surface => {
+  const { composer, options, input, chat } = mount()
+  const phase = jest.spyOn(chat, 'phase', 'get')
+  const shared = {
+    ...options, manualQueue: surface === 'project',
+    placeholder: surface === 'bot' ? 'Talk to the bot' : undefined,
+  }
+  const message = surface === 'bot' ? 'Talk to the bot' : 'Message Claude'
+  const waiting = surface === 'project' ? 'Waiting messages stay here until you send them.' : 'Sent when Claude is done'
+  phase.mockReturnValue({ kind: 'idle' })
+  composer.setOptions({ ...shared, connection: { kind: 'connected' } })
+  expect(input.placeholder).toBe(message)
+  phase.mockReturnValue({ kind: 'working' })
+  composer.render()
+  expect(input.placeholder).toBe(waiting)
+  composer.setOptions({ ...shared, readOnly: true, connection: { kind: 'disconnected', reason: 'aiOff' } })
+  expect(input.placeholder).toBe(waiting)
+  phase.mockReturnValue({ kind: 'ended' })
+  composer.render()
+  expect(input.placeholder).toBe(message)
+  composer.setOptions({ ...shared, connection: { kind: 'disconnected', connect: jest.fn() } })
+  expect(input.placeholder).toBe(message)
+  composer.destroy()
+})

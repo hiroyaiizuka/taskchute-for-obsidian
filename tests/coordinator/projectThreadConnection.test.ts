@@ -1,3 +1,4 @@
+import { ChatView } from '@/features/ai-task/ui/chat/ChatView'
 import { TFile } from 'obsidian'
 import { BotView } from '@/features/bot/ui/BotView'
 import { projectConversation } from '@/features/coordinator/projectConversation'
@@ -75,7 +76,8 @@ async function openCenter() {
     chats: { canOpen: true },
   }
   const view = new BotView({ app } as never, plugin, service as never, jest.fn(),
-    selection => projectConversation(plugin, selection, jest.fn()))
+    selection => projectConversation(plugin, selection, jest.fn()),
+    (leaf, thread) => Object.assign(new ChatView(leaf, { ...world['host'](), app }, undefined, thread), { load: jest.fn() }))
   view.registerInterval = jest.fn()
   await view.onOpen()
   const root = view.contentEl
@@ -121,7 +123,8 @@ test('opens a local history beside the central draft and returns without startin
   row.click()
   await world.pass(100)
   expect(panel.querySelector('.tc-threads__detail')?.textContent).toContain('Question of past-a')
-  const buttons = panel.querySelectorAll<HTMLButtonElement>('.tc-threads__detail button')
+  panel.querySelector<HTMLElement>('.tc-threads__menu summary')!.click()
+  const buttons = panel.querySelectorAll<HTMLButtonElement>('.tc-threads__bar button')
   expect(Array.from(buttons, button => button.textContent)).toEqual(['Back to list', 'Pin', 'Resolve'])
   buttons[0].click()
   expect(document.activeElement).toBe(row)
@@ -140,19 +143,20 @@ test('pins and unpins the selected chat in the vault without losing its history 
   const panel = main.querySelector<HTMLElement>('.tc-threads')!
   panel.querySelector<HTMLButtonElement>('.tc-threads__open')!.click()
   await world.pass(100)
-  const history = panel.querySelector('.tc-threads__history')!
+  const history = panel.querySelector('.ai-chat__items')!
   expect(history.textContent).toContain('Question of past-a')
+  panel.querySelector<HTMLElement>('.tc-threads__menu summary')!.click()
   const pin = () => panel.querySelector<HTMLButtonElement>('.tc-threads__pin')!
   pin().click()
   await world.pass(300)
   expect((await marks.read('ai-run-1-1')).pinnedAt).toEqual(expect.any(Number))
   expect(pin().textContent).toBe('Unpin')
-  expect(panel.querySelector('.tc-threads__history')).toBe(history)
+  expect(panel.querySelector('.ai-chat__items')).toBe(history)
   pin().click()
   await world.pass(300)
   expect((await marks.read('ai-run-1-1')).pinnedAt).toBeUndefined()
   expect(pin().textContent).toBe('Pin')
-  expect(panel.querySelector('.tc-threads__history')).toBe(history)
+  expect(panel.querySelector('.ai-chat__items')).toBe(history)
   expect(main.querySelector('.project-conversation textarea')).toBe(draft)
   expect(draft.value).toBe('Keep this')
   expect(world.processes).toHaveLength(0)
@@ -248,6 +252,7 @@ test.each(['permission', 'resolve', 'changed option'])('rechecks %s after an unr
   const stop = jest.spyOn(manager, 'stopRun')
   let accept!: (value: boolean) => void
   const confirm = jest.spyOn(modal, 'showConfirmModal').mockReturnValue(new Promise(resolve => { accept = resolve }))
+  if (!permission) panel.querySelector<HTMLElement>('.tc-threads__menu summary')!.click()
   const action = permission ? '.tc-threads__permission button' : '.tc-threads__bar .tc-threads__resolve'
   panel.querySelector<HTMLButtonElement>(action)!.click()
   expect(confirm).toHaveBeenCalledTimes(1)
@@ -328,4 +333,241 @@ test('releases each feed on a namesake switch, rename, board, AI disable and clo
   await view.onClose()
   closed()
   expect(world.processes).toHaveLength(0)
+})
+
+test('question cards follow the messages inside the scrolling history above the thread composer', async () => {
+  const feed = jest.spyOn(await import('@/features/coordinator/threadFeed'), 'watchProjectThreads')
+  const { ThreadListStore } = await import('@/features/coordinator/threadList')
+  const lists = jest.spyOn(ThreadListStore.prototype, 'read')
+  const { view, main } = await openCenter()
+  const panel = main.querySelector<HTMLElement>('.tc-threads')!
+  panel.querySelector<HTMLElement>('.tc-threads__open')!.click()
+  await world.pass(300)
+  const input = panel.querySelector('textarea')!
+  const pendingQuestions = ['First?', 'Long question '.repeat(50)].map((question, i) => ({
+    runId: 'run', taskId: 'task', itemId: 'q' + i, question, options: ['Yes', 'No'],
+  }))
+  const result = lists.mock.results.at(-1)!
+  if (result.type !== 'return') throw Error('Missing thread list')
+  const row = (await result.value)!.groups.resting[0]
+  const update = feed.mock.calls.at(-1)![2]
+  update({ waiting: 1, groups: {
+    waiting: [{ ...row, questions: pendingQuestions.length, pendingQuestions }],
+    pinned: [], working: [], resting: [], closed: [],
+  } })
+  const history = panel.querySelector('.ai-chat__messages')!
+  const cards = history.querySelectorAll('.ai-chat__card')
+  expect(cards).toHaveLength(2)
+  for (const [i, question] of pendingQuestions.entries()) {
+    expect(cards[i].textContent).toContain(question.question)
+    expect(cards[i].querySelectorAll('button')).toHaveLength(2)
+  }
+  expect(history.querySelector('.ai-chat__items')!.compareDocumentPosition(cards[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(cards[1].compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(cards[1].compareDocumentPosition(history.querySelector('.ai-chat__end')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(history.contains(input)).toBe(false)
+  expect(panel.querySelector('textarea')).toBe(input)
+  await view.onClose()
+})
+
+test('the empty thread composer stops only the project reply on screen', async () => {
+  const { view, main } = await openCenter()
+  const { agent, unrelated } = await startTwoProjects()
+  const panel = main.querySelector<HTMLElement>('.tc-threads')!
+  Array.from(panel.querySelectorAll<HTMLButtonElement>('.tc-threads__open'))
+    .find(el => el.querySelector('.tc-threads__name')?.textContent === 'Review')!.click()
+  await world.pass(300)
+  expect(panel.querySelector('textarea')?.value).toBe('')
+  panel.querySelector<HTMLButtonElement>('.ai-chat__send[aria-label="Stop"]:enabled')!.click()
+  await world.pass(300)
+  expect(agent.cancelled).toBe(1)
+  expect(unrelated.cancelled).toBe(0)
+  await view.onClose()
+})
+
+async function workingThread(aiOff = false) {
+  const feed = jest.spyOn(await import('@/features/coordinator/threadFeed'), 'watchProjectThreads')
+  const { ThreadListStore } = await import('@/features/coordinator/threadList')
+  const lists = jest.spyOn(ThreadListStore.prototype, 'read')
+  const { view, main } = await openCenter()
+  const { agent } = await startTwoProjects()
+  if (aiOff) Object.assign(world, { hosts: ['codex'] })
+  const panel = main.querySelector<HTMLElement>('.tc-threads')!
+  Array.from(panel.querySelectorAll<HTMLButtonElement>('.tc-threads__open'))
+    .find(el => el.querySelector('.tc-threads__name')?.textContent === 'Review')!.click()
+  await world.pass(300)
+  const result = lists.mock.results.at(-1)!
+  if (result.type !== 'return') throw Error('Missing thread list')
+  const row = (await result.value)!.groups.working.find(entry => entry.chat.name === 'Review')!
+  const update = feed.mock.calls.at(-1)![2]
+  const questions = (count: number) => {
+    const pendingQuestions = Array.from({ length: count }, (_, i) => ({
+      runId: 'run', taskId: 'task', itemId: 'q' + i, question: 'Question ' + i, options: ['Yes', 'No'],
+    }))
+    update({ waiting: count ? 1 : 0, groups: {
+      waiting: count ? [{ ...row, questions: count, pendingQuestions }] : [],
+      working: count ? [] : [row], pinned: [], resting: [], closed: [],
+    } })
+  }
+  return { view, panel, input: panel.querySelector('textarea')!, questions, agent }
+}
+
+test('only one pending question invites a free reply while the thread is working', async () => {
+  const { view, input, questions, agent } = await workingThread()
+  expect(input.placeholder).toBe('Sent when Claude is done')
+  questions(1)
+  expect(input.placeholder).toBe('Reply in thread')
+  input.dispatchEvent(new Event('input'))
+  expect(input.placeholder).toBe('Reply in thread')
+  questions(2)
+  expect(input.placeholder).toBe('Sent when Claude is done')
+  questions(1)
+  expect(input.placeholder).toBe('Reply in thread')
+  questions(0)
+  expect(input.placeholder).toBe('Sent when Claude is done')
+  agent.reply()
+  await world.pass(300)
+  expect(input.placeholder).toBe('Reply in thread')
+  await view.onClose()
+})
+
+test('a disabled agent does not invite a free reply to a question', async () => {
+  const { view, input, questions } = await workingThread(true)
+  questions(1)
+  expect(input.readOnly).toBe(true)
+  expect(input.placeholder).toBe('Sent when Claude is done')
+  await view.onClose()
+})
+
+test.each(['answer', 'cancel'])('the thread shows progress again after question %s and keeps Stop available', async action => {
+  const apply = jest.spyOn(await import('@/features/coordinator/threadFeed'), 'applyThreadAction').mockResolvedValue('saved')
+  const { panel, input, questions, view } = await workingThread()
+  const working = () => panel.querySelector('.ai-chat__working')
+  expect(working()).not.toBeNull()
+  questions(2)
+  expect(working()).toBeNull()
+  questions(1)
+  expect(working()).toBeNull()
+  expect(panel.querySelector('.ai-chat__send[aria-label="Stop"]:enabled')).not.toBeNull()
+  if (action === 'answer') panel.querySelector<HTMLButtonElement>('.ai-chat__card .tc-threads__choice')!.click()
+  else {
+    input.value = 'Use another option'
+    input.dispatchEvent(new Event('input'))
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  }
+  await world.pass(300)
+  expect(apply.mock.calls[0][3].kind).toBe(action === 'answer' ? 'question' : 'cancelQuestion')
+  questions(0)
+  expect(working()).not.toBeNull()
+  expect(input.placeholder).toBe('Sent when Claude is done')
+  await view.onClose()
+})
+
+test.each(['read', 'draft', 'send'])('a fresh project thread stays open before and after session assignment: %s', async action => {
+  const { FakeAcpClient } = await import('@tests/features/ai-task/chat/fakeAcpClient')
+  const { view, main } = await openCenter()
+  let ready!: () => void
+  jest.spyOn(FakeAcpClient.prototype, 'start').mockImplementationOnce(function (this: InstanceType<typeof FakeAcpClient>) {
+    return new Promise<void>(resolve => { ready = () => { this.isRunning = true; resolve() } })
+  })
+  const record = await world.manager!.startAgentSession({
+    project, host: 'claude', name: 'Fresh', cwd: '/vault', prompt: 'Begin',
+  })
+  await world.pass(300)
+  const row = Array.from(main.querySelectorAll<HTMLButtonElement>('.tc-threads__open'))
+    .find(button => button.textContent?.includes('Fresh'))!
+  row.click()
+  await world.pass(500)
+  const slot = main.querySelector('.tc-threads__slot')!
+  expect(record.sessionId).toBeUndefined()
+  expect(slot.textContent).toContain('Begin')
+  const input = slot.querySelector('textarea')!
+  expect(input.disabled).toBe(false)
+  if (action !== 'read') {
+    input.value = 'Follow up'
+    input.dispatchEvent(new Event('input'))
+    if (action === 'send') input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  }
+  expect(world.processes[0].messages).toEqual([])
+  ready()
+  await world.pass(600)
+  expect(record.sessionId).toBeTruthy()
+  expect(world.processes[0].messages).toEqual(['Begin'])
+  world.processes[0].reply()
+  await world.pass(1000)
+  expect(main.querySelector('.tc-threads__slot textarea')).toBe(input)
+  expect(input.value).toBe(action === 'draft' ? 'Follow up' : '')
+  expect(slot.textContent).toContain('Reply 1')
+  expect(world.processes).toHaveLength(1)
+  expect(world.processes[0].messages).toEqual(action === 'send' ? ['Begin', 'Follow up'] : ['Begin'])
+  await view.onClose()
+})
+
+test('browsing the list, another thread and another project leaves the original run, queue and drafts alone', async () => {
+  const { app, view, main, select } = await openCenter()
+  // The thread reads back what its manager wrote on the very same device.
+  Object.assign(app, {
+    loadLocalStorage: world['app'].loadLocalStorage,
+    saveLocalStorage: world['app'].saveLocalStorage,
+  })
+  const { manager, record, agent, unrelated } = await startTwoProjects()
+  const write = (input: HTMLTextAreaElement, text: string) => {
+    input.value = text
+    input.dispatchEvent(new Event('input'))
+  }
+  const center = () => main.querySelector<HTMLTextAreaElement>('.project-conversation textarea')!
+  const open = async (name: string) => {
+    const buttons = main.querySelectorAll<HTMLButtonElement>('.tc-threads__open')
+    Array.from(buttons).find(el => el.querySelector('.tc-threads__name')?.textContent === name)!.click()
+    await world.pass(300)
+    return main.querySelector<HTMLTextAreaElement>('.tc-threads__slot textarea')!
+  }
+  write(center(), 'Center draft')
+  const box = await open('Review')
+  write(box, 'Follow up')
+  box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  await world.pass(300)
+  write(box, 'Thread draft')
+  main.querySelector<HTMLButtonElement>('.tc-threads__bar button')!.click()
+  await world.pass(300)
+  expect(center().value).toBe('Center draft')
+  expect((await open('Check release')).value).toBe('')
+  await select(other)
+  expect(center().value).toBe('')
+  expect((await open('Review')).value).toBe('')
+  expect(manager.getConversation(record.id)?.queue.map(row => row.text)).toEqual(['Follow up'])
+  expect(agent.isAlive).toBe(true)
+  agent.reply()
+  await world.pass(500)
+  await select(project)
+  expect(center().value).toBe('Center draft')
+  expect((await open('Review')).value).toBe('Thread draft')
+  expect(agent.messages).toEqual(['Check', 'Follow up'])
+  expect(unrelated.messages).toEqual(['Check'])
+  expect(world.processes).toHaveLength(2)
+  await view.onClose()
+})
+
+test('new thread questions follow the end without moving a reader further up', async () => {
+  const { panel, questions, view } = await workingThread()
+  const log = panel.querySelector<HTMLElement>('.ai-chat__messages')!
+  let top = 600
+  Object.defineProperties(log, {
+    clientHeight: { value: 400 },
+    scrollHeight: { get: () => 1000 + 200 * log.querySelectorAll('.tc-threads__requests .ai-chat__card').length },
+    scrollTop: { get: () => top, set: (value: number) => { top = Math.min(value, log.scrollHeight - log.clientHeight) } },
+  })
+  log.dispatchEvent(new Event('scroll'))
+  questions(1)
+  expect(log.scrollHeight).toBe(1200)
+  expect(log.scrollTop).toBe(800)
+  questions(2)
+  expect(log.scrollTop).toBe(1000)
+  log.scrollTop = 250
+  log.dispatchEvent(new Event('scroll'))
+  for (const count of [3, 3, 1, 0]) {
+    questions(count)
+    expect(log.scrollTop).toBe(250)
+  }
+  await view.onClose()
 })

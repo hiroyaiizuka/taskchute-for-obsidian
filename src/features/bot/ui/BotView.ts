@@ -3,7 +3,7 @@ import { t } from '@/i18n'
 import { VIEW_TYPE_BOT } from '@/types'
 import { isAiTaskFeatureAvailable, isAiTaskLicensed } from '@/features/ai-task/availability'
 import { mountProjectThreadPanel } from '@/features/coordinator/projectThreadPanel'
-import type { ChatView, OnlyBot } from '@/features/ai-task/ui/chat/ChatView'
+import type { ChatView, OnlyBot, FixedThread } from '@/features/ai-task/ui/chat/ChatView'
 import { chatScreenChanged, type ChatScope } from '@/features/ai-task/chat/chatScreen'
 import { iconButton, textButton } from '@/features/ai-task/ui/chat/chatDom'
 import { openMenuAt } from '@/features/ai-task/ui/chat/chatPicker'
@@ -107,6 +107,7 @@ export class BotView extends ItemView {
     /** The chat with the Bot of a folder, as a part of this screen. */
     private readonly createChat: (leaf: WorkspaceLeaf, bot: OnlyBot) => ChatView,
     private readonly prepareProjectConversation?: PrepareProjectConversation,
+    private readonly createThread?: (leaf: WorkspaceLeaf, thread: FixedThread) => ChatView,
   ) {
     super(leaf)
   }
@@ -724,7 +725,9 @@ export class BotView extends ItemView {
         if (this.isDrawerOpen) close.focus()
       }, 'bot-view__threads-toggle')
       this.showSide()
-      signal.addEventListener('abort', mountProjectThreadPanel(side, this.plugin, path), { once: true })
+      const create = this.createThread
+      signal.addEventListener('abort', mountProjectThreadPanel(side, this.plugin, path,
+        create && (thread => create(this.leaf, thread))), { once: true })
     } catch (error) {
       if (signal.aborted) return
       if (current()) {
