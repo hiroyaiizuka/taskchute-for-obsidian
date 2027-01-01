@@ -32,6 +32,8 @@ async function openRightChatSidebar(page: Page): Promise<void> {
     workspace.leftSplit.collapse()
     if (workspace.rightSplit.collapsed) workspace.rightSplit.expand()
     workspace.rightSplit.setSize(300)
+    // Asking for a leaf again would add a second chat beside the first.
+    if (document.querySelector(".mod-right-split .ai-chat")) return
     const leaf = workspace.getRightLeaf(false)
     await leaf.setViewState({ type: "taskchute-ai-chat", active: true })
     await workspace.revealLeaf(leaf)
