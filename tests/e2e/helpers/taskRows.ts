@@ -192,18 +192,27 @@ export function readRows(elapsed: string | null) {
     }
     // What the end of the name's box cuts off is not there, to the eye or to a press.
     const nameBox = row.querySelector(".task-name-container")!
-    const { overflowX } = getComputedStyle(nameBox)
-    const cut = overflowX === "visible" ? Infinity : nameBox.getBoundingClientRect().right
+    const { overflowX, paddingRight } = getComputedStyle(nameBox)
+    const boxRight = nameBox.getBoundingClientRect().right
+    const contentRight = boxRight - parseFloat(paddingRight)
+    const cut = overflowX === "visible" ? Infinity : boxRight
     const badges: DOMRect[] = []
+    const wrong: string[] = []
     let cutBadges = 0
     for (const el of Array.from(row.querySelectorAll(badge))) {
       const { left, top, right, height } = el.getBoundingClientRect()
       if (right > cut) cutBadges++
       if (right <= left || left >= cut) continue
+      if (el.classList.contains("ai-task-controls")) {
+        const robot = document.createRange()
+        robot.selectNodeContents(el.querySelector(".ai-task-edit-button")!)
+        const link = el.querySelector("svg")?.getBoundingClientRect()
+        if (link && Math.abs(link.left - left) > 1) wrong.push("extra space before AI link")
+        if (Math.abs(robot.getBoundingClientRect().left - (link ? link.right + 4 : left)) > 1) wrong.push("unexpected space before robot")
+      }
       badges.push(new DOMRect(left, top, Math.min(right, cut) - left, height))
     }
     shown.push(...badges.map((rect): [string, DOMRect] => ["badge", rect]))
-    const wrong: string[] = []
     shown.forEach(([a, p], i) => {
       if (p.left < box.left - 0.6 || p.right > box.right + 0.6 || p.top < box.top - 0.6 || p.bottom > box.bottom + 0.6) {
         wrong.push(`${a} sticks out`)
@@ -228,12 +237,16 @@ export function readRows(elapsed: string | null) {
     const text = document.createRange()
     text.selectNodeContents(name)
     const visibleEnd = Math.min(text.getBoundingClientRect().right, nameRect.right)
+    const nameCut = name.scrollWidth > name.clientWidth
+    const lastEdge = badges.length ? badges[badges.length - 1].right : nameRect.right
+    if (nameCut && contentRight - lastEdge > 1) wrong.push(`unused space after truncated name: ${round(contentRight - lastEdge)}px`)
     return {
       file: row.dataset.taskPath ?? "",
       starts,
       top: round(box.top - firstTop),
       nameWidth: round(nameRect.width),
-      nameCut: name.scrollWidth > name.clientWidth,
+      nameCut,
+      nameBoxEnd: round(contentRight - origin),
       badgeGap: badges.length ? round(badges[0].left - visibleEnd) : null,
       cutBadges,
       height: round(box.height),
@@ -250,6 +263,7 @@ export function misaligned(rows: RowReading[]): string[] {
   const values: Record<string, Array<number | null>> = {}
   for (const row of rows) for (const [name, x] of Object.entries(row.starts)) (values[name] ??= []).push(x)
   values.badgeGap = rows.map((r) => r.badgeGap)
+  values.nameBoxEnd = rows.map((r) => r.nameBoxEnd)
   return Object.entries(values).flatMap(([name, all]) => {
     const xs = all.filter((x): x is number => x !== null)
     const from = Math.min(...xs)
