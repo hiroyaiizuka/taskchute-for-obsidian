@@ -3689,3 +3689,24 @@ test('a task keeps its initial full access through sign-in only until a prompt a
   expect(peers[2].setConfigCalls).toEqual([])
   expect(peers[2].mode).toBe('default')
 })
+
+test.each([
+  ['cursor', '--force', 'en', 'Bypass permissions (fixed)'],
+  ['antigravity', '--dangerously-skip-permissions', 'ja', '確認なし（固定）'],
+] as const)('%s tasks with automatic approvals display a fixed permission without offering changes', async (host, args, language, label) => {
+  setObsidianLanguage(language)
+  const { device, manager, peers, openView } = setup({ askPermissionOnPrompt: true, replyText: 'Done.' })
+  const file = taskFile('TaskChute/Task/Approved.md')
+  device.frontmatter.set(file.path, { ai_task: true, ai_task_host: host, ai_task_args: args })
+  const run = await manager.startRun(file, { mode: 'chat', allowSkipPermissions: true })
+  const view = await openView({ defaultHost: host })
+  view.openRun(run.id)
+  await drawPickers(view)
+  expect(peers[0].permissionAnswers).toEqual([{ outcome: { outcome: 'selected', optionId: 'allow' } }])
+  const button = view.contentEl.querySelector<HTMLButtonElement>('.ai-chat-mode__trigger')!
+  expect(button.textContent).toBe(label)
+  expect(button.getAttribute('aria-disabled')).toBe('true')
+  button.click()
+  expect(document.querySelector('.ai-chat-mode')).toBeNull()
+  expect(peers[0].setConfigCalls).toEqual([])
+})

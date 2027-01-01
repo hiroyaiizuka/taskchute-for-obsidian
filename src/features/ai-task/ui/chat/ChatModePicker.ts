@@ -3,20 +3,24 @@ import { createIconSpan } from '@/ui/icons'
 import type { ChatConnectionState } from '@/features/ai-task/chat/ChatCommandStore'
 import type { ChatConversation } from '@/features/ai-task/chat/ChatConversation'
 import { getAcpAgent } from '@/features/ai-task/acp/acpAgents'
+import { agentText } from '@/features/ai-task/chat/chatWording'
 import { choicesOf } from '@/features/ai-task/chat/chatLaunchSettings'
 import { pickerButton } from './chatPicker'
 import { modeChoice, modeText } from './chatModeText'
 import { iconButton, textButton } from './chatDom'
 
 export type ChatModeState = (
-  | { kind: 'hidden' | 'disconnected' | 'failed' | 'connecting' | 'signIn' | 'current' | 'unconfirmed' }
+  | { kind: 'hidden' | 'disconnected' | 'failed' | 'connecting' | 'signIn' | 'current' | 'unconfirmed' | 'fixedFullAccess' }
   | { kind: 'pending'; value: string }
 ) & { previous?: boolean; connect?: () => void }
 
 export function modeState(chat: ChatConversation, connection: ChatConnectionState): ChatModeState {
   const change = chat.permissionChange
   if (change?.kind === 'hidden') return change
-  if (connection.kind === 'connected') return change ?? { kind: 'current' }
+  if (connection.kind === 'connected') {
+    if (chat.allowsEverything) return { kind: 'fixedFullAccess' }
+    return change ?? { kind: 'current' }
+  }
   const previous = chat.options.some(option => option.category === 'mode' && choicesOf(option).length > 1)
   const connect = 'connect' in connection ? connection.connect : undefined
   return change ? { ...change, previous, connect } : { kind: connection.kind, previous, connect }
@@ -82,6 +86,7 @@ function triggerLabel(state: ChatModeState, choices: Choice[], current?: Choice)
     return pending ? modeText('waitingFor', 'Pending: {name}', { name: pending.name }) : modeText('waiting', 'Permissions: Pending')
   }
   if (state.kind === 'unconfirmed') return modeText('unconfirmed', 'Permissions: Unconfirmed — select again')
+  if (state.kind === 'fixedFullAccess') return modeText('fixed', '{name} (fixed)', { name: agentText('Bypass permissions') })
   if (!current) return modeText('unknown', 'Permissions: Unknown')
   return choices.length === 1 ? modeText('fixed', '{name} (fixed)', { name: current.name }) : current.name
 }
@@ -140,7 +145,7 @@ export class ChatModePicker {
     const button = pickerButton(this.parent, label, `${title()} · ${label}`, enabled ? 'dialog' : undefined)
     this.trigger = button
     button.addClass('ai-chat-mode__trigger')
-    if (current?.full) button.addClass('is-danger')
+    if (current?.full || state.kind === 'fixedFullAccess') button.addClass('is-danger')
     if (focused) button.focus()
     if (!enabled) return
     this.refresh?.(current?.value)

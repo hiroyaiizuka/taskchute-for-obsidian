@@ -271,3 +271,41 @@ test('reply-only conversations hide the control across connection states', () =>
     expect(root.querySelector('button')).toBeNull()
   }
 })
+
+test('a resumed session without a permissions report drops the old choices', async () => {
+  const { chat, clients } = fakeConversation({ host: 'claude' })
+  chat.start()
+  await flush()
+  const first = clients[0]
+  first.configOptions = [claude]
+  first.events.onConfig?.(first.configOptions)
+  chat.send(draft, 'user')
+  await flush()
+  first.finish()
+  await flush()
+  first.die()
+  picker.update(chat, modeState(chat, { kind: 'failed', connect: () => chat.retryConnection() }))
+  trigger().click()
+  expect(rows()).toHaveLength(3)
+  action('Try again').click()
+  await flush()
+  expect(clients[1].sessions).toEqual(['session-1'])
+  expect(chat.phase.kind).toBe('idle')
+  picker.update(chat, modeState(chat, { kind: 'connected' }))
+  expect(trigger().textContent).toBe('Permissions: Unknown')
+  trigger().click()
+  expect(dialog()).toBeNull()
+  expect(clients[1].prompts).toHaveLength(0)
+})
+
+test('the queued slash confirmation cannot open on a different chat', async () => {
+  const first = await opened()
+  const second = await opened()
+  picker.update(first.chat, { kind: 'current' })
+  expect(picker.confirmFullAccess(first.chat, claude.id, 'bypassPermissions')).toBe(true)
+  picker.update(second.chat, { kind: 'current' })
+  await flush()
+  expect(dialog()).toBeNull()
+  expect(first.set).not.toHaveBeenCalled()
+  expect(second.set).not.toHaveBeenCalled()
+})

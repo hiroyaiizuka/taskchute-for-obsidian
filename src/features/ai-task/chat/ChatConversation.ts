@@ -561,6 +561,10 @@ export class ChatConversation {
     void this.open()
   }
 
+  get allowsEverything(): boolean {
+    return !this.deps.isReplyOnly && this.deps.allowsEverything === true
+  }
+
   get permissionChange() {
     if (this.deps.isReplyOnly) return { kind: 'hidden' } as const
     const opening = this.phase_.kind === 'opening' || (this.phase_.kind === 'signIn' && this.phase_.state === 'checking')
