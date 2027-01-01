@@ -67,6 +67,7 @@ jobs:
 
           test.use({ isolatedHome: true, language: "ja" })
 
+          const BEFORE = process.env.TC_BEFORE === "1"
           const QUESTION = "公開前に、まず何を確認すればいい？"
           const ANSWER = "よくある質問に、受講開始日と動画の視聴期限を載せましょう。"
           const WHY = "この会話の記録を読み取れませんでした"
@@ -136,7 +137,7 @@ jobs:
           }
 
           /** プラグインを入れ直す。前に AI が話した中身は覚えていない状態になる。 */
-          async function restart(page: Page, tabs: { bot?: string; right?: string }): Promise<void> {
+          async function restart(page: Page, agent: FakeAgent, tabs: { bot?: string; right?: string }): Promise<void> {
             await page.evaluate(async ({ id, open, botKey, rightKey }) => {
               const storage = window.app as unknown as Storage
               const plugins = window.app.plugins as unknown as Plugins
@@ -146,6 +147,8 @@ jobs:
               if (open.right) storage.saveLocalStorage(rightKey, { ids: [open.right], active: open.right })
               await plugins.enablePlugin(id)
             }, { id: PLUGIN_ID, open: tabs, botKey: BOT_TABS, rightKey: RIGHT_TABS })
+            // 入れ直すと、試験で有効にした AI の機能は無効に戻る。
+            await enableAiTasks(page, agent.cli)
           }
 
           /** 読めない時のカードと、「もう一度読み込む」を押した後を撮る。文は1通も渡らない。 */
@@ -153,6 +156,13 @@ jobs:
             const sent = agent.messages().length
             const starts = agent.starts().length
             const card = chat.locator(".ai-chat__card.is-unread")
+            if (BEFORE) {
+              // 前の版では、理由を確かめずに同じ場面だけを撮る。
+              await expect(chat.first()).toBeVisible()
+              await page.waitForTimeout(3_000)
+              await shoot(page, testInfo, `${name}-unread`, chat.first())
+              return
+            }
             await expect(card).toContainText(WHY)
             await expect(card.getByRole("button", { name: "会話の一覧に戻る" })).toHaveCount(hasList ? 1 : 0)
             await page.waitForTimeout(1_000)
@@ -171,11 +181,12 @@ jobs:
             test.setTimeout(180_000)
             const agent = await setUp(page, home!)
             const id = await talk(page, agent, "bot")
-            await restart(page, { bot: id })
+            await restart(page, agent, { bot: id })
             await openTaskChute(page)
             await page.locator('.taskchute-view-root [data-screen="bots"]').click()
             await shootBoth(page, testInfo, "01-bot", botView(page).locator(".ai-chat"), agent, false)
 
+            if (BEFORE) return
             // 左の一覧を閉じても、開き直すボタンが残る。
             await page.locator(".bot-view__close-list").click()
             await expect(page.locator(".bot-view__open-list")).toBeVisible()
@@ -186,7 +197,7 @@ jobs:
             test.setTimeout(180_000)
             const agent = await setUp(page, home!)
             await talk(page, agent, "project")
-            await restart(page, {})
+            await restart(page, agent, {})
             await openTaskChute(page)
             await page.locator('.taskchute-view-root [data-screen="bots"]').click()
             const view = botView(page)
@@ -202,7 +213,7 @@ jobs:
             test.setTimeout(180_000)
             const agent = await setUp(page, home!)
             const id = await talk(page, agent, "none")
-            await restart(page, { right: id })
+            await restart(page, agent, { right: id })
             await page.evaluate(async () => {
               const { workspace } = window.app as unknown as {
                 workspace: { getRightLeaf(split: boolean): { setViewState(state: object): Promise<void> }; revealLeaf(leaf: object): Promise<void> }
