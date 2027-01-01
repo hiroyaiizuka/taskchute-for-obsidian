@@ -14914,19 +14914,27 @@ body.is-mobile .bot-view__history > button {
 }
 
 .bot-view__chat-line > button.bot-view__chat {
-  flex: 1 1 0;
   min-width: 0;
-  overflow: hidden;
   padding-inline-end: 0;
 }
 
 .bot-view__chats > button.bot-view__home {
   justify-content: flex-start;
-  overflow: hidden;
 }
 
-.bot-view__chats > button.bot-view__home > .taskchute-icon {
-  flex: none;
+.bot-view__time.is-working {
+  display: inline-flex;
+  gap: var(--size-4-1);
+  align-items: center;
+  color: var(--color-orange);
+}
+
+.bot-view__time.is-working::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
 }
 
 .bot-view .ai-chat__tab {
@@ -14942,30 +14950,9 @@ body.is-mobile .bot-view__history > button {
 }
 
 .bot-view__time {
-  display: inline-flex;
   flex: none;
-  align-items: center;
-  gap: var(--size-4-1);
   font-size: var(--font-ui-smaller);
   color: var(--text-muted);
-}
-
-.bot-view__time.is-working {
-  color: var(--color-orange);
-}
-
-.bot-view__time.is-waiting {
-  color: var(--tc-waiting-color);
-}
-
-.bot-view__time.is-working::before,
-.bot-view__time.is-waiting::before {
-  content: "";
-  flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: currentcolor;
 }
 
 .bot-view__row {
@@ -15008,7 +14995,6 @@ body.is-mobile .bot-view__history > button {
 }
 
 .bot-view__name {
-  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

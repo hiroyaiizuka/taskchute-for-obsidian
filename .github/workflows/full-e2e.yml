@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: 039c091c8593d6c45c22081723b4cd5ae6f85078
+  PRODUCT_SHA: ec1bac52df5af880bf1ff27344fd6690e1311aac
 jobs:
   full:
     name: shots-${{ matrix.side }}
@@ -19,10 +19,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        side: [after]
+        side: [before, after]
     env:
       SIDE: ${{ matrix.side }}
-      BEFORE_SHA: d6abe3dd0ecd0dbad6584faa68b01776b6c56f53
+      BEFORE_SHA: f17187911b6a397d191c7003fcdab6853498ab6e
       TZ: Asia/Tokyo
     steps:
       - uses: actions/checkout@v7
@@ -53,35 +53,75 @@ jobs:
           npm run build
           export TASKCHUTE_E2E_SKIP_BUILD=1
           sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
-          cat > tests/e2e/specs/bots/shots849.spec.ts <<'SPEC'
-          // LEV-849・左の一覧の「許可待ち」の撮影。コミットしない。流す時だけ tests/e2e/specs/bots/shots849.spec.ts へ写し、
-          //   npm run test:e2e -- specs/bots/shots849.spec.ts
-          // を打つ。画像は e2e-results/output/ の下。時計は12時に合わせて進め、予定と普通の会話の両方で作業中・許可待ち・終わった後を撮る。
+          cat > tests/e2e/specs/ai-pane/shots850.spec.ts <<'SPEC'
+          // 予定の文が二度渡る件の撮影。コミットしない。流す時だけ tests/e2e/specs/ai-pane/shots850.spec.ts へ写し、
+          //   npm run test:e2e -- specs/ai-pane/shots850.spec.ts
+          // を打つ。土台の版（f17187911）でも同じ物を流し、「変わる前」を撮る。どちらの版でも途中で落ちないように、
+          // ボタンが無い時は押さずに撮る。画像は e2e-results/output/ の下。渡った回数は「[shots850]」で始まる出力と、画像の横の record.txt に残す。
+          import fs from "node:fs"
+          import path from "node:path"
           import type { Locator, Page, TestInfo } from "@playwright/test"
           import { expect, test } from "../../fixtures"
           import { PLUGIN_ID, enableAiTasks } from "../../helpers/aiTask"
           import { botView, makeBot } from "../../helpers/bots"
-          import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
+          import { reply, writeFakeAgent, type FakeStep } from "../../helpers/fakeAgent"
           import { NoonClock } from "../../helpers/noonClock"
 
           test.use({ isolatedHome: true, language: "ja" })
 
+          const A = "会議メモを「完了」フォルダへ移して"
+          const B = "移した先のノートの名前も教えて"
           const SCHEDULE_NAME = "終わったタスクの片付け"
-          const ORDINARY_PROMPT = "長い名前の相談チャットを開いて確認する"
-          const SAID = "2件を閉じました。1件は迷ったので、そのままにしています。"
+          const SCHEDULE_PROMPT = "終わった AI タスクを閉じる。迷う物は閉じずに聞く。"
+          /** 自動で渡るなら、この間に渡る。 */
+          const WATCH_MS = 8_000
 
           type Bots = {
-            store: {
-              bots: { id: string; jobs: { id: string; name: string }[] }[]
-              addJob: (bot: unknown, job: unknown) => Promise<unknown>
-            }
+            store: { bots: { id: string }[]; addJob: (bot: unknown, job: unknown) => Promise<unknown> }
             runner: { isTicking: boolean }
           }
 
-          const section = (page: Page, name: string) => botView(page).locator(`[data-section="${name}"]`)
-          const scheduleRow = (page: Page, name: string) => section(page, "schedule").locator(".bot-row", { hasText: name })
-          const chats = (page: Page) => botView(page).locator(".bot-view__chats")
-          const chatLine = (page: Page, name: string) => chats(page).locator(".bot-view__chat-line", { hasText: name })
+          const tool = (id: string, title: string, status: "in_progress" | "completed"): FakeStep => ({
+            update: { sessionUpdate: "tool_call", toolCallId: id, title, kind: "edit", status },
+          })
+
+          /** 模擬の AI。1回目は作業の途中で `cutOff` を待ち、サインイン切れ（-32000）で断る。その後はログインするまで、ログインしていない。 */
+          function fakeThatSignsOut(home: string, title: string, done: string) {
+            const agent = writeFakeAgent(home, {
+              readable: true,
+              turns: [[tool("first", title, "in_progress"), { crash: "SIGN_OUT" }], [tool("again", title, "completed"), reply(done)]],
+              answersTo: { [B]: "「完了/会議メモ」です。" },
+            })
+            const config = path.join(home, ".fake-claude", "config.json")
+            const flag = path.join(home, ".fake-claude", "sign-out")
+            const script = path.join(home, ".local", "bin", "claude-agent-acp.js")
+            let source = fs.readFileSync(script, "utf8")
+            const change = (from: string, to: string): void => {
+              if (source.split(from).length !== 2) throw new Error(`The fake agent has changed: ${from}`)
+              source = source.replace(from, () => to)
+            }
+            change(
+              "if (step.crash !== undefined) {",
+              `if (step.crash === "SIGN_OUT") {
+                  while (!fs.existsSync(${JSON.stringify(flag)})) await new Promise((resolve) => setTimeout(resolve, 50))
+                  fs.writeFileSync(CONFIG, JSON.stringify({ ...JSON.parse(fs.readFileSync(CONFIG, "utf8")), signedIn: false }))
+                  throw Object.assign(new Error("Authentication required"), { code: -32000 })
+                }
+                if (step.crash !== undefined) {`,
+            )
+            change('return { state: signedIn ? "authenticated"', 'return { state: JSON.parse(fs.readFileSync(CONFIG, "utf8")).signedIn ? "authenticated"')
+            change(
+              "void answer(message).then((result) => send({ id: message.id, result }))",
+              "void answer(message).then((result) => send({ id: message.id, result }), (error) => send({ id: message.id, error: { code: error.code || -32603, message: error.message } }))",
+            )
+            fs.writeFileSync(script, source)
+            return {
+              agent,
+              cutOff: () => fs.writeFileSync(flag, ""),
+              signIn: () => fs.writeFileSync(config, JSON.stringify({ ...(JSON.parse(fs.readFileSync(config, "utf8")) as object), signedIn: true })),
+              given: (text: string) => agent.messages().filter((message) => message.includes(text)).length,
+            }
+          }
 
           async function theme(page: Page, name: "dark" | "light"): Promise<void> {
             await page.evaluate((wanted) => {
@@ -90,43 +130,102 @@ jobs:
             await expect(page.locator("body")).toHaveClass(new RegExp(`theme-${name}`))
           }
 
-          async function textColorOf(el: Locator): Promise<string> {
-            return el.evaluate(async (node) => {
-              await Promise.all(node.getAnimations().map((animation) => animation.finished.catch(() => undefined)))
-              return node.ownerDocument.defaultView!.getComputedStyle(node).color
-            })
-          }
-
-          async function assertNoRowOverlap(line: Locator): Promise<void> {
-            const nameBox = await line.locator(".bot-view__name").boundingBox()
-            const timeBox = await line.locator(".bot-view__time").boundingBox()
-            const closeBox = await line.locator(".bot-view__chat-close").boundingBox()
-            expect(nameBox).not.toBeNull()
-            expect(timeBox).not.toBeNull()
-            expect(closeBox).not.toBeNull()
-            expect(nameBox!.x + nameBox!.width).toBeLessThanOrEqual(timeBox!.x + 1)
-            expect(timeBox!.x + timeBox!.width).toBeLessThanOrEqual(closeBox!.x + 1)
-          }
-
-          const shooter = (page: Page, testInfo: TestInfo) => async (name: string): Promise<void> => {
-            for (const color of ["dark", "light"] as const) {
+          const shooter = (page: Page, testInfo: TestInfo, record: () => string) => async (name: string, what: Locator | Page): Promise<void> => {
+            const line = `${name}: ${record()}`
+            console.log(`[shots850] ${line}`)
+            fs.appendFileSync(testInfo.outputPath("record.txt"), `${line}\n`)
+            for (const color of ["light", "dark"] as const) {
               await theme(page, color)
-              await page.screenshot({ path: testInfo.outputPath(`${name}-${color}.png`), animations: "disabled" })
+              await what.screenshot({ path: testInfo.outputPath(`${name}-${color}.png`), animations: "disabled" })
             }
           }
 
-          async function setUp(page: Page, home: string) {
+          /** 版によって無いボタンは、押さずに false を返す。 */
+          async function pressIfThere(button: Locator): Promise<boolean> {
+            if (!(await button.first().isVisible())) return false
+            await button.first().click()
+            return true
+          }
+
+          test("ordinary chat: signed out halfway, signed in, one sent, one resent", async ({ obsidian, home }, testInfo) => {
+            test.setTimeout(180_000)
+            const { page } = obsidian
+            const fake = fakeThatSignsOut(home!, "会議メモを「完了」へ移す", "会議メモを「完了」へ移しました。")
+            let pressed = "押していない"
+            const shot = shooter(page, testInfo, () => `A を渡した回数=${fake.given(A)}、B を渡した回数=${fake.given(B)}、直前の操作=${pressed}`)
+
+            await page.setViewportSize({ width: 1440, height: 900 })
+            await enableAiTasks(page, fake.agent.cli)
+            await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-session-history`)
+            const pane = page.locator(".mod-right-split .ai-chat")
+            await expect(pane.locator(".ai-chat__new")).toBeVisible()
+            await page.evaluate(() => (window.app.workspace as unknown as { rightSplit: { setSize(width: number): void } }).rightSplit.setSize(400))
+            await expect(pane).toHaveCSS("width", "400px")
+            await pane.locator(".ai-chat__new").click()
+            await page.locator(".menu-item", { hasText: "Claude" }).first().click()
+            const input = pane.locator(".ai-chat__input")
+            const say = async (text: string): Promise<void> => {
+              await input.fill(text)
+              await input.press("Enter")
+            }
+            const waiting = pane.locator(".ai-chat__queued")
+            const card = pane.locator(".ai-chat__card.is-sign-in")
+
+            // 1. A を送り、AI が作業を始めてから、B を送る
+            await say(A)
+            await expect(pane.locator(".ai-chat__working")).toBeVisible({ timeout: 20_000 })
+            await expect(pane.locator(".ai-chat__chat")).toContainText("会議メモを「完了」へ移す", { timeout: 20_000 })
+            await say(B)
+            await expect(waiting.filter({ hasText: B })).toBeVisible()
+            pressed = "A と B を送った"
+            await shot("01-working", pane)
+
+            // 2. 途中でサインインが切れる
+            fake.cutOff()
+            await expect(card.getByRole("button", { name: "ログイン", exact: true })).toBeVisible({ timeout: 20_000 })
+            pressed = "サインインが切れた"
+            await shot("02-signed-out", pane)
+
+            // 3. ログインして、しばらく待つ。変わる前は、ここで A と B が自動で渡る。
+            fake.signIn()
+            await card.getByRole("button", { name: "ログイン", exact: true }).click()
+            await expect(card).toHaveCount(0, { timeout: 30_000 })
+            await page.waitForTimeout(WATCH_MS)
+            pressed = "ログインして8秒待った"
+            await shot("03-signed-in", pane)
+
+            // 4. B の「今すぐ送る」
+            const sentB = await pressIfThere(waiting.filter({ hasText: B }).getByRole("button", { name: "今すぐ送る" }))
+            await page.waitForTimeout(WATCH_MS)
+            pressed = sentB ? "B の「今すぐ送る」を押した" : "B の「今すぐ送る」は無かった"
+            await shot("04-sent-b", pane)
+
+            // 5. A の「再送する」と、確かめる画面
+            const resent = await pressIfThere(waiting.filter({ hasText: A }).getByRole("button", { name: "再送する" }))
+            const confirm = page.locator(".modal-container").last()
+            if (resent) await expect(confirm).toBeVisible()
+            pressed = resent ? "A の「再送する」を押した" : "A の「再送する」は無かった"
+            await shot("05-resend-confirm", page)
+            const agreed = resent && (await pressIfThere(confirm.getByRole("button", { name: "再送する" })))
+            await page.waitForTimeout(WATCH_MS)
+            pressed = agreed ? "確かめる画面で「再送する」を押した" : "確かめる画面は無かった"
+            await shot("06-resent-a", pane)
+          })
+
+          test("schedule: its AI is signed out halfway", async ({ obsidian, home }, testInfo) => {
+            test.setTimeout(180_000)
+            const { page } = obsidian
             const clock = new NoonClock()
             await clock.set(page)
-            const agent = writeFakeAgent(home, {
-              readable: true,
-              turns: [[{ waitMs: 15_000 }, { ask: "タスク「資料の要約」を閉じる" }, { waitMs: 1_000 }, reply(SAID)]],
-            })
-            await enableAiTasks(page, agent.cli)
+            const fake = fakeThatSignsOut(home!, "タスク「資料の要約」を閉じる", "1件を閉じました。")
+            await enableAiTasks(page, fake.agent.cli)
             await makeBot(page)
-            await expect(chats(page).locator(".bot-view__home")).toHaveAttribute("aria-current", "true")
-            await expect(botView(page).locator(".ai-chat__input")).toBeVisible()
-            await section(page, "runs").locator(".bot-section__fold").click()
+            const section = (name: string) => botView(page).locator(`[data-section="${name}"]`)
+            await section("runs").locator(".bot-section__fold").click()
+            await page.evaluate(async ({ id, name, prompt }) => {
+              const { store } = (window.app.plugins.plugins[id] as { bots: Bots }).bots
+              await store.addJob(store.bots[0], { name, prompt, times: ["12:10"], aiHost: "claude", aiPermission: "auto", on: true, days: [0, 1, 2, 3, 4, 5, 6], kind: "ai-task" })
+            }, { id: PLUGIN_ID, name: SCHEDULE_NAME, prompt: SCHEDULE_PROMPT })
             const look = async (minutes: number): Promise<void> => {
               await clock.set(page, { minutes })
               await page.evaluate(async (id) => {
@@ -138,119 +237,35 @@ jobs:
                 while (runner.isTicking) await pause()
               }, PLUGIN_ID)
             }
-            return {
-              look,
-              comeTo: async (minutes: number): Promise<void> => {
-                await look(minutes - 2)
-                await look(minutes)
-              },
+            for (const minutes of [0, 8, 10]) await look(minutes)
+            await expect.poll(() => fake.given(SCHEDULE_PROMPT), { timeout: 30_000 }).toBe(1)
+            await page.waitForTimeout(1_000)
+
+            fake.cutOff()
+            await page.waitForTimeout(WATCH_MS)
+            const row = section("schedule").locator(".bot-row", { hasText: SCHEDULE_NAME })
+            const shown = { state: "", run: "" }
+            const read = async (): Promise<void> => {
+              shown.state = (await row.locator(".bot-row__state").allTextContents()).join()
+              shown.run = (await section("runs").locator(".bot-run").allTextContents()).join(" / ")
             }
-          }
+            const shot = shooter(page, testInfo, () => `予定の文を渡した回数=${fake.given(SCHEDULE_PROMPT)}、予定の行=「${shown.state}」、実行の記録=「${shown.run}」`)
+            await read()
+            await shot("11-schedule-signed-out", page)
 
-          async function addJob(page: Page, job: { name: string; prompt: string; times: string[]; aiHost: string; aiPermission: string }): Promise<void> {
-            await page.evaluate(async ({ id, job: added }) => {
-              const { store } = (window.app.plugins.plugins[id] as { bots: Bots }).bots
-              await store.addJob(store.bots[0], { ...added, on: true, days: [0, 1, 2, 3, 4, 5, 6], kind: "ai-task" })
-            }, { id: PLUGIN_ID, job })
-          }
-
-          test("left list working, waiting for permission, done, light/dark and 400px", async ({ obsidian, home }, testInfo) => {
-            test.setTimeout(300_000)
-            const { page } = obsidian
-            const shot = shooter(page, testInfo)
-            const { look, comeTo } = await setUp(page, home!)
-
-            await addJob(page, {
-              name: SCHEDULE_NAME,
-              prompt: "終わった AI タスクを閉じる。迷う物は閉じずに聞く。",
-              times: ["12:10"],
-              aiHost: "claude",
-              aiPermission: "auto",
-            })
-            await look(0)
-
-            // 1. 普通の会話：作業中 → 許可待ち
-            await botView(page).locator(".ai-chat__new").click()
-            await page.locator(".menu-item", { hasText: "Claude" }).first().click()
-            await botView(page).locator(".ai-chat__input").fill(ORDINARY_PROMPT)
-            await botView(page).locator(".ai-chat__input").press("Enter")
-            const ordinary = chatLine(page, ORDINARY_PROMPT)
-            await expect(ordinary.locator(".bot-view__time.is-working")).toHaveText("作業中", { timeout: 20_000 })
-            await shot("01-ordinary-working")
-
-            await expect(ordinary.locator(".bot-view__time.is-waiting")).toHaveText("許可待ち", { timeout: 30_000 })
-            await shot("02-ordinary-waiting")
-
-            // ホームに戻し、予定の会話を裏で走らせる
-            await chats(page).locator(".bot-view__home").click()
-            await expect(chats(page).locator(".bot-view__home")).toHaveAttribute("aria-current", "true")
-
-            // 2. 予定の会話：12:10 で作業中 → 許可待ち（普通の会話の許可待ちと並んで見える）
-            const state = scheduleRow(page, SCHEDULE_NAME).locator(".bot-row__state")
-            const scheduled = chatLine(page, SCHEDULE_NAME)
-            await comeTo(10)
-            await expect(state).toHaveText("実行中", { timeout: 20_000 })
-            await expect(scheduled.locator(".bot-view__time.is-working")).toHaveText("作業中", { timeout: 20_000 })
-            await shot("03-schedule-working")
-
-            await expect(state).toHaveText("許可待ち", { timeout: 40_000 })
-            await expect(scheduled.locator(".bot-view__time.is-waiting")).toHaveText("許可待ち")
-            for (const color of ["dark", "light"] as const) {
-              await theme(page, color)
-              const leftColor = await textColorOf(scheduled.locator(".bot-view__time.is-waiting"))
-              const rightColor = await textColorOf(state)
-              expect(leftColor, `waiting color matches schedule state in ${color}`).toBe(rightColor)
-            }
-            await shot("04-both-waiting")
-
-            // 3. 幅 400px（左の一覧を開いたまま）：名前・印・× が重ならない
-            await page.evaluate(() => (window.app.workspace as unknown as { leftSplit: { collapse(): void } }).leftSplit.collapse())
-            await page.setViewportSize({ width: 400, height: 800 })
-            await expect(scheduled.locator(".bot-view__time.is-waiting")).toBeVisible()
-            await expect(ordinary.locator(".bot-view__time.is-waiting")).toBeVisible()
-            await assertNoRowOverlap(scheduled)
-            await assertNoRowOverlap(ordinary)
-            await shot("05-narrow-400-waiting")
-
-            // 横並びの最小左列幅（160px）でも名前・印・× が重ならない
-            await page.setViewportSize({ width: 960, height: 800 })
-            await botView(page).evaluate((el) => (el as HTMLElement).style.setProperty("--bot-list-width", "160px"))
-            await assertNoRowOverlap(scheduled)
-            await assertNoRowOverlap(ordinary)
-            await shot("06-narrow-list-160-waiting")
-            await botView(page).evaluate((el) => (el as HTMLElement).style.setProperty("--bot-list-width", "245px"))
-
-            // 4. 両方とも許可して終わった後（広い幅と 400px）
-            await page.setViewportSize({ width: 1440, height: 900 })
-            const allow = botView(page).locator(".ai-chat__card-buttons button").first()
-
-            await scheduled.locator(".bot-view__chat").click()
-            await expect(allow).toBeVisible()
-            await allow.click()
-            await expect(state).toHaveCount(0, { timeout: 30_000 })
-            await expect(scheduled.locator(".bot-view__time.is-waiting")).toHaveCount(0)
-            await expect(scheduled.locator(".bot-view__time.is-working")).toHaveCount(0)
-
-            await ordinary.locator(".bot-view__chat").click()
-            await expect(allow).toBeVisible()
-            await allow.click()
-            await expect(ordinary.locator(".bot-view__time.is-waiting")).toHaveCount(0, { timeout: 30_000 })
-            await expect(ordinary.locator(".bot-view__time.is-working")).toHaveCount(0)
-            await expect(botView(page).locator(".ai-chat__chat")).toContainText("2件を閉じました")
-            await shot("07-both-done")
-
-            await page.setViewportSize({ width: 400, height: 800 })
-            await assertNoRowOverlap(scheduled)
-            await assertNoRowOverlap(ordinary)
-            await shot("08-narrow-400-done")
+            // 会話を開く。変わった後は、文が「送信未確認」で1か所だけにある。
+            await pressIfThere(section("runs").getByRole("button", { name: "会話を開く ›" }))
+            await page.waitForTimeout(1_000)
+            await read()
+            await shot("12-schedule-chat", page)
           })
           SPEC
           true
           mkdir -p proof
           [[ "$SIDE" == after ]] || export TC_BEFORE=1
           code=0
-          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- tests/e2e/specs/bots/shots849.spec.ts --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
-          find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
+          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- tests/e2e/specs/ai-pane/shots850.spec.ts --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
+          find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
             d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
           done || true
           exit "$code"

@@ -3254,3 +3254,28 @@ describe('the row of a copy stands for its chat', () => {
     expect(sent()).toEqual(['first', ...(how === '×' ? [texts.join('\n')] : texts)])
   })
 })
+
+describe('the AI is signed out after it began to work', () => {
+  test.each(each(['a new chat', 'a new chat of a project'] as const, ['still has the chat', 'has nothing of the chat'] as const))('%s, and it %s', async (chat, what) => {
+    share()
+    await openRight()
+    await open(chat)
+    await say('first')
+    agent().events.onUpdate({ sessionUpdate: 'tool_call', toolCallId: 'tool-1', title: 'Move a note', status: 'in_progress' })
+    await say('next')
+    await refuse()
+    const begun = number()
+    if (what === 'has nothing of the chat') {
+      w.sessions.delete(begun)
+      jest.spyOn(Object.getPrototypeOf(agent()) as FakeAcpClient, 'resumeSession').mockRejectedValueOnce(new AcpRequestError(-32602, 'No such session'))
+    }
+    await signIn()
+    await w.pass(60_000)
+    expect(sent()).toEqual(['first'])
+    const id = number()
+    expect(id === begun).toBe(what === 'still has the chat')
+    const { id: runId } = live()!
+    expect(w.manager!.getChatThreads()!.list().filter((thread) => thread.id === runId).map(({ sessionId }) => sessionId)).toEqual([id])
+    expect(await whatBecomesOf(['first', 'next'], () => own(id))).toEqual(allSent(['first', 'next']))
+  })
+})
