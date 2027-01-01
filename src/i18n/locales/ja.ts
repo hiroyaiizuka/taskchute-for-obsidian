@@ -2130,7 +2130,11 @@ export const ja = {
     copy: "コピー",
     copied: "コピーしました",
   },
+  projectConversation: {
+    empty: "このプロジェクトの進め方を相談できます。",
+  },
   threadPanel: {
+    noActive: "進行中のスレッドはありません。",
     title: "スレッド",
     working: "作業中",
     resting: "ひと区切り",
@@ -2258,6 +2262,7 @@ export const ja = {
     runs: "前回の実行",
     saveFailed: "保存できませんでした。",
     schedule: {
+      heading: "予定",
       add: "スケジュールを追加",
       addTime: "時刻を追加",
       days: "曜日",
