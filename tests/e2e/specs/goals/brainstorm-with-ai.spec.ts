@@ -4,7 +4,7 @@ import path from "node:path"
 import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute } from "../../helpers/aiTask"
-import { writeFakeAgent } from "../../helpers/fakeAgent"
+import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
 import { closeMenu } from "../../helpers/menu"
 import { createNotes } from "../../helpers/vault"
 import { menuRow, startFromAiMenu } from "../../helpers/aiLaunchMenu"
@@ -74,7 +74,9 @@ async function expectSessionInGoalTree(page: Page, vaultDir: string, session: st
 
 test("AI ▾ → Brainstorm starts a session in the goal tree, not a task", async ({ obsidian, home }) => {
   const { page, vaultDir } = obsidian
-  const agent = writeFakeAgent(home!)
+  const agent = writeFakeAgent(home!, { turns: [[
+    { update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Checking" } } }, reply("Ready."),
+  ]] })
   await enableAiTasks(page, agent.cli)
   await turnGoalsOn(page)
   await createNotes(page, { [GOAL_PATH]: "---\nstatus: todo\n---\n\n## Success line\n\n30 sign-ups\n" })
@@ -86,6 +88,7 @@ test("AI ▾ → Brainstorm starts a session in the goal tree, not a task", asyn
 
   // Manual mode (every write asks); the AI hands back a proposal file, like every other session.
   await expect.poll(() => agent.messages().length, { timeout: 20_000 }).toBe(1)
+  await expect(page.locator(".mod-right-split .ai-chat__work > summary")).toHaveText("Thoughts")
   // The same default mode as a task the AI runs.
   expect(agent.chosen("mode")).toEqual(["auto"])
   const [prompt] = agent.messages()
