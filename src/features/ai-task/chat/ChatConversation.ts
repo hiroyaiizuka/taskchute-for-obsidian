@@ -210,11 +210,6 @@ export interface ChatConversationDeps {
 
 const AUTH_REPLY = /please run \/login|not logged in|invalid api key|oauth token (?:has )?expired/iu
 const AUTH_REPLY_LENGTH = 200
-const isSignInNotice = (reply: string): boolean => reply.trim().length <= AUTH_REPLY_LENGTH && AUTH_REPLY.test(reply)
-/** What an agent also says of a conversation in which it does nothing. All else counts as work, drawn in the chat or not. */
-const IDLE_UPDATES: ReadonlySet<SessionUpdate['sessionUpdate']> = new Set([
-  'user_message_chunk', 'available_commands_update', 'current_mode_update', 'config_option_update', 'session_info_update', 'usage_update', 'notice',
-])
 // claude-agent-acp 0.119.0. Full access still requires the separate confirmation.
 const PLAN_APPROVALS = new Map([
   ['exit-plan-auto', 'auto'],
@@ -256,8 +251,6 @@ export class ChatConversation {
   private firstSessionGeneration?: number
   /** Opened here, and nothing was sent to the agent in it, which keeps no such conversation. */
   isBlank = false
-  /** Its first turn was cut off by a sign-in, and its agent may not have kept it. */
-  private mayStartAnew?: true
   /** Its agent does not know it, and it was never answered. */
   isUnknown = false
   /** It began here, and its agent may have ended before it put anything of it down. */
@@ -276,9 +269,6 @@ export class ChatConversation {
     approvedMode?: string
     /** Its message was taken back while it was prepared. */
     withdrawn?: true
-    /** What its agent did with it before a sign-in that ran out: anything but words, and its words. */
-    hasActed?: true
-    reply?: string
     injected: QueuedDraft[]; stopped?: true; failed?: true; isHeld?: true; noContinuation?: true
     received?: () => void
     userReceipt?: (attempt: Delivery) => void
@@ -1748,11 +1738,6 @@ export class ChatConversation {
       } else if (error instanceof AcpRequestError && this.client?.isRunning) {
         // The agent works but refused the conversation, such as one it does not know.
         this.addError(error)
-        if (this.mayStartAnew) {
-          this.mayStartAnew = undefined
-          this.isBlank = true
-          return await this.open()
-        }
         this.isUnknown = !this.isBlank && !this.isAnswered
         this.leaveClient()
         this.setPhase({ kind: 'interrupted', message: '' })
@@ -1849,7 +1834,7 @@ export class ChatConversation {
     await this.recheckShown()
     if (this.client !== client) return
     // What is on screen already is not shown again.
-    const known = !this.isOutdated && (this.isAnswered || !!this.turn.hasActed)
+    const known = !this.isOutdated && this.transcript.items.some((item) => item.kind === 'reply' || item.kind === 'tool')
     const replay = known ? null : this.transcript.startOver()
     this.muted = known
     this.replay = replay
@@ -1857,7 +1842,6 @@ export class ChatConversation {
       const keepManualMode = this.deps.settings?.mode === undefined && this.options_.includes(MANUAL_MODE_OPTION)
       const { replayed } = await client.resumeSession(this.sessionId_, meta, keepManualMode)
       if (this.client !== client) return
-      this.mayStartAnew = undefined
       if (replay && (!this.deps.coordinatorCurrent || replay.items.length)) {
         this.transcript = replay
         this.isOutdated = false
@@ -2276,18 +2260,16 @@ export class ChatConversation {
       if (error instanceof AcpAuthRequiredError) {
         if (this.entry(draft)?.view.evidence === 'received') this.unsent = null
         else {
-          const { hasBegun } = this
-          const uncertain = retry?.uncertain || !error.refused || hasBegun
+          const uncertain = retry?.uncertain || !error.refused
           this.record(draft, { evidence: uncertain ? 'unknown' : 'authRefused' })
-          if (uncertain) this.holdUnconfirmed(draft)
-          if (wasBlank && hasBegun && !this.deps.coordinatorCurrent) this.mayStartAnew = true
-          this.isBlank = wasBlank && !hasBegun && (!this.deps.coordinatorCurrent || (!uncertain && !this.turn.stopped && !this.isAnswered &&
+          if (uncertain) this.signInHold = { draft, delivery: true }
+          this.isBlank = wasBlank && (!this.deps.coordinatorCurrent || (!uncertain && !this.turn.stopped && !this.isAnswered &&
             this.given === draft && client.currentSessionId === this.sessionId && this.deps.coordinatorCurrent('refused')))
           this.owesInstructions ||= owed
           if (retry) {
             this.stopRequests()
             if (this.unsent) this.deferShown(draft, true)
-          } else if (this.turn.stopped || hasBegun) this.deferShown(draft, true)
+          } else if (this.turn.stopped) this.deferShown(draft, true)
         }
         this.askSignIn(error, false)
         return
@@ -2308,10 +2290,9 @@ export class ChatConversation {
     // Some agents answer that nobody is signed in instead of failing.
     if (await this.saysSignedOut(client)) {
       if (this.client !== client) return
+      this.signInHold = { draft, delivery: true }
       this.transcript.takeLastReply()
       this.replyText = ''
-      this.holdUnconfirmed(draft)
-      if (this.hasBegun) this.deferShown(draft, true)
       this.askSignIn(new AcpAuthRequiredError('', client.signInMethods), false)
       return
     }
@@ -2339,26 +2320,9 @@ export class ChatConversation {
     this.sendNext()
   }
 
-  /** The agent did something with the message of this turn: given again, it could be done twice. */
-  private get hasBegun(): boolean {
-    const { hasActed, reply = '' } = this.turn
-    return !!hasActed || (reply.trim() !== '' && !isSignInNotice(reply))
-  }
-
-  /** Nobody is signed in any more, and the message may have arrived. */
-  private holdUnconfirmed(draft: ChatDraft): void {
-    this.signInHold = { draft, delivery: true }
-    // What waits was written before anyone knew that the work was cut off.
-    if (this.hasBegun) this.queue_ = this.queue_.map(queued => ({ ...queued, isHeld: true }))
-  }
-
-  /** Nobody is waited for to sign in. What may have arrived is said to be so, and not given back as unsent. */
-  giveUpSignIn(): void {
-    if (this.unsent && this.signInHold?.delivery) this.deferShown(this.unsent, true)
-  }
-
   private mayBeSignInNotice(): boolean {
-    return isSignInNotice(this.transcript.lastReply() ?? '')
+    const reply = this.transcript.lastReply()?.trim() ?? ''
+    return reply.length <= AUTH_REPLY_LENGTH && AUTH_REPLY.test(reply)
   }
 
   /** Whether the reply only says that nobody is signed in; one that mentions it is an answer like any other. */
@@ -2409,10 +2373,6 @@ export class ChatConversation {
 
   private receive(client: AcpClient, update: SessionUpdate): void {
     if (this.client !== client) return
-    if (this.phase_.kind === 'working' && this.given && !IDLE_UPDATES.has(update.sessionUpdate)) {
-      if (update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text') this.turn.reply = (this.turn.reply ?? '') + update.content.text
-      else this.turn.hasActed = true
-    }
     if (this.phase_.kind === 'working' && client.currentSessionId !== undefined && client.currentSessionId !== this.sessionId) return
     if (update.sessionUpdate === 'config_option_update' && this.manualRefusal && this.manualRefusal !== 'checking') {
       const mode = update.configOptions.find((item) => item.category === 'mode')
@@ -2462,7 +2422,6 @@ export class ChatConversation {
     signal: AbortSignal,
   ): Promise<RequestPermissionOutcome> {
     if (this.client !== client) return { outcome: 'cancelled' }
-    this.turn.hasActed = true
     this.finishReply()
     const { toolCall, options } = request
     const known = this.items.find((item) => item.kind === 'tool' && item.callId === toolCall.toolCallId)

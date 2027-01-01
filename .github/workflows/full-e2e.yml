@@ -1,5 +1,5 @@
-name: Before and after shots of the chats
-# Draws made-up chats in the commit named below and in the one before it. Lives on verify/320-full only.
+name: Compare Obsidian without and with TaskChute on Linux
+# Compares a (no plugin), b (plugin loaded, standard tab), c (plugin tab) x 360 closes across 6 machines. Lives on verify/320-full only.
 on:
   push:
     branches: [verify/320-full]
@@ -10,19 +10,18 @@ concurrency:
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: ec1bac52df5af880bf1ff27344fd6690e1311aac
+  PRODUCT_SHA: f17187911b6a397d191c7003fcdab6853498ab6e
 jobs:
   full:
-    name: shots-${{ matrix.side }}
+    name: repeat-${{ matrix.part }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        side: [before, after]
+        part: [1, 2, 3, 4, 5, 6]
     env:
-      SIDE: ${{ matrix.side }}
-      BEFORE_SHA: f17187911b6a397d191c7003fcdab6853498ab6e
+      PART: ${{ matrix.part }}
       TZ: Asia/Tokyo
     steps:
       - uses: actions/checkout@v7
@@ -37,7 +36,7 @@ jobs:
         run: |
           sudo apt-get -o Acquire::Retries=3 update -qq
           sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libnspr4 libasound2t64
-      - name: Run this part of the suite
+      - name: Run interleaved a, b, c comparison for this shard
         shell: bash
         run: |
           set -euo pipefail
@@ -49,230 +48,774 @@ jobs:
           unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
           node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
           npm ci --no-fund --no-audit --ignore-scripts
-          [[ "$SIDE" == after ]] || git checkout "$BEFORE_SHA" -- src styles.css tests package.json package-lock.json
           npm run build
           export TASKCHUTE_E2E_SKIP_BUILD=1
-          sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
-          cat > tests/e2e/specs/ai-pane/shots850.spec.ts <<'SPEC'
-          // 予定の文が二度渡る件の撮影。コミットしない。流す時だけ tests/e2e/specs/ai-pane/shots850.spec.ts へ写し、
-          //   npm run test:e2e -- specs/ai-pane/shots850.spec.ts
-          // を打つ。土台の版（f17187911）でも同じ物を流し、「変わる前」を撮る。どちらの版でも途中で落ちないように、
-          // ボタンが無い時は押さずに撮る。画像は e2e-results/output/ の下。渡った回数は「[shots850]」で始まる出力と、画像の横の record.txt に残す。
+          cat > "$RUNNER_TEMP/patch.cjs" <<'PATCH'
+          const fs = require("node:fs")
+
+          function edit(file, from, to) {
+            const text = fs.readFileSync(file, "utf8")
+            if (text.split(from).length !== 2) {
+              throw new Error(`Patch anchor did not match uniquely in ${file}`)
+            }
+            fs.writeFileSync(file, text.replace(from, () => to))
+          }
+
+          // 1. Mock keychain flag for Linux headless runs
+          edit(
+            "tests/e2e/obsidian/launch.ts",
+            '    ["--no-sandbox", `--user-data-dir=${configDir}`, `--remote-debugging-port=${port}`, ...platformArgs()],',
+            '    ["--use-mock-keychain", "--no-sandbox", `--user-data-dir=${configDir}`, `--remote-debugging-port=${port}`, ...platformArgs()],',
+          )
+
+          // 2. Condition a: no plugin directory and empty community-plugins.json ("[]")
+          edit(
+            "tests/e2e/obsidian/launch.ts",
+            `  const pluginDir = path.join(vaultDir, ".obsidian", "plugins", PLUGIN_ID)
+            fs.mkdirSync(pluginDir, { recursive: true })
+            for (const file of PLUGIN_FILES) {
+              const source = path.join(pluginArtifactsDir(), file)
+              if (!fs.existsSync(source)) {
+                throw new Error(\`\${source} is missing; run \\\`npm run build\\\` first.\`)
+              }
+              fs.copyFileSync(source, path.join(pluginDir, file))
+            }
+            fs.writeFileSync(
+              path.join(vaultDir, ".obsidian", "community-plugins.json"),
+              JSON.stringify([PLUGIN_ID]),
+            )`,
+            `  if (process.env.VARIANT === "a") {
+              fs.rmSync(path.join(vaultDir, ".obsidian", "plugins"), { recursive: true, force: true })
+              fs.mkdirSync(path.join(vaultDir, ".obsidian"), { recursive: true })
+              fs.writeFileSync(path.join(vaultDir, ".obsidian", "community-plugins.json"), "[]")
+            } else {
+              const pluginDir = path.join(vaultDir, ".obsidian", "plugins", PLUGIN_ID)
+              fs.mkdirSync(pluginDir, { recursive: true })
+              for (const file of PLUGIN_FILES) {
+                const source = path.join(pluginArtifactsDir(), file)
+                if (!fs.existsSync(source)) {
+                  throw new Error(\`\${source} is missing; run \\\`npm run build\\\` first.\`)
+                }
+                fs.copyFileSync(source, path.join(pluginDir, file))
+              }
+              fs.writeFileSync(
+                path.join(vaultDir, ".obsidian", "community-plugins.json"),
+                JSON.stringify([PLUGIN_ID]),
+              )
+            }`,
+          )
+
+          // 3. Record timestamped pageerrors and console.errors in place
+          edit(
+            "tests/e2e/obsidian/launch.ts",
+            `    const errors: string[] = []
+              const consoleLines: string[] = []
+              page.on("console", (message) => {
+                const line = \`[\${message.type()}] \${message.text()}\`
+                consoleLines.push(line)
+                if (message.type() === "error") errors.push(line)
+              })
+              page.on("pageerror", (error) => {
+                consoleLines.push(\`[pageerror] \${error.stack ?? error.message}\`)
+                errors.push(\`[pageerror] \${error.message}\`)
+              })`,
+            `    const errors: string[] = []
+              const consoleLines: string[] = []
+              const tc306Errors: Array<{ at: number; kind: string; message: string; stack: string }> = []
+              page.on("console", (message) => {
+                const line = \`[\${message.type()}] \${message.text()}\`
+                consoleLines.push(line)
+                if (message.type() === "error") {
+                  errors.push(line)
+                  tc306Errors.push({ at: Date.now(), kind: "console.error", message: message.text(), stack: "" })
+                }
+              })
+              page.on("pageerror", (error) => {
+                const at = Date.now()
+                const stack = error.stack ?? ""
+                consoleLines.push(\`[pageerror] \${stack || error.message}\`)
+                errors.push(\`[pageerror] \${error.message}\`)
+                tc306Errors.push({ at, kind: "pageerror", message: error.message, stack })
+                console.log("PE306", at, JSON.stringify(error.message), JSON.stringify(stack))
+              })`,
+          )
+
+          // 4. Condition a: verify 0 plugins loaded instead of waiting for PLUGIN_ID
+          edit(
+            "tests/e2e/obsidian/launch.ts",
+            `    await page
+                .waitForFunction((id) => !!window.app.plugins.plugins[id], PLUGIN_ID, {
+                  timeout: PLUGIN_LOAD_TIMEOUT_MS,
+                })
+                .catch((error: unknown) => {
+                  // A closed window is not a plugin failure; keep it so launchObsidian retries.
+                  if (windowWasClosed(error)) throw error
+                  throw new Error(
+                    \`\${PLUGIN_ID} did not load. Console errors:\\n\${errors.join("\\n") || "(none)"}\`,
+                  )
+                })`,
+            `    if (process.env.VARIANT === "a") {
+                await page.waitForFunction(
+                  () => !!window.app?.plugins && Object.keys(window.app.plugins.plugins).length === 0,
+                  undefined,
+                  { timeout: PLUGIN_LOAD_TIMEOUT_MS },
+                )
+              } else {
+                await page
+                  .waitForFunction((id) => !!window.app.plugins.plugins[id], PLUGIN_ID, {
+                    timeout: PLUGIN_LOAD_TIMEOUT_MS,
+                  })
+                  .catch((error: unknown) => {
+                    if (windowWasClosed(error)) throw error
+                    throw new Error(
+                      \`\${PLUGIN_ID} did not load. Console errors:\\n\${errors.join("\\n") || "(none)"}\`,
+                    )
+                  })
+              }`,
+          )
+
+          edit(
+            "tests/e2e/obsidian/launch.ts",
+            `    return {
+                page,
+                vaultDir,
+                errors,
+                consoleLines,
+                close,`,
+            `    return {
+                page,
+                vaultDir,
+                errors,
+                consoleLines,
+                ...({ __tc306Errors: tc306Errors } as Record<string, unknown>),
+                close,`,
+          )
+
+          edit(
+            "tests/e2e/obsidian/launch.ts",
+            `        const next = await launch(options, directories)
+                  next.errors.unshift(...errors)
+                  next.consoleLines.unshift(...consoleLines)
+                  Object.assign(this, next)`,
+            `        const next = await launch(options, directories)
+                  next.errors.unshift(...errors)
+                  next.consoleLines.unshift(...consoleLines)
+                  const nextRec = next as unknown as { __tc306Errors?: typeof tc306Errors }
+                  const curRec = this as unknown as { __tc306Errors?: typeof tc306Errors }
+                  nextRec.__tc306Errors?.unshift(...(curRec.__tc306Errors ?? []))
+                  Object.assign(this, next)`,
+          )
+
+          // 5. In the measurement run only, count [pageerror] illegal access via closes.jsonl without failing the batch,
+          // while still failing immediately on any other console.error or pageerror.
+          edit(
+            "tests/e2e/fixtures.ts",
+            `      // Every test also asserts the plugin logged no errors while it ran.
+                expect(session.errors, "console errors / uncaught exceptions in Obsidian").toEqual([])`,
+            `      // Counted per-close in closes.jsonl; any other error still fails immediately.
+                const unexpectedErrors = process.env.TC306_CLOSES_FILE
+                  ? session.errors.filter((e) => e !== "[pageerror] illegal access")
+                  : session.errors
+                expect(unexpectedErrors, "unexpected console errors / uncaught exceptions in Obsidian").toEqual([])`,
+          )
+          PATCH
+          cat > "$RUNNER_TEMP/summarize.cjs" <<'SUMMARIZE'
+          const fs = require("node:fs")
+
+          function computeStats(nums) {
+            if (!Array.isArray(nums) || nums.length === 0) return null
+            const sorted = [...nums].map(Number).sort((a, b) => a - b)
+            const mid = Math.floor(sorted.length / 2)
+            const median =
+              sorted.length % 2 === 1
+                ? sorted[mid]
+                : Math.round(((sorted[mid - 1] + sorted[mid]) / 2) * 10) / 10
+            const min = sorted[0]
+            const max = sorted[sorted.length - 1]
+            if (!(min <= median && median <= max)) {
+              throw new Error(`Median order invariant violated: min=${min} median=${median} max=${max}`)
+            }
+            return { count: sorted.length, min, median, max }
+          }
+
+          function summarizeShard(closesFile, expectedPerVariant = 60) {
+            if (!fs.existsSync(closesFile)) {
+              throw new Error(`Missing closes file: ${closesFile}`)
+            }
+            const rows = fs
+              .readFileSync(closesFile, "utf8")
+              .split("\n")
+              .filter((line) => line.trim().length > 0)
+              .map((line) => JSON.parse(line))
+
+            const variants = ["a", "b", "c"]
+            const byVariant = {}
+            let hardFailure = false
+
+            for (const v of variants) {
+              const sub = rows.filter((r) => r.variant === v)
+              const hitCloses = sub.filter((r) => r.hitIllegal).length
+              const illegalEvents = sub.flatMap((r) => (r.errors || []).filter((e) => e.isIllegalAccess))
+              const otherErrorCloses = sub.filter((r) => (r.otherErrorCount || 0) > 0).length
+              const clickedOk = sub.filter((r) => r.clicked && r.separateWindow).length
+
+              const pluginNameSets = [...new Set(sub.map((r) => JSON.stringify(r.pluginNames || [])))]
+              const openedTabs = [...new Set(sub.map((r) => r.openedTabId || ""))]
+              const aZeroPluginsVerified =
+                v === "a"
+                  ? sub.length > 0 &&
+                    sub.every(
+                      (r) =>
+                        Array.isArray(r.pluginNames) &&
+                        r.pluginNames.length === 0 &&
+                        Array.isArray(r.manifestIds) &&
+                        r.manifestIds.length === 0 &&
+                        Array.isArray(r.enabledPlugins) &&
+                        r.enabledPlugins.length === 0 &&
+                        r.communityPluginsRaw === "[]" &&
+                        r.pluginsFolderEntries === null,
+                    )
+                  : null
+
+              const bcPluginVerified =
+                v !== "a"
+                  ? sub.length > 0 &&
+                    sub.every(
+                      (r) =>
+                        Array.isArray(r.pluginNames) &&
+                        r.pluginNames.length === 1 &&
+                        r.pluginNames[0] === "taskchute-plus" &&
+                        (v === "c" ? r.openedTabId === "taskchute-plus" : r.openedTabId !== "taskchute-plus"),
+                    )
+                  : null
+
+              const stacks = new Set()
+              let pluginStackMentions = 0
+              for (const e of illegalEvents) {
+                const st = String(e.stack || "")
+                stacks.add(st === "" ? "(empty stack)" : st.split("\n").slice(0, 6).join(" | "))
+                if (/taskchute/i.test(st) || /taskchute/i.test(String(e.message || ""))) pluginStackMentions++
+              }
+              for (const r of sub) {
+                for (const we of r.windowErrorEvents || []) {
+                  const raw = JSON.stringify(we)
+                  if (/taskchute/i.test(raw)) pluginStackMentions++
+                  stacks.add(`ErrorEvent(${we.filename || ""}:${we.lineno || 0}:${we.colno || 0})`)
+                }
+              }
+
+              const byCloseInLaunch = {}
+              for (const r of sub) {
+                const k = String(r.closeInLaunch)
+                byCloseInLaunch[k] ??= { closes: 0, hits: 0, events: 0 }
+                byCloseInLaunch[k].closes += 1
+                if (r.hitIllegal) byCloseInLaunch[k].hits += 1
+                byCloseInLaunch[k].events += r.illegalEventCount || 0
+              }
+
+              if (
+                sub.length < expectedPerVariant ||
+                clickedOk !== sub.length ||
+                otherErrorCloses > 0 ||
+                (v === "a" && !aZeroPluginsVerified) ||
+                (v !== "a" && !bcPluginVerified)
+              ) {
+                hardFailure = true
+              }
+
+              byVariant[v] = {
+                closedCount: sub.length,
+                expectedClosedCount: expectedPerVariant,
+                hitCloseCount: hitCloses,
+                totalEventCount: illegalEvents.length,
+                otherErrorCloses,
+                clickedOk,
+                openedTabs,
+                observedPluginNameSets: pluginNameSets.map((s) => JSON.parse(s)),
+                aZeroPluginsVerified,
+                bcPluginVerified,
+                pluginStackMentions,
+                uniqueStacks: [...stacks],
+                byCloseInLaunch,
+                msAfterClosed: computeStats(illegalEvents.map((e) => e.msAfterClosed).filter((n) => typeof n === "number")),
+                msAfterCloseClick: computeStats(
+                  illegalEvents.map((e) => e.msAfterCloseClick).filter((n) => typeof n === "number"),
+                ),
+              }
+            }
+
+            return {
+              part: Number(process.env.PART || "0"),
+              totalCloses: rows.length,
+              expectedTotalCloses: variants.length * expectedPerVariant,
+              hardFailure,
+              byVariant,
+            }
+          }
+
+          if (require.main === module) {
+            const closesFile = process.argv[2] || "proof/closes.jsonl"
+            const expectedPerVariant = Number(process.argv[3] || "60")
+            const summary = summarizeShard(closesFile, expectedPerVariant)
+            fs.writeFileSync("proof/summary.json", JSON.stringify(summary, null, 2) + "\n")
+
+            const lines = [
+              `PART=${summary.part} totalCloses=${summary.totalCloses}/${summary.expectedTotalCloses} hardFailure=${summary.hardFailure}`,
+              "variant | closed | hit_closes | event_count | clicked_ok | other_err | tabs | plugins | ms_after_closed (min/med/max) | ms_after_click (min/med/max)",
+            ]
+            for (const v of ["a", "b", "c"]) {
+              const s = summary.byVariant[v]
+              const mc = s.msAfterClosed ? `${s.msAfterClosed.min}/${s.msAfterClosed.median}/${s.msAfterClosed.max}` : "-"
+              const mk = s.msAfterCloseClick
+                ? `${s.msAfterCloseClick.min}/${s.msAfterCloseClick.median}/${s.msAfterCloseClick.max}`
+                : "-"
+              lines.push(
+                `${v} | ${s.closedCount} | ${s.hitCloseCount} | ${s.totalEventCount} | ${s.clickedOk}/${s.closedCount} | ${s.otherErrorCloses} | ${s.openedTabs.join(",")} | ${JSON.stringify(s.observedPluginNameSets)} | ${mc} | ${mk}`,
+              )
+              for (const st of s.uniqueStacks) lines.push(`  stack[${v}]: ${st}`)
+            }
+            const text = lines.join("\n") + "\n"
+            fs.writeFileSync("proof/summary.txt", text)
+            console.log(text)
+
+            if (summary.hardFailure) {
+              console.error("Hard failure: close count, plugin-zero check, or click precondition failed.")
+              process.exit(1)
+            }
+          }
+
+          module.exports = { computeStats, summarizeShard }
+          SUMMARIZE
+          cat > tests/e2e/specs/projects/tc306-illegal7.spec.ts <<'SPEC'
           import fs from "node:fs"
           import path from "node:path"
-          import type { Locator, Page, TestInfo } from "@playwright/test"
+          import type { Page } from "@playwright/test"
           import { expect, test } from "../../fixtures"
-          import { PLUGIN_ID, enableAiTasks } from "../../helpers/aiTask"
-          import { botView, makeBot } from "../../helpers/bots"
-          import { reply, writeFakeAgent, type FakeStep } from "../../helpers/fakeAgent"
-          import { NoonClock } from "../../helpers/noonClock"
+          import { PLUGIN_ID } from "../../helpers/aiTask"
 
-          test.use({ isolatedHome: true, language: "ja" })
+          type Variant = "a" | "b" | "c"
 
-          const A = "会議メモを「完了」フォルダへ移して"
-          const B = "移した先のノートの名前も教えて"
-          const SCHEDULE_NAME = "終わったタスクの片付け"
-          const SCHEDULE_PROMPT = "終わった AI タスクを閉じる。迷う物は閉じずに聞く。"
-          /** 自動で渡るなら、この間に渡る。 */
-          const WATCH_MS = 8_000
-
-          type Bots = {
-            store: { bots: { id: string }[]; addJob: (bot: unknown, job: unknown) => Promise<unknown> }
-            runner: { isTicking: boolean }
+          interface RecordedError {
+            at: number
+            kind: string
+            message: string
+            stack: string
           }
 
-          const tool = (id: string, title: string, status: "in_progress" | "completed"): FakeStep => ({
-            update: { sessionUpdate: "tool_call", toolCallId: id, title, kind: "edit", status },
-          })
+          interface CloseLogRow {
+            part: number
+            round: number
+            variant: Variant
+            closeInLaunch: number
+            openedTabId: string
+            pluginNames: string[]
+            manifestIds: string[]
+            enabledPlugins: string[]
+            communityPluginsRaw: string | null
+            pluginsFolderEntries: string[] | null
+            separateWindow: boolean
+            bridge: string
+            clicked: boolean
+            popoutMarked: boolean
+            mainMarked: boolean
+            closeClickedAt: number
+            closedAt: number
+            waitFinishedAt: number
+            hitIllegal: boolean
+            illegalEventCount: number
+            otherErrorCount: number
+            errors: Array<
+              RecordedError & {
+                isIllegalAccess: boolean
+                msAfterCloseClick: number
+                msAfterClosed: number
+              }
+            >
+            windowErrorEvents: Array<Record<string, unknown>>
+          }
 
-          /** 模擬の AI。1回目は作業の途中で `cutOff` を待ち、サインイン切れ（-32000）で断る。その後はログインするまで、ログインしていない。 */
-          function fakeThatSignsOut(home: string, title: string, done: string) {
-            const agent = writeFakeAgent(home, {
-              readable: true,
-              turns: [[tool("first", title, "in_progress"), { crash: "SIGN_OUT" }], [tool("again", title, "completed"), reply(done)]],
-              answersTo: { [B]: "「完了/会議メモ」です。" },
+          const VALID_VARIANTS = new Set<Variant>(["a", "b", "c"])
+          const WAIT_AFTER_CLOSE_MS = 2_000
+
+          function currentVariant(): Variant {
+            const raw = process.env.VARIANT as Variant | undefined
+            if (!raw || !VALID_VARIANTS.has(raw)) {
+              throw new Error(`Invalid or missing VARIANT=${String(raw)}; expected a, b, or c`)
+            }
+            return raw
+          }
+
+          function closesPerLaunch(): number {
+            const n = Number(process.env.CLOSES_PER_LAUNCH ?? "4")
+            if (!Number.isInteger(n) || n < 1) {
+              throw new Error(`Invalid CLOSES_PER_LAUNCH=${String(process.env.CLOSES_PER_LAUNCH)}`)
+            }
+            return n
+          }
+
+          async function installErrorListeners(page: Page): Promise<void> {
+            await page.evaluate(() => {
+              const w = window as unknown as { __tc306ListenersInstalled?: boolean }
+              if (w.__tc306ListenersInstalled) return
+              w.__tc306ListenersInstalled = true
+              window.addEventListener(
+                "error",
+                (e) => {
+                  const err = e.error as Error | undefined
+                  console.warn(
+                    "ERR306 " +
+                      JSON.stringify({
+                        at: Date.now(),
+                        kind: "window.error",
+                        filename: e.filename,
+                        lineno: e.lineno,
+                        colno: e.colno,
+                        message: e.message,
+                        errorString: String(e.error),
+                        thrownStack: err?.stack ?? "",
+                        dispatchStack: new Error().stack ?? "",
+                      }),
+                  )
+                },
+                true,
+              )
+              window.addEventListener("unhandledrejection", (e) => {
+                const reason = e.reason as Error | undefined
+                console.warn(
+                  "ERR306 " +
+                    JSON.stringify({
+                      at: Date.now(),
+                      kind: "unhandledrejection",
+                      reasonType: typeof e.reason,
+                      message: String(e.reason),
+                      thrownStack: reason?.stack ?? "",
+                      dispatchStack: new Error().stack ?? "",
+                    }),
+                )
+              })
             })
-            const config = path.join(home, ".fake-claude", "config.json")
-            const flag = path.join(home, ".fake-claude", "sign-out")
-            const script = path.join(home, ".local", "bin", "claude-agent-acp.js")
-            let source = fs.readFileSync(script, "utf8")
-            const change = (from: string, to: string): void => {
-              if (source.split(from).length !== 2) throw new Error(`The fake agent has changed: ${from}`)
-              source = source.replace(from, () => to)
+          }
+
+          async function inspectPluginState(page: Page, vaultDir: string) {
+            const runtime = await page.evaluate(() => {
+              const pluginsObj = window.app.plugins as unknown as {
+                plugins?: Record<string, unknown>
+                manifests?: Record<string, unknown>
+                enabledPlugins?: Set<string>
+              }
+              return {
+                pluginNames: Object.keys(pluginsObj?.plugins ?? {}).sort(),
+                manifestIds: Object.keys(pluginsObj?.manifests ?? {}).sort(),
+                enabledPlugins: Array.from(pluginsObj?.enabledPlugins ?? []).sort(),
+              }
+            })
+            const cpPath = path.join(vaultDir, ".obsidian", "community-plugins.json")
+            const communityPluginsRaw = fs.existsSync(cpPath) ? fs.readFileSync(cpPath, "utf8").trim() : null
+            const pluginsDir = path.join(vaultDir, ".obsidian", "plugins")
+            const pluginsFolderEntries = fs.existsSync(pluginsDir) ? fs.readdirSync(pluginsDir).sort() : null
+            return { ...runtime, communityPluginsRaw, pluginsFolderEntries }
+          }
+
+          test("compares separate settings window close across a (no plugin), b (standard tab), and c (plugin tab)", async ({
+            obsidian,
+          }) => {
+            // 4 closes x ~2.5s = ~12s normally; allow ample headroom on busy CI runners.
+            test.setTimeout(120_000)
+
+            const variant = currentVariant()
+            const part = Number(process.env.PART ?? "0")
+            const round = Number(process.env.ROUND ?? "1")
+            const repeats = closesPerLaunch()
+            const { page, vaultDir } = obsidian
+            const sessAny = obsidian as unknown as { __tc306Errors?: RecordedError[] }
+
+            await installErrorListeners(page)
+
+            // Verify plugin presence / absence before starting the close cycles.
+            const initialState = await inspectPluginState(page, vaultDir)
+            if (variant === "a") {
+              expect(initialState.pluginNames, "Condition a must have 0 loaded community plugins").toEqual([])
+              expect(initialState.manifestIds, "Condition a must have 0 discovered plugin manifests").toEqual([])
+              expect(initialState.enabledPlugins, "Condition a must have 0 enabled community plugins").toEqual([])
+              expect(initialState.communityPluginsRaw, "Condition a must have empty community-plugins.json").toBe("[]")
+              expect(initialState.pluginsFolderEntries, "Condition a must have no .obsidian/plugins directory").toBeNull()
+            } else {
+              expect(initialState.pluginNames, `Condition ${variant} must load only ${PLUGIN_ID}`).toEqual([PLUGIN_ID])
             }
-            change(
-              "if (step.crash !== undefined) {",
-              `if (step.crash === "SIGN_OUT") {
-                  while (!fs.existsSync(${JSON.stringify(flag)})) await new Promise((resolve) => setTimeout(resolve, 50))
-                  fs.writeFileSync(CONFIG, JSON.stringify({ ...JSON.parse(fs.readFileSync(CONFIG, "utf8")), signedIn: false }))
-                  throw Object.assign(new Error("Authentication required"), { code: -32000 })
+
+            for (let closeInLaunch = 1; closeInLaunch <= repeats; closeInLaunch++) {
+              const errStartIdx = sessAny.__tc306Errors?.length ?? 0
+              const consoleStartIdx = obsidian.consoleLines.length
+
+              // 1. Open the separate settings window and select the target tab.
+              // a and b select the exact same built-in standard Obsidian tab ("appearance", fallback "editor").
+              // c selects TaskChute Plus ("taskchute-plus") without toggling or saving anything.
+              const popout = page.context().waitForEvent("page", { timeout: 5_000 }).catch(() => null)
+              const openedTabId = await page.evaluate(
+                ([v, pluginId]) => {
+                  const setting = window.app.setting as unknown as {
+                    open(): void
+                    openTabById(id: string): void
+                    activeTab: { id: string } | null
+                    settingTabs?: Array<{ id: string }>
+                  }
+                  setting.open()
+                  let targetId: string
+                  if (v === "c") {
+                    targetId = pluginId
+                  } else {
+                    const tabs = setting.settingTabs ?? []
+                    targetId = tabs.some((t) => t.id === "appearance")
+                      ? "appearance"
+                      : tabs.some((t) => t.id === "editor")
+                        ? "editor"
+                        : (tabs[0]?.id ?? "appearance")
+                  }
+                  setting.openTabById(targetId)
+                  return setting.activeTab?.id ?? ""
+                },
+                [variant, PLUGIN_ID] as const,
+              )
+
+              if (variant === "c") {
+                expect(openedTabId, "Condition c must open TaskChute settings tab").toBe(PLUGIN_ID)
+              } else {
+                expect(openedTabId.length, `Condition ${variant} must open a standard Obsidian tab`).toBeGreaterThan(0)
+                expect(openedTabId, `Condition ${variant} must never open TaskChute settings tab`).not.toBe(PLUGIN_ID)
+              }
+
+              const preferences = (await popout) ?? page
+              const separateWindow = preferences !== page && !preferences.isClosed()
+              expect(separateWindow, "Settings must open in a separate window on Linux").toBe(true)
+              await preferences.waitForLoadState()
+
+              // 2. Place a plain button inside the first visible setting row of the separate window.
+              const firstRow = preferences.locator(".vertical-tab-content .setting-item:visible").first()
+              await expect(firstRow).toBeVisible()
+              const popoutToken = `${variant}-p${part}-r${round}-c${closeInLaunch}-${Date.now()}`
+
+              await firstRow.evaluate((rowEl, token) => {
+                const doc = rowEl.ownerDocument
+                doc.documentElement.dataset.tc306Popout = token
+                doc.getElementById("e2e-probe")?.remove()
+                const btn = doc.createElement("button")
+                btn.id = "e2e-probe"
+                btn.type = "button"
+                btn.textContent = "probe"
+                const control = rowEl.querySelector(".setting-item-control") ?? rowEl
+                control.prepend(btn)
+              }, popoutToken)
+
+              let bridge = ""
+              const wiredFromMain = await page.evaluate((token) => {
+                const w = window as unknown as {
+                  activeDocument?: Document
+                  activeWindow?: Window
+                  __tc306Click?: { clicked: number; isTrusted: boolean; sameDocAsMain: boolean }
                 }
-                if (step.crash !== undefined) {`,
-            )
-            change('return { state: signedIn ? "authenticated"', 'return { state: JSON.parse(fs.readFileSync(CONFIG, "utf8")).signedIn ? "authenticated"')
-            change(
-              "void answer(message).then((result) => send({ id: message.id, result }))",
-              "void answer(message).then((result) => send({ id: message.id, result }), (error) => send({ id: message.id, error: { code: error.code || -32603, message: error.message } }))",
-            )
-            fs.writeFileSync(script, source)
-            return {
-              agent,
-              cutOff: () => fs.writeFileSync(flag, ""),
-              signIn: () => fs.writeFileSync(config, JSON.stringify({ ...(JSON.parse(fs.readFileSync(config, "utf8")) as object), signedIn: true })),
-              given: (text: string) => agent.messages().filter((message) => message.includes(text)).length,
+                w.__tc306Click = { clicked: 0, isTrusted: false, sameDocAsMain: true }
+
+                const onBtnClick = (btn: HTMLElement, ev: MouseEvent, popoutDoc: Document) => {
+                  btn.dataset.clicked = "1"
+                  btn.dataset.trusted = String(ev.isTrusted)
+                  w.__tc306Click = {
+                    clicked: (w.__tc306Click?.clicked ?? 0) + 1,
+                    isTrusted: ev.isTrusted,
+                    sameDocAsMain: popoutDoc === document,
+                  }
+                }
+                ;(window.app as unknown as { __tc306OnProbe?: typeof onBtnClick }).__tc306OnProbe = onBtnClick
+
+                const candidates: Array<{ label: string; doc: Document | null | undefined }> = [
+                  { label: "activeDocument", doc: w.activeDocument },
+                  { label: "activeWindow.document", doc: w.activeWindow?.document },
+                ]
+                const seen = new Set<object>()
+                const scan = (obj: unknown, prefix: string, depth: number) => {
+                  if (!obj || typeof obj !== "object" || seen.has(obj)) return
+                  seen.add(obj)
+                  const rec = obj as Record<string, unknown>
+                  if ("documentElement" in rec) candidates.push({ label: prefix, doc: rec as unknown as Document })
+                  if (rec.ownerDocument && typeof rec.ownerDocument === "object") {
+                    candidates.push({ label: `${prefix}.ownerDocument`, doc: rec.ownerDocument as Document })
+                  }
+                  if (rec.document && typeof rec.document === "object") {
+                    candidates.push({ label: `${prefix}.document`, doc: rec.document as Document })
+                  }
+                  if (depth <= 0) return
+                  for (const k of Object.keys(rec)) {
+                    if (k === "app" || k === "plugins" || k === "vault" || k === "metadataCache") continue
+                    try {
+                      scan(rec[k], `${prefix}.${k}`, depth - 1)
+                    } catch {
+                      // ignore getter failure
+                    }
+                  }
+                }
+                scan(window.app.setting, "app.setting", 2)
+                scan((window.app.workspace as unknown as { floatingSplit?: unknown }).floatingSplit, "workspace.floatingSplit", 2)
+                const hit = candidates.find((c) => c.doc?.documentElement?.dataset?.tc306Popout === token)
+                const popoutDoc = hit?.doc ?? null
+                const btn = popoutDoc?.getElementById("e2e-probe") ?? null
+                if (!popoutDoc || !btn || popoutDoc === document) return null
+                btn.dataset.wired = hit!.label
+                btn.addEventListener("click", (ev) => onBtnClick(btn, ev, popoutDoc))
+                return hit!.label
+              }, popoutToken)
+
+              if (wiredFromMain) {
+                bridge = wiredFromMain
+              } else {
+                const wiredFromPopout = await preferences.locator("#e2e-probe").evaluate((el) => {
+                  const btn = el as HTMLElement
+                  const doc = btn.ownerDocument
+                  const win = doc.defaultView as unknown as {
+                    app?: { __tc306OnProbe?: (b: HTMLElement, e: MouseEvent, d: Document) => void }
+                    opener?: { app?: { __tc306OnProbe?: (b: HTMLElement, e: MouseEvent, d: Document) => void } }
+                  } | null
+                  const hook = win?.app?.__tc306OnProbe
+                    ? { fn: win.app.__tc306OnProbe, label: "popout.window.app" }
+                    : win?.opener?.app?.__tc306OnProbe
+                      ? { fn: win.opener.app.__tc306OnProbe, label: "popout.window.opener.app" }
+                      : null
+                  if (!hook) return null
+                  btn.dataset.wired = hook.label
+                  btn.addEventListener("click", (ev) => hook.fn(btn, ev as MouseEvent, doc))
+                  return hook.label
+                })
+                expect(wiredFromPopout, "Failed to bridge separate window button to main window.app").not.toBeNull()
+                bridge = wiredFromPopout!
+              }
+
+              // 3. Actually click the plain button in the separate window and verify on both sides.
+              const probeBtn = preferences.locator("#e2e-probe")
+              await expect(probeBtn).toBeVisible()
+              await probeBtn.click()
+              await expect(probeBtn).toHaveAttribute("data-clicked", "1")
+              await expect(probeBtn).toHaveAttribute("data-trusted", "true")
+              const popoutMarked = true
+
+              const mainState = await page.evaluate(
+                () =>
+                  (window as unknown as { __tc306Click?: { clicked: number; isTrusted: boolean; sameDocAsMain: boolean } })
+                    .__tc306Click ?? null,
+              )
+              expect(mainState).toEqual({ clicked: 1, isTrusted: true, sameDocAsMain: false })
+              const mainMarked = true
+              const clicked = popoutMarked && mainMarked
+
+              // 4. Close the separate window immediately (identical procedure across a, b, c).
+              const closeClickedAt = Date.now()
+              if (preferences !== page && process.platform === "linux") {
+                const close = preferences.locator([
+                  ".titlebar-button.mod-close:visible",
+                  ".titlebar .mod-close:visible",
+                  '.titlebar [aria-label="Close window" i]:visible',
+                  '.titlebar [aria-label="Close" i]:visible',
+                ].join(","))
+                await close.click()
+              } else {
+                await page.evaluate(() => window.app.setting.close())
+              }
+              await expect.poll(() => preferences.isClosed()).toBe(true)
+              const closedAt = Date.now()
+
+              // 5. Wait 2 seconds and count pageerrors for this close.
+              await page.waitForTimeout(WAIT_AFTER_CLOSE_MS)
+              const waitFinishedAt = Date.now()
+
+              const pluginCheck = await inspectPluginState(page, vaultDir)
+              if (variant === "a") {
+                expect(pluginCheck.pluginNames).toEqual([])
+              } else {
+                expect(pluginCheck.pluginNames).toEqual([PLUGIN_ID])
+              }
+
+              const sliceErrors = (sessAny.__tc306Errors ?? []).slice(errStartIdx).map((e) => ({
+                ...e,
+                isIllegalAccess: e.kind === "pageerror" && (/illegal access/i.test(e.message) || /illegal access/i.test(e.stack)),
+                msAfterCloseClick: e.at - closeClickedAt,
+                msAfterClosed: e.at - closedAt,
+              }))
+              const windowErrorEvents = obsidian.consoleLines
+                .slice(consoleStartIdx)
+                .filter((l) => l.includes("ERR306 "))
+                .map((l) => {
+                  const idx = l.indexOf("ERR306 ")
+                  try {
+                    return JSON.parse(l.slice(idx + 7)) as Record<string, unknown>
+                  } catch {
+                    return { raw: l }
+                  }
+                })
+
+              const illegalEvents = sliceErrors.filter((e) => e.isIllegalAccess)
+              const otherErrors = sliceErrors.filter((e) => !e.isIllegalAccess)
+
+              const logRow: CloseLogRow = {
+                part,
+                round,
+                variant,
+                closeInLaunch,
+                openedTabId,
+                pluginNames: pluginCheck.pluginNames,
+                manifestIds: pluginCheck.manifestIds,
+                enabledPlugins: pluginCheck.enabledPlugins,
+                communityPluginsRaw: pluginCheck.communityPluginsRaw,
+                pluginsFolderEntries: pluginCheck.pluginsFolderEntries,
+                separateWindow,
+                bridge,
+                clicked,
+                popoutMarked,
+                mainMarked,
+                closeClickedAt,
+                closedAt,
+                waitFinishedAt,
+                hitIllegal: illegalEvents.length > 0,
+                illegalEventCount: illegalEvents.length,
+                otherErrorCount: otherErrors.length,
+                errors: sliceErrors,
+                windowErrorEvents,
+              }
+
+              if (process.env.TC306_CLOSES_FILE) {
+                fs.appendFileSync(process.env.TC306_CLOSES_FILE, JSON.stringify(logRow) + "\n")
+              }
+              console.log("CLOSE306 " + JSON.stringify(logRow))
             }
-          }
-
-          async function theme(page: Page, name: "dark" | "light"): Promise<void> {
-            await page.evaluate((wanted) => {
-              ;(window.app as unknown as { changeTheme: (theme: string) => void }).changeTheme(wanted === "dark" ? "obsidian" : "moonstone")
-            }, name)
-            await expect(page.locator("body")).toHaveClass(new RegExp(`theme-${name}`))
-          }
-
-          const shooter = (page: Page, testInfo: TestInfo, record: () => string) => async (name: string, what: Locator | Page): Promise<void> => {
-            const line = `${name}: ${record()}`
-            console.log(`[shots850] ${line}`)
-            fs.appendFileSync(testInfo.outputPath("record.txt"), `${line}\n`)
-            for (const color of ["light", "dark"] as const) {
-              await theme(page, color)
-              await what.screenshot({ path: testInfo.outputPath(`${name}-${color}.png`), animations: "disabled" })
-            }
-          }
-
-          /** 版によって無いボタンは、押さずに false を返す。 */
-          async function pressIfThere(button: Locator): Promise<boolean> {
-            if (!(await button.first().isVisible())) return false
-            await button.first().click()
-            return true
-          }
-
-          test("ordinary chat: signed out halfway, signed in, one sent, one resent", async ({ obsidian, home }, testInfo) => {
-            test.setTimeout(180_000)
-            const { page } = obsidian
-            const fake = fakeThatSignsOut(home!, "会議メモを「完了」へ移す", "会議メモを「完了」へ移しました。")
-            let pressed = "押していない"
-            const shot = shooter(page, testInfo, () => `A を渡した回数=${fake.given(A)}、B を渡した回数=${fake.given(B)}、直前の操作=${pressed}`)
-
-            await page.setViewportSize({ width: 1440, height: 900 })
-            await enableAiTasks(page, fake.agent.cli)
-            await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-session-history`)
-            const pane = page.locator(".mod-right-split .ai-chat")
-            await expect(pane.locator(".ai-chat__new")).toBeVisible()
-            await page.evaluate(() => (window.app.workspace as unknown as { rightSplit: { setSize(width: number): void } }).rightSplit.setSize(400))
-            await expect(pane).toHaveCSS("width", "400px")
-            await pane.locator(".ai-chat__new").click()
-            await page.locator(".menu-item", { hasText: "Claude" }).first().click()
-            const input = pane.locator(".ai-chat__input")
-            const say = async (text: string): Promise<void> => {
-              await input.fill(text)
-              await input.press("Enter")
-            }
-            const waiting = pane.locator(".ai-chat__queued")
-            const card = pane.locator(".ai-chat__card.is-sign-in")
-
-            // 1. A を送り、AI が作業を始めてから、B を送る
-            await say(A)
-            await expect(pane.locator(".ai-chat__working")).toBeVisible({ timeout: 20_000 })
-            await expect(pane.locator(".ai-chat__chat")).toContainText("会議メモを「完了」へ移す", { timeout: 20_000 })
-            await say(B)
-            await expect(waiting.filter({ hasText: B })).toBeVisible()
-            pressed = "A と B を送った"
-            await shot("01-working", pane)
-
-            // 2. 途中でサインインが切れる
-            fake.cutOff()
-            await expect(card.getByRole("button", { name: "ログイン", exact: true })).toBeVisible({ timeout: 20_000 })
-            pressed = "サインインが切れた"
-            await shot("02-signed-out", pane)
-
-            // 3. ログインして、しばらく待つ。変わる前は、ここで A と B が自動で渡る。
-            fake.signIn()
-            await card.getByRole("button", { name: "ログイン", exact: true }).click()
-            await expect(card).toHaveCount(0, { timeout: 30_000 })
-            await page.waitForTimeout(WATCH_MS)
-            pressed = "ログインして8秒待った"
-            await shot("03-signed-in", pane)
-
-            // 4. B の「今すぐ送る」
-            const sentB = await pressIfThere(waiting.filter({ hasText: B }).getByRole("button", { name: "今すぐ送る" }))
-            await page.waitForTimeout(WATCH_MS)
-            pressed = sentB ? "B の「今すぐ送る」を押した" : "B の「今すぐ送る」は無かった"
-            await shot("04-sent-b", pane)
-
-            // 5. A の「再送する」と、確かめる画面
-            const resent = await pressIfThere(waiting.filter({ hasText: A }).getByRole("button", { name: "再送する" }))
-            const confirm = page.locator(".modal-container").last()
-            if (resent) await expect(confirm).toBeVisible()
-            pressed = resent ? "A の「再送する」を押した" : "A の「再送する」は無かった"
-            await shot("05-resend-confirm", page)
-            const agreed = resent && (await pressIfThere(confirm.getByRole("button", { name: "再送する" })))
-            await page.waitForTimeout(WATCH_MS)
-            pressed = agreed ? "確かめる画面で「再送する」を押した" : "確かめる画面は無かった"
-            await shot("06-resent-a", pane)
-          })
-
-          test("schedule: its AI is signed out halfway", async ({ obsidian, home }, testInfo) => {
-            test.setTimeout(180_000)
-            const { page } = obsidian
-            const clock = new NoonClock()
-            await clock.set(page)
-            const fake = fakeThatSignsOut(home!, "タスク「資料の要約」を閉じる", "1件を閉じました。")
-            await enableAiTasks(page, fake.agent.cli)
-            await makeBot(page)
-            const section = (name: string) => botView(page).locator(`[data-section="${name}"]`)
-            await section("runs").locator(".bot-section__fold").click()
-            await page.evaluate(async ({ id, name, prompt }) => {
-              const { store } = (window.app.plugins.plugins[id] as { bots: Bots }).bots
-              await store.addJob(store.bots[0], { name, prompt, times: ["12:10"], aiHost: "claude", aiPermission: "auto", on: true, days: [0, 1, 2, 3, 4, 5, 6], kind: "ai-task" })
-            }, { id: PLUGIN_ID, name: SCHEDULE_NAME, prompt: SCHEDULE_PROMPT })
-            const look = async (minutes: number): Promise<void> => {
-              await clock.set(page, { minutes })
-              await page.evaluate(async (id) => {
-                const { runner } = (window.app.plugins.plugins[id] as { bots: Bots }).bots
-                const pause = () => new Promise((resolve) => setTimeout(resolve, 50))
-                while (runner.isTicking) await pause()
-                window.dispatchEvent(new Event("focus"))
-                await pause()
-                while (runner.isTicking) await pause()
-              }, PLUGIN_ID)
-            }
-            for (const minutes of [0, 8, 10]) await look(minutes)
-            await expect.poll(() => fake.given(SCHEDULE_PROMPT), { timeout: 30_000 }).toBe(1)
-            await page.waitForTimeout(1_000)
-
-            fake.cutOff()
-            await page.waitForTimeout(WATCH_MS)
-            const row = section("schedule").locator(".bot-row", { hasText: SCHEDULE_NAME })
-            const shown = { state: "", run: "" }
-            const read = async (): Promise<void> => {
-              shown.state = (await row.locator(".bot-row__state").allTextContents()).join()
-              shown.run = (await section("runs").locator(".bot-run").allTextContents()).join(" / ")
-            }
-            const shot = shooter(page, testInfo, () => `予定の文を渡した回数=${fake.given(SCHEDULE_PROMPT)}、予定の行=「${shown.state}」、実行の記録=「${shown.run}」`)
-            await read()
-            await shot("11-schedule-signed-out", page)
-
-            // 会話を開く。変わった後は、文が「送信未確認」で1か所だけにある。
-            await pressIfThere(section("runs").getByRole("button", { name: "会話を開く ›" }))
-            await page.waitForTimeout(1_000)
-            await read()
-            await shot("12-schedule-chat", page)
           })
           SPEC
-          true
+          node "$RUNNER_TEMP/patch.cjs"
+          grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
           mkdir -p proof
-          [[ "$SIDE" == after ]] || export TC_BEFORE=1
+          VARIANT=a npm run test:e2e -- --list tests/e2e/specs/projects/tc306-illegal7.spec.ts > proof/list.txt
+          tail -n 1 proof/list.txt
+          grep -Eq '^Total: 1 tests? in ' proof/list.txt
+          export TC306_CLOSES_FILE="$PWD/proof/closes.jsonl"
+          export CLOSES_PER_LAUNCH=4
+          for round in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+            case $((round % 3)) in
+              1) order="a b c" ;;
+              2) order="b c a" ;;
+              0) order="c a b" ;;
+            esac
+            for v in $order; do
+              echo "== round $round variant $v"
+              ROUND="$round" VARIANT="$v" xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:e2e -- tests/e2e/specs/projects/tc306-illegal7.spec.ts --workers=1 --retries=0 --max-failures=0 --reporter=list 2>&1 | tee -a proof/run.txt | grep -E "round|variant|passed|failed|PE306|CLOSE306|Error:" || true
+            done
+          done
           code=0
-          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- tests/e2e/specs/ai-pane/shots850.spec.ts --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
-          find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
-            d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
-          done || true
+          node "$RUNNER_TEMP/summarize.cjs" "$TC306_CLOSES_FILE" 60 || code=$?
+          if [ "$code" != 0 ]; then
+            mkdir -p proof/failed
+            cp -R e2e-results/output proof/failed/ || true
+            find proof/failed -type d \( -name run -o -name home \) -prune -exec rm -rf {} +
+          fi
           exit "$code"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: shots-${{ matrix.side }}
+          name: repeat-${{ matrix.part }}
           path: proof/
           retention-days: 14
           if-no-files-found: error
