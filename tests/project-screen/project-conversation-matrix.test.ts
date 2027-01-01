@@ -8,6 +8,8 @@ import { links, moveConversation } from '@/features/coordinator/projectLinks'
 
 jest.mock('obsidian', () => ({
   ...jest.requireActual('obsidian'),
+  // A call log for each icon would retain every detached composer in the matrix.
+  setIcon: (element: HTMLElement, id: string) => element.setAttribute('data-icon', id),
   MarkdownRenderer: { render: async (_app: App, text: string, el: HTMLElement) => { el.textContent = text } },
 }))
 
@@ -40,6 +42,14 @@ const records = 'taskchute-plus.conversations.v1'
 const index = 'taskchute-plus.project-chat-ids'
 const fresh = 'Start a new conversation'
 const resume = 'Continue the previous conversation'
+
+beforeAll(() => {
+  window.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+})
 
 function check(label: string, actual: unknown, wanted: unknown) {
   if (JSON.stringify(actual) !== JSON.stringify(wanted)) {
@@ -80,6 +90,8 @@ function device(s: State) {
     const listeners = new Set<() => void>()
     return {
       host, sessionId, items, phase: { kind: 'idle' },
+      options: [], commandList: () => ({ source: 'live', commands: [] }),
+      coordinatorSettings: () => 'ready',
       run: { host, sessionId, origin: { role: 'coordinator' as const, project } },
       onChange(fn: () => void) { listeners.add(fn); return () => listeners.delete(fn) },
       stopReply: () => {},
@@ -144,7 +156,7 @@ function device(s: State) {
     const { containerEl: root, dispose } = await projectConversation(plugin,
       { file: files.get(p)!, path: p, signal: new AbortController().signal }, () => {})
     const input = root.querySelector('textarea')!
-    const send = root.querySelector<HTMLButtonElement>('.mod-cta')!
+    const send = root.querySelector<HTMLButtonElement>('.ai-chat__send')!
     const button = (text: string) => Array.from(root.querySelectorAll('button')).find(b => b.textContent === text && !b.disabled)
     function write(text: string, fault = false) {
       failIndex = fault

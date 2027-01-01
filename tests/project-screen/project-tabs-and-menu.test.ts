@@ -7,6 +7,7 @@ import { projectConversation } from '@/features/coordinator/projectConversation'
 import { moveConversation } from '@/features/coordinator/projectLinks'
 import type { ChatDraft, ChatPhase } from '@/features/ai-task/chat/ChatConversation'
 import type { ConversationRecord } from '@/features/ai-task/chat/ConversationRecord'
+import { ConversationStore } from '@/features/ai-task/chat/ConversationStore'
 import { Device, flush } from '@tests/features/ai-task/aiRunTurnsHarness'
 import { fakeConversation } from '@tests/features/ai-task/chat/fakeAcpClient'
 import { ChatThreadStore, type ChatThread } from '@/features/ai-task/chat/ChatThreadStore'
@@ -1419,6 +1420,10 @@ async function center(host: 'claude' | 'codex') {
   const items: ChatItem[] = []
   const chat = {
     host, items, sessionId: 'session',
+    options: [],
+    commandList: () => ({ source: 'live', commands: [] }),
+    coordinatorSettings: () => 'ready',
+    get canStop() { return chat.phase.kind === 'working' || chat.phase.kind === 'opening' },
     phase: { kind: 'idle' } as ChatPhase,
     onChange: (cb: () => void) => { listeners.add(cb); return () => listeners.delete(cb) },
     sendCoordinator: jest.fn(({ text, attachments }: ChatDraft, received: () => void) => {
@@ -1459,10 +1464,11 @@ async function center(host: 'claude' | 'codex') {
     }
     function submit(text: string) {
       write(text)
-      root.querySelector<HTMLButtonElement>('.project-conversation .mod-cta')!.click()
+      root.querySelector<HTMLButtonElement>('.project-conversation .ai-chat__send')!.click()
     }
     const click = (label: string, index = 0) => Array.from(root.querySelectorAll<HTMLButtonElement>('.project-conversation button'))
-      .filter(b => b.textContent === label)[index].click()
+      .filter(b => !b.hidden && (b.textContent === label || b.getAttribute('aria-label') === label ||
+        (label === 'Send' && b.classList.contains('ai-chat__send') && b.getAttribute('aria-label') === 'Add to waiting messages')))[index].click()
     return { root, view, input, write, submit, select, click }
   }
   return { ...vault, ...await mount(), open, mount, manager, chat, phase, receipts, threads, items }
@@ -1677,12 +1683,14 @@ describe('coordinator delivery and recovery', () => {
 })
 
 async function attachImage(root: HTMLElement, name: string, row?: number) {
-  const field = row === undefined ? '.ai-chat__toolbar' : '.ai-chat__end .ai-chat__item'
+  const field = row === undefined ? '.ai-chat__composer' : '.ai-chat__end .ai-chat__item'
   const picker = root.querySelectorAll(field)[row ?? 0].querySelector<HTMLInputElement>('input[type=file]')!
-  Object.defineProperty(picker, 'files', { value: [new File([name], name, { type: 'image/png' })], configurable: true })
+  const file = new File([name], name, { type: 'image/png' })
+  Object.defineProperty(file, 'arrayBuffer', { value: async () => Uint8Array.from(name, ch => ch.charCodeAt(0)).buffer })
+  Object.defineProperty(picker, 'files', { value: [file], configurable: true })
   const done = new Promise<void>(resolve => {
     const observer = new MutationObserver(() => {
-      if (root.textContent?.includes(name)) { observer.disconnect(); resolve() }
+      if (root.textContent?.includes(name) || root.querySelector('img')?.alt === name) { observer.disconnect(); resolve() }
     })
     observer.observe(root, { subtree: true, childList: true })
   })
@@ -1802,7 +1810,7 @@ test.each(['Continue the previous conversation', 'Start a new conversation'])('a
   await next.view.onClose()
 })
 
-async function throughManager(host: 'claude' | 'codex') {
+async function throughManager(host: 'claude' | 'codex', instructions?: () => Promise<string>) {
   const { view, mount, plugin, app, renameFileInVault } = await center(host)
   await view.onClose()
   const device = new Device()
@@ -1815,6 +1823,7 @@ async function throughManager(host: 'claude' | 'codex') {
     const win = device.openWindow()
     win.deps.chat!.createConversation = options => fakeConversation({
       ...options,
+      ...(instructions && { instructions }),
       history: [
         { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'start' } },
         { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'response' } },
@@ -2924,11 +2933,12 @@ test('reply updates follow the bottom only when the reader is near it', async ()
 
 test('the image picker clears its previous selection before opening again', async () => {
   const { root, click, view } = await center('claude')
-  const field = root.querySelector<HTMLInputElement>('.ai-chat__toolbar input[type=file]')!
+  const field = root.querySelector<HTMLInputElement>('.ai-chat__composer input[type=file]')!
   Object.defineProperty(field, 'value', { value: 'same.png', writable: true })
   const values: string[] = []
   field.addEventListener('click', () => values.push(field.value))
-  click('Add image')
+  click('Add')
+  Array.from(document.querySelectorAll<HTMLElement>('.menu-item')).find(el => el.textContent === 'Add image')!.click()
   expect(values).toEqual([''])
   await view.onClose()
 })
@@ -3182,5 +3192,366 @@ describe('new-project hint', () => {
     expect(hint(next.root).hidden).toBe(true)
     expect(chat.sendCoordinator).toHaveBeenCalledTimes(1)
     await next.view.onClose()
+  })
+})
+
+describe('project composer', () => {
+  test('checks permissions before the first draft, completes a command and saves the role for ordinary text', async () => {
+    const instructions = jest.fn(async () => 'role for this project')
+    const { launch } = await throughManager('claude', instructions)
+    const { view, manager, root, agents, write, input, submit } = await launch()
+    const open = jest.spyOn(manager, 'openCoordinator')
+    const prepare = jest.spyOn(ConversationStore.prototype, 'prepare')
+    const scroll = HTMLElement.prototype.scrollIntoView
+    HTMLElement.prototype.scrollIntoView = jest.fn()
+    try {
+      root.querySelector<HTMLButtonElement>('.ai-chat-mode__trigger')!.click()
+      expect(open).not.toHaveBeenCalled()
+      document.querySelector<HTMLButtonElement>('.ai-chat-mode__actions .mod-cta')!.click()
+      await flush()
+      expect(agents).toHaveLength(1)
+      const client = agents[0]
+      client.events.onUpdate({ sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'review', description: 'Review' }] })
+      write('/re')
+      input().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
+      expect(input().value).toBe('/review ')
+      expect(open).toHaveBeenCalledTimes(1)
+      expect(client.prompts).toEqual([])
+      expect(prepare).not.toHaveBeenCalled()
+      input().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
+      await flush()
+      expect(client.prompts).toEqual([[{ type: 'text', text: '/review ' }]])
+      expect(instructions).not.toHaveBeenCalled()
+      client.say('done')
+      client.finish()
+      await flush()
+      submit('ordinary')
+      await flush()
+      expect(client.prompts).toHaveLength(2)
+      expect(client.prompts[1][0]).toEqual({ type: 'text', text: 'ordinary' })
+      expect(client.prompts[1][1]).toMatchObject({ text: expect.stringContaining('role for this project') })
+      expect(instructions).toHaveBeenCalledTimes(1)
+    } finally {
+      HTMLElement.prototype.scrollIntoView = scroll
+      await view.onClose()
+      manager.dispose()
+    }
+  })
+
+  test('connect from slash keeps the unconfirmed and waiting rows, note, image and draft', async () => {
+    const { app, view, submit, phase, mount, manager, chat, open } = await center('claude')
+    submit('unknown')
+    submit('waiting')
+    phase({ kind: 'interrupted' })
+    await view.onClose()
+    manager.getConversation = () => undefined
+    const next = await mount()
+    const file = await app.vault.create('Brief.md', 'example')
+    Object.assign(app.workspace, { getActiveFile: () => file, getLastOpenFiles: () => [] })
+    Object.assign(app.vault, { getRoot: () => file.parent })
+    const scroll = HTMLElement.prototype.scrollIntoView
+    HTMLElement.prototype.scrollIntoView = jest.fn()
+    try {
+      next.write('@Brief')
+      next.root.querySelector<HTMLElement>('.ai-chat__slash-row')!.dispatchEvent(new MouseEvent('mousedown'))
+      await attachImage(next.root, 'draft.png')
+      next.write('/re')
+      const prepare = jest.spyOn(ConversationStore.prototype, 'prepare')
+      phase({ kind: 'opening' })
+      next.root.querySelector<HTMLButtonElement>('.ai-chat__slash-check')!.click()
+      phase({ kind: 'idle' })
+      expect(open).toHaveBeenCalledTimes(2)
+      expect(prepare).not.toHaveBeenCalled()
+      expect(chat.sendCoordinator).toHaveBeenCalledTimes(1)
+      expect(next.input().value).toBe('/re')
+      expect(next.root.querySelector('.ai-chat__attachment-name')?.textContent).toBe('Brief')
+      expect(next.root.querySelector('img')?.alt).toBe('draft.png')
+      expect(next.root.querySelector('.ai-chat__end .ai-chat__item')?.textContent).toContain('Delivery unconfirmed')
+      expect(next.root.textContent).toContain('waiting')
+    } finally {
+      HTMLElement.prototype.scrollIntoView = scroll
+      await next.view.onClose()
+    }
+  })
+
+  async function running() {
+    const { launch, mount } = await throughManager('claude')
+    const screen = await launch()
+    screen.submit('start')
+    await flush()
+    const client = screen.agents[0]
+    client.say('ready')
+    client.finish()
+    await flush()
+    const id = screen.manager.getChatThreads()!.list()[0].id
+    const chat = screen.manager.getConversation(id)!
+    client.configOptions = (['model', 'thought_level', 'mode'] as const).map(category => ({
+      category, id: category, name: category, type: 'select', currentValue: 'default',
+      options: ['default', category === 'mode' ? 'plan' : 'high'].map(value => ({ value, name: value })),
+    }))
+    client.events.onConfig?.(client.configOptions)
+    const prepare = jest.spyOn(ConversationStore.prototype, 'prepare')
+    const receipt = jest.spyOn(ConversationStore.prototype, 'recordReceipt')
+    const send = jest.spyOn(chat, 'sendCoordinator')
+    const reply = client.setConfigOption.bind(client)
+    const releases: (() => void)[] = []
+    const writes = jest.spyOn(client, 'setConfigOption').mockImplementation(async (key, value) => {
+      await new Promise<void>(resolve => releases.push(resolve))
+      await reply(key, value)
+    })
+    const held = () => {
+      expect(prepare).not.toHaveBeenCalled()
+      expect(receipt).not.toHaveBeenCalled()
+      expect(send).not.toHaveBeenCalled()
+      expect(client.prompts).toHaveLength(1)
+      const row = screen.root.querySelector('.ai-chat__end .ai-chat__item')
+      expect(row?.textContent).toContain('next')
+      expect(row?.textContent).not.toContain('Delivery unconfirmed')
+    }
+    return { ...screen, mount, chat, client, prepare, receipt, send, writes, releases, held }
+  }
+
+  test.each(['model', 'thought_level', 'mode', 'slash'] as const)('waits for %s before marking delivery unconfirmed', async category => {
+    const { chat, submit, client, prepare, send, releases, held, view, manager } = await running()
+    if (category === 'mode') void chat.setOption('mode', 'plan')
+    else if (category === 'slash') void chat.setOption('model', 'high')
+    else chat.setWantedSettings({ [category]: 'high' })
+    submit('next')
+    await flush()
+    held()
+    releases[0]()
+    await flush()
+    expect(prepare).toHaveBeenCalledTimes(1)
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(client.lastPrompt).toBe('next')
+    await view.onClose()
+    manager.dispose()
+  })
+
+  test('connecting for commands or permissions keeps the draft and never sends', async () => {
+    const { root, input, write, open, chat, phase, view } = await center('claude')
+    const prepare = jest.spyOn(ConversationStore.prototype, 'prepare')
+    phase({ kind: 'opening' })
+    write('/re')
+    expect(open).not.toHaveBeenCalled()
+    const check = root.querySelector<HTMLButtonElement>('.ai-chat__slash-check')
+    expect(check).not.toBeNull()
+    root.querySelector<HTMLButtonElement>('.ai-chat-mode__trigger')!.click()
+    document.querySelector<HTMLButtonElement>('.ai-chat-mode__actions .mod-cta')!.click()
+    check!.click()
+    expect(open).toHaveBeenCalledTimes(1)
+    phase({ kind: 'idle' })
+    expect(input().value).toBe('/re')
+    expect(prepare).not.toHaveBeenCalled()
+    expect(chat.sendCoordinator).not.toHaveBeenCalled()
+    await view.onClose()
+  })
+
+  test.each(['model', 'thought_level', 'mode'] as const)('a refused or mismatched %s never consumes a waiting row', async category => {
+    for (const refusal of [true, false]) {
+      const { chat, writes, submit, held, view, manager, root } = await running()
+      writes.mockImplementationOnce(async () => { if (refusal) throw new Error('refused') })
+      if (category === 'mode') void chat.setOption('mode', 'plan')
+      else chat.setWantedSettings({ [category]: 'high' })
+      submit('next')
+      await flush()
+      held()
+      expect(root.querySelector('[role=alert]')?.textContent).toMatch(/model|effort|permission/i)
+      await view.onClose()
+      manager.dispose()
+      jest.restoreAllMocks()
+    }
+  })
+
+  test('a takeover cancels the old send while the model is changing', async () => {
+    const { chat, submit, held, view, manager, releases, root, mount } = await running()
+    chat.setWantedSettings({ model: 'high' })
+    submit('next')
+    const second = await mount()
+    second.click('Take over here')
+    releases[0]()
+    await flush()
+    held()
+    expect(root.querySelector('textarea')?.readOnly).toBe(true)
+    await view.onClose()
+    await second.view.onClose()
+    manager.dispose()
+  })
+
+  test.each(['cancel', 'disconnect', 'change project', 'discard', 'replace image'] as const)(
+    '%s while applying a setting invalidates the old send', async action => {
+      const { chat, submit, client, prepare, receipt, send, click, releases, view, manager, root, write } = await running()
+      chat.setWantedSettings({ model: 'high' })
+      if (action === 'replace image') {
+        write('next')
+        await attachImage(root, 'first.png')
+        click('Send')
+        await attachImage(root, 'second.png', 0)
+      } else submit('next')
+      if (action === 'cancel') click('Cancel')
+      if (action === 'disconnect') client.die()
+      if (action === 'discard') {
+        jest.spyOn(confirmations, 'showConfirmModal').mockResolvedValue(true)
+        click('Discard')
+      }
+      if (action === 'change project') view.showProject(alpha, { tab: 'tasks' })
+      await flush()
+      releases[0]()
+      await flush()
+      expect(prepare).not.toHaveBeenCalled()
+      expect(receipt).not.toHaveBeenCalled()
+      expect(send).not.toHaveBeenCalled()
+      expect(client.prompts).toHaveLength(1)
+      await view.onClose()
+      manager.dispose()
+    },
+  )
+
+  test('a simultaneous model and permission change waits for the existing restriction recheck', async () => {
+    const { chat, submit, client, releases, held, send, receipt, view, manager } = await running()
+    chat.setWantedSettings({ model: 'high' })
+    void chat.setOption('mode', 'plan')
+    submit('next')
+    releases[1]()
+    await flush()
+    held()
+    releases[0]()
+    await flush()
+    held()
+    expect(releases).toHaveLength(3)
+    releases[2]()
+    await flush()
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(client.lastPrompt).toBe('next')
+    client.say('done')
+    client.finish()
+    await flush()
+    expect(receipt).toHaveBeenCalledTimes(1)
+    await view.onClose()
+    manager.dispose()
+  })
+
+  test('the last model selected on the screen supersedes the previous request', async () => {
+    const { chat, submit, root, client, releases, held, send, view, manager } = await running()
+    const choose = (id: string) => {
+      root.querySelector<HTMLButtonElement>('.ai-chat-model-picker__trigger')!.click()
+      expect(Array.from(document.querySelectorAll<HTMLElement>('.ai-chat-model-picker__host'), el => el.dataset.host)).toEqual(['claude'])
+      document.querySelector<HTMLButtonElement>(`[data-model-id="${id}"]`)!.click()
+    }
+    choose('high')
+    submit('next')
+    choose('default')
+    releases[0]()
+    await flush()
+    held()
+    releases[1]()
+    await flush()
+    expect(chat.options.find(option => option.category === 'model')?.currentValue).toBe('default')
+    expect(client.lastPrompt).toBe('next')
+    expect(send).toHaveBeenCalledTimes(1)
+    await view.onClose()
+    manager.dispose()
+  })
+
+  test('selecting a model before connecting is local, and a missing model blocks the first prompt', async () => {
+    const { view, manager, root, agents, submit } = await (await throughManager('claude')).launch()
+    const prepare = jest.spyOn(ConversationStore.prototype, 'prepare')
+    root.querySelector<HTMLButtonElement>('.ai-chat-model-picker__trigger')!.click()
+    const model = document.querySelector<HTMLButtonElement>('.ai-chat-model-picker__model:not([data-model-id=""])')
+    expect(model).not.toBeNull()
+    model!.click()
+    expect(agents).toHaveLength(0)
+    submit('keep this')
+    await flush()
+    expect(agents[0].prompts).toEqual([])
+    expect(prepare).not.toHaveBeenCalled()
+    expect(root.querySelector('.ai-chat__end .ai-chat__item')?.textContent).toContain('keep this')
+    expect(root.querySelector('[role=alert]')?.textContent).toContain('model')
+    await view.onClose()
+    manager.dispose()
+  })
+
+  test.each(['mode', 'thought_level'] as const)('a model response that lost the chosen %s cannot release a message', async category => {
+    const { chat, submit, client, releases, held, view, manager } = await running()
+    void chat.setOption(category, category === 'mode' ? 'plan' : 'high')
+    releases[0]()
+    await flush()
+    chat.setWantedSettings({ model: 'high' })
+    submit('next')
+    client.configOptions = client.configOptions.map(option => option.category === category
+      ? { ...option, currentValue: 'default' } as typeof option : option)
+    releases[1]()
+    await flush()
+    held()
+    await view.onClose()
+    manager.dispose()
+  })
+
+  test('IME confirmation and Shift+Enter leave the project draft in the composer', async () => {
+    const { write, input, open, view } = await center('codex')
+    write('送る前')
+    input().dispatchEvent(new CompositionEvent('compositionstart'))
+    input().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
+    input().dispatchEvent(new CompositionEvent('compositionend'))
+    const shift = new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, cancelable: true })
+    input().dispatchEvent(shift)
+    expect(shift.defaultPrevented).toBe(false)
+    expect(input().value).toBe('送る前')
+    expect(open).not.toHaveBeenCalled()
+    await view.onClose()
+  })
+
+  test('an older retained conversation without a settings check cannot consume a row', async () => {
+    const { chat, submit, root, view } = await center('claude')
+    Object.assign(chat, { coordinatorSettings: undefined })
+    const prepare = jest.spyOn(ConversationStore.prototype, 'prepare')
+    submit('keep on update')
+    expect(prepare).not.toHaveBeenCalled()
+    expect(chat.sendCoordinator).not.toHaveBeenCalled()
+    expect(root.querySelector('.ai-chat__end .ai-chat__item')?.textContent).toContain('keep on update')
+    expect(root.querySelector('[role=alert]')?.textContent).toContain('reload')
+    await view.onClose()
+  })
+
+  test('a model and permissions in one project leave a different project disconnected', async () => {
+    const { launch, app, mount } = await throughManager('claude')
+    const a = await launch()
+    await app.vault.create(zeta, '')
+    a.root.querySelector<HTMLButtonElement>('.ai-chat-model-picker__trigger')!.click()
+    document.querySelector<HTMLButtonElement>('.ai-chat-model-picker__model:not([data-model-id=""])')!.click()
+    a.write('only A')
+    const b = await mount(zeta)
+    expect(b.input().value).toBe('')
+    expect(b.root.querySelector('.ai-chat-model-picker__title')?.textContent).toBe('Claude')
+    expect(b.root.querySelector('.ai-chat-mode__trigger')?.textContent).toContain('Not connected')
+    expect(a.agents).toHaveLength(0)
+    await a.view.onClose()
+    await b.view.onClose()
+    a.manager.dispose()
+  })
+
+  test('a failed enqueue keeps the draft, the attached note and the last image', async () => {
+    const { app, root, input, write, click, view, open } = await center('claude')
+    const file = await app.vault.create('Brief.md', 'example')
+    Object.assign(app.workspace, { getActiveFile: () => file, getLastOpenFiles: () => [] })
+    Object.assign(app.vault, { getRoot: () => file.parent })
+    const scroll = HTMLElement.prototype.scrollIntoView
+    HTMLElement.prototype.scrollIntoView = jest.fn()
+    try {
+      write('check @Brief')
+      root.querySelector<HTMLElement>('.ai-chat__slash-row')!.dispatchEvent(new MouseEvent('mousedown'))
+      await attachImage(root, 'first.png')
+      await attachImage(root, 'second.png')
+      jest.spyOn(ConversationStore.prototype, 'enqueue').mockReturnValueOnce({ status: 'unsaved' })
+      click('Send')
+      expect(input().value).toBe('check @Brief ')
+      expect(input().readOnly).toBe(true)
+      expect(root.querySelector('.ai-chat__attachment-name')?.textContent).toBe('Brief')
+      expect(Array.from(root.querySelectorAll('.ai-chat__attachment img'), img => img.getAttribute('alt'))).toEqual(['second.png'])
+      expect(open).not.toHaveBeenCalled()
+    } finally {
+      HTMLElement.prototype.scrollIntoView = scroll
+      await view.onClose()
+    }
   })
 })
