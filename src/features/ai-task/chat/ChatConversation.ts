@@ -334,6 +334,17 @@ export class ChatConversation {
     return Array.from(this.messages.values(), entry => entry.view)
   }
 
+  /** Only the first handoff of the actual prompt being answered, never a steer, transfer or retry. */
+  promptForThreadClose(): Delivery | undefined {
+    const draft = this.given
+    if (this.phase.kind !== 'working' || !draft || draft !== this.unsent || this.turn.stopped) return
+    const entry = this.entry(draft)
+    if (!entry || entry.origin) return
+    const { view } = entry
+    if (view.handed && view.attempt === 1 && view.intent === 'active' && view.evidence === 'unknown' &&
+        !view.images && view.text.trim()) return view
+  }
+
   /** Only the current, exact revision of a moved message can identify its first owner. */
   transferredFrom(view: Delivery): ChatConversation | undefined {
     const entry = this.messages.get(view.message)

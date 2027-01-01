@@ -1,5 +1,4 @@
 import type { TaskChuteViewController } from '@/app/taskchute/TaskChuteViewController'
-import type { ChatConversation } from '@/features/ai-task/chat/ChatConversation'
 import { readDraft } from '@/features/ai-task/chat/ChatDraftStore'
 import { threadKey } from '@/features/ai-task/chat/ChatThreadStore'
 import type { ChatItem } from '@/features/ai-task/chat/ChatTranscript'
@@ -61,17 +60,6 @@ function selectable(item: Permission, optionId: string): boolean {
     item.content.length > 0 && item.content.every(part => part.type === 'diff'
       ? !!part.path.trim() && !!(part.oldText?.trim() || part.newText?.trim())
       : part.type === 'content' && part.content.type === 'text' && !!part.content.text.trim()))
-}
-
-/** Only the first handoff of the actual prompt being answered, never a steer, transfer or retry. */
-function answering(chat: ChatConversation) {
-  const draft = chat['given']
-  if (chat.phase.kind !== 'working' || !draft || draft !== chat['unsent'] || chat['turn'].stopped) return
-  const entry = chat['entry'](draft)
-  if (!entry || entry.origin) return
-  const { view } = entry
-  if (view.handed && view.attempt === 1 && view.intent === 'active' && view.evidence === 'unknown' &&
-      !view.images && view.text.trim()) return view
 }
 
 /** Bind to the exact publication, including questions and mutable choices, before the UI sees it. */
@@ -158,7 +146,7 @@ export function bindActions(
     const completed = Math.max(row.completedAt ?? -1, row.closedAt ?? -1) >= startedAt
     if (!sessionId || (!run && !completed && (task || row.chat.status === undefined)) ||
         (row.reopenedAt !== undefined && row.reopenedAt > Date.now())) return 'unverified'
-    const prompt = chat && run === active ? answering(chat) : undefined
+    const prompt = chat && run === active ? chat.promptForThreadClose() : undefined
     let copied = false
     const kept = () => {
       const copy = manager.chatRecoveries(true).find(c => c.owner.runId === id && c.owner.sessionId === sessionId)
@@ -183,7 +171,7 @@ export function bindActions(
         // A previous completion never proves the end of a newly timed continuation.
         if (!run.taskPath || completed || run.id !== id) return 'unverified'
         // Use the same owner check as prepareChatClose before touching the timer.
-        const canKeep = () => !prompt || manager['original'](owner)
+        const canKeep = () => !prompt || manager.canKeepThreadPrompt(owner)
         if (!canKeep()) return 'unverified'
         const stopped = await stopTimer(plugin, run, () => watch.current() && safe() && canKeep())
         if (stopped !== 'saved') return stopped
@@ -201,7 +189,7 @@ export function bindActions(
           stopRun: (key: string) => {
             if (key !== run.id || !safe()) return
             if (prompt) {
-              if (answering(chat) !== prompt) return
+              if (chat.promptForThreadClose() !== prompt) return
               const result = manager.prepareChatClose(owner, undefined, 'stopped')
               if (result !== 'saved') return
               copied = true

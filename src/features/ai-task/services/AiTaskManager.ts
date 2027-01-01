@@ -2011,6 +2011,12 @@ export class AiTaskManager {
     return run?.resumedChat === true && !run.hasOwnTimer
   }
 
+  /** The session mapping can change. Verify the exact card captured at resume. */
+  isResumedFromThread(runId: string, chat: ChatConversation, thread: ChatThread): boolean {
+    return this.isResumedChat(runId) && this.runs.get(runId)?.chat === chat &&
+      this.resumedOrigins.get(chat)?.thread === thread
+  }
+
   canPlayWithPastChats(app: App, path: string, name: string, options: { close?: boolean; earlier?: string } = {}): boolean {
     return allowPlayWithPastChats(app, this, name, options, (host, sessionId, record) => {
       const taskPath = this.deps.chatThreads?.find(host, sessionId)?.task ?? record?.taskPath
@@ -2666,6 +2672,11 @@ export class AiTaskManager {
   // The task index may finish after the manager starts. A deferred lookup
   // must still prove the original file, even if a copy has the same task id.
   private readonly deferredCards = new Map<string, ChatThread>()
+
+  /** Check the prompt's owner before stopping the task timer for a thread close. */
+  canKeepThreadPrompt(owner: Owner): boolean {
+    return this.original(owner)
+  }
 
   private original(owner: Owner, closed = false): boolean {
     if (owner.surface !== 'right' || owner.bot !== undefined) return false
