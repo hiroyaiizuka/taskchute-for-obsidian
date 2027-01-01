@@ -2206,6 +2206,7 @@ export const ja = {
   threadPanel: {
     actions: "スレッドの操作",
     reply: "スレッドで返信",
+    reattach: "送る前にもう一度ファイルを添付してください。",
     noActive: "進行中のスレッドはありません。",
     title: "スレッド",
     working: "作業中",

@@ -1915,3 +1915,65 @@ describe('after checking a task connection', () => {
     }
   })
 })
+
+test.each(['send', 'check'])('a simultaneous project reply and sidebar %s run the task and its timer once', async action => {
+  heal()
+  const { app } = days
+  const { device, window: { deps } } = app as unknown as { device: Device; window: Window }
+  const file = { host: 'claude' as const, id: 'session-1', path: '/s/session-1.jsonl', size: 1, mtimeMs: 1 }
+  const source: AgentSessionSource = {
+    listFiles: async () => [file], lastMessageAt: async () => 1, resumeArgs: () => [],
+    summarize: async () => ({ ...file, cwd: '/vault', title: 'Report' }),
+  }
+  deps.sessionHistory = new AgentSessionHistory(memorySessionFs('/home/me', { [file.path]: { content: 'x' } }, ['/vault']).fs,
+    new Map([['claude', source]]), new SessionArchiveStore({}))
+  Object.assign(app.vault.app, device.storage())
+  const id = await started()
+  await reply()
+  app.wait(5)
+  await stopTask()
+  app.wait(10)
+  const { manager } = app
+  const project = 'Projects/Report.md'
+  const thread = manager.getChatThreads()!.find('claude', file.id)!
+  Object.assign(thread, { project })
+  await app.views[0].reloadTasksAndRestore({ runBoundaryCheck: false, queueIfInProgress: true })
+  const { history, folder } = manager.getSessionHistory()!
+  await history.refresh()
+  const { items } = await history.page({ folder, limit: 5 })
+  jest.spyOn(manager, 'readPastChat').mockImplementation(async session => ({ session, version: '1', items: [] }))
+  await pane.view['openPast'](items[0])
+  const host = pane.view['host']
+  const fixed = new ChatView(pane.view.leaf, host, undefined, { id, project, permission: jest.fn() })
+  await fixed.onOpen()
+  await drawn()
+  try {
+    expect(days.timers()).toHaveLength(0)
+    const before = days.logged().length
+    const task = jest.spyOn(host, 'resumeTask')
+    const input = fixed.contentEl.querySelector('textarea')!
+    input.value = 'Project reply'
+    input.dispatchEvent(new Event('input'))
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    if (action === 'send') await pane.send('Sidebar reply')
+    else {
+      pane.write('/')
+      el().querySelector<HTMLButtonElement>('.ai-chat__slash-check')!.click()
+    }
+    await drawn()
+    expect(task).toHaveBeenCalledTimes(1)
+    expect(thread.task).toBe(REPORT)
+    expect(task.mock.calls[0][0].taskPath).toBe(REPORT)
+    expect(days.live()).toHaveLength(1)
+    expect(days.timers()).toHaveLength(1)
+    await reply()
+    if (action === 'send') await reply()
+    expect(sent()).toEqual([REQUEST, 'Project reply', ...(action === 'send' ? ['Sidebar reply'] : [])])
+    await closeChatRun(app.plugin, days.live()[0].id)
+    await drawn()
+    expect(days.timers()).toEqual([])
+    expect(days.logged().length - before).toBe(1)
+  } finally {
+    await fixed.onClose()
+  }
+})

@@ -11,8 +11,8 @@ const answer = "よくある質問に、受講開始日と動画の視聴期限�
 const followUp = "視聴期限は受講開始から90日です。掲載文を一文でお願い。"
 const continuation = "講座の動画は、受講開始日から90日間ご覧いただけます。"
 
-async function openProject(page: Page, home: string, firstReply = answer) {
-  const agent = writeFakeAgent(home, { readable: true, turns: [[reply(firstReply)], [reply(continuation)]] })
+async function openProject(page: Page, home: string, firstReply = answer, followUpWork = 0) {
+  const agent = writeFakeAgent(home, { readable: true, turns: [[reply(firstReply)], [{ waitMs: followUpWork }, reply(continuation)]] })
   await enableAiTasks(page, agent.cli)
   await makeBot(page)
   await page.evaluate(async (id) => {
@@ -256,4 +256,52 @@ test("copy the previous draft after recreating a project with the same name", as
   await expect(chat.getByRole("log")).toBeEmpty()
   expect(agent.messages()).toEqual([])
   expect(agent.starts()).toEqual([])
+})
+
+async function openThreadForReply(page: Page, home: string, work = 0) {
+  const { view, agent } = await openProject(page, home, answer, work)
+  const middle = view.locator(".project-conversation").getByRole("textbox")
+  await middle.fill("真ん中の書きかけ")
+  await page.evaluate(async ({ id, project, prompt }) => {
+    const { aiTaskManager } = window.app.plugins.plugins[id] as {
+      aiTaskManager: { startAgentSession(options: Record<string, string>): Promise<unknown> }
+    }
+    const cwd = (window.app.vault.adapter as unknown as { getBasePath(): string }).getBasePath()
+    await aiTaskManager.startAgentSession({ project, host: "claude", name: "Review", cwd, prompt })
+  }, { id: PLUGIN_ID, project: PROJECT, prompt: question })
+  const resting = view.locator(".tc-threads__list .tc-threads__resting")
+  await expect(resting.locator(".tc-threads__open")).toHaveCount(1)
+  if (!await resting.evaluate(el => el.hasAttribute("open"))) await resting.locator("summary").click()
+  await resting.locator(".tc-threads__open").click()
+  const thread = view.locator(".tc-threads__detail")
+  await expect(thread.locator(".ai-chat__reply")).toContainText(answer)
+  expect(agent.messages()).toHaveLength(1)
+  return { middle, thread, agent }
+}
+
+test("reply in the thread, return to the list and keep the central draft", async ({ obsidian: { page }, home }) => {
+  const { middle, thread, agent } = await openThreadForReply(page, home!)
+  await thread.getByPlaceholder("スレッドで返信").fill(followUp)
+  await sendButton(thread).click()
+  await expect(thread.locator(".ai-chat__reply").last()).toContainText(continuation)
+  await thread.locator(".tc-threads__back").click()
+  await expect(thread).toHaveCount(0)
+  await expect(middle).toHaveValue("真ん中の書きかけ")
+  expect(agent.messages()).toEqual([expect.stringContaining(question), expect.stringContaining(followUp)])
+})
+
+test("a resolved thread returns to working after the reply reaches the agent", async ({ obsidian: { page }, home }) => {
+  const { thread, agent } = await openThreadForReply(page, home!, 3000)
+  await thread.locator(".tc-threads__menu summary").click()
+  await thread.locator(".tc-threads__resolve").click()
+  await page.locator(".taskchute-confirm-modal").getByRole("button", { name: "解決", exact: true }).click()
+  const state = thread.locator(".tc-threads__status")
+  await expect(state).toHaveText("解決済み")
+  await thread.getByPlaceholder("スレッドで返信").fill(followUp)
+  await expect(state).toHaveText("解決済み")
+  await sendButton(thread).click()
+  await expect(state).toHaveText("作業中")
+  await expect(thread.locator(".ai-chat__reply").last()).toContainText(continuation)
+  await expect(state).toHaveText("ひと区切り")
+  expect(agent.messages()).toEqual([expect.stringContaining(question), expect.stringContaining(followUp)])
 })

@@ -3,6 +3,7 @@ import type { App } from 'obsidian'
 const STORAGE_KEY = 'taskchute-plus.ai-chat-drafts.v1'
 /** SharedChat.id is the original run id, independent of project renames and resumed runs. */
 export const threadDraftKey = (id: string) => 'project-thread:' + id
+export const threadAnswerKey = (id: string) => 'project-answer:' + id
 type Storage = Pick<App, 'loadLocalStorage' | 'saveLocalStorage'>
 
 /** The text of a chat that is not sent, by the id its tab is remembered by. */

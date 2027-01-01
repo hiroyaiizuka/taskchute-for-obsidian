@@ -537,3 +537,25 @@ test('drops late history after back, replacement and disposal, even for a same-n
   next.dispose()
   expect(document.body.childElementCount).toBe(0)
 })
+
+test.each([1, 2])('free reply cancels only a single confirmed question (%i pending)', async count => {
+  watch.mockReturnValueOnce(jest.fn())
+  const create = jest.fn(() => undefined as never)
+  const dispose = mountProjectThreadPanel(document.body, plugin, project, create)
+  const update = watch.mock.calls.at(-1)![2]
+  const pendingQuestions = [question, { ...question, itemId: 'another' }].slice(0, count)
+  const thread = { ...row('one'), pendingQuestions, questions: count }
+  update(list({ waiting: [thread] }))
+  button('Release').click()
+  const [fixed] = create.mock.calls[0] as unknown as [import('@/features/ai-task/ui/chat/ChatView').FixedThread]
+  const cancel = fixed.pendingQuestion?.()
+  if (count === 1) {
+    await cancel!(() => true)
+    expect(apply).toHaveBeenCalledWith(plugin, project, thread,
+      { kind: 'cancelQuestion', question, owns: expect.any(Function) })
+  } else {
+    expect(cancel).toBeUndefined()
+    expect(apply).not.toHaveBeenCalled()
+  }
+  dispose()
+})

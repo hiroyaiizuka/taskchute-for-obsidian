@@ -16471,15 +16471,16 @@ body:not(.is-mobile) .bot-view__side :is(.bot-row__reason, .bot-row__when, .bot-
   min-height: 0;
 }
 
-.tc-threads__slot > .workspace-leaf-content,
+.tc-threads__slot > .workspace-leaf-content {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+}
+
 .tc-threads__slot > .ai-chat__messages {
   flex: 1;
   min-height: 0;
-}
-
-.tc-threads__slot > .workspace-leaf-content {
-  position: relative;
-  height: 100%;
 }
 
 .tc-threads__slot .view-content.ai-chat {

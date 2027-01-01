@@ -1,5 +1,5 @@
 import type { TaskChuteViewController } from '@/app/taskchute/TaskChuteViewController'
-import { readDraft, threadDraftKey } from '@/features/ai-task/chat/ChatDraftStore'
+import { readDraft, threadAnswerKey, threadDraftKey } from '@/features/ai-task/chat/ChatDraftStore'
 import { threadKey } from '@/features/ai-task/chat/ChatThreadStore'
 import type { ChatItem } from '@/features/ai-task/chat/ChatTranscript'
 import { currentRunId } from '@/features/ai-task/services/aiRunTurns'
@@ -20,6 +20,7 @@ export type ThreadAction =
   | { kind: 'pin'; pinned: boolean }
   | { kind: 'resolve' }
   | { kind: 'question'; question: ThreadQuestion; option: string }
+  | { kind: 'cancelQuestion'; question: ThreadQuestion; owns(): boolean }
   | { kind: 'permission'; item: Permission; optionId: string }
 export type ThreadActionResult = 'saved' | 'stale' | 'failed' | 'unverified'
 
@@ -105,13 +106,20 @@ export function bindActions(
     const manager = plugin.aiTaskManager
     const fresh = current()
     if (!manager || !fresh) return 'stale'
-    if (action.kind === 'question') {
-      const { question, option } = action
+    if (action.kind === 'question' || action.kind === 'cancelQuestion') {
+      const { question } = action
+      const option = action.kind === 'question' ? action.option : null
       const matches = (q: ThreadSource['questions'][number]) => q.runId === question.runId && q.taskId === question.taskId
       const owner = source.questions.find(matches)
       if (!owner || !fresh.questions.some(matches) || !row.pendingQuestions.includes(question) ||
-          !question.options.includes(option)) return 'stale'
-      const result = await store.questions.answer(owner, question, option, () => !!current()?.questions.some(matches))
+          (option !== null && !question.options.includes(option))) return 'stale'
+      if (action.kind === 'cancelQuestion') {
+        if (fresh.ambiguous || row.pendingQuestions.length !== 1 || !action.owns()) return 'stale'
+        const notes = await store.questions.read(fresh.questions)
+        if (notes.length !== 1 || notes[0].itemId !== question.itemId) return 'stale'
+      }
+      const result = await store.questions.answer(owner, question, option, () =>
+        !!current()?.questions.some(matches) && (action.kind === 'question' || action.owns()))
       return result === 'invalid' ? 'stale' : result
     }
     if (fresh.ambiguous) return 'unverified'
@@ -161,7 +169,7 @@ export function bindActions(
     const held = () => chat?.waiting.length || chat?.undelivered || chat?.holdsRequest || chat?.queue.length ||
       chat?.deliveries.some(d => d.evidence !== 'received' && (copied ? d.message !== prompt?.message : d !== prompt)) ||
       (copied ? !kept() : manager.chatRecovery(id, sessionId, true)) ||
-      readDraft(plugin.app, threadDraftKey(id)).text || readDraft(plugin.app, threadKey(host, sessionId)).text ||
+      readDraft(plugin.app, threadAnswerKey(id)).text || readDraft(plugin.app, threadDraftKey(id)).text || readDraft(plugin.app, threadKey(host, sessionId)).text ||
       (run && readDraft(plugin.app, 'run:' + run.id).text)
     if (held()) return 'unverified'
     if (run && ACTIVE_STATUSES.has(run.status)) {

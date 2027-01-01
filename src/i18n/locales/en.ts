@@ -2213,6 +2213,7 @@ export const en = {
   threadPanel: {
     actions: "Thread actions",
     reply: "Reply in thread",
+    reattach: "Attach your files again before sending.",
     noActive: "There are no threads in progress.",
     title: "Threads",
     working: "Working",

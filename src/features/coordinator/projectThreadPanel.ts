@@ -88,6 +88,7 @@ export function mountProjectThreadPanel(slot: HTMLElement, plugin: TaskChutePlug
       waitingForList = true
       const result = await applyThreadAction(plugin, project, source, action)
       if (result !== 'saved') feedback = t(`threadPanel.${result}`)
+      return result === 'saved'
     } catch {
       feedback = t('threadPanel.failed')
     } finally {
@@ -120,6 +121,16 @@ export function mountProjectThreadPanel(slot: HTMLElement, plugin: TaskChutePlug
       }
       const chat = createChat?.({
         id: row.chat.id, project,
+        pendingQuestion() {
+          const source = current.row
+          if (source.pendingQuestions.length !== 1) return
+          const question = source.pendingQuestions[0]
+          return async owns => {
+            const stillHere = () => detail === current && !disposed && current.row.pendingQuestions.length === 1 &&
+              current.row.pendingQuestions[0].itemId === question.itemId && owns()
+            return stillHere() && await act(source, { kind: 'cancelQuestion', question, owns: stillHere }) === true
+          }
+        },
         permission(card, item) {
           if (detail !== current) return
           cards.set(card, item)
