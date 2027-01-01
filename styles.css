@@ -15675,6 +15675,12 @@ body:not(.is-mobile) .bot-view__side :is(.bot-row__reason, .bot-row__when, .bot-
 
 /* Editing one schedule. */
 
+.bot-job-modal {
+  width: min(540px, calc(100vw - 24px));
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
 .bot-job-modal .modal-title {
   display: flex;
   align-items: center;
@@ -15683,6 +15689,72 @@ body:not(.is-mobile) .bot-view__side :is(.bot-row__reason, .bot-row__when, .bot-
 
 .bot-job-modal label.form-group {
   display: block;
+}
+
+.bot-job-modal__ways {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 8px;
+}
+
+.bot-job-modal__way {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  height: auto;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--tc-radius-lg);
+  background-color: var(--background-secondary);
+  color: var(--text-normal);
+  cursor: pointer;
+  text-align: left;
+  white-space: normal;
+}
+
+.bot-job-modal__way:hover {
+  border-color: var(--background-modifier-border-hover);
+}
+
+.bot-job-modal__way.is-selected {
+  border-color: var(--interactive-accent);
+  background-color: var(--background-modifier-hover);
+}
+
+.bot-job-modal__way-title {
+  font-size: var(--font-ui-small);
+  font-weight: var(--font-semibold);
+  line-height: 1.4;
+}
+
+.bot-job-modal__way-desc {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-normal);
+  line-height: 1.45;
+}
+
+.bot-job-modal__ai {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-bottom: 16px;
+}
+
+.bot-job-modal__ai[hidden] {
+  display: none;
+}
+
+.bot-job-modal .ai-task-agent-card {
+  height: auto;
+  min-width: 0;
+  white-space: normal;
+}
+
+.bot-job-modal__prompt {
+  position: relative;
 }
 
 .bot-job-modal textarea.form-input {
@@ -15726,6 +15798,22 @@ body:not(.is-mobile) .bot-view__side :is(.bot-row__reason, .bot-row__when, .bot-
 
 .bot-job-modal__error:empty {
   display: none;
+}
+
+@media (pointer: coarse) {
+  .bot-job-modal__way,
+  .bot-job-modal .ai-task-agent-card,
+  .bot-job-modal .ai-model-select__trigger,
+  .bot-job-modal select.form-input,
+  .bot-job-modal input.form-input,
+  .bot-job-modal__days > button {
+    min-height: 40px;
+  }
+
+  .bot-job-modal__times .clickable-icon {
+    min-width: 40px;
+    min-height: 40px;
+  }
 }
 
 /* Answers to press: only under what was said last. */

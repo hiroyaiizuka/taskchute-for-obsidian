@@ -34,6 +34,8 @@ export type { AiAutoModeNoteStorage }
 /** Of the mode select: the note names none. */
 export const UNSET_EXEC_MODE = ''
 
+let launchFieldSequence = 0
+
 export type SelectedAiExecMode = AiExecModeId | typeof UNSET_EXEC_MODE
 
 export interface AiLaunchControlsInitialValue {
@@ -180,20 +182,26 @@ export function createAiLaunchControls(
         }
       : null
 
-  const buildField = (labelText: string): HTMLElement => {
+  const buildField = (labelText: string): { field: HTMLElement; labelId: string } => {
     const field = doc.win.createDiv()
     field.className = 'ai-task-field'
     const label = doc.win.createDiv()
     label.className = 'form-label'
+    const labelId = `ai-launch-label-${launchFieldSequence += 1}`
+    label.id = labelId
     label.textContent = labelText
     field.appendChild(label)
-    return field
+    return { field, labelId }
   }
 
   // Main-agent card grid with official brand SVG logos.
-  const agentField = buildField(tv('addTask.aiAgentLabel', 'Main agent'))
+  const { field: agentField, labelId: agentLabelId } = buildField(
+    tv('addTask.aiAgentLabel', 'Main agent'),
+  )
   const agentGrid = doc.win.createDiv()
   agentGrid.className = 'ai-task-agent-grid'
+  agentGrid.setAttribute('role', 'group')
+  agentGrid.setAttribute('aria-labelledby', agentLabelId)
   agentField.appendChild(agentGrid)
   const agentCards = new Map<AiTaskHost, HTMLButtonElement>()
   for (const agent of visibleAgents) {
@@ -214,11 +222,12 @@ export function createAiLaunchControls(
     agentCards.set(agent.id, card)
   }
 
-  const execModeField = buildField(
+  const { field: execModeField, labelId: execModeLabelId } = buildField(
     withTrailingColon(tv('addTask.aiExecModeLabel', 'Execution mode')),
   )
   const execModeSelect = doc.win.createEl('select')
   execModeSelect.className = 'form-input ai-task-exec-mode'
+  execModeSelect.setAttribute('aria-labelledby', execModeLabelId)
   execModeField.appendChild(execModeSelect)
   const useAutoButton = doc.win.createEl('button')
   useAutoButton.type = 'button'
@@ -237,7 +246,7 @@ export function createAiLaunchControls(
   })
   execModeField.appendChild(autoModeNote.root)
 
-  const modelField = buildField(
+  const { field: modelField } = buildField(
     withTrailingColon(tv('addTask.aiModelLabel', 'AI model')),
   )
   const modelSelect = new AiModelSelectController(modelField, {
@@ -289,14 +298,15 @@ export function createAiLaunchControls(
     },
   })
 
-  const reasoningModeField = buildField(
+  const { field: reasoningModeField, labelId: reasoningModeLabelId } = buildField(
     withTrailingColon(tv('addTask.aiReasoningModeLabel', 'Reasoning mode')),
   )
   const reasoningModeSelect = doc.win.createEl('select')
   reasoningModeSelect.className = 'form-input ai-task-reasoning-mode'
+  reasoningModeSelect.setAttribute('aria-labelledby', reasoningModeLabelId)
   reasoningModeField.appendChild(reasoningModeSelect)
 
-  const reasoningBudgetField = buildField(
+  const { field: reasoningBudgetField, labelId: reasoningBudgetLabelId } = buildField(
     withTrailingColon(
       tv('addTask.aiReasoningBudgetLabel', 'Reasoning budget (effort)'),
     ),
@@ -304,13 +314,17 @@ export function createAiLaunchControls(
   reasoningBudgetField.classList.add('ai-task-reasoning-budget-field', 'hidden')
   const reasoningBudgetSelect = doc.win.createEl('select')
   reasoningBudgetSelect.className = 'form-input ai-task-reasoning-budget'
+  reasoningBudgetSelect.setAttribute('aria-labelledby', reasoningBudgetLabelId)
   reasoningBudgetField.appendChild(reasoningBudgetSelect)
   const reasoningHint = doc.win.createDiv()
+  const reasoningHintId = `ai-launch-hint-${launchFieldSequence += 1}`
+  reasoningHint.id = reasoningHintId
   reasoningHint.className = 'ai-task-field-description'
   reasoningHint.textContent = tv(
     'addTask.aiReasoningBudgetHint',
     'Controls adaptive reasoning effort, not a fixed token limit.',
   )
+  reasoningBudgetSelect.setAttribute('aria-describedby', reasoningHintId)
   reasoningBudgetField.appendChild(reasoningHint)
 
   const currentVariantTokens = (): readonly string[] => {

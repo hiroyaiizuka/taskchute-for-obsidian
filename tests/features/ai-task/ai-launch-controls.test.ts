@@ -123,6 +123,23 @@ describe('createAiLaunchControls', () => {
     expect(controls.getExecModeId()).toBe('manual')
     expect(controls.getArgs()).toEqual([])
     expect(onChange).toHaveBeenCalledTimes(2)
+
+    const grid = container.querySelector<HTMLElement>('.ai-task-agent-grid')!
+    expect(grid.getAttribute('role')).toBe('group')
+    expect(
+      container.querySelector(`#${grid.getAttribute('aria-labelledby')}`)?.textContent,
+    ).toBe('Main agent')
+    expect(
+      container.querySelector(`#${execSelect.getAttribute('aria-labelledby')}`)?.textContent,
+    ).toContain('Execution mode')
+    const reasoningMode = container.querySelector<HTMLSelectElement>('.ai-task-reasoning-mode')!
+    expect(
+      container.querySelector(`#${reasoningMode.getAttribute('aria-labelledby')}`)?.textContent,
+    ).toContain('Reasoning mode')
+    const reasoningBudget = container.querySelector<HTMLSelectElement>('.ai-task-reasoning-budget')!
+    expect(
+      container.querySelector(`#${reasoningBudget.getAttribute('aria-labelledby')}`)?.textContent,
+    ).toContain('Reasoning budget')
     controls.destroy()
   })
 })
