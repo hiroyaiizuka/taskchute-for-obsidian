@@ -4,13 +4,29 @@ import { RunningTasksService } from '@/features/core/services/RunningTasksServic
 import type { TaskChutePluginLike } from '@/types'
 import { stopTaskOfRun, type SessionTaskEndPlugin } from './sessionTaskEnd'
 
+const pending = new WeakMap<object, Set<Promise<void>>>()
+
+export function pendingChatStops(plugin: object): Iterable<Promise<void>> {
+  return pending.get(plugin) ?? []
+}
+
 /** Stops the timer a chat was started with, and its AI, and closes the chat. */
 export async function closeChatRun(plugin: SessionTaskEndPlugin, runId: string): Promise<void> {
   const manager = plugin.aiTaskManager as AiTaskManager | undefined
   const record = manager?.getRun(runId)
   if (!manager || !record) return
   const live = ACTIVE_STATUSES.has(record.status)
-  if (record.taskPath !== '') await stopTaskOfRun(plugin, record)
+  if (record.taskPath && plugin.taskChuteViews && !record.origin?.bot) {
+    const stops = pending.get(plugin) ?? new Set<Promise<void>>()
+    pending.set(plugin, stops)
+    const stop = stopTaskOfRun(plugin, record, { closedAt: new Date() })
+    stops.add(stop)
+    try {
+      await stop
+    } finally {
+      stops.delete(stop)
+    }
+  } else if (record.taskPath) await stopTaskOfRun(plugin, record)
   if (live) {
     manager.stopRun(runId)
     return
