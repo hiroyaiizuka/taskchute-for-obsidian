@@ -30,7 +30,6 @@ export interface ChatPlace {
   /** Likewise, the note of the goal it is about. */
   goal?: string
   isTask?: boolean
-  onScreen: boolean
 }
 
 /** A chat of another device of the vault. */
@@ -55,16 +54,12 @@ export interface ChatListHost {
   projectName(path: string): string
   projectMenu?: ReturnType<typeof projectMenuActions>
   goalName(path: string): string
-  /** What the screen beside is called; undefined when all chats are its own, or there is none. */
-  screenName(): string | undefined
   /** What is open beside the list: a run's id, a session's or that of a chat of another device. */
   selected(): { tab?: symbol; runId?: string; sessionId?: string; elsewhereId?: string }
   openActive(runId: string): void
   openPast(item: AgentSessionListItem): void
   openElsewhere(id: string): void
   close(chat: ActiveChat): void
-  /** A new chat about what the screen shows. */
-  create(): void
   /** A new chat of this project, or of none. */
   createIn(project: string | undefined): void
   /** Asks what to do with the goal, and starts a chat about it. */
@@ -74,8 +69,6 @@ export interface ChatListHost {
   /** By the note of the goal or project. */
   folded: { has(path: string): boolean; toggle(path: string): void }
 }
-
-export type ChatListTab = 'screen' | 'all'
 
 /** The headings of all chats, in this order: each chat is below the first one that fits. */
 const SECTIONS = ['projects', 'goals', 'tasks', 'sessions'] as const
@@ -233,8 +226,6 @@ export class ChatList {
     window.clearTimeout(this.searchTimer)
     this.generation += 1
   }
-
-  showTab(_tab: ChatListTab): void {}
 
   private toggleSearch(): void {
     const shows = this.searchEl.classList.contains('is-hidden')
