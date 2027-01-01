@@ -26,7 +26,7 @@ import { createAiTaskAmbientScheduler } from "./features/ai-task/AiTaskAmbientRu
 import type { AiTaskAmbientScheduler } from "./features/ai-task/services/AiTaskAmbientScheduler"
 import {
   AI_TASK_RUNTIME_HANDOFF_GRACE_MS,
-  restartLegacyReleaseTimer,
+  releaseAfterConfigSaveTimeout,
   scheduleAiTaskManagerHotReloadHandoff,
 } from "./features/ai-task/services/AiTaskRuntimeLease"
 import { VIEW_TYPE_TASKCHUTE } from "./types"
@@ -68,7 +68,7 @@ export default class TaskChutePlusPlugin extends Plugin {
   private aiTaskAmbientScheduler?: AiTaskAmbientScheduler
   /** Disabled managers whose SIGTERM -> SIGKILL disposal is still pending */
   readonly aiTaskManagersPendingDisposal =
-    getSharedAiTaskManagersPendingDisposal(this.app)
+    getSharedAiTaskManagersPendingDisposal(this.app, window, () => { this.reloadDeferred = true })
 
   // Simple logger/notification wrapper.
   // `level` stays as wide as PluginLogFn declares it: only "warn" and "error"
@@ -102,7 +102,7 @@ export default class TaskChutePlusPlugin extends Plugin {
     // Before anything decides whether AI tasks may run (LEV-391).
     const root = window as { __taskchutePlusLatestStartV1__?: TaskChutePlusPlugin }
     const previous = root.__taskchutePlusLatestStartV1__
-    const retry = previous?.app === this.app && previous.reloadDeferred
+    const retry = this.reloadDeferred || (previous?.app === this.app && previous.reloadDeferred)
     if ((retry || previousReleaseAiTaskRuntimeRemains(this.app)) && !isRendererReloadRequested(this.app)) {
       const generation = this.aiTaskLifecycleGeneration
       // Switched off and on while Obsidian reads main.js, this plugin is loaded twice and the first instance is
@@ -117,7 +117,7 @@ export default class TaskChutePlusPlugin extends Plugin {
       if (this.aiTaskLifecycleGeneration !== generation || root.__taskchutePlusLatestStartV1__ !== this) return
       this.cancelConfigSaveWait = undefined
       if (!ready) {
-        restartLegacyReleaseTimer(this.app)
+        releaseAfterConfigSaveTimeout(this.app)
         this.reloadDeferred = true
         this.aiTaskLifecycleActive = false
         initializeLocaleManager()

@@ -811,6 +811,108 @@ describe('finishing Obsidian settings saves before the reload of an update', () 
     expect(obsidian.events).toEqual(['detach', 'app:reload'])
   })
 
+  describe('updating from a release without broker verification', () => {
+    function legacyManager() {
+      const broker = { closing: false, sendToken: jest.fn() }
+      const dispatcher = { broker, shutdown: () => broker.sendToken() }
+      const old = {
+        disposed: false,
+        isDisposed: () => old.disposed,
+        dispose: jest.fn(() => dispatcher.shutdown()),
+        disposeAndWait: jest.fn(),
+        prepareForRendererReload: jest.fn(),
+        deps: { terminal: { dispatcher } },
+      }
+      return { old, broker, manager: old as unknown as AiTaskManager }
+    }
+
+    function handoff(obsidian: FakeObsidian, withTimer = true) {
+      const legacy = legacyManager()
+      retainAiTaskManager(obsidian, legacy.manager)
+      retained.push(legacy.manager)
+      if (withTimer) scheduleAiTaskManagerHotReloadHandoff(legacy.manager)
+      obsidian.plugins.requestSaveConfig()
+      return legacy
+    }
+
+    test.each(['never', 'late', 'no timer'])('detaches without disposal or reload at the save deadline (%s)', async how => {
+      const obsidian = new FakeObsidian()
+      const { old, broker } = handoff(obsidian, how !== 'no timer')
+      obsidian.writeHangs = how === 'never'
+      obsidian.writeMs = 75_000
+      start(obsidian)
+      await jest.advanceTimersByTimeAsync(59_999)
+      expect(old.prepareForRendererReload).not.toHaveBeenCalled()
+      await jest.advanceTimersByTimeAsync(1)
+      const atDeadline = old.prepareForRendererReload.mock.calls.length
+      await jest.advanceTimersByTimeAsync(20_000)
+      expect(broker.sendToken).not.toHaveBeenCalled()
+      expect(old.dispose).not.toHaveBeenCalled()
+      expect(old.disposeAndWait).not.toHaveBeenCalled()
+      expect(atDeadline).toBe(1)
+      expect(old.prepareForRendererReload).toHaveBeenCalledTimes(1)
+      expect(old.disposed).toBe(true)
+      expect(broker.closing).toBe(true)
+      expect(obsidian.events).toEqual([`write ${LIST}`])
+      expect(mockWentOn).toEqual([])
+      if (how !== 'never') expect(obsidian.files.get(LIST)).toBe(SAVED[LIST])
+      expect(jest.getTimerCount()).toBe(0)
+    })
+
+    test('reloads once on the next start after detaching the old manager', async () => {
+      const obsidian = new FakeObsidian()
+      const { old, broker } = handoff(obsidian)
+      obsidian.writeMs = 75_000
+      start(obsidian)
+      await jest.advanceTimersByTimeAsync(80_000)
+      expect(obsidian.events).toEqual([`write ${LIST}`])
+      obsidian.writeMs = WRITE_MS
+      toggleOff(obsidian)
+      void toggleOn(obsidian, readAgain())
+      await jest.advanceTimersByTimeAsync(12_000)
+      expect(broker.sendToken).not.toHaveBeenCalled()
+      expect(old.dispose).not.toHaveBeenCalled()
+      expect(old.prepareForRendererReload).toHaveBeenCalledTimes(1)
+      expect(obsidian.events.filter(event => event === 'app:reload')).toHaveLength(1)
+      expect(mockWentOn).toHaveLength(1)
+    })
+
+    test.each([true, false])('keeps a pending legacy shutdown from bypassing the save wait (hangs: %s)', async hangs => {
+      const obsidian = new FakeObsidian()
+      const { old, broker, manager } = legacyManager()
+      old.disposed = true
+      const pending = new Set([manager])
+      Object.assign(window, { [REGISTRY]: new WeakMap([[obsidian, pending]]) })
+      obsidian.writeHangs = hangs
+      obsidian.writeMs = 59_900
+      obsidian.plugins.requestSaveConfig()
+      start(obsidian)
+      await jest.advanceTimersByTimeAsync(80_000)
+      expect(pending.size).toBe(0)
+      expect(broker.closing).toBe(true)
+      expect(broker.sendToken).not.toHaveBeenCalled()
+      expect(old.dispose).not.toHaveBeenCalled()
+      expect(old.disposeAndWait).not.toHaveBeenCalled()
+      expect(obsidian.events).toEqual(hangs ? [`write ${LIST}`] : [`write ${LIST}`, 'app:reload'])
+      expect(mockWentOn).toHaveLength(hangs ? 0 : 1)
+      if (!hangs) expect(obsidian.filesAtReload?.[LIST]).toBe(SAVED[LIST])
+    })
+
+    test('detaches and reloads once when the save finishes at 59.9 s', async () => {
+      const obsidian = new FakeObsidian()
+      const { old, broker } = handoff(obsidian)
+      obsidian.writeMs = 59_900
+      start(obsidian)
+      await jest.advanceTimersByTimeAsync(70_001)
+      expect(old.prepareForRendererReload).toHaveBeenCalledTimes(1)
+      expect(broker.sendToken).not.toHaveBeenCalled()
+      expect(old.dispose).not.toHaveBeenCalled()
+      expect(broker.closing).toBe(true)
+      expect(obsidian.filesAtReload).toEqual({ ...BEFORE, [LIST]: SAVED[LIST] })
+      expect(obsidian.events).toEqual([`write ${LIST}`, 'app:reload'])
+    })
+  })
+
   describe('with an AI that the release before would end 10 s after it was switched off', () => {
     /** Switches the release before off, with an AI running: its 10 s count from here. */
     function switchOff(obsidian: FakeObsidian): void {
