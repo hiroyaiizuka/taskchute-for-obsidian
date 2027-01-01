@@ -18,6 +18,7 @@ import {
   isRendererReloadRequested,
   previousReleaseAiTaskRuntimeRemains,
   registerAiTaskAppShutdownCleanup,
+  reloadRendererOnce,
   retirePreviousReleaseAiTaskRuntime,
 } from "./features/ai-task/registerProcessCleanup"
 import { finishObsidianConfigSaves } from "./features/ai-task/finishObsidianConfigSaves"
@@ -25,6 +26,7 @@ import { createAiTaskAmbientScheduler } from "./features/ai-task/AiTaskAmbientRu
 import type { AiTaskAmbientScheduler } from "./features/ai-task/services/AiTaskAmbientScheduler"
 import {
   AI_TASK_RUNTIME_HANDOFF_GRACE_MS,
+  releaseAfterConfigSaveTimeout,
   scheduleAiTaskManagerHotReloadHandoff,
 } from "./features/ai-task/services/AiTaskRuntimeLease"
 import { VIEW_TYPE_TASKCHUTE } from "./types"
@@ -33,6 +35,7 @@ import { bootstrapPlugin, prepareSettings } from "./app/bootstrap"
 import type { PluginContext } from "./app/context/PluginContext"
 import { setGoalTitlePrefix } from '@/features/goal/GoalConfig'
 import { watchSessionTaskEnds } from '@/features/goal/sessionTaskEnd'
+import { initializeLocaleManager, t } from '@/i18n'
 
 export default class TaskChutePlusPlugin extends Plugin {
   settings!: TaskChuteSettings
@@ -57,13 +60,15 @@ export default class TaskChutePlusPlugin extends Plugin {
    */
   aiTaskLifecycleActive = false
   aiTaskLifecycleGeneration = 0
+  private cancelConfigSaveWait?: () => void
+  private reloadDeferred = false
   /** Lease generation captured by this exact plugin instance. */
   aiTaskRuntimeLeaseGeneration?: number
   /** Plugin-owned Ambient routine clock (one instance, independent of views). */
   private aiTaskAmbientScheduler?: AiTaskAmbientScheduler
   /** Disabled managers whose SIGTERM -> SIGKILL disposal is still pending */
   readonly aiTaskManagersPendingDisposal =
-    getSharedAiTaskManagersPendingDisposal(this.app)
+    getSharedAiTaskManagersPendingDisposal(this.app, window, () => { this.reloadDeferred = true })
 
   // Simple logger/notification wrapper.
   // `level` stays as wide as PluginLogFn declares it: only "warn" and "error"
@@ -95,16 +100,36 @@ export default class TaskChutePlusPlugin extends Plugin {
     this.aiTaskLifecycleGeneration += 1
     this.aiTaskLifecycleActive = true
     // Before anything decides whether AI tasks may run (LEV-391).
-    if (previousReleaseAiTaskRuntimeRemains(this.app) && !isRendererReloadRequested(this.app)) {
+    const root = window as { __taskchutePlusLatestStartV1__?: TaskChutePlusPlugin }
+    const previous = root.__taskchutePlusLatestStartV1__
+    const retry = this.reloadDeferred || (previous?.app === this.app && previous.reloadDeferred)
+    if ((retry || previousReleaseAiTaskRuntimeRemains(this.app)) && !isRendererReloadRequested(this.app)) {
       const generation = this.aiTaskLifecycleGeneration
       // Switched off and on while Obsidian reads main.js, this plugin is loaded twice and the first instance is
       // never unloaded. The two share no module, so the window tells which one started last.
-      const root = window as { __taskchutePlusLatestStartV1__?: object }
+      previous?.cancelConfigSaveWait?.()
       root.__taskchutePlusLatestStartV1__ = this
-      const current = (): boolean => this.aiTaskLifecycleGeneration === generation && root.__taskchutePlusLatestStartV1__ === this
-      await finishObsidianConfigSaves(this.app, this.manifest.id, current)
+      this.reloadDeferred = retry
+      const wait = new AbortController()
+      this.cancelConfigSaveWait = () => wait.abort()
+      const ready = await finishObsidianConfigSaves(this.app, this.manifest.id, wait)
       // Switched off during the wait: leave the old runtime to its own timer. Loaded again: to that start.
-      if (!current()) return
+      if (this.aiTaskLifecycleGeneration !== generation || root.__taskchutePlusLatestStartV1__ !== this) return
+      this.cancelConfigSaveWait = undefined
+      if (!ready) {
+        releaseAfterConfigSaveTimeout(this.app)
+        this.reloadDeferred = true
+        this.aiTaskLifecycleActive = false
+        initializeLocaleManager()
+        const notice = new Notice(t('notices.configSaveTimeout', 'Settings are still being saved. You can no longer control AI tasks from the previous version here. AI tasks in a terminal may keep running for a while. Wait about a minute, then restart Obsidian.'), 0)
+        this.cancelConfigSaveWait = () => {
+          notice.hide()
+          this.cancelConfigSaveWait = undefined
+        }
+        return
+      }
+      this.reloadDeferred = false
+      if (retry && !previousReleaseAiTaskRuntimeRemains(this.app)) reloadRendererOnce(this.app)
     }
     retirePreviousReleaseAiTaskRuntime(this.app)
 
@@ -179,6 +204,7 @@ export default class TaskChutePlusPlugin extends Plugin {
     // Invalidate pending settings callbacks before any runtime handoff begins.
     this.aiTaskLifecycleActive = false
     this.aiTaskLifecycleGeneration += 1
+    this.cancelConfigSaveWait?.()
 
     // Clear timer intervals
     if (this.globalTimerInterval) {
