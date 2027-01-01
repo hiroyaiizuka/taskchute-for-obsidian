@@ -41,7 +41,7 @@ All seven tests are partly by code in the same way: the spec copies `main.js` in
 - The reload does not come with every update. It comes on a computer when 2.1.0 to 3.0.1 ran in the same window, or when the AI part a later version left running does not fit the new one. A reload clears the stubbed license and settings, so set them again. Check how long Obsidian takes to save its settings.
   - If the save finishes within 8 seconds, the window reloads once without a notice.
   - After 8 seconds, a waiting notice appears once. If the save finishes before 60 seconds, the notice disappears and the window reloads once.
-  - At 60 seconds, a reminder to restart Obsidian replaces the waiting notice and stays until dismissed. AI tasks from the previous version stop. The window does not reload even if the save finishes later.
+  - At 60 seconds, the notice asks you to wait about another minute before restarting Obsidian. It stays until dismissed. AI tasks from the previous version stop. The window does not reload even if the save finishes later.
   - If you turn the plugin off during the wait, any waiting notice disappears and the window does not reload.
 - "This build" is the `main.js` in the repository root. With `TASKCHUTE_E2E_SKIP_BUILD=1` a stale one is tested.
 - The tests wait 3 to 12 seconds on purpose to see that nothing happens. Do not shorten that.

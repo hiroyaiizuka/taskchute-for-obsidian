@@ -121,7 +121,7 @@ export default class TaskChutePlusPlugin extends Plugin {
         this.reloadDeferred = true
         this.aiTaskLifecycleActive = false
         initializeLocaleManager()
-        const notice = new Notice(t('notices.configSaveTimeout', 'Settings are still being saved. AI tasks from the previous version will stop. Please restart Obsidian.'), 0)
+        const notice = new Notice(t('notices.configSaveTimeout', 'Settings are still being saved. AI tasks from the previous version will stop. Wait about a minute, then restart Obsidian.'), 0)
         this.cancelConfigSaveWait = () => {
           notice.hide()
           this.cancelConfigSaveWait = undefined

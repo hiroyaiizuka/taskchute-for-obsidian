@@ -535,7 +535,7 @@ describe('finishing Obsidian settings saves before the reload of an update', () 
     expect(obsidian.events).toEqual([`write ${LIST}`])
     expect(mockNotices).toHaveLength(0)
     await jest.advanceTimersByTimeAsync(2)
-    expect(mockNotices).toMatchObject([{ text: 'Waiting for Obsidian to save settings…', duration: 0 }])
+    expect(mockNotices).toMatchObject([{ text: 'Updating TaskChute. Waiting for Obsidian to save settings…', duration: 0 }])
     await jest.advanceTimersByTimeAsync(51_998)
     expect(mockNotices).toHaveLength(1)
     expect(mockNotices[0].hide).not.toHaveBeenCalled()
@@ -547,7 +547,7 @@ describe('finishing Obsidian settings saves before the reload of an update', () 
     expect(mockWentOn).toEqual([])
     expect(mockNotices[0].hide).toHaveBeenCalledTimes(1)
     expect(mockNotices).toHaveLength(2)
-    expect(mockNotices[1]).toMatchObject({ text: expect.stringMatching(/AI.*stop.*restart Obsidian/i), duration: 0 })
+    expect(mockNotices[1]).toMatchObject({ text: 'Settings are still being saved. AI tasks from the previous version will stop. Wait about a minute, then restart Obsidian.', duration: 0 })
     expect(mockNotices[1].hide).not.toHaveBeenCalled()
     expect(jest.getTimerCount()).toBe(0)
   })
@@ -956,6 +956,45 @@ describe('finishing Obsidian settings saves before the reload of an update', () 
       expect(jest.getTimerCount()).toBe(0)
     })
 
+    test.each(['saved', 'dismissed', 'rejected', 'truncated', 'missing', 'hung'])(
+      'never claims completion or reloads after the timeout when the save is %s', async outcome => {
+        const obsidian = new FakeObsidian()
+        obsidian.writeMs = 61_000
+        obsidian.writeHangs = outcome === 'hung'
+        if (outcome === 'truncated') obsidian.writeFails = LIST
+        if (outcome === 'missing') obsidian.files.delete(LOOKS)
+        if (outcome === 'rejected') obsidian.internalPlugins.requestSaveConfig.run = () => Promise.reject(new Error('refused'))
+        obsidian.plugins.requestSaveConfig()
+        update(obsidian)
+        await jest.advanceTimersByTimeAsync(60_000)
+        const warning = mockNotices[1]
+        expect(warning).toMatchObject({ text: 'Settings are still being saved. AI tasks from the previous version will stop. Wait about a minute, then restart Obsidian.', duration: 0 })
+        if (outcome === 'dismissed') warning.hide()
+        await jest.advanceTimersByTimeAsync(60_000)
+        expect(obsidian.events).toEqual([`write ${LIST}`])
+        expect(mockWentOn).toEqual([])
+        expect(mockNotices).toHaveLength(2)
+        expect(warning.hide).toHaveBeenCalledTimes(outcome === 'dismissed' ? 1 : 0)
+        expect(jest.getTimerCount()).toBe(0)
+      },
+    )
+
+    test.each(['off', 'off and on', 'second instance'])('clears the timeout notice on %s before a late save finishes', async how => {
+      const obsidian = new FakeObsidian()
+      obsidian.writeMs = 61_000
+      obsidian.plugins.requestSaveConfig()
+      const { plugin } = update(obsidian)
+      await jest.advanceTimersByTimeAsync(60_000)
+      if (how !== 'second instance') plugin.onunload()
+      if (how !== 'off') start(obsidian, readAgain())
+      await jest.advanceTimersByTimeAsync(2_000)
+      expect(mockNotices).toHaveLength(2)
+      for (const notice of mockNotices) expect(notice.hide).toHaveBeenCalledTimes(1)
+      expect(obsidian.events).toEqual(how === 'off' ? [`write ${LIST}`] : [`write ${LIST}`, 'detach', 'app:reload'])
+      expect(mockWentOn).toHaveLength(how === 'off' ? 0 : 1)
+      expect(jest.getTimerCount()).toBe(0)
+    })
+
     test('a delayed timer cannot allow a late save to reload the window', async () => {
       const obsidian = new FakeObsidian()
       obsidian.writeMs = 9_000
@@ -1092,8 +1131,8 @@ describe('finishing Obsidian settings saves before the reload of an update', () 
         update(obsidian)
         await jest.advanceTimersByTimeAsync(60_000)
         expect(mockNotices.map(notice => notice.text)).toEqual([
-          '設定の保存を待っています。',
-          expect.stringMatching(/AI.*停止.*Obsidian を開き直してください/),
+          'TaskChute の更新中です。設定の保存を待っています。',
+          '設定の保存が終わっていません。前のバージョンで実行中の AI は停止します。1分ほど待ってから、Obsidian を開き直してください。',
         ])
       } finally {
         setObsidianLanguage('en')

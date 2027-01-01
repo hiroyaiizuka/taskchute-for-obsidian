@@ -32,7 +32,7 @@ export async function finishObsidianConfigSaves(app: App, pluginId: string, wait
     renew = stableTimeoutSource.setTimeout(extendGrace, AI_TASK_RUNTIME_HANDOFF_GRACE_MS / 2)
     if (notice) return
     initializeLocaleManager()
-    notice = new Notice(t('notices.waitingForConfigSave', 'Waiting for Obsidian to save settings…'), 0)
+    notice = new Notice(t('notices.waitingForConfigSave', 'Updating TaskChute. Waiting for Obsidian to save settings…'), 0)
   }
   let renew = stableTimeoutSource.setTimeout(extendGrace, SLOW_SAVE_MS + 1)
   const timer = stableTimeoutSource.setTimeout(() => wait.abort(), CONFIG_SAVE_WAIT_LIMIT_MS)
