@@ -121,6 +121,7 @@ describe('what was said', () => {
           for (let n = 0; n < count; n += 1) {
             client.say('reply')
             client.events.onUpdate({ sessionUpdate: 'tool_call', toolCallId: `t${n}`, title: 'Look', status: 'completed' })
+            client.events.onUpdate({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'Next' } })
           }
         },
       }
@@ -250,6 +251,7 @@ describe('what was said', () => {
           texts.forEach((text, index) => {
             client.say(text)
             client.events.onUpdate({ sessionUpdate: 'tool_call', toolCallId: `t${index}`, title: 'Look', status: 'completed' })
+            client.events.onUpdate({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'Next' } })
           }),
       }
     }
@@ -341,6 +343,9 @@ describe('what was said', () => {
       content: [{ type: 'diff', path: 'a.md', oldText: 'same\nold', newText: 'same\nnew' }],
     })
     await draw()
+    const group = el.querySelector<HTMLDetailsElement>('details.ai-chat__work')!
+    expect(group?.open).toBe(false)
+    group.open = true
     const details = el.querySelector<HTMLDetailsElement>('details.ai-chat__tool')
     expect(Array.from(details?.querySelectorAll('.ai-chat__diff > div') ?? [], (line) => line.textContent)).toEqual(['same', 'old', 'new'])
     if (details) details.open = true
@@ -350,6 +355,87 @@ describe('what was said', () => {
     await draw()
     expect(el.querySelector('.ai-chat__tool-status')?.classList.contains('is-completed')).toBe(true)
     expect(el.querySelector<HTMLDetailsElement>('details.ai-chat__tool')?.open).toBe(true)
+  })
+
+  test('keeps an expanded group and its focused summary through updates, a split and a final reply', async () => {
+    const { client, el, draw } = await drawn()
+    document.body.append(el)
+    client.say('Looking')
+    await draw()
+    expect(el.querySelector('.ai-chat__reply')?.textContent).toBe('Looking')
+    client.events.onUpdate({ sessionUpdate: 'tool_call', toolCallId: 'x', kind: 'read', title: "Read file 'docs/note.md'" })
+    await draw()
+    const group = el.querySelector<HTMLDetailsElement>('details.ai-chat__work')!
+    const summary = group.querySelector('summary')!
+    expect(summary.textContent).toContain('Reading note.md')
+    expect(el.querySelector('.ai-chat__reply')).toBeNull()
+    group.open = true
+    summary.focus()
+    client.events.onUpdate({ sessionUpdate: 'tool_call_update', toolCallId: 'x', status: 'completed' })
+    client.say('Next')
+    client.events.onUpdate({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Review' } })
+    await draw()
+    expect(document.activeElement).toBe(summary)
+    expect(group.open).toBe(true)
+    client.finish()
+    await flush()
+    await draw()
+    expect(el.querySelector('.ai-chat__reply')?.textContent).toBe('Next')
+    expect(el.querySelectorAll('.ai-chat__work[open]')).toHaveLength(2)
+    expect(el.querySelectorAll('.ai-chat__item-actions')).toHaveLength(1)
+    expect(document.activeElement).toBe(summary)
+    el.remove()
+  })
+
+  test.each(['cancelled', 'error', 'disconnect', 'close'])('restores the last reply after %s and keeps real failures outside the fold', async how => {
+    const { chat, client, el, draw } = await drawn()
+    client.say('Answer')
+    client.events.onUpdate({ sessionUpdate: 'tool_call', toolCallId: 'bad', title: 'Failed command', status: 'failed',
+      content: [{ type: 'content', content: { type: 'text', text: 'Exit 1' } }] })
+    client.events.onUpdate({ sessionUpdate: 'tool_call', toolCallId: 'active', title: 'Shell', kind: 'execute', status: 'in_progress',
+      content: [{ type: 'terminal', terminalId: 'term' }] })
+    await draw()
+    expect(el.querySelectorAll('.ai-chat__failure')).toHaveLength(1)
+    if (how === 'close') chat.end()
+    else if (how === 'disconnect') client.die()
+    else if (how === 'error') client.fail(new Error('Oops'))
+    else chat.stopReply()
+    await flush()
+    await draw()
+    expect(el.querySelector('.ai-chat__reply')?.textContent).toBe('Answer')
+    expect(el.querySelectorAll('.ai-chat__failure')).toHaveLength(1)
+    expect(el.querySelector('.ai-chat__failure pre')?.textContent).toBe('Exit 1')
+    expect(el.querySelectorAll('details.ai-chat__tool')).toHaveLength(2)
+    if (how !== 'error') expect(el.querySelector('.ai-chat__work')?.textContent).toContain('Stopped')
+  })
+
+  test('a live tool above the first visible row collapses without moving what is being read', async () => {
+    const { client, el, draw } = await drawn()
+    client.say('Checking')
+    client.events.onUpdate({ sessionUpdate: 'plan', entries: [{ content: 'Plan', status: 'pending', priority: 'high' }] })
+    await draw()
+    const pane = el.querySelector<HTMLElement>('.ai-chat__messages')!
+    const anchor = el.querySelector<HTMLElement>('[data-kind="plan"]')!
+    Object.defineProperties(pane, { clientHeight: { value: 200 }, scrollHeight: { value: 1000 } })
+    pane.scrollTop = 300
+    pane.dispatchEvent(new Event('scroll'))
+    jest.spyOn(pane, 'getBoundingClientRect').mockReturnValue({ top: 0, bottom: 200 } as DOMRect)
+    jest.spyOn(anchor, 'getBoundingClientRect').mockImplementation(() => {
+      const top = (el.querySelector('.ai-chat__work') ? 230 : 290) - pane.scrollTop
+      return { top, bottom: top + 100 } as DOMRect
+    })
+    client.events.onUpdate({ sessionUpdate: 'tool_call', toolCallId: 't', title: 'Read' })
+    await draw()
+    expect(anchor.getBoundingClientRect().top).toBe(-10)
+  })
+
+  test('an old failure remains visible even when it could have been a stop', async () => {
+    const { pastItems } = await import('@/features/ai-task/chat/ChatTranscript')
+    const { chat, el, draw } = await drawn()
+    chat.end()
+    chat.showItems(pastItems([{ sessionUpdate: 'tool_call', toolCallId: 'old', title: 'Read' }]))
+    await draw()
+    expect(el.querySelector('.ai-chat__work + .ai-chat__failure')?.textContent).toContain('Failed')
   })
 
   test('what a reply made is below it once the reply is over, and says when it was written again', async () => {

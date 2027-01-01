@@ -57,6 +57,10 @@ export type ChatItem =
 type WithoutId<T> = T extends unknown ? Omit<T, 'id'> : never
 export type NewChatItem = WithoutId<ChatItem>
 
+// Only the live view knows why an unfinished tool closed. Never serialize that inference.
+const stopped = new WeakSet<ChatItem>()
+export const wasStopped = (item: ChatItem): boolean => stopped.has(item)
+
 export class ChatTranscript {
   private list: ChatItem[] = []
   private nextId = 1
@@ -111,12 +115,13 @@ export class ChatTranscript {
   }
 
   /** Tool calls the agent will not report on any more. */
-  failOpenTools(): void {
-    this.list = this.list.map((item) =>
-      item.kind === 'tool' && (item.status === 'pending' || item.status === 'in_progress')
-        ? { ...item, status: 'failed' }
-        : item,
-    )
+  failOpenTools(interrupted = false): void {
+    this.list = this.list.map((item) => {
+      if (item.kind !== 'tool' || (item.status !== 'pending' && item.status !== 'in_progress')) return item
+      const closed: ChatItem = { ...item, status: 'failed' }
+      if (interrupted) stopped.add(closed)
+      return closed
+    })
   }
 
   /** The text of the last reply, when nothing came after it. */

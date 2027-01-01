@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: 5e3c33c817bd52f9ee5fd21ec911477662002c1c
+  PRODUCT_SHA: 0e133b7866d8d0247b059c04450a3ed056122fb1
 jobs:
   full:
     name: shots-${{ matrix.side }}
@@ -53,150 +53,109 @@ jobs:
           npm run build
           export TASKCHUTE_E2E_SKIP_BUILD=1
           sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
-          cat > tests/e2e/specs/bots/shots846.spec.ts <<'SPEC'
-          // Copy this file to tests/e2e/specs/bots/ in the temporary screenshots job only.
-          // SHOTS846_STAGE=1 takes the list, history, and upgrade. 2 adds close dialogs. 3 adds restart.
-          import { expect, test } from "../../fixtures"
-          import { enableAiTasks } from "../../helpers/aiTask"
-          import { botView, makeBot } from "../../helpers/bots"
-          import { writeFakeAgent, reply } from "../../helpers/fakeAgent"
+          mkdir -p tmp
+          cat > tmp/shots845.config.ts <<'SPEC'
+          import base from "../tests/e2e/playwright.config"
+          export default { ...base, testDir: ".", testMatch: "shots845.spec.ts", outputDir: "../e2e-results/output", reporter: "list", globalSetup: "../tests/e2e/global-setup.ts" }
+          SPEC
+          cat > tmp/shots845.spec.ts <<'SPEC'
+          import { expect, test } from "../tests/e2e/fixtures"
+          import { enableAiTasks, openTaskChute, PLUGIN_ID, TASK_FOLDER, taskRow, todayKey } from "../tests/e2e/helpers/aiTask"
+          import { botView, makeBot, PROJECT } from "../tests/e2e/helpers/bots"
+          import { reply, writeFakeAgent, type FakeStep } from "../tests/e2e/helpers/fakeAgent"
+          import { createNotes } from "../tests/e2e/helpers/vault"
 
           test.use({ isolatedHome: true, language: "ja" })
-
-          test("Bot のホームと履歴", async ({ obsidian: { page }, home }) => {
-            test.setTimeout(180_000)
-            const stage = Number(process.env.SHOTS846_STAGE ?? 1)
-            const archive = "初回の案内を見直して"
-            const open = "第2回の教材を整理して"
-            const check = "受講者の質問をまとめて"
-            const welcome = "今週の進み具合を教えて"
-            const answersTo: Record<string, string> = {
-              [archive]: "日程と参加方法を冒頭にまとめました。",
-              [open]: "講義資料と演習用のシートに分けました。",
-              [welcome]: "教材の整理が終わり、質問を集めているところです。",
-            }
-            const agent = writeFakeAgent(home!, {
-              readable: true, answersTo, turns: [[reply("質問をテーマごとに整理しています。"), "until-stopped"]],
-            })
-            await enableAiTasks(page, agent.cli)
-            await makeBot(page)
-            const view = botView(page)
-            const pane = view.locator(".ai-chat")
-            const input = pane.locator(".ai-chat__input")
-            const history = view.locator(".bot-view__all-chats")
-            const pinned = view.locator(".bot-view__home")
-            const active = pane.locator(".ai-chat__tab.is-active")
-            const dialog = page.locator(".taskchute-confirm-modal")
-            const wide = { width: 1440, height: 900 }
-            const theme = async (dark: boolean) => {
-              await page.evaluate(value => (window.app as unknown as { changeTheme(theme: string): void }).changeTheme(value), dark ? "obsidian" : "moonstone")
-              await expect(page.locator(dark ? "body.theme-dark" : "body.theme-light")).toBeVisible()
-            }
-            const capture = async (name: string) => {
-              await page.mouse.move(2, 2)
-              await page.evaluate(() => document.fonts.ready.then(() => true))
-              await page.screenshot({ animations: "disabled", path: test.info().outputPath(name + ".png") })
-            }
-            const add = async () => {
-              await pane.locator(".ai-chat__new").click()
-              await page.locator(".menu .menu-item-title").filter({ hasText: /^Claude$/ }).first().click()
-              await expect(input).toHaveValue("")
-            }
-            const send = async (text: string) => {
-              await input.fill(text)
-              await input.press("Enter")
-              if (text === check) {
-                await expect(pane.locator(".ai-chat__reply").last()).toContainText("テーマごと")
-                await expect(active.locator(".ai-chat__state")).toHaveClass(/is-working/)
-              } else {
-                await expect(pane.locator(".ai-chat__reply").last()).toHaveText(answersTo[text])
-                await expect(pane.locator(".ai-chat__working")).toHaveCount(0)
-              }
-            }
-            const close = async () => {
-              await active.hover()
-              await active.locator(".ai-chat__tab-close").click()
-            }
-            await add()
-            await send(archive)
-            await close()
-            await expect(pane.locator(".ai-chat__tab")).toHaveCount(1)
-            await add()
-            await send(open)
-            await expect(view.locator(".bot-view__chat", { hasText: open })).toBeVisible()
-            const after = await pinned.count() === 1
-            // Simulate a device that has only the old tab list. Do not touch the conversation records.
-            await page.evaluate(async () => {
-              await (window.app.workspace as unknown as { saveLayout(): Promise<void> }).saveLayout()
-              const app = window.app as unknown as {
-                loadLocalStorage(key: string): Record<string, { ids: string[]; active: string }>
-                saveLocalStorage(key: string, value: unknown): void
-              }
-              const key = "taskchute-plus.bot-chat-tabs.v1"
-              const tabs = app.loadLocalStorage(key)
-              for (const t of Object.values(tabs)) {
-                t.ids = t.ids.filter(id => id && !id.startsWith("new:"))
-                if (!t.ids.includes(t.active) || t.ids.length !== 1) throw Error("Expected one open chat")
-              }
-              app.saveLocalStorage(key, tabs)
-              app.saveLocalStorage("taskchute-plus.bot-home-chat.v1", null)
-            })
-            await page.reload()
-            await page.waitForFunction(() => window.app?.workspace?.layoutReady === true, undefined, { timeout: 60_000 })
-            await enableAiTasks(page, agent.cli)
-            await page.setViewportSize(wide)
-            await theme(true)
-            await expect(view.locator(".bot-view__chat", { hasText: open })).toBeVisible()
-            await expect(pane.locator(".ai-chat__reply").last()).toHaveText(answersTo[open])
-            if (after) {
-              await expect(pinned).toContainText("ホームチャット")
-              await expect(history).toContainText("履歴 1件")
-            }
-            await capture("06-upgrade")
-            await add()
-            await send(check)
-            if (after) await expect(view.locator(".bot-view__chat", { hasText: check })).toContainText("作業中")
-            await capture("01-chats-dark")
-            await theme(false)
-            await capture("01-chats-light")
-            await theme(true)
-            await page.setViewportSize({ width: 400, height: 900 })
-            const reveal = view.locator(".bot-view__open-list")
-            if (await reveal.isVisible()) await reveal.click()
-            await expect(view.locator(".bot-view__chat", { hasText: check })).toBeVisible()
-            await capture("01-chats-narrow")
-            if (!after) return
-            await page.setViewportSize(wide)
-            await history.click()
-            await expect(page.locator(".ai-chat__past-choice", { hasText: archive })).toBeVisible()
-            await capture("02-history")
-            await page.keyboard.press("Escape")
-            if (stage < 2) return
-            await close()
-            await expect(dialog).toContainText("AI が作業中です")
-            await capture("03-stop")
-            await dialog.getByRole("button", { name: "やめる" }).click()
-            await add()
-            await input.fill("来週の演習の候補を考えたい")
-            await close()
-            await expect(dialog).toContainText("まだ送っていない文が 1 件")
-            await capture("04-unsent")
-            await dialog.getByRole("button", { name: "やめる" }).click()
-            if (stage < 3) return
-            await pinned.click()
-            await send(welcome)
-            await expect(history).toContainText("履歴 1件")
-            await view.locator(".bot-view__restart").click()
-            await expect(history).toContainText("履歴 2件")
-            await expect(input).toHaveValue("")
-            await capture("05-restart")
+          const prompt = "春の講座の公開前に、確認することをまとめてください。"
+          const answer = "公開前に確認するのは次の3点です。\n\n- 申込フォームの送信先\n- 初回の案内メールの日時\n- 動画の視聴期限\n\nまずはテスト用の申込みを1件送ってみましょう。"
+          const before = process.env.TC_BEFORE === "1"
+          const read = (name: string, status: "completed" | "in_progress" | "failed"): FakeStep => ({
+            update: { sessionUpdate: "tool_call", title: "Read " + name, toolCallId: name, kind: "read", status,
+              content: [{ type: "content", content: { type: "text", text: status === "failed" ? "ファイルが見つかりません。" : "春の講座・申込みの流れ" } }] },
           })
+          for (const area of ["bot", "project", "thread", "sidebar"]) {
+            test(area, async ({ obsidian: { page }, home }) => {
+              const agent = writeFakeAgent(home!, { turns: [[
+                { update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "申込みから受講までの手順を照合します。" } } },
+                read("SKILL.md", "completed"), reply("講座の案内も確認します。"),
+                { update: {sessionUpdate: "tool_call", title: "Search FAQ", toolCallId: "search", kind: "search", status: "completed"} },
+                read("受講ガイド.md", "in_progress"), { waitMs: 5500 },
+                { update: {sessionUpdate: "tool_call_update", toolCallId: "受講ガイド.md", status: "completed"} }, reply(answer),
+              ], [read("追加資料.md", "failed"), reply("追加資料が見つかりませんでした。ファイル名を確認してください。")]] })
+              await enableAiTasks(page, agent.cli)
+              const theme = async (dark: boolean) => page.evaluate((dark) => {
+                document.body.classList.toggle("theme-dark", dark)
+                document.body.classList.toggle("theme-light", !dark)
+              }, dark)
+              await theme(true)
+              const shot = async (state: string) => page.screenshot({path:test.info().outputPath(area+"-"+state+".png"), animations:"disabled"})
+              const view = botView(page)
+              let chat = view.locator(".ai-chat__chat")
+              if (area === "sidebar") {
+                await page.setViewportSize({width:1440,height:900})
+                const path = TASK_FOLDER + "/公開前の確認.md"
+                await createNotes(page, { [path]: ["---","tags: [task]", "target_date: \"" + await todayKey(page) + "\"","ai_task: true","ai_task_host: claude","---","","## Prompt","",prompt,""].join("\n") })
+                await openTaskChute(page)
+                await taskRow(page,path).locator(".play-stop-button").click()
+                chat = page.locator(".mod-right-split .ai-chat__chat")
+              } else {
+                await makeBot(page)
+                await page.evaluate(async id => {
+                  const plugin = window.app.plugins.plugins[id] as {bots:{runner:{stopHere():Promise<void>}}}
+                  await plugin.bots.runner.stopHere()
+                },PLUGIN_ID)
+                if (area === "bot") await view.getByRole("button",{name:"Bot に話しかける"}).click()
+                else {
+                  await view.locator('.bot-view__row[data-project="'+PROJECT+'"] .bot-view__open').click()
+                  chat = view.locator(".project-conversation")
+                  await expect(chat.getByRole("textbox")).toBeEditable()
+                  if (area === "thread") {
+                    await page.evaluate(async ({id, project,prompt}) => {
+                      const { aiTaskManager } = window.app.plugins.plugins[id] as { aiTaskManager: { startAgentSession(options: Record<string,string>):Promise<unknown> } }
+                      const cwd = (window.app.vault.adapter as unknown as {getBasePath():string}).getBasePath()
+                      await aiTaskManager.startAgentSession({project,host:"claude",name:"公開前チェック",cwd,prompt})
+                    },{id:PLUGIN_ID,project:PROJECT,prompt})
+                    await view.locator(".tc-threads__open").filter({hasText:"公開前チェック"}).first().click()
+                    chat = view.locator(".tc-threads__detail")
+                  }
+                }
+              }
+              const input = chat.locator(".ai-chat__input")
+              const say = async (value:string) => { await input.fill(value); await input.press("Enter") }
+              if (area === "bot" || area === "project") await say(prompt)
+              if (area !== "sidebar") {
+                if (before) await expect(chat).toContainText("講座の案内も確認します。")
+                else await expect(chat.locator(".ai-chat__work > summary.ai-chat__working")).toContainText("受講ガイド.md")
+                await shot("working")
+              }
+              await expect(chat.locator(".ai-chat__reply").last()).toContainText("初回の案内メール",{timeout:20000})
+              if (!before) await expect(chat.locator(".ai-chat__work > summary")).toContainText("作業 3件")
+              await shot("done")
+              if (area === "sidebar") return
+              const fold = chat.locator(".ai-chat__work > summary")
+              if (!before) await fold.click()
+              else await chat.locator(".ai-chat__messages details").evaluateAll(els => els.forEach(el => el.setAttribute("open","")))
+              await shot("open")
+              if (!before) await fold.click()
+              else await chat.locator(".ai-chat__messages details").evaluateAll(els => els.forEach(el => el.removeAttribute("open")))
+              await say("追加資料も確認してください。")
+              await expect(chat.locator(".ai-chat__reply").last()).toContainText("追加資料が見つかりませんでした。")
+              if (!before) await expect(chat.locator(".ai-chat__failure")).toBeVisible()
+              await shot("failure")
+              if (area === "bot") {
+                await input.fill("講座のお知らせ案\n・受講の準備\n・当日の流れ\n・質問の送り方\nを短くまとめてください。")
+                await shot("five-lines")
+                await input.fill("")
+                await theme(false)
+                await shot("light")
+              }
+            })
+          }
           SPEC
-          export SHOTS846_STAGE=1
           mkdir -p proof
           [[ "$SIDE" == after ]] || export TC_BEFORE=1
           code=0
-          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- tests/e2e/specs/bots/shots846.spec.ts --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
+          xvfb-run -a -s "-screen 0 1800x1100x24" node_modules/.bin/playwright test -c tmp/shots845.config.ts --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
           find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
             d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
           done || true
