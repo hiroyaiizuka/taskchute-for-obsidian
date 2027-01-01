@@ -7308,7 +7308,6 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding-left: 5px;
   color: var(--color-purple, #a78bfa);
 }
 
@@ -7322,10 +7321,22 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   background: none;
   cursor: pointer;
   font-size: 14px;
-  padding: 2px 4px;
+  padding-block: 2px;
   border-radius: var(--tc-radius-sm);
   line-height: 1;
   color: var(--text-muted);
+}
+
+/* Fit the button's hit area into the gaps, even with tablet button padding
+   or a neighboring badge growing on hover. */
+.task-name-badges .ai-task-controls button.ai-task-edit-button {
+  padding-inline: 4px;
+  margin-left: -4px;
+  z-index: 1;
+}
+
+.ai-task-controls:not(:last-child) {
+  margin-right: -4px;
 }
 
 .ai-task-edit-button:hover {

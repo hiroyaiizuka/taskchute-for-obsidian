@@ -11,7 +11,7 @@ const ONE_LINE = 9.5
 /** A narrow row is its name, the clock and one line that wraps under it: 61.3px at the most in Obsidian. */
 const TWO_LINES = 62
 
-const places = (rows: RowReading[]) => rows.map((r) => [r.starts, r.nameWidth, r.badgeGap, r.top, r.height])
+const places = (rows: RowReading[]) => rows.map((r) => [r.starts, r.nameWidth, r.nameBoxEnd, r.badgeGap, r.top, r.height])
 
 /** The grip shows only while the mouse is on its row, and showing it moves nothing in any row. */
 async function expectGripMovesNothing(page: Page, rest: RowReading[], where: string): Promise<void> {
@@ -48,7 +48,7 @@ async function expectAligned(page: Page, widths: number[], { mouse, twoLines = [
     const gaps = rows.flatMap((r) => r.badgeGap === null ? [] : [r.badgeGap])
     expect.soft(gaps.length, `rows with badges ${where}`).toBeGreaterThanOrEqual(3)
     expect.soft(gaps.filter((gap) => Math.abs(gap - 8) > 1), `gaps after names ${where}`).toEqual([])
-    expect.soft(rows.flatMap((r) => r.wrong.map((w) => `${r.file}: ${w}`)), `overlaps ${where}`).toEqual([])
+    expect.soft(rows.flatMap((r) => r.wrong.map((w) => `${r.file}: ${w}`)), `overlaps and early truncation ${where}`).toEqual([])
     // Even where names are cut, a row without badges says what it is.
     const gone = rows.filter((r) => r.badgeGap === null && r.nameWidth < 20).map((r) => `${r.file}: ${r.nameWidth}`)
     expect.soft(gone, `names gone ${where}`).toEqual([])
