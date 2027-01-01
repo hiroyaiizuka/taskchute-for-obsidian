@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: 7f4f134d7e10479678e763962cc010736be37fda
+  PRODUCT_SHA: b512054a6cb8ae97346661813af00dba0bfbc847
 jobs:
   full:
     name: full-${{ matrix.part }}

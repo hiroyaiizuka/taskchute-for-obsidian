@@ -1843,3 +1843,62 @@ test.each(['session', 'host', 'folder'])('two simultaneous checks separate a dif
   expect(second['conversation']).not.toBe(panes[0].view['conversation'])
   expect(world.processes.flatMap(a => a.messages)).toEqual([])
 })
+
+test.each(['sent', 'before reply', 'before handoff', 'crash', 'failure', 'erase', 'erase before handoff'])('Edit during Bot startup keeps only unsent text after reload (%s)', async action => {
+  world.openPane(true)
+  await pass()
+  const pane = world.pane!
+  pane.find('.ai-chat__start-button')!.click()
+  await pass()
+  await send(pane, 'First question')
+  await send(pane, 'WAITS')
+  await send(pane, 'SECOND')
+  pane.view['conversation']!.stopReply()
+  await pass()
+  world.manager!.stopRun(pane.view['chatTab']!.runId!)
+  await pass()
+  await botQueueAction(pane, 'Edit')
+  expect(pane.input!.value).toBe('WAITS')
+  let finish!: () => void
+  jest.spyOn(FakeAcpClient.prototype, 'start').mockImplementationOnce(function (this: FakeAcpClient) {
+    return new Promise<void>((resolve, reject) => {
+      finish = () => {
+        if (action === 'failure') return reject(new Error('Offline'))
+        this.isRunning = true
+        resolve()
+      }
+    })
+  })
+  writeCommand(pane, '/')
+  checkButton(pane)!.click()
+  await pass()
+  expect(pane.view['conversation']!.phase.kind).toBe('opening')
+  writeCommand(pane, 'WAITS')
+  enterCommand(pane)
+  await pass()
+  await botQueueAction(pane, 'Edit')
+  expect(pane.input!.value).toBe('SECOND')
+  if (action.startsWith('erase')) writeCommand(pane, '')
+  const sent = action === 'sent' || action === 'erase' || action === 'before reply'
+  if (sent || action === 'failure') {
+    finish()
+    await pass()
+    if (sent && action !== 'before reply') world.processes.at(-1)!.reply()
+    await pass()
+  }
+  const previous = World.leave
+  try {
+    if (action === 'crash' || action === 'erase before handoff') World.leave = 'killed'
+    const next = await reloadBotModule()
+    expect(world.processes.flatMap(agent => agent.messages)).toEqual(sent ? ['First question', 'WAITS'] : ['First question'])
+    const queue = next.view['conversation']!.queue.map(row => row.text)
+    expect(queue).toEqual(World.leave === 'killed' ? ['First question'] : [])
+    if (action === 'before reply') {
+      expect(next.find('.ai-chat__items')!.textContent).toContain('WAITSDelivery unconfirmed')
+    }
+    const remaining = [sent ? '' : 'WAITS', action.startsWith('erase') ? '' : 'SECOND'].filter(Boolean)
+    expect(next.input!.value).toBe(remaining.join('\n'))
+  } finally {
+    World.leave = previous
+  }
+})

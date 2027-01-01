@@ -397,3 +397,49 @@ test.each(['history', 'chat', 'row'])('a renamed session task resumes from its %
     h.manager.dispose()
   }
 })
+
+test.each(['explicit', 'inferred', 'reversed'])('a chat-only run finds the task with an id among mixed paths (%s)', async kind => {
+  const { h, firstRun, file } = await resumable()
+  findable(h, file)
+  const original = { ...firstRun, sessionId: item().id, taskId: 'tc-original' }
+  const later = { ...original, startedAt: firstRun.startedAt + 1, taskId: firstRun.taskId }
+  const runs = [
+    { ...original, id: 'no-id', taskId: undefined },
+    { ...later, id: 'elsewhere', taskPath: 'Tasks/Elsewhere.md' },
+    { ...later, id: 'replacement' },
+    original,
+  ]
+  const explicit = kind === 'explicit'
+  if (explicit) runs[1].startedAt = original.startedAt - 1
+  jest.spyOn(h.manager, 'getRuns').mockReturnValueOnce(kind === 'reversed' ? runs.reverse() : runs)
+  try {
+    const resumed = await resumeChatTask(h.plugin as never, {
+      host: 'codex', sessionId: item().id, cwd: VAULT, title: 'Brainstorm',
+      taskPath: explicit ? file.path : undefined, record: { id: 'chat-only' },
+    })
+    expect(resumed).toBeUndefined()
+    expect(h.startPickedAiTask).toHaveBeenCalledTimes(1)
+  } finally {
+    h.manager.dispose()
+  }
+})
+
+test.each(['run', 'note'])('a missing id on the %s still allows the same session', async missing => {
+  const { h, firstRun, file } = await resumable()
+  findable(h, file)
+  const active = { ...firstRun, sessionId: item().id }
+  if (missing === 'note') {
+    const note = h.files.get(file.path)!
+    note.content = note.content.replace(/^taskId:.*$/m, '')
+    expect(frontmatterOf(note.content).taskId).toBeUndefined()
+  }
+  jest.spyOn(h.manager, 'getRuns').mockReturnValueOnce([{ ...active, taskId: missing === 'run' ? undefined : 'tc-original' }])
+  jest.spyOn(h.manager, 'getActiveRunForTask').mockReturnValue(active)
+  try {
+    expect(await resumeChatTask(h.plugin as never, {
+      host: 'codex', sessionId: item().id, cwd: VAULT, title: 'Brainstorm', taskPath: file.path, record: { id: 'chat-only' },
+    })).toBe(active.id)
+  } finally {
+    h.manager.dispose()
+  }
+})
