@@ -620,11 +620,10 @@ export class ChatConversation {
   }
 
   cancelTaskMode(): void {
-    const pending = this.changingMode
-    const full = pending && pending.value === getAcpAgent(this.host).modes?.['skip-permissions']
-    if (!this.modeForTask && !full) return
+    const fullMode = getAcpAgent(this.host).modes?.['skip-permissions']
+    if (!fullMode || (this.modeForTask !== fullMode && this.changingMode?.value !== fullMode)) return
     this.modeForTask = undefined
-    if (full) this.changingMode = undefined
+    if (this.changingMode?.value === fullMode) this.changingMode = undefined
     this.requireModeSelection()
   }
 
@@ -632,9 +631,10 @@ export class ChatConversation {
   async matchCheckedSettings(checked: ChatConversation): Promise<'matched' | 'mode' | 'settings'> {
     if (checked.host !== this.host || checked.deps.cwd !== this.deps.cwd || !checked.sessionId) return 'settings'
     const { modeForTask, modeSelection, generation } = checked
-    checked.modeForTask = undefined
+    const full = modeForTask !== undefined && modeForTask === getAcpAgent(this.host).modes?.['skip-permissions']
+    if (full) checked.modeForTask = undefined
     const fail = (reason: 'mode' | 'settings') => {
-      if ((modeForTask || reason === 'mode') && checked.modeSelection === modeSelection && checked.generation === generation) {
+      if ((full || reason === 'mode') && checked.modeSelection === modeSelection && checked.generation === generation) {
         checked.requireModeSelection()
       }
       return reason
