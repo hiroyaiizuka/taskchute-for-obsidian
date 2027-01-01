@@ -1727,7 +1727,10 @@ export class ChatView extends ItemView {
         if (view.conversation) chats.add(view.conversation)
       }
       for (const tab of view.paneTabs) {
-        if (tab.kind !== 'chat' || (tab.id !== id && (!record || tab.runId !== record.id))) continue
+        if (tab.kind !== 'chat') continue
+        if (tab.id !== id && (!record || tab.runId !== record.id) && this.chatIdOf(undefined, tab) !== id) continue
+        // A replay may show a shared transcript while the stopped queue stays on its own tab.
+        if (tab.conversation) chats.add(tab.conversation)
         if (tab.local?.starting || tab.resuming) working = true
         drafts.push(startingDraft(tab), ...tab.local?.submitted ?? [])
       }
@@ -1814,6 +1817,10 @@ export class ChatView extends ItemView {
 
   private renderBotTabs(): void {
     this.tabs?.render()
+    if (this.onlyBot) for (const view of this.botViews()) view.renderBotRows()
+  }
+
+  private renderBotRows(): void {
     if (!this.onlyBot?.chatsChanged) return
     const rows = JSON.stringify([this.botChats(), this.botHistoryCount()])
     if (rows === this.lastRows) return
