@@ -159,8 +159,7 @@ test('pins and unpins the selected chat in the vault without losing its history 
   await view.onClose()
 })
 
-test.each(['permission', 'resolve', 'changed option'])('rechecks %s after an unrelated project reply', async kind => {
-  const { view, main } = await openCenter()
+async function startTwoProjects() {
   const manager = world.manager!
   const start = (path: string) => manager.startAgentSession({
     project: path, host: 'claude', name: 'Review', cwd: '/vault', prompt: 'Check',
@@ -170,6 +169,67 @@ test.each(['permission', 'resolve', 'changed option'])('rechecks %s after an unr
   await start(other)
   await world.pass(300)
   const [agent, unrelated] = world.processes
+  return { manager, record, agent, unrelated }
+}
+
+test.each(['unchanged', 'other project', 'new turn', 'permission', 'new subscription'])(
+  'rechecks a resolution started from the list: %s', async change => {
+    const { app, view, main, select } = await openCenter()
+    const { manager, record, agent, unrelated } = await startTwoProjects()
+    agent.reply()
+    await world.pass(300)
+    const panel = main.querySelector<HTMLElement>('.tc-threads')!
+    const selector = '.tc-threads__list [aria-label="Resolve · Review"]'
+    const resolve = panel.querySelector<HTMLButtonElement>(selector)!
+    const stop = jest.spyOn(manager, 'stopRun')
+    const answer = jest.spyOn(manager.getConversation(record.id)!, 'answer')
+    let accept!: (value: boolean) => void
+    const confirm = jest.spyOn(modal, 'showConfirmModal').mockReturnValue(new Promise(resolve => { accept = resolve }))
+    resolve.click()
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(panel.querySelector('.tc-threads__detail')).toBeNull()
+    const abort = new AbortController()
+    const request = change === 'permission' ? agent.events.onPermission({
+      sessionId: record.sessionId!, toolCall: { toolCallId: 'write', title: 'Write',
+        content: [{ type: 'content', content: { type: 'text', text: 'Update index.md' } }] },
+      options: [{ optionId: 'once', name: 'Allow', kind: 'allow_once' }],
+    }, abort.signal) : undefined
+    if (change === 'new turn') record.turns = { runId: 'ai-run-9-9', earlierRunIds: [record.id], startedAt: Date.now() }
+    if (change === 'new subscription') {
+      await select(other)
+      await select(project)
+      expect(panel.isConnected).toBe(false)
+    }
+    if (change !== 'unchanged') {
+      unrelated.reply()
+      await world.pass(300)
+      expect(resolve.isConnected).toBe(false)
+    }
+    if (change === 'other project') expect(panel.querySelector<HTMLButtonElement>(selector)?.disabled).toBe(true)
+    if (request) expect(panel.querySelector('.tc-threads__waiting')?.textContent).toContain('Review')
+    accept(true)
+    await world.pass(300)
+    abort.abort()
+    if (request) expect((await request).outcome).toBe('cancelled')
+    const marks = new ThreadMarkStore(app.vault, () => 'TaskChute/AI/Chats', async () => {})
+    const saved = await marks.read(record.id)
+    expect(answer).not.toHaveBeenCalled()
+    if (change === 'unchanged' || change === 'other project') {
+      const feedback = panel.querySelector('.tc-threads__feedback')?.textContent
+      expect({ feedback, stops: stop.mock.calls, closedAt: saved.closedAt }).toEqual({
+        feedback: '', stops: [[record.id]], closedAt: expect.any(Number),
+      })
+      expect(panel.querySelector('.tc-threads__closed')?.textContent).toContain('Review')
+    } else {
+      expect(stop).not.toHaveBeenCalled()
+      expect(saved.closedAt).toBeUndefined()
+    }
+    await view.onClose()
+  })
+
+test.each(['permission', 'resolve', 'changed option'])('rechecks %s after an unrelated project reply', async kind => {
+  const { view, main } = await openCenter()
+  const { manager, record, agent, unrelated } = await startTwoProjects()
   const abort = new AbortController()
   const option = { optionId: 'once', name: 'Allow', kind: 'allow_once' as const }
   const permission = kind !== 'resolve' ? agent.events.onPermission({
