@@ -3,6 +3,7 @@
  * task's own request waits until it is chosen, like every other message (the
  * owner's answer of 2026-12-30), and is never kept as something the person wrote.
  */
+import { Notice } from 'obsidian'
 import { retainAiTaskManager, forgetRetainedAiTaskManager } from '@/features/ai-task/services/AiTaskRuntimeLease'
 import { registerAiTaskAppShutdownCleanup } from '@/features/ai-task/registerProcessCleanup'
 import { closeChatRun, pendingChatStops } from '@/features/goal/closeChatRun'
@@ -885,3 +886,65 @@ test.each([true, false])('sending before the chat has a number only restarts a t
   if (present) expect(days.live()).toMatchObject([{ taskPath: REPORT }])
   else expect(pane.input.value).toBe('Add a table.')
 })
+
+test.each(['Manual', 'Bypass permissions', 'refused', 'disconnected', 'not applied'])(
+  'a checked permission keeps the timer stopped until confirmed (%s)', async choice => {
+    heal()
+    await started()
+    await reply()
+    await stopTask()
+    const host = pane.view['host']
+    host.stop = record => closeChatRun(days.app.plugin, record.id)
+    const resume = jest.spyOn(host, 'resumeTask')
+    const load = FakeAcpClient.prototype.resumeSession
+    jest.spyOn(FakeAcpClient.prototype, 'resumeSession').mockImplementation(async function (this: FakeAcpClient, id) {
+      const result = await load.call(this, id)
+      this.configOptions = [{
+        id: 'mode', name: 'Mode', type: 'select', category: 'mode', currentValue: 'auto',
+        options: [{ value: 'auto', name: 'Auto' }, { value: 'default', name: 'Manual' }, { value: 'bypassPermissions', name: 'Bypass permissions' }],
+      }]
+      this.events.onConfig?.(this.configOptions)
+      return result
+    })
+    await press('Permissions: Not connected')
+    await press('Connect to check', document.body)
+    const preview = days.app.agents.at(-1)!
+    jest.mocked(Notice).mockClear()
+    const set = FakeAcpClient.prototype.setConfigOption
+    const change = jest.spyOn(FakeAcpClient.prototype, 'setConfigOption')
+    let release!: () => void
+    const wait = new Promise<void>(resolve => { release = resolve })
+    change.mockImplementationOnce(async function (this: FakeAcpClient, id, value) {
+      await wait
+      if (choice === 'refused') throw new Error('Refused')
+      if (choice !== 'not applied') await set.call(this, id, value)
+    })
+    await press('Auto')
+    const full = choice === 'Bypass permissions'
+    const rows = Array.from(document.querySelectorAll<HTMLButtonElement>('.ai-chat-mode__row'))
+    rows.find(row => row.textContent?.startsWith(full ? choice : 'Manual'))!.click()
+    if (full) await press('Allow everything', document.body)
+    await write('Review this')
+    const startsBeforeConfirmation = resume.mock.calls.length
+    const beforeConfirmation = days.timers()
+    expect(sent()).toEqual([REQUEST])
+    if (choice === 'disconnected') preview.die()
+    release()
+    await drawn()
+    expect(preview.prompts).toEqual([])
+    expect([startsBeforeConfirmation, beforeConfirmation]).toEqual([0, []])
+    if (choice === 'Manual') {
+      expect(resume).toHaveBeenCalledTimes(1)
+      expect(change.mock.calls.map(([id, value]) => [id, value])).toEqual([['mode', 'default'], ['mode', 'default']])
+      expect(sent()).toEqual([REQUEST, 'Review this'])
+      expect(days.timers()).toEqual(['Report 16 09:00'])
+      return
+    }
+    expect(resume).toHaveBeenCalledTimes(full ? 1 : 0)
+    if (!full) expect(Notice).toHaveBeenCalledWith('Permissions: Unconfirmed — select again')
+    expect(change).toHaveBeenCalledTimes(1)
+    expect(days.timers()).toEqual([])
+    expect(sent()).toEqual([REQUEST])
+    expect(pane.input.value).toBe('Review this')
+  },
+)

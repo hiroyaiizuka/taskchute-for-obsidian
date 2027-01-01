@@ -1,4 +1,4 @@
-import { TFile } from 'obsidian'
+import { Notice, TFile } from 'obsidian'
 import { AcpRequestError } from '@/features/ai-task/acp/AcpConnection'
 import { ACTIONS } from '../chatTabs/chatTabsActions'
 import { AgentProcess, COURSE, World, type Pane } from '../chatTabs/chatTabsWorld'
@@ -1137,3 +1137,72 @@ test('a past chat without a live agent never offers a permission change through 
   check('Waiting for sign-in', false)
   expect(calls).toEqual([])
 })
+
+test.each(['model', 'thought_level', 'refused', 'mismatch', 'disconnect', 'stop', 'another tab', 'close', 'off'])(
+  'a checked task waits for settings before restarting (%s)', async action => {
+    const { pane, manager, resume, file } = await namedTask()
+    pane.find('.ai-chat-mode__trigger')!.click()
+    document.querySelector<HTMLButtonElement>('.ai-chat-mode__actions button')!.click()
+    await pass()
+    const id = pane.shown
+    const preview = world.processes[1]
+    jest.mocked(Notice).mockClear()
+    const set = preview.setConfigOption.bind(preview)
+    let finish!: () => void
+    const waiting = new Promise<void>(resolve => { finish = resolve })
+    const delayed = action === 'thought_level' ? 'thought_level' : 'model'
+    preview.setConfigOption = jest.fn(async (option: string, value: string) => {
+      if (option === delayed) await waiting
+      if (action === 'refused') throw new AcpRequestError(-32602, 'Unavailable')
+      if (action !== 'mismatch') await set(option, value)
+    })
+    await pick(pane)
+    expect(preview.setConfigOption).toHaveBeenCalledWith(delayed, delayed === 'model' ? 'opus' : 'high', expect.any(Function))
+    await send(pane, 'Keep this draft')
+    if (action === 'model' || action === 'thought_level') {
+      expect(resume).not.toHaveBeenCalled()
+      expect(manager.getActiveRunForTask(file.path)).toBeUndefined()
+      expect(pane.el.textContent).toContain('Keep this draft')
+      await send(pane, 'Keep the second draft')
+      expect(pane.input!.value).toBe('Keep the second draft')
+    }
+    if (action === 'stop') {
+      await world.pass(30000)
+      expect(pane.el.textContent).toContain('Pending')
+      pane.find('.ai-chat__send[aria-label="Stop"]')!.click()
+    }
+    if (action === 'disconnect') preview.die()
+    if (action === 'another tab') await history(pane, 'row:b')
+    if (action === 'off') world.turnOff()
+    if (action === 'close') {
+      pane.tabs.find(tab => tab.id === id)!.close!.click()
+      await pass()
+      expect(ACTIONS.yes(world, pane)).not.toBeNull()
+    }
+    await pass()
+    finish()
+    await pass()
+    expect(preview.prompts).toEqual([])
+    if (action === 'model' || action === 'thought_level') {
+      expect(resume).toHaveBeenCalledTimes(1)
+      expect(calls.slice(-3)).toEqual(expected)
+      expect(pane.input!.value).toBe('Keep the second draft')
+      expect(world.processes.slice(1).flatMap(agent => agent.messages)).toEqual(['Keep this draft'])
+      return
+    }
+    expect(resume).not.toHaveBeenCalled()
+    expect(world.processes.slice(1).flatMap(agent => agent.prompts)).toEqual([])
+    if (['refused', 'mismatch', 'disconnect'].includes(action)) {
+      expect(Notice).toHaveBeenCalledWith(expect.stringContaining('Settings · Could not confirm the result.'))
+    }
+    expect(Notice).not.toHaveBeenCalledWith(expect.stringContaining('The task could not be started again'))
+    if (action === 'another tab') {
+      expect(pane.input!.value).toBe('')
+      pane.tabs.find(tab => tab.id === id)!.button!.click()
+      await pass()
+    }
+    if (action === 'off' || action === 'close') {
+      expect([...world['storage'].values()].some(value => JSON.stringify(value)?.includes('Keep this draft'))).toBe(true)
+    } else expect(pane.input!.value).toBe('Keep this draft')
+  },
+)

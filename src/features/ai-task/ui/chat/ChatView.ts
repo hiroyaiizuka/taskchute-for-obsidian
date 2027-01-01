@@ -249,7 +249,7 @@ interface PaneChat {
   /** Its text as this tab last read or wrote it on the device; absent until then. */
   saved?: SavedDraft
   /** The message a past chat is being started again with, and by whom. */
-  resuming?: { draft: ChatDraft; manager: AiTaskManager }
+  resuming?: { draft: ChatDraft; manager: AiTaskManager; cancelSettings?: () => void }
   checking?: 'pending' | 'failed'
   /** × was pressed meanwhile: it is ended once it has started, as its timer is that run's by then. */
   isEnded?: boolean
@@ -580,6 +580,9 @@ export class ChatView extends ItemView {
 
   /** AI was turned on or off. */
   onAiTaskSettingsChanged(): void {
+    if (this.chatTab && !getEnabledAiHosts(this.host.settings()).includes(this.chatTab.host)) {
+      this.chatTab.resuming?.cancelSettings?.()
+    }
     if (this.host.manager() === this.manager) {
       if (this.conversation) this.screen?.composer.setOptions(this.composerOptions(this.conversation))
       return
@@ -602,6 +605,7 @@ export class ChatView extends ItemView {
   }
 
   private releaseDraft(): void {
+    this.chatTab?.resuming?.cancelSettings?.()
     this.chatTab?.initialQueue?.ticket.cancel()
     if (this.chatTab) {
       this.chatTab.initialQueue = undefined
@@ -837,6 +841,7 @@ export class ChatView extends ItemView {
 
   /** Before what was pressed is loaded. Returns what tells, once, whether it is to be shown then: nothing else was pressed since. */
   private press(pressed: { tab?: PaneChat; runId?: string } = {}): () => boolean {
+    if (pressed.tab !== this.chatTab) this.chatTab?.resuming?.cancelSettings?.()
     this.cancelResend?.()
     this.returning = undefined
     this.cancelCopyEdit?.()
@@ -3104,6 +3109,7 @@ export class ChatView extends ItemView {
   /** × of a chat, in the list or on `pressed`, its tab: its AI ends, and its timer with it. */
   private async closeChat(title: string, runId = '', pressed?: PaneChat): Promise<void> {
     const tab = pressed ?? this.chatTabOf(runId)
+    tab?.resuming?.cancelSettings?.()
     const run = (): AiRunRecord | undefined => this.manager?.getRun(tab?.runId ?? runId)
     const record = run()
     const manager = this.manager
@@ -3643,7 +3649,7 @@ export class ChatView extends ItemView {
   private connection(conversation: ChatConversation): ChatConnectionState {
     const tab = this.chatTab
     const phase = conversation.phase
-    if (tab?.resuming || tab?.checking === 'pending' || tab?.local?.starting) return { kind: 'connecting' }
+    if ((tab?.resuming && !tab.resuming.cancelSettings) || tab?.checking === 'pending' || tab?.local?.starting) return { kind: 'connecting' }
     if (tab?.local !== conversation) {
       if (phase.kind === 'opening' || (phase.kind === 'setup' && phase.checking)) return { kind: 'connecting' }
       if (phase.kind === 'signIn') return { kind: 'signIn' }
@@ -3758,9 +3764,30 @@ export class ChatView extends ItemView {
     checked.starting = true
     const active = manager.getActiveRunForTask(task.taskPath)
     let created: AiRunRecord | undefined
+    let failure = t('aiChat.notStartedAnew', 'The task could not be started again, so your message was not sent.')
     try {
-      await preview.whenOpened()
+      if (preview.phase.kind === 'opening') await preview.whenOpened()
       if (!current() || preview.phase.kind !== 'idle') return
+      if (!preview.settled) {
+        const modeOnly = preview.permissionChange && !preview.pendingSettings
+        const controller = new AbortController()
+        request.cancelSettings = () => {
+          if (tab.resuming !== request || !request.cancelSettings) return
+          controller.abort()
+          this.giveBack(tab, draft)
+          this.scheduleDraw()
+        }
+        this.draw()
+        const confirmed = await preview.waitForSettings(controller.signal)
+        request.cancelSettings = undefined
+        if (!confirmed || !preview.settled || !current()) {
+          failure = modeOnly
+            ? t('aiChat.permissions.unconfirmed', 'Permissions: Unconfirmed — select again')
+            : t('aiChat.settings', 'Settings') + ' · ' + t('threadPanel.failed', 'Could not confirm the result. Check the latest status before trying again.')
+          return
+        }
+        this.draw()
+      }
       const id = await this.host.resumeTask(task)
       if (!id) return
       const record = manager.getRun(id)
@@ -3790,7 +3817,7 @@ export class ChatView extends ItemView {
           if (pane.chatTab === tab) pane.fill(tab, { kind: 'run', runId, record }, preview)
         }
         pane.giveBack(tab, draft)
-        new Notice(t('aiChat.notStartedAnew', 'The task could not be started again, so your message was not sent.'))
+        new Notice(failure)
       }
       pane.draw()
       pane.drawTabs()
@@ -3807,6 +3834,7 @@ export class ChatView extends ItemView {
       recordsFolder: () => this.host.recordsFolder(),
       conversation,
       connection: this.connection(conversation),
+      cancelSettings: this.chatTab?.resuming?.cancelSettings,
       isOver: conversation.phase.kind === 'ended' && conversation.sessionId === undefined && !record?.taskPath,
       hosts: getEnabledAiHosts(this.host.settings()),
       settings: this.host.settings(),
@@ -3889,7 +3917,8 @@ export class ChatView extends ItemView {
     const { phase } = conversation
     const record = this.shownRecord()
     const cutOff = record !== undefined && wasCutOff(record) && phase.kind === 'ended'
-    const state = JSON.stringify([phase, cutOff, this.chatTab?.resuming !== undefined])
+    const waiting = !!this.chatTab?.resuming?.cancelSettings
+    const state = JSON.stringify([phase, cutOff, this.chatTab?.resuming !== undefined, waiting])
     if (state === screen.drawnEnd) return
     screen.drawnEnd = state
     const { endEl } = screen.messages
@@ -3906,7 +3935,12 @@ export class ChatView extends ItemView {
     }
     const ask = t('aiChat.interrupted.ask', 'Continue')
     if (this.chatTab?.resuming) screen.messages.drawSent(endEl, this.chatTab.resuming.draft)
-    if (this.chatTab?.resuming || phase.kind === 'working' || (phase.kind === 'opening' && (this.shown?.kind === 'past' || hasMessages(conversation)))) {
+    if (waiting) {
+      endEl.createDiv({
+        cls: 'ai-chat__working', attr: { role: 'status' },
+        text: t('aiChat.permissions.waitingFor', 'Pending: {name}', { name: t('aiChat.settings', 'Settings') }),
+      })
+    } else if (this.chatTab?.resuming || phase.kind === 'working' || (phase.kind === 'opening' && (this.shown?.kind === 'past' || hasMessages(conversation)))) {
       workingRow(endEl, conversation)
     } else if (phase.kind === 'setup') setupCard(endEl, conversation, phase, cards)
     else if (phase.kind === 'signIn') signInCard(endEl, conversation, phase, cards)

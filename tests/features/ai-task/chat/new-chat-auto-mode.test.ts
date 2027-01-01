@@ -3594,11 +3594,17 @@ test('changing permissions from a working Bot leaves the prompt and permission c
 })
 
 test('a stopped task offers only a connection and applies Manual after connecting before sending', async () => {
-  const { device, manager, peers, openView } = setup({ loadInAuto: true, replyText: 'Done.' })
+  const { device, manager, peers, openView } = setup({ loadInAuto: true, replyText: 'Done.', holdReopen: 'session/load' })
   const file = taskFile('TaskChute/Task/Stopped.md')
+  Object.assign(manager['deps'].app.vault, { getAbstractFileByPath: (path: string) => path === file.path ? file : null })
   device.frontmatter.set(file.path, { ai_task: true, ai_task_host: 'claude', ai_task_args: '--permission-mode auto' })
   const run = await manager.startRun(file, { mode: 'chat' })
   const view = await openView()
+  const resume = jest.spyOn(view['host'], 'resumeTask').mockImplementation(async chat => {
+    const session = { prompt: '', cwd: chat.cwd, resumeSessionId: chat.sessionId }
+    const prepared = await manager.prepareSessionRun(file, { host: chat.host, modelId: '', effort: 'automatic', mode: 'brainstorm', session })
+    return (await manager.startPreparedRun(prepared, {})).id
+  })
   view.openRun(run.id)
   await drawPickers(view)
   expect(peers[0].successfulPrompts).toBe(1)
@@ -3621,6 +3627,8 @@ test('a stopped task offers only a connection and applies Manual after connectin
   expect(connect.textContent).toBe('Connect to check')
   connect.click()
   await drawPickers(view)
+  peers[1].releaseOpening()
+  await drawPickers(view)
   expect(peers[1].prompts).toEqual([])
   expect(input.value).toBe('Next')
   expect(pickerLabels(view)).toContain('Auto')
@@ -3630,9 +3638,21 @@ test('a stopped task offers only a connection and applies Manual after connectin
   await drawPickers(view)
   expect(peers[1].setConfigCalls).toEqual([{ configId: 'mode', value: 'default' }])
   expect(peers[1].prompts).toEqual([])
+  expect(resume).not.toHaveBeenCalled()
+  expect(Array.from(view.contentEl.querySelectorAll('.ai-chat__user-text'), row => row.textContent)).toContain('Next')
   peers[1].releaseConfig()
   await drawPickers(view)
-  expect(peers[1].prompts).toEqual([{ mode: 'default', prompt: [{ type: 'text', text: 'Next' }] }])
+  expect(resume).toHaveBeenCalledTimes(1)
+  peers[2].holdNextConfig = true
+  peers[2].releaseOpening()
+  await drawPickers(view)
+  expect(peers[2].setConfigCalls).toEqual([{ configId: 'mode', value: 'default' }])
+  expect(peers.slice(1).flatMap(peer => peer.prompts)).toEqual([])
+  peers[2].releaseConfig()
+  await drawPickers(view)
+  expect(peers[1].prompts).toEqual([])
+  expect(peers[2].prompts).toEqual([{ mode: 'default', prompt: [{ type: 'text', text: 'Next' }] }])
+  expect(peers.flatMap(peer => peer.prompts)).toHaveLength(2)
 })
 
 test('an interrupted chat only reapplies the same full access after a fresh confirmation', async () => {

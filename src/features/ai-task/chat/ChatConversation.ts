@@ -585,10 +585,34 @@ export class ChatConversation {
     })
   }
 
-  private get settled(): boolean {
+  private finishSettingsCheck?: (ok: boolean) => void
+
+  private get applyingSettings(): boolean {
+    return !!(this.changingMode || this.changingModel || this.modelPending || this.settingReports.size)
+  }
+
+  get settled(): boolean {
     return this.phase.kind === 'idle' && !!this.client?.isRunning && !this.modeUnconfirmed &&
-      !this.changingMode && !this.changingModel && !this.modelPending && !this.settingReports.size &&
-      this.recoveryModel === undefined && !this.deps.allowsEverything
+      !this.applyingSettings && this.recoveryModel === undefined && !this.deps.allowsEverything
+  }
+
+  waitForSettings(signal: AbortSignal): Promise<boolean> {
+    if (!this.applyingSettings || this.finishSettingsCheck) return Promise.resolve(this.settled)
+    return new Promise(resolve => {
+      const cancel = () => finish(false)
+      const finish = (ok: boolean) => {
+        this.finishSettingsCheck = undefined
+        signal.removeEventListener('abort', cancel)
+        off()
+        resolve(ok)
+      }
+      const off = this.onChange(() => {
+        if (this.phase.kind !== 'idle' || !this.applyingSettings) finish(this.settled)
+      })
+      this.finishSettingsCheck = finish
+      signal.addEventListener('abort', cancel)
+      this.changingMode?.recheck?.()
+    })
   }
 
   /** The timer belongs to a fresh run. Confirm its settings before handing over the first message. */
@@ -918,6 +942,7 @@ export class ChatConversation {
 
   /** What waits now was written for the reply that is stopped. */
   private holdQueue(stopped = false): void {
+    this.finishSettingsCheck?.(false)
     if (this.phase_.kind === 'signIn' && this.modeUnconfirmed && this.unsent) this.signInHold ??= { draft: this.unsent }
     this.turn.isHeld = true
     this.queue_ = this.queue_.map(draft => ({ ...draft, isHeld: true, stopped: stopped || draft.stopped }))
@@ -1177,6 +1202,12 @@ export class ChatConversation {
     if (this.openingMode?.explicit) this.openingMode.reports?.push(report)
     try {
       await request
+      if (this.finishSettingsCheck && !client.configOptions.some(option => option.id === id && option.currentValue === value)) {
+        this.finishSettingsCheck(false)
+      }
+    } catch (error) {
+      this.finishSettingsCheck?.(false)
+      throw error
     } finally {
       this.settingReports.delete(report)
     }
@@ -1352,7 +1383,7 @@ export class ChatConversation {
       // A fresh restriction after all competing writes is the only safe basis for sending.
       const verify = () => this.changeMode(client, id, value, value, true)
       // With no message, a later choice or a new connection can make the check unnecessary.
-      if (!this.modeUnconfirmed && this.phase_.kind === 'idle' && !this.queue_.length) {
+      if (!this.modeUnconfirmed && this.phase_.kind === 'idle' && !this.queue_.length && !this.finishSettingsCheck) {
         pick.recheck = () => { void verify() }
       } else await verify()
       return

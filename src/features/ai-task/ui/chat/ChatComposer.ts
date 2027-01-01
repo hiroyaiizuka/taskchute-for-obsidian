@@ -21,6 +21,7 @@ export interface ChatComposerOptions extends ChatModelPickerOptions {
   /** Instead of "Message Claude". */
   placeholder?: string
   connection?: ChatConnectionState
+  cancelSettings?(): void
   onInput?(): void
   /** The text may be another one, also when nothing was typed. */
   onDraft?(): void
@@ -134,8 +135,9 @@ export class ChatComposer {
       chat => !this.destroyed && this.options.conversation === chat)
     this.sendButton = toolbar.createEl('button', { cls: 'mod-cta ai-chat__send', attr: { type: 'button' } })
     this.sendButton.addEventListener('click', () => {
-      if (this.stops()) this.options.conversation.stopReply()
-      else this.submit()
+      if (!this.stops()) this.submit()
+      else if (this.options.cancelSettings) this.options.cancelSettings()
+      else this.options.conversation.stopReply()
     })
     // The height follows the text, also when the pane gets narrower.
     this.resizing = new ResizeObserver(() => this.fitHeight())
@@ -190,7 +192,7 @@ export class ChatComposer {
 
   /** Whether the button stops the reply instead of sending. */
   private stops(): boolean {
-    return this.isEmpty && this.options.conversation.canStop
+    return this.isEmpty && (!!this.options.cancelSettings || this.options.conversation.canStop)
   }
 
   private submit(): void {
