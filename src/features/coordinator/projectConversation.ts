@@ -494,8 +494,10 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
       else known = false
     }
     for (const option of item.options) {
+      // Full access must be confirmed in the permission picker, never on the plan card.
+      if (active.host === 'claude' && option.optionId === 'exit-plan-bypass') continue
       const planChoice = active.host === 'claude' && option.kind === 'allow_always' &&
-        ['exit-plan-auto', 'exit-plan-accept-edits', 'exit-plan-bypass'].includes(option.optionId)
+        ['exit-plan-auto', 'exit-plan-accept-edits'].includes(option.optionId)
       if (option.kind !== 'reject_once' && !(known && (option.kind === 'allow_once' || planChoice))) continue
       if (!option.optionId.trim() || item.options.filter(o => o.optionId === option.optionId).length !== 1) continue
       const action = t(option.kind === 'reject_once' ? 'aiChat.permission.reject' : 'aiChat.permission.allow')

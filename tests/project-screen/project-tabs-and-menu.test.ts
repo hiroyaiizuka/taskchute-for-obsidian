@@ -3717,7 +3717,7 @@ describe('project settings across turns', () => {
     client.events.onConfig?.(client.configOptions, value)
   }
 
-  async function answerPlan(optionId: string, rejectMapped = false) {
+  async function answerPlan(optionId: string, rejectMapped = false, bypassKind: PermissionOption['kind'] = 'allow_always') {
     const screen = await started()
     const { client, root, submit } = screen
     chooseMode(root, 'plan')
@@ -3726,7 +3726,7 @@ describe('project settings across turns', () => {
     await flush()
     const options: PermissionOption[] = [
       { optionId: 'exit-plan-auto', name: 'Auto', kind: rejectMapped ? 'reject_once' : 'allow_always' },
-      { optionId: 'exit-plan-bypass', name: 'Bypass permissions', kind: 'allow_always' },
+      { optionId: 'exit-plan-bypass', name: 'Bypass permissions', kind: bypassKind },
       { optionId: 'exit-plan-default', name: 'Manual', kind: 'allow_once' },
       { optionId: 'reject', name: 'Keep planning', kind: 'reject_once' },
     ]
@@ -3738,12 +3738,19 @@ describe('project settings across turns', () => {
     }, new AbortController().signal)
     await flush()
     const buttons = Array.from(root.querySelectorAll<HTMLButtonElement>('.ai-chat__permission button'))
-    expect(buttons.map(button => button.textContent)).toEqual(options.map(option =>
+    const visible = options.filter(option => option.optionId !== 'exit-plan-bypass')
+    expect(buttons.map(button => button.textContent)).toEqual(visible.map(option =>
       (option.kind === 'reject_once' ? 'Do not allow' : 'Allow') + ' · ' + option.name))
-    buttons[options.findIndex(option => option.optionId === optionId)].click()
+    buttons[visible.findIndex(option => option.optionId === optionId)].click()
     expect(await answer).toEqual({ outcome: 'selected', optionId })
     return screen
   }
+
+  test('the plan card also hides bypass if offered as a one-time permission', async () => {
+    const { view, manager } = await answerPlan('reject', false, 'allow_once')
+    await view.onClose()
+    manager.dispose()
+  })
 
   test.each([
     ['exit-plan-auto', 'auto'], ['exit-plan-accept-edits', 'acceptEdits'], ['exit-plan-default', 'default'],
@@ -3768,7 +3775,7 @@ describe('project settings across turns', () => {
   })
 
   test.each([
-    ['different mode', 'exit-plan-default'], ['full access', 'exit-plan-bypass'],
+    ['different mode', 'exit-plan-default'], ['full access', 'exit-plan-auto'],
     ['unknown option', 'other'], ['second change', 'exit-plan-auto'],
     ['after reply', 'exit-plan-auto'], ['after reconnect', 'exit-plan-auto'],
     ['display mismatch', 'exit-plan-default'], ['keep planning', 'reject'], ['mapped rejection', 'exit-plan-auto'],
