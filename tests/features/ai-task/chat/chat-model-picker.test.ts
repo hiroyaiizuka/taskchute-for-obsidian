@@ -560,6 +560,13 @@ describe('ChatModelPicker (LEV-818)', () => {
     expect(calls).toEqual(['newSession:run-1', 'setConfig:model=sonnet', 'setConfig:thought_level=high'])
   })
 
+  test('places model and mode between add and send inside the composer', async () => {
+    const { pane, trigger } = await startChat()
+    const buttons = pane.contentEl.querySelectorAll('.ai-chat__composer .ai-chat__toolbar button')
+    expect(Array.from(buttons, button => button.getAttribute('data-icon') ?? button.textContent))
+      .toEqual(['plus', trigger.textContent, 'Mode: Auto', 'arrow-up'])
+  })
+
   test.each([
     ['cursor', MANUAL_MODE_OPTION, ['Default model', 'Saved Cedar']],
     ['cursor', { ...MANUAL_MODE_OPTION }, []],
