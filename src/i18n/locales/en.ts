@@ -1910,6 +1910,13 @@ export const en = {
     historyChanged: "The conversation has changed. Send this message here?",
     past: "Past chats",
     pastGap: "Part of this conversation could not be shown. Nothing was deleted from it.",
+    unread: {
+      title: "This conversation could not be read here",
+      part: "Some of this conversation may be missing here",
+      body: "Nothing was deleted from it. “Read again” reads it once more, and connects to {agent} to show it if that fails. No message is sent.",
+      again: "Read again",
+      reading: "Reading…",
+    },
     noPast: "No past chats yet.",
     openChats: "Open chats",
     closeTab: "Close",

@@ -22,6 +22,8 @@ export interface PastRecord {
   items: readonly ChatItem[] | null
   /** Something of it could not be read; `items` says where. */
   isPartial?: true
+  /** What its agent said of it before the file changed, when `items` is null. */
+  before?: readonly ChatItem[]
 }
 
 /** What is shown of `updates`, with a line where something could not be read. */
@@ -56,7 +58,8 @@ export class PastChats {
     if (updates && !isPartial) return { session, version, items: itemsOf(updates) }
     const kept = this.kept.get(threadKey(session.host, session.id))
     if (kept?.version === version) return { session, version, items: kept.items }
-    return updates ? { session, version, items: itemsOf(updates), isPartial: true } : { session, version, items: null }
+    if (updates) return { session, version, items: itemsOf(updates), isPartial: true }
+    return { session, version, items: null, ...(kept && { before: kept.items }) }
   }
 
   /** Puts it on screen, or has its agent say it. */
