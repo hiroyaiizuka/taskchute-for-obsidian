@@ -121,7 +121,7 @@ export function readJobNote(text: string, path: string): BotJob & { createdAt: s
   }
   const aiHost = readJobHost(fields['aiHost'])
   const aiModel = readJobModel(fields['aiModel'])
-  const aiEffort = aiModel ? readJobEffort(fields['aiEffort']) : null
+  const aiEffort = readJobEffort(fields['aiEffort'])
   const aiPermission = readJobPermission(fields['aiPermission'])
   return {
     ...base,
@@ -193,7 +193,7 @@ export function normalizeJobChange(change: Partial<JobInput>): Partial<JobInput>
     next.aiModel = readJobModel(next.aiModel)
   }
   if ('aiEffort' in next) {
-    next.aiEffort = next.aiModel === null ? null : readJobEffort(next.aiEffort)
+    next.aiEffort = readJobEffort(next.aiEffort)
   }
   return next
 }
@@ -214,7 +214,7 @@ function scheduleFields({ on, days, times }: Partial<JobInput>, kind: BotJobKind
 function aiFields(job: Partial<JobInput>): Record<string, unknown> {
   const host = readJobHost(job.aiHost)
   const model = readJobModel(job.aiModel)
-  const effort = model ? readJobEffort(job.aiEffort) : null
+  const effort = readJobEffort(job.aiEffort)
   const permission = readJobPermission(job.aiPermission)
   return {
     ...(host ? { aiHost: host } : job.aiHost !== undefined ? { aiHost: job.aiHost } : {}),
@@ -233,14 +233,10 @@ function applyAiFieldChanges(fields: Record<string, unknown>, change: Partial<Om
   if ('aiModel' in change) {
     const model = readJobModel(change.aiModel)
     if (model) fields['aiModel'] = model
-    else {
-      delete fields['aiModel']
-      delete fields['aiEffort']
-    }
+    else delete fields['aiModel']
   }
   if ('aiEffort' in change) {
-    const currentModel = readJobModel(fields['aiModel'])
-    const effort = currentModel ? readJobEffort(change.aiEffort) : null
+    const effort = readJobEffort(change.aiEffort)
     if (effort) fields['aiEffort'] = effort
     else delete fields['aiEffort']
   }
