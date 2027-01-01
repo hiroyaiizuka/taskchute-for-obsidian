@@ -15590,17 +15590,34 @@ body:not(.is-mobile) .bot-view__side .bot-section__fold {
 }
 
 @container composer-tools (max-width: 290px) {
+  .ai-chat__composer-tools > .ai-chat__icon-button {
+    align-self: flex-start;
+  }
+
+  .ai-chat__composer-tools > .ai-chat__send {
+    align-self: flex-end;
+  }
+
   .ai-chat__pickers {
-    display: contents;
+    --send-size: 28px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto var(--send-size);
+  }
+
+  .is-mobile .ai-chat__pickers {
+    --send-size: 32px;
   }
 
   .ai-chat .ai-chat__pickers button.ai-chat-model-picker__trigger {
-    flex-basis: calc(100% - 28px - var(--size-2-1));
+    width: calc(100% + var(--send-size) + var(--size-2-1));
     justify-content: flex-start;
   }
 
   .ai-chat__composer-mode {
-    max-width: calc(100% - 40px);
+    justify-self: end;
+    margin-inline-start: 0;
+    max-width: calc(100cqi - 40px);
   }
 }
 
