@@ -133,6 +133,7 @@ import {
   type LocalUser,
   AiRunSessionStateStore,
   copyKey,
+  normalizeWaiting,
   wasActiveBeforeRestore,
 } from './AiRunSessionStateStore'
 import type { ShellForegroundProbe } from './terminal-title/ShellForegroundProbe'
@@ -932,8 +933,8 @@ const goneOf = ({ runId, sessionId }: { runId: string; sessionId?: string }, rev
 const rowOfWritten = (draft: ChatDraft & { id: string }, taskPath?: string): Row & { hasImage: boolean } => ({ id: draft.id, attempt: 1, evidence: 'notDelivered', intent: 'closed',
   text: draft.text, hasImage: draft.attachments.some(({ kind }) => kind === 'image'), ...notesOf(draft), ...(taskPath ? { taskPrompt: false } : {}) })
 
-// A transcript cannot carry a picture warning or the part of a pending message beyond its limit.
-const needsBotRows = (row: Waiting) => row.evidence === 'unknown' ? row.hasImage : row.text.length > AI_RUN_SESSION_CHAT_TEXT_LIMIT
+// A transcript cannot carry an unshown delivery warning, a picture or the part beyond its limit.
+const needsBotRows = (row: Waiting) => row.evidence === 'unknown' ? !row.shown || row.hasImage : row.text.length > AI_RUN_SESSION_CHAT_TEXT_LIMIT
 
 export class AiTaskManager {
   /**
@@ -3224,12 +3225,45 @@ export class AiTaskManager {
   private unplaced: readonly KeptCopy[] = []
   private readonly keptWaiting = new WeakMap<ChatConversation, string>()
 
+  /** A stopped Bot no longer has a run. Its outstanding delivery warnings belong to this thread alone. */
+  restoreBotWarnings(chat: ChatConversation, room: string): void {
+    if (!chat.sessionId || chat.queue.length) return
+    const store = this.deps.sessionState
+    const seen = new Set<string>()
+    for (const { copy } of this.unplaced) {
+      const { owner } = copy
+      if (owner.surface !== 'bot' || owner.bot !== room || owner.sessionId !== chat.sessionId || owner.host !== chat.host ||
+          owner.tabId !== owner.runId || !store?.matchesThread?.(owner) || !('place' in copy) ||
+          copy.place?.folder !== this.getVaultBasePath() || copy.place?.cwd !== chat['deps'].cwd) continue
+      const rows = normalizeWaiting(copy.rows) ?? []
+      for (const row of rows) {
+        if (row.evidence !== 'unknown' || seen.has(row.id)) continue
+        seen.add(row.id)
+        chat.restoreWaiting([row])
+      }
+    }
+  }
+
+  private forgetBotWarnings(threadId: string, ids: Set<string>): void {
+    this.unplaced = this.unplaced.flatMap(each => {
+      const { owner, rows } = each.copy
+      if (owner.surface !== 'bot' || owner.runId !== threadId || !this.deps.sessionState?.matchesThread?.(owner)) return [each]
+      const left = rows.filter(row => !ids.has(row.id) || row.evidence !== 'unknown')
+      return left.length ? [{ ...each, copy: { ...each.copy, rows: left } }] : []
+    })
+  }
+
   /** Obsidian can end without a word: what waits is on this device as soon as it is another, or its AI is about to get it. */
   private keepWaiting({ chat, record }: InternalRun): boolean | undefined {
     if (record.origin?.role === 'coordinator' || !chat || this.disposed || this.isLeaving) return
     const now = JSON.stringify([(record.origin?.bot ? chat.waitingForSave(true) : chat.waiting).map(({ id, isUnknown, shown }) => [id, isUnknown, shown]), chat.queue.some(({ isHeld }) => isHeld), chat.mayBeUnknown, chat.sessionId])
     if (now === (this.keptWaiting.get(chat) ?? '[[],false,true]')) return
     this.keptWaiting.set(chat, now)
+    // A live snapshot takes over the rows that came along when the person reopened the chat.
+    if (record.origin?.bot && this.unplaced.length && this.runs.get(record.id)?.chat === chat) {
+      const thread = this.deps.chatThreads?.find(chat.host, chat.sessionId)
+      if (thread?.bot === record.origin.bot) this.forgetBotWarnings(thread.id, new Set(chat.waiting.map(row => row.id)))
+    }
     const saved = this.persistSessionStateNow()
     if (saved) this.leaveOldNumber(chat)
     else if (!this.closedRuns.has(record.id) && !this.pendingClose.has(record.id) && chat.queue.some(({ isHeld }) => isHeld)) {
@@ -3268,6 +3302,15 @@ export class AiTaskManager {
     if (record.origin?.role === 'coordinator') return []
     const rows = this.waitingOf(run)
     const isStopped = this.stopped.has(run) && record.status === 'stopped'
+    if (isStopped && record.origin?.bot && chat && record.sessionId) {
+      const thread = this.deps.chatThreads?.find(record.host, record.sessionId)
+      const folder = this.getVaultBasePath()
+      const warnings = rows?.filter(row => row.evidence === 'unknown' && !row.shown)
+      if (warnings?.length && folder && record.cwd && thread?.bot === record.origin.bot) {
+        const owner = { ...this.ownerOf(run), runId: thread.id, tabId: thread.id }
+        return [{ runId: record.id, copy: { owner, place: { folder, cwd: record.cwd }, revision: 1, rows: warnings } }]
+      }
+    }
     // Its AI may have nothing of a chat that it did not answer in, and a stopped run has no record.
     if (!chat || this.disposed || this.isLeaving || this.closedRuns.has(record.id) ||
         (isStopped && !rows && !this.pendingClose.has(record.id) && !chat.mayBeUnknown)) return []
@@ -3474,6 +3517,14 @@ export class AiTaskManager {
       const rows = copy.rows.filter(row => row.id !== id)
       const revision = copy.revision + 1
       if (store?.writeClosed?.(rows.length || copy.draft ? { ...copy, rows, revision } : goneOf(owner, revision)) !== 'saved') return false
+    }
+    if (this.unplaced.some(({ copy }) => copy.owner.bot && copy.owner.runId === runId && copy.rows.some(row => row.id === id))) {
+      const before = this.unplaced
+      this.forgetBotWarnings(runId, new Set([id]))
+      if (!this.persistSessionStateNow()) {
+        this.unplaced = before
+        return false
+      }
     }
     // It is nowhere left to be handed on from.
     for (const chat of chats) {
@@ -5116,7 +5167,7 @@ export class AiTaskManager {
   private isLastKeep = false
 
   private keepBotRows(): void {
-    for (const run of this.runs.values()) {
+    for (const run of new Set([...this.runs.values(), ...this.stopped])) {
       if (!run.chat || !run.record.origin?.bot) continue
       const rows = this.waitingOf(run)
       run.record.waiting = rows?.some(needsBotRows) ? rows : undefined
