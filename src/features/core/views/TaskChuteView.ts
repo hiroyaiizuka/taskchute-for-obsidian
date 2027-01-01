@@ -5460,6 +5460,9 @@ export class TaskChuteView
     const { instanceId, date, state } = inst
     if (!instanceId) return
     const { file, path, taskId } = inst.task
+    // A new run can reuse the base row ID. The log only keeps whole seconds.
+    const startSecond = (row: TaskInstance) => row.startTime ? Math.floor(row.startTime.getTime() / 1000) : undefined
+    const started = startSecond(inst)
     const timerWindow = activeWindow
     let timer: number | undefined
     const timedOut = await Promise.race([
@@ -5476,9 +5479,9 @@ export class TaskChuteView
 
     const row = [...this.taskInstances, ...this.linkedAiTaskCandidates].find(candidate =>
       candidate.instanceId === instanceId && candidate.date === date &&
-      candidate.task.file === file && candidate.task.path === path,
+      candidate.task.file === file && (!!file || candidate.task.path === path),
     )
-    if (!row || row.state !== state) return
+    if (!row || row.state !== state || startSecond(row) !== started) return
     // Starting the timer can give this very file its first ID before the reload.
     const assignedHere = !taskId && file && lateIds.get(file) === row.task.taskId
     if (row.task.taskId !== taskId && !assignedHere) return
