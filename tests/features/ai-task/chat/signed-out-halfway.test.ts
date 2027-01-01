@@ -40,6 +40,10 @@ const BEGUN: Record<string, (agent: FakeAcpClient) => void> = {
   'after an agent of its own began': (agent) => agent.events.onUpdate({ sessionUpdate: 'subagent_update', sessionId: 'child-1', title: 'Look around' }),
   'after a sound': (agent) => agent.events.onUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'audio', data: 'AAAA', mimeType: 'audio/wav' } }),
   'halfway through its reply': (agent) => agent.say('I moved one note, and'),
+  'after a short reply, with the notice behind it': (agent) => {
+    agent.say('I moved one note.')
+    agent.say('Not logged in · Please run /login')
+  },
   'after a tool, with the notice as its reply': (agent) => {
     agent.events.onUpdate(TOOL)
     agent.say('Not logged in · Please run /login')
@@ -51,7 +55,16 @@ const TURNED_DOWN: Record<string, (agent: FakeAcpClient) => void> = {
     agent.events.onUpdate({ sessionUpdate: 'available_commands_update', availableCommands: [] })
     agent.events.onUpdate({ sessionUpdate: 'usage_update', used: 0, size: 200_000 })
   },
-  'with only the notice as its reply': (agent) => agent.say('Not logged in · Please run /login'),
+  ...Object.fromEntries(
+    [
+      'Not logged in · Please run /login',
+      'Please run /login',
+      'Invalid API key · Please run /login',
+      'Not logged in',
+      'Session expired. Please run /login to sign in again.',
+      'OAuth token has expired · Please run /login',
+    ].map((notice) => [`with only "${notice}" as its reply`, (agent: FakeAcpClient) => agent.say(notice)]),
+  ),
 }
 
 type Kind = 'an ordinary chat' | 'an AI task' | 'the chat of a project'
@@ -159,7 +172,7 @@ describe.each(KINDS)('%s', (kind) => {
       chat.send({ text: NEXT, attachments: [] }, 'user')
       await signOut(agents[0], chat)
       expect(kept(device, id)).toEqual(['session-1'])
-      jest.spyOn(FakeAcpClient.prototype, 'resumeSession').mockRejectedValue(new AcpRequestError(-32602, 'No such session'))
+      jest.spyOn(FakeAcpClient.prototype, 'resumeSession').mockRejectedValue(new AcpRequestError(-32002, 'No such session'))
       jest.spyOn(FakeAcpClient.prototype, 'newSession').mockImplementation(async function (this: FakeAcpClient) {
         this.sessions.push('anew')
         return 'session-2'
@@ -288,4 +301,88 @@ test('what the work of an earlier turn still says is taken for the turn that is 
   await signIn(chat)
   expect(given()).toEqual([ASKED, NEXT])
   expect(chat.queue).toMatchObject([{ text: NEXT, isHeld: true, deliveryWarning: expect.any(String) }])
+})
+
+test('an agent that ends its turn with the notice after a short reply is not given the message again, nor what waited', async () => {
+  const { agents, chat, given } = await asked('an ordinary chat')
+  chat.send({ text: NEXT, attachments: [] }, 'user')
+  agents[0].say('I moved one note.')
+  agents[0].say('Not logged in · Please run /login')
+  agents[0].auth = 'unauthenticated'
+  agents[0].finish()
+  await flush()
+  expect(chat.phase.kind).toBe('signIn')
+  await signIn(chat)
+  expect(given()).toEqual([ASKED])
+  expect(chat.queue.map(({ text, isHeld, deliveryWarning }) => [text.includes(ASKED), isHeld, !!deliveryWarning])).toEqual([[true, true, true], [false, true, false]])
+})
+
+describe.each(['an ordinary chat', 'an AI task'] as const)('%s whose agent cannot open it again right after the sign-in', (kind) => {
+  const FAILS: Record<string, () => () => void> = {
+    'the conversation is refused with an internal error': () => {
+      const spy = jest.spyOn(FakeAcpClient.prototype, 'resumeSession').mockRejectedValue(new AcpRequestError(-32603, 'Internal error'))
+      return () => spy.mockRestore()
+    },
+    'the agent does not start': () => {
+      const spy = jest.spyOn(FakeAcpClient.prototype, 'start').mockRejectedValue(new Error('It did not start'))
+      return () => spy.mockRestore()
+    },
+  }
+
+  async function failed(how: string) {
+    const begun = await asked(kind)
+    const { agents, chat, device, id } = begun
+    agents[0].events.onUpdate(TOOL)
+    chat.send({ text: NEXT, attachments: [] }, 'user')
+    await signOut(agents[0], chat)
+    const anew = jest.spyOn(FakeAcpClient.prototype, 'newSession')
+    const works = FAILS[how]()
+    await signIn(chat)
+    expect(chat.phase.kind).toBe('interrupted')
+    expect(begun.given()).toEqual([ASKED])
+    expect(kept(device, id)).toEqual(['session-1'])
+    return { ...begun, anew, works }
+  }
+
+  test.each(Object.keys(FAILS))('keeps its record, sends nothing, and goes on in it with "Continue": %s', async (how) => {
+    const { agents, chat, given, device, id, anew, works } = await failed(how)
+    chat.goOn('Continue')
+    await flush()
+    expect(chat.phase.kind).toBe('interrupted')
+    works()
+    chat.goOn('Continue')
+    await flush()
+    expect(chat.phase.kind).toBe('idle')
+    expect(agents.at(-1)!.sessions).toEqual(['session-1'])
+    expect(anew).not.toHaveBeenCalled()
+    expect(kept(device, id)).toEqual(['session-1'])
+    expect(given()).toEqual([ASKED])
+    expect(onScreen(chat)).toBe(1)
+    expect(chat.queue.map(({ isHeld, deliveryWarning }) => [isHeld, !!deliveryWarning])).toEqual([[true, true], [true, false]])
+    await chat.sendNow(chat.queue[1].id)
+    await flush()
+    agents.at(-1)!.finish()
+    await flush()
+    expect(given()).toEqual([ASKED, NEXT])
+    await chat.prepareResend(chat.deliveries[0], chat, () => true)!.confirmDuplicate!()
+    await flush()
+    expect(given()).toEqual([ASKED, NEXT, ASKED])
+  })
+
+  test.each(Object.keys(FAILS))('begins a new conversation once its agent says that there is none: %s', async (how) => {
+    const { chat, given, device, id, works } = await failed(how)
+    works()
+    jest.spyOn(FakeAcpClient.prototype, 'resumeSession').mockRejectedValue(new AcpRequestError(-32002, 'Resource not found'))
+    jest.spyOn(FakeAcpClient.prototype, 'newSession').mockImplementation(async function (this: FakeAcpClient) {
+      this.sessions.push('anew')
+      return 'session-2'
+    })
+    chat.goOn('Continue')
+    await flush()
+    expect(chat.phase.kind).toBe('idle')
+    expect(kept(device, id)).toEqual(['session-2'])
+    expect(given()).toEqual([ASKED])
+    expect(onScreen(chat)).toBe(1)
+    expect(chat.queue.map(({ isHeld, deliveryWarning }) => [isHeld, !!deliveryWarning])).toEqual([[true, true], [true, false]])
+  })
 })

@@ -48,6 +48,10 @@ const BEGUN: Record<string, (agent: AgentProcess) => void> = {
       new AbortController().signal,
     ),
   'halfway through its reply': (agent) => agent.say('I moved one note, and'),
+  'after a short reply, with the notice behind it': (agent) => {
+    agent.say('I moved one note.')
+    agent.say('Not logged in · Please run /login')
+  },
 }
 
 async function begin() {
@@ -207,7 +211,7 @@ describe('a schedule whose AI did not keep its conversation', () => {
     conversation.send({ text: MINE, attachments: [] }, 'user')
     world.processes[0].fail(new AcpAuthRequiredError('', []))
     await world.pass(500)
-    const refused = jest.spyOn(Agent.prototype, 'resumeSession').mockRejectedValue(new AcpRequestError(-32602, 'No such session'))
+    const refused = jest.spyOn(Agent.prototype, 'resumeSession').mockRejectedValue(new AcpRequestError(-32002, 'No such session'))
     await conversation.recheckSignIn()
     await world.pass(60_000)
     refused.mockRestore()
@@ -235,6 +239,48 @@ describe('a schedule whose AI did not keep its conversation', () => {
     expect(heard()).toEqual([TASK.prompt, chosen])
     expect(sessions(world, chatRunId)).toEqual([conversation.sessionId])
   })
+})
+
+test.each(['the conversation is refused with an internal error', 'the AI does not start'])('a schedule whose AI cannot open its chat right after the sign-in keeps it, and goes on in it with "Continue": %s', async (how) => {
+  const { world, conversation, chatRunId, heard } = await begin()
+  BEGUN['after a tool'](world.processes[0])
+  conversation.send({ text: MINE, attachments: [] }, 'user')
+  world.processes[0].fail(new AcpAuthRequiredError('', []))
+  await world.pass(500)
+  const { sessionId } = conversation
+  const fails = how === 'the AI does not start'
+    ? jest.spyOn(Agent.prototype, 'start').mockRejectedValue(new Error('It did not start'))
+    : jest.spyOn(Agent.prototype, 'resumeSession').mockRejectedValue(new AcpRequestError(-32603, 'Internal error'))
+  await conversation.recheckSignIn()
+  await world.pass(60_000)
+  fails.mockRestore()
+  expect(sessions(world, chatRunId)).toEqual([sessionId])
+  expect(heard()).toEqual([TASK.prompt])
+
+  const pane = await open(world, chatRunId)
+  button(pane, 'Continue')!.click()
+  await world.pass(60_000)
+  expect(conversation.phase.kind).toBe('idle')
+  expect(conversation.sessionId).toBe(sessionId)
+  expect(sessions(world, chatRunId)).toEqual([sessionId])
+  expect(heard()).toEqual([TASK.prompt])
+  expect(waiting(pane)).toEqual([`Delivery unconfirmed: ${TASK.prompt}`, `Not sent: ${MINE}`])
+})
+
+test.each([false, true])('a schedule whose chat waited for the sign-in when Obsidian was closed can be opened again (words of the user waited: %s)', async (waits) => {
+  const { world, conversation, chatRunId, heard, restart } = await begin()
+  BEGUN['after a short reply, with the notice behind it'](world.processes[0])
+  if (waits) conversation.send({ text: MINE, attachments: [] }, 'user')
+  world.processes[0].fail(new AcpAuthRequiredError('', []))
+  await world.pass(500)
+  await restart()
+  const pane = await open(world, chatRunId)
+  await world.pass(60_000)
+  expect(pane.shown).toBe(chatRunId)
+  expect(said(pane)).toContain(TASK.prompt)
+  expect(waiting(pane)).toContain(`Delivery unconfirmed: ${TASK.prompt}`)
+  expect(waiting(pane).some((row) => row.includes(MINE))).toBe(waits)
+  expect(heard()).toEqual([TASK.prompt])
 })
 
 describe('the chat of a schedule stays in the history', () => {

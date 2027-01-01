@@ -211,6 +211,10 @@ export interface ChatConversationDeps {
 const AUTH_REPLY = /please run \/login|not logged in|invalid api key|oauth token (?:has )?expired/iu
 const AUTH_REPLY_LENGTH = 200
 const isSignInNotice = (reply: string): boolean => reply.trim().length <= AUTH_REPLY_LENGTH && AUTH_REPLY.test(reply)
+/** The whole of what an agent says when it did nothing with the message. Said along with anything else, it may have begun. */
+const ONLY_NOTICE = /^(?:(?:not logged in|(?:session|login|oauth token)(?: has)? expired|invalid api key|failed to authenticate|(?:please )?run \/login(?: to sign in again)?)(?:[\s.:·]+|$))+$/iu
+/** What an agent answers when it has no such conversation (ACP: resource not found). */
+const NO_SUCH_SESSION = -32002
 /** What an agent also says of a conversation in which it does nothing. All else counts as work, drawn in the chat or not. */
 const IDLE_UPDATES: ReadonlySet<SessionUpdate['sessionUpdate']> = new Set([
   'user_message_chunk', 'available_commands_update', 'current_mode_update', 'config_option_update', 'session_info_update', 'usage_update', 'notice',
@@ -1748,7 +1752,7 @@ export class ChatConversation {
       } else if (error instanceof AcpRequestError && this.client?.isRunning) {
         // The agent works but refused the conversation, such as one it does not know.
         this.addError(error)
-        if (this.mayStartAnew) {
+        if (this.mayStartAnew && error.code === NO_SUCH_SESSION) {
           this.mayStartAnew = undefined
           this.isBlank = true
           return await this.open()
@@ -2342,7 +2346,7 @@ export class ChatConversation {
   /** The agent did something with the message of this turn: given again, it could be done twice. */
   private get hasBegun(): boolean {
     const { hasActed, reply = '' } = this.turn
-    return !!hasActed || (reply.trim() !== '' && !isSignInNotice(reply))
+    return !!hasActed || (reply.trim() !== '' && !(isSignInNotice(reply) && ONLY_NOTICE.test(reply.trim())))
   }
 
   /** Nobody is signed in any more, and the message may have arrived. */
