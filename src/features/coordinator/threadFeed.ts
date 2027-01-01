@@ -82,15 +82,17 @@ export async function readThreadItems(
     return fresh?.chat.host === host && fresh.chat.startedAt === startedAt && fresh.chat.role === role &&
       fresh.chat.task === task && fresh.sessionId === sessionId && fresh.live === live
   }
+  const staleResult = () => binding.superseded() && sameOwner() ? null : undefined
   try {
-    if (!binding.current() || !sameOwner()) return
+    if (!binding.current()) return staleResult()
+    if (!sameOwner()) return
     if (live?.items.length) return live.items
     if (!sessionId) return
     const found = await historyFor(manager, new Set([threadKey(host, sessionId)]), binding.current).catch(() => [])
-    if (!binding.current()) return binding.superseded() && sameOwner() ? null : undefined
+    if (!binding.current()) return staleResult()
     if (found.length !== 1 || found[0].host !== host || found[0].id !== sessionId || !sameOwner()) return
     const past = await manager.readPastChat(found[0]).catch(() => null)
-    if (!binding.current()) return binding.superseded() && sameOwner() ? null : undefined
+    if (!binding.current()) return staleResult()
     if (past?.session.host === host && past.session.id === sessionId && sameOwner()) return past.items ?? undefined
   } catch { return }
 }
