@@ -6,10 +6,12 @@ import { BotStore } from '@/features/bot/BotStore'
 import { changeJobNote, newJobNote, readJobNote } from '@/features/bot/botJobs'
 import {
   allowSkipPermissions,
+  BOT_SKIP_CONSENT_STORAGE_KEY,
   effectiveJobPermission,
   maySkipPermissions,
-  sha256Hex,
 } from '@/features/bot/botSkipConsent'
+import { runText } from '@/features/bot/ui/botText'
+import { setObsidianLanguage } from '@tests/utils/locale'
 import type { Bot, BotJob } from '@/features/bot/botTypes'
 import { BotVault } from './botVault'
 
@@ -172,16 +174,31 @@ test('rejects unknown kinds and unsupported hosts, and falls back unknown permis
     aiPermission: 'manual',
     problem: null,
   })
+  const clearedModel = changeJobNote(SAMPLE_AI_JOB_NOTE, { aiModel: null })!
+  expect(clearedModel).not.toContain('aiModel')
+  expect(clearedModel).not.toContain('aiEffort')
+  expect(readJobNote(clearedModel, 'schedules/Cleanup.md')).toMatchObject({
+    aiModel: null,
+    aiEffort: null,
+  })
 })
 
-test('skip-permissions requires both device consent and an unchanged per-job consent digest', () => {
-  expect(sha256Hex('abc')).toBe('ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad')
-
+test('skip-permissions requires explicit kind and permission, device consent, and an unchanged JSON fingerprint', () => {
   const storage = makeStorage()
   const job = readJobNote(
     SAMPLE_AI_JOB_NOTE.replace('aiPermission: auto', 'aiPermission: skip-permissions'),
     'schedules/Cleanup.md',
   )
+
+  // Missing kind or missing aiPermission is never recorded or allowed.
+  setSkipPermissionsAllowedOnThisDevice(storage, true)
+  allowSkipPermissions(storage, 'bot-1', { id: job.id, prompt: job.prompt, aiHost: job.aiHost, aiPermission: 'skip-permissions' })
+  expect(storage.data.has(BOT_SKIP_CONSENT_STORAGE_KEY)).toBe(false)
+  expect(maySkipPermissions(storage, 'bot-1', { id: job.id, prompt: job.prompt, aiHost: job.aiHost, aiPermission: 'skip-permissions' })).toBe(false)
+  allowSkipPermissions(storage, 'bot-1', { id: job.id, prompt: job.prompt, kind: 'ai-task', aiHost: job.aiHost })
+  expect(storage.data.has(BOT_SKIP_CONSENT_STORAGE_KEY)).toBe(false)
+  expect(maySkipPermissions(storage, 'bot-1', { id: job.id, prompt: job.prompt, kind: 'ai-task', aiHost: job.aiHost })).toBe(false)
+  setSkipPermissionsAllowedOnThisDevice(storage, false)
 
   // Note alone is never trusted.
   expect(maySkipPermissions(storage, 'bot-1', job)).toBe(false)
@@ -192,8 +209,11 @@ test('skip-permissions requires both device consent and an unchanged per-job con
   expect(maySkipPermissions(storage, 'bot-1', job)).toBe(false)
   expect(effectiveJobPermission(storage, 'bot-1', job)).toBe('auto')
 
-  // Saving in the editor records per-job consent; both consents together allow skip-permissions.
+  // Saving in the editor records the plain JSON string; both consents together allow skip-permissions.
   allowSkipPermissions(storage, 'bot-1', job)
+  expect(storage.data.get(BOT_SKIP_CONSENT_STORAGE_KEY)).toEqual({
+    'bot-1:job-cleanup': JSON.stringify(['claude', 'opus', 'high', 'Close finished AI tasks.']),
+  })
   expect(maySkipPermissions(storage, 'bot-1', job)).toBe(true)
   expect(effectiveJobPermission(storage, 'bot-1', job)).toBe('skip-permissions')
 
@@ -224,6 +244,7 @@ test('skip-permissions requires both device consent and an unchanged per-job con
   )
   allowSkipPermissions(storage, 'bot-1', {
     id: defaultJob.id,
+    kind: 'ai-task',
     prompt: `  ${defaultJob.prompt}  `,
     aiHost: defaultJob.aiHost,
     aiModel: '',
@@ -231,6 +252,31 @@ test('skip-permissions requires both device consent and an unchanged per-job con
     aiPermission: 'skip-permissions',
   })
   expect(maySkipPermissions(storage, 'bot-1', defaultJob)).toBe(true)
+})
+
+test('skipped AI-task run texts use the new English and Japanese messages', () => {
+  const now = new Date(2027, 0, 2, 12, 0)
+  const baseRun = {
+    runId: 'r-1',
+    kind: 'job-cleanup',
+    name: 'Cleanup',
+    status: 'skipped' as const,
+    startedAt: new Date(2027, 0, 2, 9, 0).toISOString(),
+    endedAt: new Date(2027, 0, 2, 9, 0).toISOString(),
+    cards: 0,
+    suggestions: 0,
+    text: '',
+    aiTask: true,
+  }
+  expect(runText({ ...baseRun, skipped: 'busy' }, now)).toContain('Did not start because the previous run was still active')
+  expect(runText({ ...baseRun, skipped: 'closed' }, now)).toContain('Did not start because it was more than an hour late')
+  setObsidianLanguage('ja')
+  try {
+    expect(runText({ ...baseRun, skipped: 'busy' }, now)).toContain('前の回がまだ動いていたので、始めませんでした')
+    expect(runText({ ...baseRun, skipped: 'closed' }, now)).toContain('1時間より遅れたので、始めませんでした')
+  } finally {
+    setObsidianLanguage('en')
+  }
 })
 
 test('beta.17 extracted code reads saved AI-task schedule as unreadable and does not run it', async () => {
