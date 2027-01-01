@@ -15307,16 +15307,20 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   display: none;
 }
 
-.bot-view__main .ai-chat__tabs-end {
-  display: flex;
-  align-items: center;
-  gap: var(--size-4-1);
-}
-
 .bot-view__main button.bot-view__restart {
-  padding-inline: var(--size-4-2);
+  flex: none;
+  margin-inline-start: auto;
   font-size: var(--font-ui-smaller);
   white-space: nowrap;
+}
+
+.bot-view__main button.bot-view__restart:not(.ai-chat__icon-button) {
+  padding-inline: var(--size-4-2);
+}
+
+body.is-mobile .bot-view__main button.bot-view__restart {
+  min-width: 44px;
+  min-height: 44px;
 }
 
 .ai-chat__tabs .bot-view__bar > button.ai-chat__icon-button,

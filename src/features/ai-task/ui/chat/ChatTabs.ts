@@ -33,7 +33,6 @@ const BUTTONS = 72
 /** The open chats with one Bot, as a row of tabs. */
 export class ChatTabs {
   private readonly rowEl: HTMLElement
-  private readonly endEl: HTMLElement
   private readonly resizing: ResizeObserver
   /** What the row was drawn from. */
   private drawn = ''
@@ -44,8 +43,7 @@ export class ChatTabs {
   ) {
     const el = parent.createDiv({ cls: 'ai-chat__tabs' })
     this.rowEl = el.createDiv({ cls: 'ai-chat__tab-row' })
-    this.endEl = el.createDiv({ cls: 'ai-chat__tabs-end' })
-    host.drawEnd?.(this.endEl)
+    host.drawEnd?.(el.createDiv({ cls: 'ai-chat__tabs-end' }))
     this.resizing = new ResizeObserver(() => this.render())
     this.resizing.observe(this.rowEl)
   }
@@ -61,14 +59,10 @@ export class ChatTabs {
     const active = this.host.active()
     const isNarrow = clientWidth < ONE_NAME
     const room = Math.max(1, Math.floor((clientWidth - BUTTONS) / (tabs[0]?.home ? 102 : MIN_TAB)))
-    const drawn = JSON.stringify([tabs, active, isNarrow, room])
+    const compact = isNarrow || clientWidth < BUTTONS + 100 + Math.min(tabs.length, room) * 80
+    const drawn = JSON.stringify([tabs, active, isNarrow, room, compact])
     if (drawn === this.drawn) return
     this.drawn = drawn
-    this.endEl.querySelector('.bot-view__restart')?.remove()
-    if (this.host.restart && tabs.some(tab => tab.home && tab.id === active)) {
-      const restart = textButton(this.endEl, t('bot.homeChat.restart', 'Start fresh'), () => this.host.restart?.(active), 'bot-view__restart')
-      this.endEl.prepend(restart)
-    }
     const focused = this.rowEl.contains(this.rowEl.doc.activeElement) ? this.rowEl.doc.activeElement?.getAttribute('data-focus') : undefined
     this.rowEl.empty()
     if (isNarrow) this.drawOne(tabs, active)
@@ -76,6 +70,16 @@ export class ChatTabs {
     const add = iconButton(this.rowEl, 'plus', t('aiChat.open', 'New chat or terminal'), (button) => this.host.add(button))
     add.addClass('ai-chat__new')
     this.focusable(add, 'new')
+    // Keep the action inside the flexible row so switching tabs cannot shrink its measured width.
+    if (this.host.restart && tabs.some(tab => tab.home && tab.id === active)) {
+      const label = t('bot.homeChat.restart', 'Start fresh')
+      const restart = () => this.host.restart?.(active)
+      const button = compact ? iconButton(this.rowEl, 'square-pen', label, restart) : textButton(this.rowEl, label, restart)
+      button.addClass('bot-view__restart')
+      button.title = label
+      button.setAttribute('aria-label', label)
+      this.focusable(button, 'restart')
+    }
     if (focused) Array.from(this.rowEl.querySelectorAll<HTMLElement>('[data-focus]')).find((el) => el.dataset['focus'] === focused)?.focus()
   }
 
