@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 env:
-  PRODUCT: 9533794dcd8deeb2e9ea4466e0a9ca7f9e70ad13
+  PRODUCT: 393cfc423bb284b7d64500e62510740688a223c9
 jobs:
   desktop:
     runs-on: ubuntu-24.04
