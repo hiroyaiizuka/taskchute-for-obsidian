@@ -154,17 +154,19 @@ test.each(['thread', 'sidebar'])('Send now in the %s submits a held row shared b
   expect(thread['conversation']!.queue).toHaveLength(0)
 })
 
-test('a sidebar tab close does not stop the live thread', async () => {
+test.each(['thread', 'sidebar'])('closing a sidebar tab stops the shared run with another %s open', async other => {
   const right = await sidebar()
-  const thread = await openThread()
+  const thread = other === 'thread' ? await openThread() : await sidebar()
   connect(thread)
   connect(right)
   await w.pass(300)
   const run = right['chatTab']!.runId!
-  jest.spyOn(right as unknown as { confirmStop(): Promise<boolean> }, 'confirmStop').mockResolvedValue(true)
-  await right['closeChat']('title', run)
+  const confirm = jest.spyOn(right as unknown as { confirmStop(): Promise<boolean> }, 'confirmStop').mockResolvedValue(true)
+  await right['closeChat']('title', run, right['chatTab']!)
   await w.pass(300)
-  expect(w.manager!.getRun(run)?.status).toBe('running')
+  expect(confirm).toHaveBeenCalledTimes(1)
+  expect(w.manager!.getRun(run)?.status).not.toBe('running')
+  expect(thread['conversation']?.phase.kind).toBe('ended')
   expect(right['chatTab']?.runId).not.toBe(run)
 })
 
@@ -550,4 +552,50 @@ test('closing the second project pane during the first handoff keeps its draft w
   expect(w.processes[0].messages).toEqual(['first'])
   expect(draftsHere()).toEqual(['second'])
   expect((await openThread()).contentEl.querySelector('textarea')?.value).toBe('second')
+})
+
+test.each(['opening', 'queued'])('sidebar close keeps the %s project message exactly once without sending it', async stage => {
+  const right = await sidebar()
+  const thread = await openThread()
+  let ready: (() => void) | undefined
+  if (stage === 'opening') jest.spyOn(FakeAcpClient.prototype, 'start').mockImplementationOnce(function (this: FakeAcpClient) {
+    return new Promise<void>(resolve => { ready = () => { this.isRunning = true; resolve() } })
+  })
+  submit(thread, stage === 'opening' ? 'Later' : 'Busy')
+  await w.pass(300)
+  if (stage === 'queued') submit(thread, 'Later')
+  type(thread, 'Draft')
+  await w.pass(300)
+  const tab = right['chatTab']!
+  expect(tab.runId).toBe(thread['chatTab']!.runId)
+  jest.spyOn(right as unknown as { confirmStop(): Promise<boolean> }, 'confirmStop').mockResolvedValue(true)
+  await right['closeChat']('title', tab.runId, tab)
+  ready?.()
+  await w.pass(300)
+  expect(thread['conversation']!.phase.kind).toBe('ended')
+  const remaining = [thread.contentEl.querySelector('textarea')?.value, thread.contentEl.textContent].join(' ')
+  expect(remaining.match(/Later/g)).toHaveLength(1)
+  expect(remaining).toContain('Draft')
+  expect(w.processes.flatMap(agent => agent.messages)).toEqual(stage === 'opening' ? [] : ['Busy'])
+})
+
+test('sharing a non-task connection after the first pane closes does not start a task', async () => {
+  const first = await openThread()
+  const second = await openThread()
+  const task = jest.spyOn(second['host'], 'resumeTask')
+  const manager = w.manager!
+  const resume = manager.resumeAgentSession.bind(manager)
+  let go!: () => void
+  const gate = new Promise<void>(resolve => { go = resolve })
+  jest.spyOn(manager, 'resumeAgentSession').mockImplementation(async options => { await gate; return resume(options) })
+  connect(first)
+  connect(second)
+  await views.shift()!.onClose()
+  go()
+  await w.pass(300)
+  submit(second, 'plain reply')
+  await w.pass(300)
+  expect(task).not.toHaveBeenCalled()
+  expect(manager.getRun(second['chatTab']!.runId!)?.taskPath).toBe('')
+  expect(w.processes.flatMap(agent => agent.messages)).toEqual(['plain reply'])
 })

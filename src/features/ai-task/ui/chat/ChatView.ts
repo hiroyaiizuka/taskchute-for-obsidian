@@ -3252,11 +3252,6 @@ export class ChatView extends ItemView {
     const record = run()
     const manager = this.manager
     const original = record && manager?.getConversation(record.id)
-    if (original && [...openViews].some(view => view !== this && view.thread && view.manager === manager &&
-      view.paneTabs.some(other => other.kind === 'chat' && other.conversation === original))) {
-      if (tab) this.dropTab(tab)
-      return
-    }
     const thread = original?.sessionId && tab && manager?.getChatThreads()?.find(tab.host, original.sessionId)
     const resumed = thread && thread === tab?.origin && thread.id !== record?.id
     const project = tab?.origin?.project
@@ -3865,9 +3860,20 @@ export class ChatView extends ItemView {
     tab.checking = 'pending'
     this.draw()
     try {
+      const rememberTask = (run: AiRunRecord, chat: ChatConversation | undefined) => {
+        if (!taskPath || run.taskPath || !chat || checkedTasks.has(chat) || chat.phase.kind === 'ended' ||
+            chat.sessionId !== sessionId || chat.host !== host || normalizeFolder(run.cwd ?? '') !== normalizeFolder(cwd)) return
+        const firstMessage = previous.items.find(line => line.kind === 'user')?.text
+        const task = { taskPath, record, host, sessionId, cwd, title: tab.title, firstMessage, item }
+        checkedTasks.set(chat, { task, starting: false })
+      }
       const live = this.liveRun(host, sessionId, cwd)
-      const launch = !live && shareLaunch(manager, tab, host, sessionId, cwd,
-        () => manager.resumeAgentSession({ host, sessionId, cwd, name: tab.title }))
+      const launch = !live && shareLaunch(manager, tab, host, sessionId, cwd, async () => {
+        const started = await manager.resumeAgentSession({ host, sessionId, cwd, name: tab.title })
+        // A sender may be the only pane left when the shared connection resolves.
+        rememberTask(started, manager.getConversation(started.id))
+        return started
+      })
       const run = live ?? (launch && await launch.result)
       if (!run) return
       const pane = this.paneOf(tab)
@@ -3881,11 +3887,7 @@ export class ChatView extends ItemView {
             (other.runId === run.id || (other !== tab && launch.users.has(other)))))) manager.stopRun(run.id)
         return
       }
-      if (taskPath && !run.taskPath && !checkedTasks.has(chat)) {
-        const firstMessage = previous.items.find(line => line.kind === 'user')?.text
-        const task = { taskPath, record, host, sessionId, cwd, title: tab.title, firstMessage, item }
-        checkedTasks.set(chat, { task, starting: false })
-      }
+      rememberTask(run, chat)
       chat.takeQueue(tab.conversation ?? previous, previous)
       if (taskPath) manager.rememberCheckedQueue?.(chat)
       const left = pane.takeDraft(previous, true, tab.runId)
