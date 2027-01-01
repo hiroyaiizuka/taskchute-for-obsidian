@@ -298,14 +298,13 @@ export class BotHome {
         else this.expandedSuggestions.add(suggestionId)
         refresh()
       })
-      const head = details.createDiv({ cls: 'bot-card__head' })
-      head.createDiv({ cls: 'bot-card__title', text: title })
-      iconButton(head, 'x', t('bot.dismiss', 'Dismiss'), () => this.save(this.host.store.setSuggestion(bot, suggestionId, 'dismissed')))
       if (reason) details.createDiv({ cls: 'bot-row__reason', text: reason })
-      const make = textButton(details.createDiv({ cls: 'bot-card__actions' }), t('bot.makeTask', 'Make it a task for today'), () => {
+      const actions = details.createDiv({ cls: 'bot-card__actions' })
+      const make = textButton(actions, t('bot.makeTask', 'Make it a task for today'), () => {
         make.disabled = true
         this.save(this.host.makeTask(bot, suggestion).finally(() => (make.disabled = false)))
       })
+      iconButton(actions, 'x', t('bot.dismiss', 'Dismiss'), () => this.save(this.host.store.setSuggestion(bot, suggestionId, 'dismissed')))
     }
   }
 

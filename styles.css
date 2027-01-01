@@ -14561,7 +14561,6 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   flex: none;
   align-items: center;
   justify-content: space-between;
-  padding-inline: 12px;
   border-bottom: 1px solid var(--background-modifier-border);
 }
 
@@ -14591,6 +14590,11 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   border-bottom-color: var(--interactive-accent);
   color: var(--text-normal);
   font-weight: var(--font-semibold);
+}
+
+.bot-view__tabs > .bot-view__tab[aria-pressed="false"]:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
 }
 
 .bot-view__tabs > .bot-view__tab:focus-visible {
@@ -14682,6 +14686,25 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   padding: 0 12px;
 }
 
+.bot-view__main.is-bot .bot-view__side-top {
+  padding-inline: 12px;
+}
+
+.bot-view__main:not(.is-bot) .bot-view__content {
+  padding-inline: 0;
+}
+
+.bot-section {
+  --bot-row-height: 30px;
+  --bot-row-inset: 8px;
+  --bot-row-icon: 15px;
+  --bot-row-gap: 10px;
+}
+
+.is-mobile .bot-section {
+  --bot-row-height: var(--input-height);
+}
+
 .bot-section.is-folded > .bot-section__body,
 .bot-section:not(.is-folded) .bot-section__count {
   display: none;
@@ -14709,8 +14732,8 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
 }
 
 @media (hover: hover) {
-  body:not(.is-phone) .bot-section:not(.is-folded) .bot-section__head:not(:hover) .bot-section__fold:not(:focus-visible) > .taskchute-icon,
-  body:not(.is-phone) .bot-row:not(:hover):not(:focus-within) > .clickable-icon {
+  body:not(.is-mobile) .bot-section:not(.is-folded) .bot-section__head:not(:hover) .bot-section__fold:not(:focus-visible) > .taskchute-icon,
+  body:not(.is-mobile) .bot-row:not(:hover):not(:focus-within) > .clickable-icon {
     opacity: 0;
   }
 }
@@ -14896,14 +14919,20 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
 
 .bot-suggestion__details {
   padding: 4px 8px 12px;
+  padding-inline-start: calc(var(--bot-row-inset) + var(--bot-row-icon) + var(--bot-row-gap));
   overflow-wrap: anywhere;
+}
+
+.bot-suggestion__details > .bot-card__actions {
+  align-items: center;
+  margin-top: 4px;
 }
 
 .bot-row__text {
   display: flex;
   flex: 1 1 auto;
   align-items: center;
-  gap: 10px;
+  gap: var(--bot-row-gap);
   min-width: 0;
 }
 
@@ -14912,18 +14941,36 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   font-size: var(--font-ui-small);
 }
 
-.bot-section .bot-section__row {
-  --taskchute-icon-size: 15px;
+.bot-view__content .bot-section .bot-section__row {
+  --taskchute-icon-size: var(--bot-row-icon);
 
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--bot-row-gap);
   width: 100%;
   min-width: 0;
-  height: 30px;
-  padding: 0 8px;
+  height: var(--bot-row-height);
+  padding: 0 var(--bot-row-inset);
   border-radius: var(--radius-s);
   font-size: var(--font-ui-small);
+}
+
+.bot-section .bot-suggestion__summary[aria-expanded="true"],
+.bot-section .bot-run:is(.is-failed, .is-skipped) {
+  height: auto;
+  min-height: var(--bot-row-height);
+  padding-block: 5px;
+}
+
+.bot-suggestion__summary[aria-expanded="true"] > .bot-suggestion__title,
+.bot-run:is(.is-failed, .is-skipped) > .bot-run__text {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.is-mobile .bot-row > .clickable-icon {
+  width: var(--input-height);
+  height: var(--input-height);
 }
 
 .bot-row > span.taskchute-icon,
@@ -14941,9 +14988,14 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   font-size: var(--font-ui-small);
 }
 
+.bot-row__text > .bot-row__name {
+  flex-shrink: 0;
+  max-width: calc(100% - min(36%, 7em) - var(--bot-row-gap));
+}
+
 .bot-row__text > .bot-row__when {
-  flex: none;
-  max-width: 58%;
+  flex: 0 1 auto;
+  margin-inline-start: auto;
   color: var(--text-muted);
   font-size: var(--font-ui-small);
 }
@@ -14953,7 +15005,11 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   color: var(--text-error);
 }
 
-body:not(.is-mobile) .bot-view__side :is(span.bot-section__title, .bot-card__title, .bot-row__name) {
+body:not(.is-mobile) .bot-section__head > .bot-section__title {
+  font-size: max(var(--font-ui-smaller), calc(var(--font-text-size) * 12 / 16));
+}
+
+body:not(.is-mobile) .bot-view__side :is(span.bot-section__title, .bot-card__title, .bot-suggestion__title, .bot-row__name) {
   font-size: min(var(--font-text-size), max(13px, calc(var(--font-text-size) * 13 / 16)));
 }
 
@@ -14966,6 +15022,19 @@ body:not(.is-mobile) .bot-view__side :is(.bot-row__reason, .bot-row__when, .bot-
   padding: 0 6px;
   font-size: var(--font-ui-smaller);
   white-space: nowrap;
+}
+
+.bot-view__content .bot-run.is-failed {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+
+.bot-section .bot-run.is-failed > .bot-run__text {
+  flex-basis: 12em;
+}
+
+.bot-run.is-failed > .bot-icon-button {
+  margin-inline-start: auto;
 }
 
 .bot-run:is(.is-done, .is-skipped) {
