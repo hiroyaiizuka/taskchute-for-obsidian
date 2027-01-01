@@ -1075,4 +1075,91 @@ describe('after checking a task connection', () => {
     expect(days.logged()).toEqual(['Report 16 09:00-09:05', 'Report 16 09:15-09:18'])
     expect(days.timers()).toEqual([])
   })
+
+  test.each(['deleted', 'renamed', 'disabled'])('continues as a chat when the task is %s', async why => {
+    const resume = await check()
+    const { vault } = days.app
+    if (why === 'deleted') vault.files.delete(REPORT)
+    else if (why === 'renamed') await vault.rename(REPORT, REPORT.replace('Report', 'Renamed'))
+    else vault.note(REPORT, { ...vault.frontmatter(REPORT), ai_task: false })
+    await write('One')
+    expect(sent()).toEqual([REQUEST, 'One'])
+    await reply()
+    await write('Two')
+    expect(sent()).toEqual([REQUEST, 'One', 'Two'])
+    expect(resume).toHaveBeenCalledTimes(1)
+    expect(days.timers()).toEqual([])
+  })
+
+  test.each([true, false])('follows a renamed task identified by the conversation (opens: %s)', async opens => {
+    const resume = await check()
+    const renamed = REPORT.replace('Report', 'Renamed')
+    await days.app.vault.rename(REPORT, renamed)
+    resume.mockImplementation(chat => resumeChatTask(days.app.plugin, { ...chat, taskPath: renamed }))
+    if (!opens) jest.spyOn(FakeAcpClient.prototype, 'start').mockRejectedValueOnce(new Error('offline'))
+    const before = work()
+    await write('One')
+    expect(sent()).toEqual(opens ? [REQUEST, 'One'] : [REQUEST])
+    expect(days.timers()).toEqual(opens ? ['Renamed 16 09:15'] : [])
+    expect(work()).toEqual(before)
+  })
+
+  afterEach(() => { delete (FakeAcpClient.prototype as { currentSessionId?: string }).currentSessionId })
+
+  test('Send now stops the new timer if the device cannot mark the selected copy', async () => {
+    Object.defineProperty(FakeAcpClient.prototype, 'currentSessionId', { configurable: true, get: () => 'session-1' })
+    await check(true)
+    const before = work()
+    const { deps } = (days.app as unknown as { window: Window }).window
+    const store = deps.sessionState as AiRunSessionStateStore
+    const save = store.writeClosed.bind(store)
+    jest.spyOn(store, 'writeClosed').mockImplementation(copy =>
+      'owner' in copy && copy.rows.some(row => row.intent === 'unverified') ? 'unsaved' : save(copy))
+    await sendNow('Waiting')
+    expect(sent()).toEqual([REQUEST, 'First'])
+    expect(days.timers()).toEqual([])
+    expect(work()).toEqual(before)
+    expect(days.app.manager.chatRecoveries().flatMap(copy => copy.rows.filter(row => row.text === 'Waiting'))).toHaveLength(1)
+  })
+
+  test.each([true, false])('Send now keeps exactly the undelivered copy on reopening (opens: %s)', async opens => {
+    const { device } = days.app as unknown as { device: Device }
+    device.more = () => ({
+      chatThreads: new ChatThreadStore(device.storage()),
+      listTaskNotes: () => days.app.vault.app.vault.getMarkdownFiles(),
+    })
+    Object.assign(days.app.vault.app, device.storage())
+    Object.defineProperty(FakeAcpClient.prototype, 'currentSessionId', { configurable: true, get: () => 'session-1' })
+    const resume = await check(true)
+    const copies = () => days.app.manager.chatRecoveries().flatMap(copy => copy.rows.map(row => row.text))
+    expect(copies()).toContain('Waiting')
+    if (!opens) jest.spyOn(FakeAcpClient.prototype, 'start').mockRejectedValueOnce(new Error('offline'))
+    await sendNow('Waiting')
+    expect(resume).toHaveBeenCalledTimes(1)
+    if (opens) {
+      expect(sent()).toEqual([REQUEST, 'First', 'Waiting'])
+      const { deps } = (days.app as unknown as { window: Window }).window
+      const saved = (deps.sessionState as AiRunSessionStateStore).readClosed()
+      expect(saved?.flatMap(copy => 'owner' in copy ? copy.rows : [])).toContainEqual(
+        expect.objectContaining({ text: 'Waiting', intent: 'unverified', evidence: 'unknown' }),
+      )
+      await reply()
+      expect(copies()).not.toContain('Waiting')
+      await days.app.views[0].stopInstance(days.app.views[0].taskInstances.find(row => row.state === 'running')!)
+      await drawn()
+    } else {
+      expect(sent()).toEqual([REQUEST, 'First'])
+      expect([pane.input.value, ...waiting()].join(' ').split('Waiting')).toHaveLength(2)
+    }
+    const kept = copies()
+    await pane.close()
+    pane.view['closed'].clear()
+    await days.reopen(5)
+    await openPane()
+    await pane.openPast('session-1')
+    await drawn()
+    expect([pane.input.value, ...waiting(), ...copies()].join(' ').split('Waiting')).toHaveLength(opens ? 1 : 2)
+    expect(kept.filter(text => text === 'Waiting')).toHaveLength(opens ? 0 : 1)
+    expect(sent()).toEqual([])
+  })
 })
