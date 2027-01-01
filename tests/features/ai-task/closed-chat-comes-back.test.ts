@@ -3789,6 +3789,25 @@ describe.each(['handled', 'quit', 'killed'] as const)('after %s', leave => {
   })
 })
 
+test('a draft written in a stopped Codex chat still goes to Codex when the default is Claude', async () => {
+  share()
+  await openRight()
+  const run = await w.manager!.startAgentSession({ host: 'codex', cwd: '/vault', name: '', prompt: '' })
+  await w.pass(500)
+  w.pane!.view.openRun(run.id)
+  await w.pass(500)
+  await type('for Codex')
+  w.manager!.stopRun(run.id)
+  await w.settle()
+  await restart()
+  expect(w.pane!.input?.value).toBe('for Codex')
+  expect(sent()).toEqual([])
+  ACTIONS.send(w, w.pane!)
+  await w.pass(500)
+  expect(live()?.host).toBe('codex')
+  expect(sent()).toEqual(['for Codex'])
+})
+
 test.each([false, true])('× keeps messages stopped before startup separate (visit another tab: %s)', async visit => {
   jest.spyOn(FakeAcpClient.prototype, 'newSession').mockImplementationOnce(() => new Promise(() => undefined))
   await start('a new chat')

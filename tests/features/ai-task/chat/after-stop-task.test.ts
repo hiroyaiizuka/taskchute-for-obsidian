@@ -5,7 +5,7 @@
  */
 import { retainAiTaskManager, forgetRetainedAiTaskManager } from '@/features/ai-task/services/AiTaskRuntimeLease'
 import { registerAiTaskAppShutdownCleanup } from '@/features/ai-task/registerProcessCleanup'
-import { closeChatRun } from '@/features/goal/closeChatRun'
+import { closeChatRun, pendingChatStops } from '@/features/goal/closeChatRun'
 import { resumeChatTask } from '@/features/goal/resumeSessionTask'
 import { AgentSessionHistory } from '@/features/ai-task/sessions/AgentSessionHistory'
 import type { AgentSessionSource } from '@/features/ai-task/sessions/AgentSessionTypes'
@@ -738,6 +738,45 @@ describe('which message is the request of the task, after a restart', () => {
     expect(chat.queue).toEqual([])
     expect(chat.holdsRequest).toBe(true)
   })
+})
+
+test('× ends the second row sharing the chat after ■ ended the first row', async () => {
+  heal()
+  const { app } = days
+  const id = await started()
+  await reply()
+  const first = app.row(REPORT)
+  app.wait(5)
+  await playAgain()
+  app.wait(5)
+  await app.views[0].stopInstance(first)
+  await drawn()
+  expect(days.live().map(run => run.id)).toEqual([id])
+  expect(days.timers()).toEqual(['Report 16 09:05'])
+
+  app.wait(5)
+  pane.view['host'].stop = record => closeChatRun(app.plugin, record.id)
+  await pane.press('Report', 'close')
+  await press('Stop and close', document.body)
+  expect(days.live()).toEqual([])
+  expect(days.timers()).toEqual([])
+  expect(days.logged()).toEqual(['Report 16 09:00-09:10', 'Report 16 09:05-09:15'])
+})
+
+test('× stops the AI even if another view fails to reload after the timer was saved', async () => {
+  heal()
+  const { app } = days
+  const id = await started()
+  const other = await app.openView()
+  const failure = new Error('EIO')
+  jest.spyOn(other, 'reloadTasksAndRestore').mockRejectedValue(failure)
+  app.wait(10)
+  await expect(closeChatRun(app.plugin, id)).rejects.toBe(failure)
+  await drawn()
+  expect([...pendingChatStops(app.plugin)]).toEqual([])
+  expect(days.timers()).toEqual([])
+  expect(days.logged()).toEqual(['Report 16 09:00-09:10'])
+  expect(days.live().map(run => run.id)).toEqual([])
 })
 
 test.each(['tc-report', undefined])('quit waits for × on a task started with id %s', async (taskId) => {

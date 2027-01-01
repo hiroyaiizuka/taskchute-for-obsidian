@@ -23,6 +23,9 @@ export async function closeChatRun(plugin: SessionTaskEndPlugin, runId: string):
     stops.add(stop)
     try {
       await stop
+    } catch (error) {
+      if (live) manager.stopRun(runId)
+      throw error
     } finally {
       stops.delete(stop)
     }
