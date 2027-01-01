@@ -3990,3 +3990,112 @@ describe('words returned to the box before startup', () => {
     expect(sent()).toEqual([])
   })
 })
+
+describe('closing a returned message after changing its contents or destination', () => {
+  const image = { kind: 'image' as const, name: 'p.png', mimeType: 'image/png', data: 'AAAA' }
+
+  async function returned(what: 'image' | 'text' | 'another folder') {
+    jest.spyOn(FakeAcpClient.prototype, 'newSession').mockImplementationOnce(() => new Promise(() => undefined))
+    share()
+    await openRight()
+    if (what === 'another folder') {
+      const run = await w.manager!.startAgentSession({ host: 'claude', project, cwd: '/elsewhere', name: '', prompt: '' })
+      await w.pass(500)
+      w.pane!.view.openRun(run.id)
+    } else w.pane!.view.openNew({ host: 'claude', project })
+    await w.pass(500)
+    if (what === 'image') {
+      w.pane!.view['screen']!.composer.restore({ text: '', attachments: [image] })
+      await press(w.pane!.find('.ai-chat__send'), 'Send')
+    } else await say('first')
+    const id = w.pane!.shown
+    const run = live()!
+    w.manager!.stopRun(run.id)
+    await w.pass(2000)
+    await pastRow('past-a')
+    await press(w.pane!.tabs.find(tab => tab.id === id)?.button, 'original tab')
+    expect(w.pane!.input?.value).toBe(what === 'image' ? '' : 'first')
+    jest.mocked(Notice).mockClear()
+    return run
+  }
+
+  test('an image alone comes back in the next new chat of the project', async () => {
+    await returned('image')
+    expect(w.pane!.view['screen']!.composer.draft.attachments).toEqual([image])
+    await close()
+    expect(copies()).toHaveLength(0)
+    w.pane!.view.openNew({ host: 'claude', project })
+    await w.pass(500)
+    expect(w.pane!.view['screen']!.composer.draft.attachments).toEqual([image])
+    expect(Notice).not.toHaveBeenCalledWith(expect.stringContaining('Images were not saved'))
+    expect(sent()).toEqual([])
+  })
+
+  test.each(['AI', 'project'])('the copy belongs only to the new %s, even after two clicks on ×', async change => {
+    const source = await returned('another folder')
+    expect(source.cwd).toBe('/elsewhere')
+    const host = change === 'AI' ? 'codex' : 'claude'
+    const destination = change === 'AI' ? project : 'Projects/Other.md'
+    const pick = change === 'AI' ? { settings: {}, newTab: false } : undefined
+    w.pane!.view.openNew({ host, project: destination, pick })
+    await w.pass(500)
+    expect(w.pane!.input?.value).toBe('first')
+    const { tabs, shown } = w.pane!
+    const x = tabs.find(tab => tab.id === shown)!.close!
+    x.click()
+    x.click()
+    await w.pass(500)
+    expect(copies()).toHaveLength(1)
+    await restart()
+    const saved = w.manager!['deps'].sessionState!.readBeforeFirst!()!
+    expect(saved).toHaveLength(1)
+    expect(saved[0].owner).toMatchObject({ host, project: destination })
+    expect(saved[0].owner.runId).not.toBe(source.id)
+    expect(saved[0].owner.sessionId).toBeUndefined()
+    expect(saved[0].cwd).toBeUndefined()
+    await openRow()
+    expect(waiting()).toEqual(['Not sent: first'])
+    for (const other of [project, 'Projects/Third.md']) {
+      w.pane!.view.openNew({ host: 'claude', project: other })
+      await w.pass(500)
+      expect(seen()).toEqual({ rows: [], written: '' })
+    }
+    expect(sent()).toEqual([])
+  })
+
+  test.each([false, true])('clearing the box releases the next draft (reopen: %s)', async reopen => {
+    await returned('text')
+    await type('')
+    if (reopen) {
+      w.pane!.view.openNew({ host: 'claude', project })
+      await w.pass(500)
+    }
+    await type('unrelated')
+    await close()
+    expect(copies()).toHaveLength(0)
+    expect(Notice).not.toHaveBeenCalledWith(expect.stringContaining('was not sent'))
+    expect(sent()).toEqual([])
+  })
+
+  test('a partial edit keeps the working folder of the same chat', async () => {
+    await returned('another folder')
+    await type('fir')
+    await close()
+    await restart()
+    expect(w.manager!['deps'].sessionState!.readBeforeFirst!()?.[0].cwd).toBe('/elsewhere')
+    await openRow()
+    expect(waiting()).toEqual(['Not sent: fir'])
+    expect(sent()).toEqual([])
+  })
+
+  test('clearing only the text still keeps the attached note', async () => {
+    await returned('text')
+    w.pane!.view['screen']!.composer.restore({ text: '', attachments: [{ kind: 'note', path: 'Notes/Plan.md', name: 'Plan' }] })
+    await type('')
+    await close()
+    await restart()
+    await openRow()
+    expect(waiting()).toEqual(['Not sent: Plan'])
+    expect(sent()).toEqual([])
+  })
+})

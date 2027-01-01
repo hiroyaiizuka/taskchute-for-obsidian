@@ -1074,10 +1074,11 @@ export class ChatView extends ItemView {
           const kept = this.manager?.keepWithoutNumber?.({ runId, cwd, host: tab.host, project: tab.origin?.project, isStopped: true }, draft)
           if (kept === 'saved') notifyNotSent(tab)
           else if (!await this.confirmLoss([draft.text])) return
+          if (attachedTo(draft, 'image')) new Notice(t('aiChat.unsent.imagesLost', 'Images were not saved. Attach them again before sending.'))
+          if (this.chatTab === tab) this.leaveChat()
+          tab.draft = undefined
+          tab.returnedFrom = undefined
         }
-        if (attachedTo(draft, 'image')) new Notice(t('aiChat.unsent.imagesLost', 'Images were not saved. Attach them again before sending.'))
-        if (this.chatTab === tab) this.leaveChat()
-        tab.draft = undefined
       }
       if (isUnsent) this.dropTab(tab)
       else await this.closeChat(tab.title, tab.runId, tab)
@@ -1820,7 +1821,7 @@ export class ChatView extends ItemView {
     if (!existing && tab === this.currentDraftTab()) tab.initialTab = this.surface?.begin?.(tab)
     const draft = !occupied && ((transfer && previous.draft) || options?.draft)
     if (transfer) {
-      if (from) tab.returnedFrom = from.returnedFrom
+      if (draft && previous.returnedFrom) tab.returnedFrom = from ? previous.returnedFrom : { id: tab.id }
       if (pick && previous.runId) tab.replaces = previous
       previous.draft = undefined
       this.dropTab(previous)
@@ -3616,7 +3617,10 @@ export class ChatView extends ItemView {
         if (this.chatTab?.local === conversation) this.startInput(this.chatTab)
       } : undefined,
       onDraft: () => {
-        if (this.chatTab && this.screen) this.saveDraft(this.chatTab)
+        if (!this.chatTab || !this.screen) return
+        const draft = this.screen.composer.draft
+        if (!isWritten(draft)) this.chatTab.returnedFrom = undefined
+        this.saveDraft(this.chatTab, draft)
       },
       onSend: (draft) => {
         if (conversation === this.conversation) void this.send(draft, 'user')
