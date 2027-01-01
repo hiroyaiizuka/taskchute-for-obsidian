@@ -57,6 +57,15 @@ export type ChatItem =
 type WithoutId<T> = T extends unknown ? Omit<T, 'id'> : never
 export type NewChatItem = WithoutId<ChatItem>
 
+// Only the live view knows why an unfinished tool closed. Never serialize that inference.
+const stopped = new WeakSet<ChatItem>()
+export const wasStopped = (item: ChatItem): boolean => stopped.has(item)
+
+// A background update can arrive without another user message. Only the live view
+// knows where the previous answer finished.
+const finalReplies = new WeakSet<ChatItem>()
+export const wasFinalReply = (item: ChatItem): boolean => finalReplies.has(item)
+
 export class ChatTranscript {
   private list: ChatItem[] = []
   private nextId = 1
@@ -73,6 +82,17 @@ export class ChatTranscript {
   /** A new array after each change; an item that did not change stays the same object. */
   get items(): readonly ChatItem[] {
     return this.list
+  }
+
+  markFinalReply(): void {
+    for (let i = this.list.length - 1; i >= 0; i--) {
+      const item = this.list[i]
+      if (item.kind === 'user') break
+      if (item.kind === 'reply' && item.text.trim()) {
+        finalReplies.add(item)
+        break
+      }
+    }
   }
 
   /** An empty one whose items are none of those of this one. */
@@ -111,12 +131,13 @@ export class ChatTranscript {
   }
 
   /** Tool calls the agent will not report on any more. */
-  failOpenTools(): void {
-    this.list = this.list.map((item) =>
-      item.kind === 'tool' && (item.status === 'pending' || item.status === 'in_progress')
-        ? { ...item, status: 'failed' }
-        : item,
-    )
+  failOpenTools(interrupted = false): void {
+    this.list = this.list.map((item) => {
+      if (item.kind !== 'tool' || (item.status !== 'pending' && item.status !== 'in_progress')) return item
+      const closed: ChatItem = { ...item, status: 'failed' }
+      if (interrupted) stopped.add(closed)
+      return closed
+    })
   }
 
   /** The text of the last reply, when nothing came after it. */

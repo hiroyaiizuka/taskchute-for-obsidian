@@ -1591,10 +1591,11 @@ describe('coordinator delivery and recovery', () => {
     const rows = () => root.querySelectorAll('.ai-chat__end .ai-chat__item')
     submit('first')
     submit('second')
-    expect(rows()[0].textContent).toContain('Sending')
-    expect(rows()[0].textContent).not.toMatch(/Delivery unconfirmed|Resend|Discard/)
-    expect(rows()[1].textContent).toContain('Not sent')
-    expect(rows()[1].textContent).toContain('Discard')
+    expect(Array.from(root.querySelectorAll('.ai-chat__user-text'), el => el.textContent)).toEqual(['first'])
+    expect(rows()).toHaveLength(1)
+    expect(rows()[0].textContent).toContain('second')
+    expect(rows()[0].textContent).toContain('Not sent')
+    expect(rows()[0].textContent).toContain('Discard')
     phase({ kind: 'idle' })
     expect(rows()[0].textContent).toContain('Delivery unconfirmed')
     expect(rows()[0].textContent).toContain('Resend')
@@ -4951,4 +4952,164 @@ test('stopping the center before any output keeps its only prompt unconfirmed wi
   expect(next.agents).toHaveLength(0)
   await next.view.onClose()
   next.manager.dispose()
+})
+
+test('the project center folds progress, leaving failures and one copy action on the answer', async () => {
+  const { root, view, submit, phase, items } = await center('claude')
+  submit('Read it')
+  const log = root.querySelector('.project-conversation .ai-chat__items')!
+  items.push({ kind: 'reply', id: 1, text: 'Checking.' }, { kind: 'thought', id: 2, text: 'Inspect' })
+  phase({ kind: 'working' })
+  expect(log.hasAttribute('aria-live')).toBe(false)
+  const fold = log.querySelector<HTMLDetailsElement>('.ai-chat__work')!
+  expect(fold.open).toBe(false)
+  fold.open = true
+  items.push({ kind: 'plan', id: 5, entries: [{ content: 'Pending plan', priority: 'high', status: 'pending' }] },
+    { kind: 'tool', id: 6, callId: 'y', toolKind: 'read', title: 'Read a.md', status: 'completed', content: [] })
+  phase({ kind: 'working' })
+  expect(log.querySelectorAll('.ai-chat__work')).toHaveLength(1)
+  expect(log.textContent).not.toContain('Pending plan')
+  items.push({ kind: 'tool', id: 3, callId: 'x', toolKind: 'read', title: 'Read plan.md', status: 'failed', content: [] },
+    { kind: 'reply', id: 4, text: 'No access' })
+  phase({ kind: 'idle' })
+  await flushAsync()
+  expect(log.querySelector('.ai-chat__work')).toBe(fold)
+  expect(fold.open).toBe(true)
+  expect(fold.textContent).toContain('Checking')
+  expect(log.querySelector('.ai-chat__work + .ai-chat__failure')?.textContent).toContain('Failed')
+  expect(log.querySelector('.ai-chat__reply')?.textContent).toBe('No access')
+  expect(log.querySelectorAll('.ai-chat__item-actions button')).toHaveLength(1)
+  await view.onClose()
+})
+
+test.each(['receipt', 'stop', 'crash', 'reopen'] as const)('the current bubble alone shows the sent text until %s', async how => {
+  const { launch, mount } = await throughManager('codex')
+  const first = await launch()
+  first.submit('One question.')
+  await flush()
+  const text = '.ai-chat__user-text, .ai-chat__queued-text'
+  const copies = (root: HTMLElement) => Array.from(root.querySelectorAll(text), el => el.textContent)
+  expect(copies(first.root)).toEqual(['One question.'])
+  if (how === 'reopen') {
+    await first.view.onClose()
+    const next = await mount()
+    expect(copies(next.root)).toContain('One question.')
+    await next.view.onClose()
+  } else {
+    if (how === 'crash') first.agents[0].die()
+    else if (how === 'stop') first.click('Stop')
+    else first.agents[0].finish()
+    await flush()
+    const row = first.root.querySelector('.ai-chat__queued')
+    if (how === 'receipt') expect(row).toBeNull()
+    else {
+      expect(row?.textContent).toContain('Delivery unconfirmed')
+      expect(row?.textContent).toContain('Resend')
+      expect(row?.textContent).toContain('Discard')
+    }
+    await first.view.onClose()
+  }
+  first.manager.dispose()
+})
+
+test('a matching older unconfirmed message is not the current bubble', async () => {
+  const { submit, phase, items, root, view } = await center('claude')
+  submit('Same')
+  submit('Same')
+  expect(Array.from(root.querySelectorAll('.ai-chat__queued-text'), el => el.textContent)).toEqual(['Same'])
+  phase({ kind: 'idle' })
+  items.push({ kind: 'user', id: 4, text: 'Same', attachments: [] })
+  phase({ kind: 'working' })
+  expect(Array.from(root.querySelectorAll('.ai-chat__queued-text'), el => el.textContent)).toEqual(['Same', 'Same'])
+  await view.onClose()
+})
+
+test.each(['send', 'permission', 'reading'] as const)('the project center follows after opening work: %s', async action => {
+  const { launch } = await throughManager('claude')
+  const first = await launch()
+  first.submit('Read')
+  await flush()
+  const agent = first.agents[0]
+  agent.events.onUpdate({ sessionUpdate: 'tool_call', toolCallId: 'x', title: 'Read', status: 'completed' })
+  await flush()
+  const pane = first.root.querySelector<HTMLElement>('.project-conversation .ai-chat__messages')!
+  const group = pane.querySelector<HTMLDetailsElement>('.ai-chat__work')!
+  let height = 600
+  let top = action === 'reading' ? 80 : 300
+  Object.defineProperties(pane, {
+    clientHeight: { value: 300 }, scrollHeight: { get: () => height },
+    scrollTop: { get: () => top, set: (value: number) => { top = Math.min(value, height - 300) } },
+  })
+  jest.spyOn(pane, 'getBoundingClientRect').mockReturnValue({ top: 0, bottom: 300 } as DOMRect)
+  jest.spyOn(group, 'getBoundingClientRect').mockReturnValue({ top: 100, bottom: 400 } as DOMRect)
+  pane.dispatchEvent(new Event('scroll'))
+  group.open = true
+  group.dispatchEvent(new Event('toggle'))
+  height = 1000
+  if (action === 'send') {
+    agent.finish()
+    await flush()
+    first.submit('Continue')
+  } else {
+    void agent.events.onPermission({
+      sessionId: 'session-1', toolCall: { toolCallId: 'edit', title: 'Edit Brief.md' },
+      options: [{ optionId: 'yes', name: 'Allow', kind: 'allow_once' }],
+    }, new AbortController().signal)
+  }
+  await flush()
+  if (action === 'send') expect(pane.querySelectorAll('.ai-chat__user-text')[1]?.textContent).toBe('Continue')
+  else expect(pane.querySelector('.ai-chat__permission')).not.toBeNull()
+  expect(top).toBe(action === 'reading' ? 80 : 700)
+  await first.view.onClose()
+  first.manager.dispose()
+})
+
+test('composer resizing keeps the project at the end only when following', async () => {
+  const Observer = window.ResizeObserver
+  const callbacks: (() => void)[] = []
+  window.ResizeObserver = class {
+    constructor(private callback: ResizeObserverCallback) {}
+    observe(el: Element) {
+      if (el.matches('.project-conversation .ai-chat__composer')) callbacks.push(() => this.callback([], this))
+    }
+    disconnect() {}
+    unobserve() {}
+  }
+  try {
+    const { root, view } = await center('claude')
+    const pane = root.querySelector<HTMLElement>('.project-conversation .ai-chat__messages')!
+    let height = 300
+    let top = 700
+    Object.defineProperties(pane, {
+      clientHeight: { get: () => height }, scrollHeight: { value: 1000 },
+      scrollTop: { get: () => top, set: (value: number) => { top = Math.min(value, 1000 - height) } },
+    })
+    expect(callbacks.length).toBeGreaterThan(0)
+    pane.dispatchEvent(new Event('scroll'))
+    height = 200
+    callbacks.forEach(notify => notify())
+    expect(top).toBe(800)
+    height = 300
+    callbacks.forEach(notify => notify())
+    expect(top).toBe(700)
+    pane.scrollTop = 80
+    pane.dispatchEvent(new Event('scroll'))
+    height = 200
+    callbacks.forEach(notify => notify())
+    expect(top).toBe(80)
+    await view.onClose()
+  } finally {
+    window.ResizeObserver = Observer
+  }
+})
+
+test('the sent row returns if its current bubble disappears during the same turn', async () => {
+  const { submit, phase, items, chat, root, view } = await center('claude')
+  submit('Keep visible')
+  expect(root.querySelector('.ai-chat__queued')).toBeNull()
+  items.length = 0
+  phase(chat.phase)
+  expect(root.querySelector('.ai-chat__user-text')).toBeNull()
+  expect(root.querySelector('.ai-chat__queued-text')?.textContent).toBe('Keep visible')
+  await view.onClose()
 })
