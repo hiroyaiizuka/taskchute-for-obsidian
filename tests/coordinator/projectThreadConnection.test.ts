@@ -159,7 +159,7 @@ test('pins and unpins the selected chat in the vault without losing its history 
   await view.onClose()
 })
 
-test.each(['permission', 'resolve'])('keeps an open %s confirmation through an unrelated project reply', async kind => {
+test.each(['permission', 'resolve', 'changed option'])('rechecks %s after an unrelated project reply', async kind => {
   const { view, main } = await openCenter()
   const manager = world.manager!
   const start = (path: string) => manager.startAgentSession({
@@ -171,10 +171,11 @@ test.each(['permission', 'resolve'])('keeps an open %s confirmation through an u
   await world.pass(300)
   const [agent, unrelated] = world.processes
   const abort = new AbortController()
-  const permission = kind === 'permission' ? agent.events.onPermission({
+  const option = { optionId: 'once', name: 'Allow', kind: 'allow_once' as const }
+  const permission = kind !== 'resolve' ? agent.events.onPermission({
     sessionId: record.sessionId!, toolCall: { toolCallId: 'write', title: 'Write',
       content: [{ type: 'content', content: { type: 'text', text: 'Update index.md' } }] },
-    options: [{ optionId: 'once', name: 'Allow', kind: 'allow_once' }],
+    options: [option],
   }, abort.signal) : undefined
   if (!permission) agent.reply()
   await world.pass(300)
@@ -190,6 +191,7 @@ test.each(['permission', 'resolve'])('keeps an open %s confirmation through an u
   const action = permission ? '.tc-threads__permission button' : '.tc-threads__bar .tc-threads__resolve'
   panel.querySelector<HTMLButtonElement>(action)!.click()
   expect(confirm).toHaveBeenCalledTimes(1)
+  if (kind === 'changed option') option.optionId = 'different'
   unrelated.reply()
   await world.pass(300)
   expect(open.isConnected).toBe(false)
@@ -198,12 +200,17 @@ test.each(['permission', 'resolve'])('keeps an open %s confirmation through an u
   await world.pass(300)
   const feedback = panel.querySelector('.tc-threads__feedback')?.textContent
   abort.abort()
-  expect(feedback).toBe('')
-  if (permission) {
+  if (kind === 'changed option') {
+    expect(feedback).toContain('changed')
+    expect(answer).not.toHaveBeenCalled()
+    expect(stop).not.toHaveBeenCalled()
+  } else if (permission) {
+    expect(feedback).toBe('')
     expect(await permission).toEqual({ outcome: 'selected', optionId: 'once' })
     expect(answer).toHaveBeenCalledTimes(1)
     expect(stop).not.toHaveBeenCalled()
   } else {
+    expect(feedback).toBe('')
     expect(stop).toHaveBeenCalledTimes(1)
     expect(stop).toHaveBeenCalledWith(record.id)
     expect(panel.querySelector('.tc-threads__status')?.textContent).toBe('Resolved')

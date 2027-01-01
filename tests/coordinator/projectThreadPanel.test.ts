@@ -1,16 +1,17 @@
 import type { TaskChutePluginLike } from '@/types'
 import type { ChatItem } from '@/features/ai-task/chat/ChatTranscript'
 import { mountProjectThreadPanel } from '@/features/coordinator/projectThreadPanel'
-import { applyThreadAction, readThreadItems, watchProjectThreads } from '@/features/coordinator/threadFeed'
+import { applyThreadAction, readThreadItems, sameThreadAction, watchProjectThreads } from '@/features/coordinator/threadFeed'
 import { showConfirmModal } from '@/ui/modals/ConfirmModal'
 import type { ThreadList, ThreadRow } from '@/features/coordinator/threadList'
 
 jest.mock('@/features/coordinator/threadFeed', () => ({
-  readThreadItems: jest.fn(), watchProjectThreads: jest.fn(), applyThreadAction: jest.fn(),
+  readThreadItems: jest.fn(), watchProjectThreads: jest.fn(), applyThreadAction: jest.fn(), sameThreadAction: jest.fn(),
 }))
 jest.mock('@/ui/modals/ConfirmModal', () => ({ showConfirmModal: jest.fn() }))
 
 const apply = jest.mocked(applyThreadAction)
+const same = jest.mocked(sameThreadAction)
 const confirm = jest.mocked(showConfirmModal)
 const watch = jest.mocked(watchProjectThreads)
 type Read = (...args: Parameters<typeof readThreadItems>) => Promise<readonly ChatItem[] | undefined | null>
@@ -60,6 +61,7 @@ function delayedRead() {
 }
 
 beforeEach(() => {
+  same.mockReset().mockImplementation((_plugin, _project, before, after) => before === after)
   apply.mockReset().mockResolvedValue('saved')
   confirm.mockReset().mockResolvedValue(false)
   watch.mockReset()
@@ -192,6 +194,57 @@ test('locks a question through redraws, keeps its exact source and blocks action
   expect(apply).toHaveBeenCalledTimes(2)
 })
 
+test.each(['unchanged', 'replaced', 'options changed', 'left and returned', 'failed read'] as const)(
+  'checks the exact operation after a redraw during confirmation: %s', async change => {
+    const { update, fail } = mount()
+    const thread = { ...row('one'), activity: 'waiting' as const }
+    const next = { ...thread }
+    const item = { ...permission, options: permission.options.map(option => ({ ...option })) }
+    same.mockReturnValue(true)
+    read.mockResolvedValue([item])
+    update(list({ waiting: [thread] }))
+    button('Release').click()
+    await read.mock.results[0].value
+    let accept!: (value: boolean) => void
+    confirm.mockReturnValueOnce(new Promise(resolve => { accept = resolve }))
+    button('Allow once').click()
+    if (change === 'replaced') read.mockResolvedValueOnce([{ ...item }])
+    if (change === 'options changed') item.options[0].optionId = 'different'
+    if (change === 'left and returned') button('Back').click()
+    if (change === 'failed read') fail()
+    update(list({ waiting: [next] }))
+    if (change === 'left and returned') button('Release').click()
+    await read.mock.results[1].value
+    button('Allow once').click()
+    expect(confirm).toHaveBeenCalledTimes(1)
+    accept(true)
+    await confirm.mock.results[0].value
+    if (change !== 'unchanged') {
+      expect(apply).not.toHaveBeenCalled()
+      return
+    }
+    expect(same).toHaveBeenCalledWith(plugin, project, thread, next)
+    expect(apply).toHaveBeenCalledTimes(1)
+    const [, , source, action] = apply.mock.calls[0]
+    expect(source).toBe(next)
+    expect(action.kind === 'permission' && action.item).toBe(item)
+    expect(action).toMatchObject({ kind: 'permission', optionId: 'yes' })
+  })
+
+test('does not turn a displayed rejection into a grant when its option changes before the click', async () => {
+  const { update } = mount()
+  const thread = { ...row('one'), activity: 'waiting' as const }
+  const option = { ...permission.options[2] }
+  read.mockResolvedValueOnce([{ ...permission, options: [option] }])
+  update(list({ waiting: [thread] }))
+  button('Release').click()
+  await read.mock.results[0].value
+  option.kind = 'allow_once'
+  button('Do not allow').click()
+  expect(apply).not.toHaveBeenCalled()
+  expect(confirm).not.toHaveBeenCalled()
+})
+
 test('checks a one-time grant again after confirmation, even when the new request looks identical', async () => {
   const { update } = mount()
   const thread = { ...row('one'), activity: 'waiting' as const }
@@ -315,6 +368,23 @@ test('requires explicit confirmation to stop the selected task and handles an un
   expect(apply).toHaveBeenCalledWith(plugin, project, thread, { kind: 'resolve' })
   expect(document.body.textContent).toContain('original chat')
   expect(button('Back')).toBe(document.activeElement)
+})
+
+test.each(['unchanged', 'refreshed', 'visited detail'])('a list confirmation stays with its original row: %s', async change => {
+  const { update } = mount()
+  const thread = row('one')
+  const snapshot = list({ resting: [thread] })
+  update(snapshot)
+  same.mockReturnValue(true)
+  confirm.mockResolvedValue(true)
+  button('Resolve').click()
+  if (change === 'refreshed') update(snapshot)
+  if (change === 'visited detail') {
+    button('Release').click()
+    button('Back').click()
+  }
+  await confirm.mock.results[0].value
+  expect(apply).toHaveBeenCalledTimes(change === 'unchanged' ? 1 : 0)
 })
 
 test('uses the refreshed pin state and reports a changed target or an unexpected failure without retry', async () => {
