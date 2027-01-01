@@ -408,6 +408,7 @@ export class ChatView extends ItemView {
   private restoringTabs?: OpenChatTabs
   private nextLocal = 0
   private readonly home?: BotHomeChat
+  private homeDefault?: AiTaskHost
   private readonly openTabs: OpenChatTabs | null
   /** What was written in the tabs that are not on screen. */
   private readonly drafts: Map<string, ChatDraft>
@@ -425,6 +426,7 @@ export class ChatView extends ItemView {
     if (owner) draftsOf.set(owner, this.drafts)
     this.currentScreen = new CurrentChatScreen(host.app)
     if (onlyBot) {
+      this.homeDefault = this.defaultBotHost()
       this.home = this.botViews()[0]?.home ?? new BotHomeChat(host.app, onlyBot, this.newHomeId())
     }
     const kind = onlyBot || thread ? this.drafts : host.app
@@ -1548,8 +1550,10 @@ export class ChatView extends ItemView {
     if (!id || this.openTabs?.active !== id || !tab || !chat || this.terminal || !this.manager) return
     const launch = homeLaunch.get(this.drafts)
     if (!tab.local && launch?.id !== id) return
-    if (launch?.id === id && launch.picked) return
+    if (chat.hasPickedSettings || (launch?.id === id && launch.picked)) return
     const host = this.defaultBotHost()
+    if (this.homeDefault === host) return
+    this.homeDefault = host
     if (host === tab.host || hasMessages(chat) || chat.undelivered || chat.phase.kind === 'working' ||
         tab.resuming || tab.local?.starting || tab.local?.submitted.length ||
         this.manager.getChatThreads()?.list().some(thread => thread.id === id)) return
@@ -2216,11 +2220,11 @@ export class ChatView extends ItemView {
       return false
     }
     tab.replaces = undefined
-    if (local.pendingSettings) chat.setWantedSettings(local.pendingSettings)
+    if (local.pendingSettings) chat.setWantedSettings(local.pendingSettings, local.hasPickedSettings)
     if (pane.onlyBot) {
       if (tab.id === pane.home?.id) {
         const launch = homeLaunch.get(pane.drafts)
-        homeLaunch.set(pane.drafts, { id: record.id, host: tab.host, picked: launch?.id === tab.id && launch.picked })
+        homeLaunch.set(pane.drafts, { id: record.id, host: tab.host, picked: local.hasPickedSettings || (launch?.id === tab.id && launch.picked) })
       }
       pane.replaceInput(tab.id, record.id)
     }
@@ -2283,7 +2287,7 @@ export class ChatView extends ItemView {
     const isLast = starting ? () => true : this.press({ tab: from, runId: same?.id })
     const open = (runId: string): boolean => {
       const selection = pick?.settings ?? (!same ? chatModelDefaults(settings, wanted, manager.getModelCatalog?.()) : undefined)
-      if (selection) manager.getConversation(runId)?.setWantedSettings(selection)
+      if (selection) manager.getConversation(runId)?.setWantedSettings(selection, false)
       const occupied = !this.onlyBot && !!pick && !!this.chatTabOf(runId)?.draft
       if (this.onlyBot && !pick && !from) this.moveReturnedDraft(runId)
       this.openRun(runId)
@@ -3781,6 +3785,9 @@ export class ChatView extends ItemView {
   /** Puts the chat in the pane, also under a terminal or beside the list, which stay as they are. */
   private fill(tab: PaneChat, shown: Shown, conversation: ChatConversation): void {
     const changed = () => {
+      if (this.home?.id === tab.id && conversation.hasPickedSettings) {
+        homeLaunch.set(this.drafts, { id: tab.id, host: tab.host, picked: true })
+      }
       if (!this.onlyBot && conversation.sessionId && tab.initialQueue?.task) {
         tab.initialQueue.ticket.cancel()
         tab.initialQueue = undefined

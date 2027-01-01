@@ -734,10 +734,12 @@ test('switching a running blank Home in two panes starts only one replacement', 
   expect(sent()).toEqual([])
 })
 
-async function useBotAi(p: Pane, ai: typeof AI_TASK_HOSTS[number]) {
-  const host = p.view['host']
-  const bots = { ...host.bots!()!, host: () => ai }
-  host.bots = () => bots
+async function useBotAi(ai: typeof AI_TASK_HOSTS[number]) {
+  for (const pane of world.panes) {
+    const host = pane.view['host']
+    const bots = { ...host.bots!()!, host: () => ai }
+    host.bots = () => bots
+  }
   for (const update of world.botUpdates) update()
   await pass()
 }
@@ -745,7 +747,7 @@ async function useBotAi(p: Pane, ai: typeof AI_TASK_HOSTS[number]) {
 test('Home follows a change of the Bot AI before the first message, keeping its attachments', async () => {
   const p = await open()
   await picture(p)
-  await useBotAi(p, 'codex')
+  await useBotAi('codex')
   expect(p.find('.ai-chat-model-picker__trigger')!.getAttribute('aria-label')).toContain('Codex')
   expect(images(p)).toBe(1)
   expect(world.processes).toHaveLength(0)
@@ -758,7 +760,7 @@ test('a Home AI picked in the composer takes precedence over the Bot setting', a
   const p = await open()
   await pickAi(p, 'codex')
   write(p, '/plan')
-  await useBotAi(p, 'cursor')
+  await useBotAi('cursor')
   expect(p.input?.value).toBe('/plan')
   await send(p, 'chosen')
   expect(world.processes.map(a => a.host)).toEqual(['codex'])
@@ -768,7 +770,7 @@ test('a Bot AI change leaves an unsent draft once and starts the new AI on the n
   const p = await open()
   write(p, 'first')
   await pass()
-  await useBotAi(p, 'codex')
+  await useBotAi('codex')
   expect(p.input?.value).toBe('first')
   expect(world.processes.filter(a => a.isAlive)).toHaveLength(0)
   write(p, 'first edit')
@@ -781,7 +783,7 @@ test('a Bot AI change while Home is in the background applies on return', async 
   const p = await open()
   write(p, '/plan')
   await add(p)
-  await useBotAi(p, 'codex')
+  await useBotAi('codex')
   await toHome(p)
   expect(p.input?.value).toBe('/plan')
   expect(p.find('.ai-chat-model-picker__trigger')!.getAttribute('aria-label')).toContain('Codex')
@@ -812,4 +814,92 @@ test('two presses on an unreadable Home leave a single explanation', async () =>
   p.tabs[0].button!.click()
   await pass()
   expect(p.el.textContent.split('The previous chat could not be read.')).toHaveLength(2)
+})
+
+function offerHomeSettings() {
+  const start = AgentProcess.prototype.newSession
+  jest.spyOn(AgentProcess.prototype, 'newSession').mockImplementation(async function (this: AgentProcess) {
+    const modes = this.host === 'codex' ? ['agent', 'read-only'] : ['auto', 'plan', 'default']
+    this.configOptions = [
+      { type: 'select', id: 'mode', category: 'mode', name: 'Mode', currentValue: modes[0], options: modes.map(value => ({ value, name: value })) },
+      { type: 'select', id: 'model', category: 'model', name: 'Model', currentValue: 'sonnet', options: [{ value: 'sonnet', name: 'Sonnet' }, { value: 'opus', name: 'Opus' }] },
+      { type: 'select', id: 'thought_level', category: 'thought_level', name: 'Effort', currentValue: 'low', options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }] },
+    ]
+    return start.call(this)
+  })
+}
+
+test.each([
+  ['claude', 'plan', 'codex', 1],
+  ['claude', 'default', 'codex', 2],
+  ['codex', 'read-only', 'claude', 1],
+] as const)('Home sends with %s %s after the Bot switches to %s in %i pane(s)', async (from, mode, to, panes) => {
+  offerHomeSettings()
+  const p = await open()
+  await useBotAi(from)
+  write(p, 'restricted')
+  await pass()
+  const other = panes === 2 ? await open() : p
+  await other.view['conversation']!.setOption('mode', mode, 'picker')
+  await pass()
+  await add(p)
+  await useBotAi(to)
+  await toHome(p)
+  p.input!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
+  await pass()
+  expect(world.processes.filter(a => a.messages.length).map(a =>
+    [a.host, a.configOptions.find(o => o.id === 'mode')?.currentValue, a.messages])).toEqual([[from, mode, ['restricted']]])
+})
+
+test.each(['before', 'during', 'after'] as const)('a model chosen %s launch pins Home even after its run stops', async when => {
+  offerHomeSettings()
+  const p = await open()
+  const choose = () => p.view['conversation']!.setWantedSettings({ model: 'opus', modelSource: 'explicit' })
+  if (when === 'before') choose()
+  write(p, 'keep this')
+  if (when === 'during') choose()
+  await pass()
+  if (when === 'after') choose()
+  await pass()
+  await useBotAi('codex')
+  expect(world.processes.filter(a => a.isAlive).map(a => a.host)).toEqual(['claude'])
+  expect(world.processes[0].configOptions.find(o => o.id === 'model')?.currentValue).toBe('opus')
+  world.manager!.stopRun(world.manager!.getRuns()[0].id)
+  await pass()
+  await add(p)
+  await toHome(p)
+  await useBotAi('cursor')
+  expect(p.find('.ai-chat-model-picker__trigger')!.getAttribute('aria-label')).toContain('Claude')
+  expect(p.input?.value).toBe('keep this')
+  write(p, '')
+  restart(p).click()
+  await pass()
+  expect(p.find('.ai-chat-model-picker__trigger')!.getAttribute('aria-label')).toContain('Cursor')
+  expect(sent()).toEqual([])
+})
+
+test.each(['model', 'effort'] as const)('a %s picked in another Home pane before launch protects the AI across launch', async setting => {
+  offerHomeSettings()
+  const p = await open()
+  const other = await open()
+  other.view['conversation']!.setWantedSettings(setting === 'model'
+    ? { model: 'opus', modelSource: 'explicit' }
+    : { thought_level: 'high', effortSource: 'explicit' })
+  await useBotAi('codex')
+  expect(p.find('.ai-chat-model-picker__trigger')!.getAttribute('aria-label')).toContain('Claude')
+  write(other, 'mine')
+  await pass()
+  await useBotAi('cursor')
+  expect(world.processes.filter(a => a.isAlive).map(a => a.host)).toEqual(['claude'])
+  expect([p.input?.value, other.input?.value]).toEqual(['', 'mine'])
+})
+
+test('reopening a saved empty Home keeps its AI until the Bot setting changes', async () => {
+  world['storage'].set(homeKey, [{ botId: world.bot.id, createdAt: world.bot.createdAt, id: 'new:codex:saved' }])
+  const p = await open()
+  await useBotAi('claude')
+  expect(p.find('.ai-chat-model-picker__trigger')!.getAttribute('aria-label')).toContain('Codex')
+  await useBotAi('cursor')
+  expect(p.find('.ai-chat-model-picker__trigger')!.getAttribute('aria-label')).toContain('Cursor')
+  expect(world.processes).toHaveLength(0)
 })
