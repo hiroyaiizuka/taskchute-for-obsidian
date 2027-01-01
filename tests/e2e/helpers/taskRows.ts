@@ -87,7 +87,7 @@ const ai = ["ai_task: true", "ai_task_host: claude"]
 type RowPlan = { file: string; state: "idle" | "running" | "done"; extra: string[] }
 /** One day with every kind of row. */
 const MIXED_DAY = {
-  idle: { file: at(`${LONG} 1`), state: "idle", extra: [estimate] },
+  idle: { file: at(`${LONG} 1`), state: "idle", extra: [estimate, 'scheduled_time: "13:00"'] },
   shortWithGoal: { file: at("机を拭く"), state: "idle", extra: [estimate, goal] },
   shortProject: { file: at("床を拭く"), state: "idle", extra: ['project: "[[講座]]"', "estimatedMinutes: 10"] },
   noEstimate: { file: at(`${LONG} 2`), state: "idle", extra: [inProject] },

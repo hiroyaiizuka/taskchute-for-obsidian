@@ -73,13 +73,31 @@ async function expectAligned(page: Page, widths: number[], { mouse, twoLines = [
 
 /** With the estimates off the columns still line up, and the names get the room the estimates took. */
 async function expectAlignedWithoutEstimates(page: Page, mouse: boolean, withEstimates: Record<number, number>): Promise<void> {
+  const idle = mixedDayRow(page, "idle")
+  const start = idle.locator(".task-time-start")
+  await expect(start).toHaveText("13:00")
   await setEstimates(page, false)
+  await expect(start).toHaveText("--:--")
+  await page.mouse.move(2, 2)
+  const clock = idle.locator(".task-time-range")
+  await expect(clock).toHaveCSS("opacity", "0")
+  if (mouse) {
+    await idle.hover()
+    await expect(clock).toHaveCSS("opacity", "1")
+    await start.click()
+    const input = page.locator(".taskchute-time-popup-input")
+    await expect(input).toHaveValue("")
+    await input.fill("08:15")
+    await page.locator(".taskchute-time-popup-btn-cancel").click()
+  }
   const widths = [1100, 901, 900, 840, 760, 575]
   const names = await expectAligned(page, [1680, 1440, ...widths], { mouse })
   for (const width of widths) {
     // An estimate is 64px wide, with a gap of 8px before it.
     expect.soft(names[width] - withEstimates[width], `room the names gained in a ${width}px list`).toBeGreaterThan(70)
   }
+  await setEstimates(page, true)
+  await expect(start).toHaveText("13:00")
 }
 
 /** The running row's link would start a browser, whose window can cover the mouse and take the hover off a grip. */

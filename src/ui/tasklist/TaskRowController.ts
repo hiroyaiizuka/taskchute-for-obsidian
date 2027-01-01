@@ -220,7 +220,9 @@ export default class TaskRowController {
       attr: { title: this.host.tv('tooltips.stopTime', 'End time') },
     })
 
-    const scheduledTime = inst.state === 'idle' ? inst.task.scheduledTime : undefined
+    const scheduledTime = inst.state === 'idle' && this.host.isEstimateEnabled?.() !== false
+      ? inst.task.scheduledTime
+      : undefined
     // Determine if we have time values to show
     const hasTimeValues = Boolean(inst.startTime || inst.stopTime || scheduledTime)
 
