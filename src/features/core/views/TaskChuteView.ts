@@ -195,6 +195,8 @@ interface TimerStartSnapshot {
   dispatchedTimer?: string
 }
 
+const resumedTimers = new WeakMap<AiRunRecord, { before: TimerStartSnapshot; duplicate: boolean }>()
+
 const isHeldByAnotherNote = (error: unknown): boolean =>
   error instanceof AiRunAlreadyActiveError && error.byAnotherNote
 /** Automatic starts held for their folder, told once per app session (LEV-390). */
@@ -1547,17 +1549,17 @@ export class TaskChuteView
   private async rollbackAiTimerStart(
     inst: TaskInstance,
     snapshot: TimerStartSnapshot,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const key = timerKey(inst)
-    if (snapshot.dispatchedTimer && snapshot.dispatchedTimer !== key) return
+    if (snapshot.dispatchedTimer && snapshot.dispatchedTimer !== key) return false
     const timer = timerSelector(inst, this.getCurrentDateString())
     try {
-      if (await this.removeRunningTaskRecord(timer) === 0) return
-      if (inst.state !== 'running' || timerKey(inst) !== key) return
+      if (await this.removeRunningTaskRecord(timer) === 0) return false
+      if (inst.state !== 'running' || timerKey(inst) !== key) return false
     } catch (error) {
       console.warn('[TaskChuteView] AI timer rollback failed', error)
       new Notice(this.tv('notices.taskStopFailed', 'Failed to stop task'))
-      return
+      return false
     }
     inst.state = snapshot.state
     inst.startTime = snapshot.startTime
@@ -1573,6 +1575,7 @@ export class TaskChuteView
     }
 
     this.renderTaskList()
+    return true
   }
 
   /**
@@ -1988,6 +1991,9 @@ export class TaskChuteView
           await rollbackMaterializedTarget()
           return null
         }
+        if (choice && isSessionChoice(choice) && choice.session.resumeSessionId) {
+          resumedTimers.set(record, { before: { ...preStartSnapshot, currentInstance: null }, duplicate: !!materializedTarget })
+        }
       } else {
         this.maybeStartAiRunForInstance(currentTarget)
       }
@@ -2180,8 +2186,18 @@ export class TaskChuteView
   }
 
   /** Stops the timer a chat was started with, also one of another day; with `endedAt`, that one alone, as of then. */
-  async stopTaskOfRun(record: AiRunRecord, endedAt?: Date): Promise<void> {
+  async stopTaskOfRun(record: AiRunRecord, endedAt?: Date, cancelStart?: boolean): Promise<void> {
     const own = await this.timerOfRun(record)
+    if (cancelStart) {
+      const start = resumedTimers.get(record)
+      if (!own || !start || !record.instanceId || own.instanceId !== record.instanceId ||
+          own.state !== 'running' || start.before.dispatchedTimer !== timerKey(own)) return
+      const removed = await this.rollbackAiTimerStart(own, start.before)
+      if (removed && start.duplicate && this.rowAfterReload(own).state === 'idle') {
+        await this.taskMutationService.rollbackDuplicateInstance(own)
+      }
+      return
+    }
     if (own) await (endedAt ? this.stopInstanceFor('cli-ended', own, endedAt) : this.stopInstance(own))
     if (own || endedAt || !holdsTask(record)) return
     const visibleTarget = this.findRunningInstanceForAiRun(record)

@@ -877,4 +877,40 @@ describe('finishing Obsidian settings saves before the reload of an update', () 
       expect(jest.getTimerCount()).toBe(0)
     })
   })
+
+  test.each([
+    { writeMs: 7_900, atReload: SAVED[LIST], warnings: 0 },
+    { writeMs: 8_100, atReload: '', warnings: 1 },
+  ])('updating from API 12 while a finite plugin list write takes $writeMs ms', async ({ writeMs, atReload, warnings }) => {
+    const obsidian = new FakeObsidian()
+    obsidian.writeMs = writeMs
+    obsidian.plugins.requestSaveConfig()
+    leaveManager(obsidian, 12)
+    start(obsidian)
+
+    await jest.advanceTimersByTimeAsync(7_899)
+    expect(obsidian.events).toEqual([`write ${LIST}`])
+    await jest.advanceTimersByTimeAsync(301)
+    expect(obsidian.events).toEqual([`write ${LIST}`, 'detach', 'app:reload'])
+    expect(obsidian.filesAtReload?.[LIST]).toBe(atReload)
+    expect(obsidian.files.get(LIST)).toBe(SAVED[LIST])
+    expect(warn).toHaveBeenCalledTimes(warnings)
+  })
+
+  test('after retiring API 12 the next window and a plugin toggle request no more reloads', async () => {
+    const previous = new FakeObsidian()
+    leaveManager(previous, 12)
+    start(previous)
+    await jest.advanceTimersByTimeAsync(1_500)
+    expect(previous.events).toEqual(['detach', 'app:reload'])
+
+    const next = new FakeObsidian()
+    const Current = readAgain()
+    await start(next, Current).loaded
+    leaveManager(next, 13)
+    toggleOff(next)
+    await toggleOn(next, readAgain())
+    await jest.advanceTimersByTimeAsync(12_000)
+    expect(next.events.filter(event => !event.startsWith('write'))).toEqual([])
+  })
 })
