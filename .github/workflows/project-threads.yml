@@ -1,0 +1,70 @@
+name: Project threads in isolated Obsidian
+on:
+  push:
+    branches: [verify/project-threads]
+    paths: ['.github/workflows/project-threads.yml', 'tests/e2e/specs/bots/project-threads.spec.ts']
+permissions:
+  contents: read
+env:
+  PRODUCT: 9533794dcd8deeb2e9ea4466e0a9ca7f9e70ad13
+jobs:
+  desktop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Build the pinned source and run the selected specs
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 -o DPkg::Lock::Timeout=120 update -qq >/dev/null
+          sudo apt-get -o Acquire::Retries=3 -o DPkg::Lock::Timeout=120 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libnspr4 libasound2t64 >/dev/null
+          home="$(mktemp -d)"
+          test "$home" != "$HOME"
+          env -i PATH="$PATH" HOME="$home" USERPROFILE="$home" LANG=C.UTF-8 SHELL=/bin/bash CI=true GITHUB_ACTIONS=true TZ=Asia/Tokyo \
+            PRODUCT="$PRODUCT" bash -eu -o pipefail <<'CHECK'
+          node -e 'if (require("os").homedir() !== process.env.HOME || process.env.HOME === "/home/runner") process.exit(1)'
+          evidence="$PWD/evidence"
+          mkdir -p "$evidence" "$HOME/tree"
+          spec=tests/e2e/specs/bots/project-threads.spec.ts
+          sha="$PRODUCT"
+          specs=(specs/bots/project-threads.spec.ts)
+          flags=(--grep "project threads show only")
+          test "$(git rev-parse "$sha^{commit}")" = "$sha"
+          echo "$sha" | tee "$evidence/commit.txt"
+          git archive "$sha" | tar -xf - -C "$HOME/tree"
+          cp "$spec" "$HOME/tree/$spec"
+          cd "$HOME/tree"
+          (( ${#specs[@]} > 0 ))
+          for f in "${specs[@]}"; do test -s "tests/e2e/$f"; echo "$f"; done
+          npm ci --ignore-scripts --no-audit --no-fund >/dev/null
+          npm run build
+          export TASKCHUTE_E2E_SKIP_BUILD=1 TASKCHUTE_E2E_CACHE="$HOME/cache"
+          xvfb-run -a npm run test:e2e -- "${specs[@]}" "${flags[@]}" --list --reporter=list | tee "$evidence/selected.txt"
+          expected=1
+          grep -Eq "^Total: 1 test(s)? in " "$evidence/selected.txt" || exit 1
+          set +e
+          xvfb-run -a -s "-screen 0 3200x1080x24" npm run test:e2e -- "${specs[@]}" "${flags[@]}" --workers=1 --retries=0 --reporter=list 2>&1 | tee "$evidence/run.txt"
+          code="${PIPESTATUS[0]}"
+          set -e
+          if test -d e2e-results/output; then
+            find e2e-results/output -name '*.png' -exec cp '{}' "$evidence/" \;
+            find e2e-results/output -name 'error-context.md' -exec cat '{}' \; > "$evidence/errors.txt"
+          fi
+          grep -Eq "^[[:space:]]*${expected} passed" "$evidence/run.txt" || exit 1
+          exit "$code"
+          CHECK
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: project-threads
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 14
