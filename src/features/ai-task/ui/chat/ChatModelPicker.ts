@@ -1,4 +1,4 @@
-import { t, type TranslationKey } from '@/i18n'
+import { t } from '@/i18n'
 import type { TaskChuteSettings } from '@/types'
 import { createIconSpan } from '@/ui/icons'
 import { MANUAL_MODE_OPTION } from '@/features/ai-task/acp/acpAgents'
@@ -223,7 +223,7 @@ export class ChatModelPicker {
     for (const { value, name } of models) {
       const pastDefault = provisional !== undefined && host === conversation.host && conversation.phase.kind === 'ended' && value === ''
       const title = pastDefault && pending?.model
-        ? t('aiChat.keepConversationModel' as TranslationKey, 'Keep this conversation’s model')
+        ? t('aiChat.keepConversationModel', 'Keep this conversation’s model')
         : agentText(name)
       if (![value, title].some((part) => part.toLowerCase().includes(query))) continue
       matches++
@@ -278,7 +278,8 @@ export class ChatModelPicker {
       this.trigger.focus()
     } else if (key === 'Enter' && active === search) {
       const selected = models.find((button) => button.getAttribute('aria-pressed') === 'true')
-      ;(selected ?? models[0])?.click()
+      if (selected) selected.click()
+      else if (search.value.trim()) models[0]?.click()
     } else if ((key === 'ArrowDown' || key === 'ArrowUp') && active?.hasAttribute('data-host')) {
       const hosts = buttons.filter((button) => button.hasAttribute('data-host'))
       const next = hosts.findIndex((button) => button === active) + (key === 'ArrowDown' ? 1 : -1)

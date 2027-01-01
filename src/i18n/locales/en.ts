@@ -2102,6 +2102,7 @@ export const en = {
       ask: "Continue",
     },
     applyModel: "Apply",
+    keepConversationModel: "Keep this conversation’s model",
     modelsUnavailable: "This AI did not offer any models. Try another AI.",
     modelsLoading: "Getting models…",
     modelsFailed: "Could not get the model list.",

@@ -3349,8 +3349,8 @@ export class ChatView extends ItemView {
       // Panes can share a replay. A stopped run's queue stays with its tab until a new run takes it.
       const held = shown.kind === 'past' && tab.conversation?.queue.length ? tab.conversation : undefined
       const unsent = shown.kind === 'past' && !held ? this.unsentOf(conversation) : undefined
-      if (!held && tab.conversation) conversation.takeQueue(tab.conversation, tab.modelSource)
-      else if (tab.modelSource) conversation.takeResumePick(tab.modelSource)
+      if (!held && tab.conversation) conversation.takeQueue(tab.conversation, null)
+      if (tab.modelSource && conversation.phase.kind === 'ended') conversation.takeResumePick(tab.modelSource)
       tab.modelSource = undefined
       if (!held) tab.conversation = conversation
       this.unwatchConversation = conversation.onChange(changed)
@@ -3875,6 +3875,7 @@ export class ChatView extends ItemView {
     // Another pane may have gone on with it meanwhile.
     const live = sessionId === undefined ? undefined : this.liveRun(conversation.host, sessionId)
     if (live) {
+      if (conversation.pendingSettings) manager.getConversation(live.id)?.takeResumePick(conversation)
       this.openRun(live.id)
       return this.shown === shown ? this.screen?.composer.restore(draft) : this.send(draft, source)
     }
