@@ -10,14 +10,14 @@ import { ThreadListStore, type ThreadList, type ThreadRow } from './threadList'
 import { lastReply, threadSources, type ThreadInput, type ThreadRun, type ThreadSource } from './threadSources'
 
 // A sign-in may leave two sessions for one chat. Only a matching run can choose between them.
-function sessions(manager: AiTaskManager, threads: ChatThread[]): ChatThread[] {
+function sessions(manager: AiTaskManager, threads: ChatThread[]): ThreadInput['local'] {
   const groups = new Map<string, ChatThread[]>()
   for (const thread of threads) {
     const rows = groups.get(thread.id) ?? []
     rows.push(thread)
     groups.set(thread.id, rows)
   }
-  return [...groups.values()].flatMap(rows => {
+  return [...groups.values()].flatMap((rows): ThreadInput['local'] => {
     const first = rows[0]
     if (rows.length === 1 || rows.some(t => t.host !== first.host || t.project !== first.project ||
       t.task !== first.task || t.role !== first.role || t.goal !== first.goal || t.bot !== first.bot ||
@@ -26,7 +26,9 @@ function sessions(manager: AiTaskManager, threads: ChatThread[]): ChatThread[] {
       const run = manager.liveRunOf(t.id, t.sessionId)
       return run?.host === t.host && run.sessionId === t.sessionId
     })
-    return matching.length === 1 ? matching : rows
+    if (matching.length === 1) return matching
+    if (first.startedAt === undefined) return rows
+    return [{ ...first, sessionId: undefined, sessions: rows.map(t => t.sessionId) }]
   })
 }
 
@@ -54,34 +56,42 @@ async function historyFor(manager: AiTaskManager, only: Set<string>, current: ()
   await history.refresh()
   if (!current()) return []
   const { items } = await history.page({ folder, only, limit: only.size + 1 })
+  const missing = new Set(only)
+  for (const item of items) missing.delete(threadKey(item.host, item.id))
+  if (missing.size && current()) {
+    const archived = await history.page({ folder, only: missing, archived: true, limit: missing.size + 1 })
+    items.push(...archived.items)
+  }
   return current() ? items : []
 }
 
-type Binding = { plugin: TaskChutePluginLike; source: ThreadSource; current: () => boolean }
+type Binding = { plugin: TaskChutePluginLike; source: ThreadSource; current: () => boolean; superseded: () => boolean }
 const bindings = new WeakMap<ThreadRow, Binding>()
 
+/** Null means a newer list is taking over this same chat. Undefined means no verified history. */
 export async function readThreadItems(
   plugin: TaskChutePluginLike, project: string, row: ThreadRow,
-): Promise<readonly ChatItem[] | undefined> {
+): Promise<readonly ChatItem[] | undefined | null> {
   const binding = bindings.get(row)
   const manager = plugin.aiTaskManager
   if (!manager || !binding || binding.plugin !== plugin || project !== row.chat.project) return
   const { sessionId, live } = binding.source
   const { id, host, startedAt, role, task } = row.chat
-  const current = () => {
-    if (!binding.current()) return false
+  const sameOwner = () => {
     const fresh = threadSources(snapshot(plugin, project, manager)).find(s => s.chat.id === id)
     return fresh?.chat.host === host && fresh.chat.startedAt === startedAt && fresh.chat.role === role &&
       fresh.chat.task === task && fresh.sessionId === sessionId && fresh.live === live
   }
   try {
-    if (!current()) return
+    if (!binding.current() || !sameOwner()) return
     if (live?.items.length) return live.items
     if (!sessionId) return
-    const found = await historyFor(manager, new Set([threadKey(host, sessionId)]), current)
-    if (found.length !== 1 || found[0].host !== host || found[0].id !== sessionId) return
-    const past = await manager.readPastChat(found[0])
-    if (past?.session.host === host && past.session.id === sessionId && current()) return past.items ?? undefined
+    const found = await historyFor(manager, new Set([threadKey(host, sessionId)]), binding.current).catch(() => [])
+    if (!binding.current()) return binding.superseded() && sameOwner() ? null : undefined
+    if (found.length !== 1 || found[0].host !== host || found[0].id !== sessionId || !sameOwner()) return
+    const past = await manager.readPastChat(found[0]).catch(() => null)
+    if (!binding.current()) return binding.superseded() && sameOwner() ? null : undefined
+    if (past?.session.host === host && past.session.id === sessionId && sameOwner()) return past.items ?? undefined
   } catch { return }
 }
 
@@ -113,6 +123,7 @@ export function watchProjectThreads(
     const list = await store.read()
     const sources = store.sources()
     const current = () => !disposed && revision === turn && available() && store.sources() === sources
+    const superseded = () => !disposed && revision !== turn && available()
     if (!list || !sources || !current()) return
     const missing = new Map<string, string>()
     const publish = () => {
@@ -130,7 +141,7 @@ export function watchProjectThreads(
             const summary = previews.get(key)
             if (summary) row = Object.freeze({ ...row, summary })
           }
-          bindings.set(row, { plugin, source, current })
+          bindings.set(row, { plugin, source, current, superseded })
           return row
         })
       }

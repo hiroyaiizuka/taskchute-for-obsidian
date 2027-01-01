@@ -145,7 +145,8 @@ test.each([false, true])('during a slow history read an update supersedes the ro
   const pending = readThreadItems(plugin, project, row)
   await world.pass(100)
   expect(world.waits[0].what).toBe('file')
-  await shared.change(id, () => ({ ...chat, project: moved ? other : project }))
+  const changed = moved ? id : 'ai-run-2-2'
+  await shared.change(changed, () => ({ ...chat, id: changed, project: other }))
   world.holding = null
   world.waits[0].answer(true)
   if (moved) expect(await pending).toBeUndefined()
@@ -179,7 +180,7 @@ test('sign-in can leave two sessions of the same chat: keep the row but show tex
   watch()
   await world.pass(100)
   const [unresolved] = latest().groups.resting
-  expect(Object.values(latest().groups).flat()).toEqual([expect.objectContaining({ chat: expect.objectContaining({ id }) })])
+  expect(Object.values(latest().groups).flat().map(row => row.chat.id)).toEqual([id])
   expect(unresolved.summary).toBeUndefined()
   expect(await readThreadItems(plugin, project, unresolved)).toBeUndefined()
   const record = await manager.resumeAgentSession({ host, sessionId, name: 'Resumed', cwd: '/vault' })

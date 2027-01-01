@@ -10,7 +10,10 @@ import { threadCompletion, type ThreadExecution } from './threadCompletion'
 import type { QuestionSource } from './threadQuestions'
 
 type Chat = ThreadFacts['chat']
-type Local = ChatThread & Pick<Chat, 'role'> & { items?: readonly ChatItem[] }
+type Local = Omit<ChatThread, 'sessionId'> & (
+  | { sessionId: string; sessions?: never; items?: readonly ChatItem[] }
+  | { sessionId?: never; sessions: readonly string[]; items?: never }
+)
 type Run = Pick<AiRunRecord, 'id' | 'host' | 'mode' | 'origin' | 'taskName' | 'taskPath' | 'taskId' | 'instanceId' |
   'sessionId' | 'startedAt' | 'turns' | 'replyEndedAt' | 'usedAt' | 'resumedAt'>
 
@@ -48,6 +51,10 @@ export function lastReply(items: readonly ChatItem[] = []): string | undefined {
   }
 }
 
+function sessionIds(local: Local): readonly string[] {
+  return local.sessions ?? [local.sessionId]
+}
+
 function matches(chat: Chat, local: Local | undefined, { record, live, role }: ThreadRun): boolean {
   const { origin, sessionId } = record
   if (record.mode !== 'chat' || record.host !== chat.host || role === 'coordinator') return false
@@ -56,7 +63,7 @@ function matches(chat: Chat, local: Local | undefined, { record, live, role }: T
   if (record.taskPath && record.taskPath !== chat.task) return false
   if (!record.taskPath && (record.taskId !== undefined || record.instanceId !== undefined)) return false
   if (live && (live.host !== chat.host || live.sessionId !== sessionId)) return false
-  if (local && sessionId !== local.sessionId) return false
+  if (local && (!sessionId || !sessionIds(local).includes(sessionId))) return false
   if (record.id === chat.id) return record.startedAt === chat.startedAt
   return !!local && !!sessionId && record.startedAt >= chat.startedAt
 }
@@ -99,10 +106,11 @@ export function threadSources(input: ThreadInput): ThreadSource[] {
   }
   for (const local of input.local) {
     const row = entry(local.id)
-    if (row.local || !local.sessionId.trim() || local.bot !== undefined || local.goal !== undefined ||
+    const sessions = sessionIds(local)
+    if (row.local || !sessions.length || sessions.some(key => !key.trim()) || local.bot !== undefined || local.goal !== undefined ||
         local.role === 'coordinator') row.conflict = true
     row.local = local
-    claim(`${local.host}:${local.sessionId}`, local.id)
+    for (const session of sessions) claim(`${local.host}:${session}`, local.id)
   }
   for (const run of input.runs) {
     const { chatId, record } = run
@@ -129,14 +137,15 @@ export function threadSources(input: ThreadInput): ThreadSource[] {
     const stop = input.stops?.get(id)
     if (stop) source.completion = threadCompletion(chat, stop.execution, stop.month)
     result.push(source)
-    if (owners.get(id) !== id || (local && owners.get(`${local.host}:${local.sessionId}`) !== id)) continue
+    if (owners.get(id) !== id || (local && sessionIds(local).some(session =>
+      owners.get(`${local.host}:${session}`) !== id))) continue
     const valid = runs.filter(run => matches(chat, local, run) && owners.get(run.record.id) === id &&
       (!run.record.sessionId || owners.get(`${run.record.host}:${run.record.sessionId}`) === id))
     const original = valid.filter(run => run.record.id === id)
     const first = (source.completion && stop?.execution.run) ?? (original.length === 1 ? original[0].record : undefined)
     const sameTask = (r: Run) => !!first && r.taskPath === first.taskPath && r.taskId === first.taskId &&
       r.instanceId === first.instanceId
-    const verified = current && valid.includes(current) && owners.get(currentRunId(current.record)) === id &&
+    const verified = !local?.sessions && current && valid.includes(current) && owners.get(currentRunId(current.record)) === id &&
       (!current.record.taskPath || sameTask(current.record)) ? current : undefined
     if (verified) {
       const { record, live } = verified
@@ -146,7 +155,7 @@ export function threadSources(input: ThreadInput): ThreadSource[] {
       source.sessionId = local?.sessionId
       if (live) source.activity = chatActivity(live)
       source.summary = lastReply(live?.items) ?? lastReply(local?.items)
-    } else if (!runs.length) {
+    } else if (!runs.length && !local?.sessions) {
       source.sessionId = local?.sessionId
       source.summary = lastReply(local?.items)
     }
