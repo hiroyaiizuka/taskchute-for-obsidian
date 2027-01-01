@@ -542,6 +542,24 @@ describe('ChatModelPicker (LEV-818)', () => {
     await expect(answer).resolves.toEqual({ outcome: 'selected', optionId: 'yes' })
   })
 
+  test('keeps the compact effort choice when navigating from the last model', async () => {
+    const { trigger, calls } = await startChat()
+    jest.spyOn(Element.prototype, 'scrollWidth', 'get').mockReturnValue(1100)
+    trigger.click()
+    const select = pickerDialog()!.querySelector('select')
+    expect(select).not.toBeNull()
+    select!.value = 'high'
+    select!.dispatchEvent(new Event('change'))
+    const search = pickerDialog()!.querySelector('input')!
+    search.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))
+    expect(document.activeElement?.getAttribute('data-model-id')).toBe('haiku')
+    document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))
+    expect(document.activeElement?.getAttribute('data-model-id')).toBe('sonnet')
+    ;(document.activeElement as HTMLButtonElement).click()
+    await settle()
+    expect(calls).toEqual(['newSession:run-1', 'setConfig:model=sonnet', 'setConfig:thought_level=high'])
+  })
+
   test.each([
     ['cursor', MANUAL_MODE_OPTION, ['Default model', 'Saved Cedar']],
     ['cursor', { ...MANUAL_MODE_OPTION }, []],

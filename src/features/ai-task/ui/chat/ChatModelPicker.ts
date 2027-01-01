@@ -123,6 +123,7 @@ export class ChatModelPicker {
     this.unsubscribe?.()
     this.unsubscribe = undefined
     this.trigger.ownerDocument.removeEventListener('pointerdown', this.outside, true)
+    this.trigger.ownerDocument.defaultView?.removeEventListener('resize', this.resize)
     this.popup.el.remove()
     this.popup = undefined
     this.trigger.setAttr('aria-expanded', 'false')
@@ -132,6 +133,8 @@ export class ChatModelPicker {
     const path = event.composedPath()
     if (this.popup && !path.includes(this.popup.el) && !path.includes(this.trigger)) this.close()
   }
+
+  private readonly resize = (): void => this.draw()
 
   private open(): void {
     const doc = this.trigger.ownerDocument
@@ -151,6 +154,7 @@ export class ChatModelPicker {
     search.addEventListener('input', () => this.draw())
     el.addEventListener('keydown', (event) => this.handleKey(event))
     doc.addEventListener('pointerdown', this.outside, true)
+    doc.defaultView?.addEventListener('resize', this.resize)
     this.trigger.setAttr('aria-expanded', 'true')
     this.draw()
     search.focus()
@@ -200,6 +204,9 @@ export class ChatModelPicker {
       if (host !== conversation.host) this.options.onOpenNewTab(host, changed ? settings : pending ?? {})
       else if (changed) conversation.setWantedSettings(settings)
     }
+    const warning = popup.effort && !efforts.some(({ value }) => value === popup.effort)
+      ? list.createSpan({ text: t('aiChat.notice.effortUnavailable', 'The selected effort is unavailable. Choose another effort.') })
+      : undefined
     if (provisional) showCatalogStatus(list, provisional, () => void catalog.refresh(host))
     let matches = 0
     for (const { value, name } of models) {
@@ -218,20 +225,14 @@ export class ChatModelPicker {
       list.createSpan({ text: t('aiChat.noCommands', 'Nothing matches') })
     }
     const footer = body.createDiv({ cls: 'ai-chat-model-picker__footer' })
-    if (efforts.length) footer.createSpan({ text: t('goals.aiPicker.effortItem', 'Effort') })
-    const warning = popup.effort && !efforts.some(({ value }) => value === popup.effort)
-      ? footer.createSpan({ text: t('aiChat.notice.effortUnavailable', 'The selected effort is unavailable. Choose another effort.') })
-      : undefined
-    for (const { value, name } of efforts) {
-      const button = textButton(footer, agentText(name), () => {
-        popup.effort = value
-        warning?.remove()
-        footer.querySelectorAll('[data-effort]').forEach((other) => other.setAttribute('aria-pressed', String(other === button)))
-      }, 'ai-chat-model-picker__effort')
-      button.dataset['effort'] = value
-      button.setAttr('aria-pressed', String((popup.effort ?? level) === value))
-    }
+    const label = t('goals.aiPicker.effortItem', 'Effort')
+    if (efforts.length) footer.createSpan({ text: label })
+    const row = footer.createDiv({ cls: 'ai-chat-model-picker__efforts' })
     textButton(footer, t('aiChat.applyModel', 'Apply'), () => choose(), 'mod-cta')
+    if (efforts.length) drawEfforts(row, label, efforts, popup.effort ?? level, value => {
+      popup.effort = value
+      warning?.remove()
+    })
     if (focused) search.focus()
   }
 
@@ -266,4 +267,24 @@ export class ChatModelPicker {
     event.preventDefault()
     event.stopPropagation()
   }
+}
+
+function drawEfforts(row: HTMLElement, label: string, efforts: ChatChoice[], selected: string, pick: (value: string) => void): void {
+  for (const { value, name } of efforts) {
+    const button = textButton(row, agentText(name), () => {
+      pick(value)
+      row.querySelectorAll('button').forEach(other => other.setAttribute('aria-pressed', String(other === button)))
+    }, 'ai-chat-model-picker__effort')
+    button.dataset['effort'] = value
+    button.setAttr('aria-pressed', String(selected === value))
+  }
+  if (row.scrollWidth <= row.clientWidth) return
+  row.empty()
+  const select = row.createEl('select', { cls: 'dropdown', attr: { 'aria-label': label } })
+  if (!efforts.some(choice => choice.value === selected)) {
+    select.createEl('option', { text: '—', attr: { value: selected, disabled: '' } })
+  }
+  for (const { value, name } of efforts) select.createEl('option', { text: agentText(name), attr: { value } })
+  select.value = selected
+  select.addEventListener('change', () => pick(select.value))
 }

@@ -15569,17 +15569,19 @@ body:not(.is-mobile) .bot-view__side .bot-section__fold {
 
 .ai-chat-model-picker {
   --picker-width: min(390px, 100vw - 16px);
+  --picker-height: min(440px, 100vh - 16px);
   --taskchute-icon-size: var(--icon-s);
 
   position: fixed;
   z-index: var(--layer-menu);
   left: clamp(8px, var(--picker-left), 100vw - var(--picker-width) - 8px);
-  bottom: clamp(8px, 100vh - var(--picker-top) + 4px, 100vh - min(440px, 100vh - 16px) - 8px);
+  bottom: clamp(8px, 100vh - var(--picker-top) + 4px, 100vh - var(--picker-height) - 8px);
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   gap: var(--size-4-2);
   width: var(--picker-width);
-  max-height: min(440px, 100vh - 16px);
+  height: var(--picker-height);
   padding: var(--size-4-2);
   border: 1px solid var(--background-modifier-border);
   border-radius: var(--radius-l);
@@ -15589,10 +15591,12 @@ body:not(.is-mobile) .bot-view__side .bot-section__fold {
 }
 
 .ai-chat-model-picker input.ai-chat-model-picker__search-input {
+  flex: none;
   width: 100%;
 }
 
 .ai-chat-model-picker__body {
+  flex: 1;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr) auto;
@@ -15605,6 +15609,9 @@ body:not(.is-mobile) .bot-view__side .bot-section__fold {
   display: flex;
   flex-direction: column;
   gap: var(--size-2-1);
+}
+
+.ai-chat-model-picker__models {
   overflow-y: auto;
 }
 
@@ -15637,18 +15644,29 @@ body:not(.is-mobile) .bot-view__side .bot-section__fold {
 .ai-chat-model-picker__footer {
   grid-column: 1 / -1;
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: var(--size-2-1);
+  gap: var(--size-4-2);
   border-top: 1px solid var(--background-modifier-border);
   padding-top: var(--size-4-2);
   color: var(--text-muted);
-  max-height: 30vh;
-  overflow-y: auto;
 }
 
-.ai-chat-model-picker__footer .mod-cta {
-  margin-inline-start: auto;
+.ai-chat-model-picker__efforts {
+  display: flex;
+  flex: 1;
+  height: var(--input-height);
+  min-width: 0;
+  gap: var(--size-2-1);
+}
+
+.ai-chat-model-picker__efforts select {
+  width: 100%;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+
+.ai-chat-model-picker__footer :is(button, select) {
+  height: var(--input-height);
 }
 
 .tc-threads {
