@@ -1,5 +1,5 @@
-name: Full desktop suite on Linux Obsidian
-# Runs every spec of tests/e2e once against the commit named below. Lives on verify/320-full only.
+name: Verify separate settings window button click on Linux Obsidian
+# Step 1 premise probe: verifies placing and clicking a button inside the separate settings window document. Lives on verify/320-full only.
 on:
   push:
     branches: [verify/320-full]
@@ -13,13 +13,13 @@ env:
   PRODUCT_SHA: f17187911b6a397d191c7003fcdab6853498ab6e
 jobs:
   full:
-    name: full-${{ matrix.part }}
+    name: probe-${{ matrix.part }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6]
+        part: [1]
     env:
       PART: ${{ matrix.part }}
       TZ: Asia/Tokyo
@@ -36,7 +36,7 @@ jobs:
         run: |
           sudo apt-get -o Acquire::Retries=3 update -qq
           sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libnspr4 libasound2t64
-      - name: Run this part of the suite
+      - name: Verify separate window button premise
         shell: bash
         run: |
           set -euo pipefail
@@ -52,37 +52,205 @@ jobs:
           export TASKCHUTE_E2E_SKIP_BUILD=1
           sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
           grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
+          cat > tests/e2e/specs/projects/tc306-probe.spec.ts <<'SPEC'
+          import fs from "node:fs"
+          import type { Page } from "@playwright/test"
+          import { expect, test } from "../../fixtures"
+          import { PLUGIN_ID } from "../../helpers/aiTask"
+
+          interface ProbeMainRecord {
+            clicked: number
+            isTrusted: boolean
+            sameDocAsMain: boolean
+            pluginFound: boolean
+            bridge: string
+            activeTabContainerConnected: boolean
+            activeTabContainerSameDocAsPopout: boolean
+          }
+
+          async function openSeparatePreferences(page: Page): Promise<Page> {
+            const popout = page.context().waitForEvent("page", { timeout: 5_000 }).catch(() => null)
+            await page.evaluate((id) => {
+              window.app.setting.open()
+              window.app.setting.openTabById(id)
+            }, PLUGIN_ID)
+            const preferences = (await popout) ?? page
+            expect(preferences !== page, "Settings must open in a separate window on Linux").toBe(true)
+            await preferences.waitForLoadState()
+            return preferences
+          }
+
+          test("places a plain button in the separate settings window document and verifies a trusted click on both sides", async ({
+            obsidian,
+          }, testInfo) => {
+            const { page } = obsidian
+            const preferences = await openSeparatePreferences(page)
+
+            const row = (name: string) =>
+              preferences.locator(".setting-item").filter({ has: preferences.getByText(name, { exact: true }) })
+            await row("Advanced settings").click()
+            const targetRow = row("Show the comment button on projects")
+            await expect(targetRow).toBeVisible()
+
+            // 1. Create the button directly inside the separate window's live DOM.
+            await targetRow.evaluate((rowEl) => {
+              const doc = rowEl.ownerDocument
+              doc.documentElement.dataset.tc306Popout = "1"
+              delete doc.body.dataset.tc306ProbeClicked
+              doc.getElementById("e2e-probe")?.remove()
+              const btn = doc.createElement("button")
+              btn.id = "e2e-probe"
+              btn.type = "button"
+              btn.textContent = "e2e-probe"
+              const control = rowEl.querySelector(".setting-item-control") ?? rowEl
+              control.prepend(btn)
+            })
+
+            // 2. Wire the click listener to both the separate window's DOM and the main window's app/plugin.
+            const bridgeFromMain = await page.evaluate((id) => {
+              const w = window as unknown as {
+                activeDocument?: Document
+                activeWindow?: Window
+                __tc306Probe?: ProbeMainRecord
+              }
+              const activeTabEl = window.app.setting.activeTab?.containerEl ?? null
+
+              const recordClick = (btn: HTMLElement, ev: MouseEvent, bridge: string, popoutDoc: Document) => {
+                btn.dataset.clicked = "1"
+                btn.dataset.trusted = String(ev.isTrusted)
+                popoutDoc.body.dataset.tc306ProbeClicked = "1"
+                w.__tc306Probe = {
+                  clicked: (w.__tc306Probe?.clicked ?? 0) + 1,
+                  isTrusted: ev.isTrusted,
+                  sameDocAsMain: popoutDoc === document,
+                  pluginFound: Boolean(window.app.plugins.plugins[id]),
+                  bridge,
+                  activeTabContainerConnected: Boolean(activeTabEl?.isConnected),
+                  activeTabContainerSameDocAsPopout: activeTabEl?.ownerDocument === popoutDoc,
+                }
+              }
+              ;(window.app as unknown as { __tc306RecordProbe?: typeof recordClick }).__tc306RecordProbe = recordClick
+
+              const candidates: Array<{ label: string; doc: Document | null | undefined }> = [
+                { label: "activeDocument", doc: w.activeDocument },
+                { label: "activeWindow.document", doc: w.activeWindow?.document },
+              ]
+              const seen = new Set<object>()
+              const scan = (obj: unknown, prefix: string, depth: number) => {
+                if (!obj || typeof obj !== "object" || seen.has(obj)) return
+                seen.add(obj)
+                const rec = obj as Record<string, unknown>
+                if ("documentElement" in rec) candidates.push({ label: prefix, doc: rec as unknown as Document })
+                if (rec.ownerDocument && typeof rec.ownerDocument === "object") {
+                  candidates.push({ label: `${prefix}.ownerDocument`, doc: rec.ownerDocument as Document })
+                }
+                if (rec.document && typeof rec.document === "object") {
+                  candidates.push({ label: `${prefix}.document`, doc: rec.document as Document })
+                }
+                if (depth <= 0) return
+                for (const key of Object.keys(rec)) {
+                  if (key === "app" || key === "plugins" || key === "vault" || key === "metadataCache") continue
+                  try {
+                    scan(rec[key], `${prefix}.${key}`, depth - 1)
+                  } catch {
+                    // ignore getter errors
+                  }
+                }
+              }
+              scan(window.app.setting, "app.setting", 2)
+              scan((window.app.workspace as unknown as { floatingSplit?: unknown }).floatingSplit, "workspace.floatingSplit", 2)
+
+              const hit = candidates.find((c) => c.doc?.documentElement?.dataset?.tc306Popout === "1")
+              const popoutDoc = hit?.doc ?? null
+              const btn = popoutDoc?.getElementById("e2e-probe") ?? null
+              if (!popoutDoc || !btn || popoutDoc === document) return null
+              btn.dataset.wired = hit!.label
+              btn.addEventListener("click", (ev) => recordClick(btn, ev, hit!.label, popoutDoc))
+              return hit!.label
+            }, PLUGIN_ID)
+
+            if (!bridgeFromMain) {
+              const wiredFromPopout = await preferences.locator("#e2e-probe").evaluate((el) => {
+                const btn = el as HTMLElement
+                const doc = btn.ownerDocument
+                const win = doc.defaultView as unknown as {
+                  app?: { __tc306RecordProbe?: (b: HTMLElement, e: MouseEvent, label: string, d: Document) => void }
+                  opener?: { app?: { __tc306RecordProbe?: (b: HTMLElement, e: MouseEvent, label: string, d: Document) => void } }
+                } | null
+                const hook = win?.app?.__tc306RecordProbe
+                  ? { fn: win.app.__tc306RecordProbe, label: "popout.window.app" }
+                  : win?.opener?.app?.__tc306RecordProbe
+                    ? { fn: win.opener.app.__tc306RecordProbe, label: "popout.window.opener.app" }
+                    : null
+                if (!hook) return null
+                btn.dataset.wired = hook.label
+                btn.addEventListener("click", (ev) => hook.fn(btn, ev as MouseEvent, hook.label, doc))
+                return hook.label
+              })
+              expect(wiredFromPopout, "Could not bridge separate window button to main window.app").not.toBeNull()
+            }
+
+            // 3. Click the button in the separate window using Playwright's real pointer input.
+            const button = preferences.locator("#e2e-probe")
+            await expect(button).toBeVisible()
+            const box = await button.boundingBox()
+            expect(box, "Button in separate window must have a visible bounding box").not.toBeNull()
+            expect(box!.width).toBeGreaterThan(0)
+            expect(box!.height).toBeGreaterThan(0)
+
+            await button.click()
+
+            // 4. Verify the click mark inside the separate window AND on the main window side.
+            await expect(button).toHaveAttribute("data-clicked", "1")
+            await expect(button).toHaveAttribute("data-trusted", "true")
+            const popoutBodyMark = await preferences.evaluate(() => document.body.dataset.tc306ProbeClicked ?? "")
+            expect(popoutBodyMark).toBe("1")
+
+            const mainRecord = await page.evaluate(
+              () => (window as unknown as { __tc306Probe?: ProbeMainRecord }).__tc306Probe ?? null,
+            )
+            expect(mainRecord, "Main window must receive the click from the separate window").not.toBeNull()
+            expect(mainRecord!.clicked).toBe(1)
+            expect(mainRecord!.isTrusted).toBe(true)
+            expect(mainRecord!.sameDocAsMain).toBe(false)
+            expect(mainRecord!.pluginFound).toBe(true)
+            expect(mainRecord!.bridge.length).toBeGreaterThan(0)
+
+            const summary = {
+              repeatIndex: testInfo.repeatEachIndex,
+              separateWindow: preferences !== page,
+              popoutBodyMark,
+              ...mainRecord!,
+            }
+            console.log("PROBE306 " + JSON.stringify(summary))
+            if (process.env.TC306_PROBE_FILE) {
+              fs.appendFileSync(process.env.TC306_PROBE_FILE, JSON.stringify(summary) + "\n")
+            }
+
+            // Close the separate window cleanly and wait for it to close.
+            await page.evaluate(() => window.app.setting.close())
+            await expect.poll(() => preferences.isClosed()).toBe(true)
+          })
+          SPEC
           mkdir -p proof
-          npm run test:e2e -- --list > proof/all.txt
-          npm run test:e2e -- --list --shard="$PART/6" > proof/list.txt
-          tail -n 1 proof/all.txt
+          npm run test:e2e -- --list tests/e2e/specs/projects/tc306-probe.spec.ts --repeat-each=3 > proof/list.txt
           tail -n 1 proof/list.txt
-          grep -Eq '^Total: [1-9][0-9]* tests? in ' proof/list.txt
-          export PLAYWRIGHT_JSON_OUTPUT_NAME="$PWD/proof/results.json"
+          grep -Eq '^Total: 3 tests in ' proof/list.txt
+          export TC306_PROBE_FILE="$PWD/proof/probe.jsonl"
           code=0
-          xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:e2e -- --shard="$PART/6" --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
-          mkdir -p proof/screens
-          find e2e-results/output -type f -name '*markdown.png' -exec cp {} proof/screens/ \; || true
+          xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:e2e -- tests/e2e/specs/projects/tc306-probe.spec.ts --repeat-each=3 --workers=1 --retries=0 --max-failures=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
+          test -f proof/probe.jsonl
+          test "$(wc -l < proof/probe.jsonl | tr -d ' ')" = "3"
           if [ "$code" != 0 ]; then
             mkdir -p proof/failed
             cp -R e2e-results/output proof/failed/ || true
-            # What Obsidian had on disk once it had closed: whether a switch made in the failed test was saved.
-            (cd e2e-results/output && find . -type f \( -path '*/.obsidian/plugins/taskchute-plus/data.json' -o -path '*/.obsidian/community-plugins.json' \) -print0) |
-              while IFS= read -r -d '' file; do
-                root=${file#./}
-                root=${root%%/*}
-                [ -e "e2e-results/output/$root/error-context.md" ] || continue
-                mkdir -p "proof/saved-settings/$(dirname "$file")"
-                cp "e2e-results/output/$file" "proof/saved-settings/$file"
-                echo "SAVED $file $(tr -d '\n' < "e2e-results/output/$file" | cut -c1-2000)"
-              done || true
             find proof/failed -type d \( -name run -o -name home \) -prune -exec rm -rf {} +
           fi
           exit "$code"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: full-${{ matrix.part }}
+          name: probe-${{ matrix.part }}
           path: proof/
           retention-days: 14
           if-no-files-found: error
