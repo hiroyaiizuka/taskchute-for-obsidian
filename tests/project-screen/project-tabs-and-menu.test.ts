@@ -6,6 +6,7 @@ import * as confirmations from '@/ui/modals/ConfirmModal'
 import { projectConversation } from '@/features/coordinator/projectConversation'
 import { moveConversation } from '@/features/coordinator/projectLinks'
 import type { ChatDraft, ChatPhase } from '@/features/ai-task/chat/ChatConversation'
+import type { ConversationRecord } from '@/features/ai-task/chat/ConversationRecord'
 import { Device, flush } from '@tests/features/ai-task/aiRunTurnsHarness'
 import { fakeConversation } from '@tests/features/ai-task/chat/fakeAcpClient'
 import { ChatThreadStore, type ChatThread } from '@/features/ai-task/chat/ChatThreadStore'
@@ -1441,12 +1442,13 @@ async function center(host: 'claude' | 'codex') {
     getSessionHistory: () => undefined,
   }
   Object.assign(plugin, { aiTaskManager: manager })
-  async function mount() {
+  async function mount(project?: string) {
     const { view, root, chats } = mountBotView(plugin, selection => projectConversation(plugin, selection, jest.fn()))
     chats.canOpen = true
     await view.onOpen()
     const select = async () => {
-      root.querySelector<HTMLElement>('[data-project] .bot-view__open')!.click()
+      const row = project ? `[data-project="${project}"]` : '[data-project]'
+      root.querySelector<HTMLElement>(row + ' .bot-view__open')!.click()
       await flushAsync()
     }
     await select()
@@ -1571,6 +1573,24 @@ describe('coordinator delivery and recovery', () => {
     await other.view.onClose()
   })
 
+  test('only the active row is sending until the reply ends without a receipt', async () => {
+    const { submit, phase, root, view, chat } = await center('claude')
+    const rows = () => root.querySelectorAll('.ai-chat__end .ai-chat__item')
+    submit('first')
+    submit('second')
+    expect(rows()[0].textContent).toContain('Sending')
+    expect(rows()[0].textContent).not.toMatch(/Delivery unconfirmed|Resend|Discard/)
+    expect(rows()[1].textContent).toContain('Not sent')
+    expect(rows()[1].textContent).toContain('Discard')
+    phase({ kind: 'idle' })
+    expect(rows()[0].textContent).toContain('Delivery unconfirmed')
+    expect(rows()[0].textContent).toContain('Resend')
+    expect(rows()[0].textContent).toContain('Discard')
+    expect(rows()[1].textContent).toContain('Not sent')
+    expect(chat.sendCoordinator).toHaveBeenCalledTimes(1)
+    await view.onClose()
+  })
+
   test('resending needs fresh duplicate consent and a late receipt cannot clear another attempt', async () => {
     const { submit, phase, chat, receipts, click, root, view } = await center('claude')
     submit('pending')
@@ -1584,6 +1604,7 @@ describe('coordinator delivery and recovery', () => {
     click('Resend')
     await flushAsync()
     expect(chat.sendCoordinator).toHaveBeenCalledTimes(2)
+    phase({ kind: 'idle' })
     receipts[0]()
     expect(root.textContent).toContain('Delivery unconfirmed')
     receipts[1]()
@@ -1782,7 +1803,7 @@ test.each(['Continue the previous conversation', 'Start a new conversation'])('a
 })
 
 async function throughManager(host: 'claude' | 'codex') {
-  const { view, mount, plugin, app } = await center(host)
+  const { view, mount, plugin, app, renameFileInVault } = await center(host)
   await view.onClose()
   const device = new Device()
   device.mode = 'chat'
@@ -1806,7 +1827,7 @@ async function throughManager(host: 'claude' | 'codex') {
     plugin.aiTaskManager = win.manager
     return { ...await mount(), manager: win.manager, agents: win.agents }
   }
-  return { device, launch, mount, app }
+  return { device, launch, mount, app, renameFileInVault }
 }
 
 test.each(['claude', 'codex'] as const)('%s project screen delivers through the manager, then reopens after reload', async host => {
@@ -1934,10 +1955,11 @@ test.each(['run', 'session', 'host', 'role', 'file'] as const)('a receipt for a 
 })
 
 test('a receipt for a discarded row cannot clear the waiting row', async () => {
-  const { view, submit, chat, receipts, click, mount } = await center('codex')
+  const { view, submit, chat, receipts, click, mount, phase } = await center('codex')
   jest.spyOn(confirmations, 'showConfirmModal').mockResolvedValue(true)
   submit('discarded')
   submit('waiting')
+  phase({ kind: 'idle' })
   click('Discard')
   await flushAsync()
   await view.onClose()
@@ -2347,6 +2369,179 @@ test('after restart a changed creation time alone does not block the saved conve
 const projectIndex = 'taskchute-plus.project-chat-ids'
 const records = 'taskchute-plus.conversations.v1'
 
+async function recreatedProject() {
+  const first = await center('claude')
+  first.write('archived text')
+  await first.view.onClose()
+  await first.app.fileManager.trashFile(first.app.vault.getFileByPath(alpha)!)
+  await first.app.vault.create(alpha, '')
+  return first
+}
+
+test('renaming after starting fresh keeps the previous conversation with the new path', async () => {
+  const { mount, renameFileInVault, open } = await recreatedProject()
+  const fresh = await mount()
+  fresh.click('Start a new conversation')
+  fresh.write('current draft')
+  await fresh.view.onClose()
+  renameFileInVault(alpha, zeta)
+  const moved = await mount()
+  expect(moved.input().value).toBe('current draft')
+  expect(moved.root.querySelector('.project-conversation details')?.textContent).toEqual(expect.stringContaining('archived text'))
+  expect(open).not.toHaveBeenCalled()
+  await moved.view.onClose()
+})
+
+test('reusing the former path cannot offer a draft that moved away', async () => {
+  const { app, mount, renameFileInVault, open } = await recreatedProject()
+  const fresh = await mount()
+  fresh.click('Start a new conversation')
+  await fresh.view.onClose()
+  renameFileInVault(alpha, zeta)
+  await app.vault.create(alpha, '')
+  const unrelated = await mount(alpha)
+  expect(unrelated.root.textContent).not.toContain('Continue the previous conversation')
+  expect(unrelated.root.textContent).not.toContain('archived text')
+  expect(unrelated.input().readOnly).toBe(false)
+  expect(unrelated.input().value).toBe('')
+  expect(open).not.toHaveBeenCalled()
+  await unrelated.view.onClose()
+})
+
+test('renaming before a choice still lets the owner continue the draft at the new path', async () => {
+  const { mount, renameFileInVault, open } = await recreatedProject()
+  renameFileInVault(alpha, zeta)
+  const moved = await mount()
+  expect(moved.root.textContent).toContain('Continue the previous conversation')
+  moved.click('Continue the previous conversation')
+  expect(moved.input().value).toBe('archived text')
+  expect(moved.input().readOnly).toBe(false)
+  expect(open).not.toHaveBeenCalled()
+  await moved.view.onClose()
+})
+
+test.each(['project', 'role', 'host'])('continue rechecks a thread whose %s changed after the choice appeared', async change => {
+  const { app, mount, open, threads } = await recreatedProject()
+  const [old] = app.loadLocalStorage(projectIndex) as { id: string }[]
+  threads.push({ id: old.id, role: 'coordinator', project: alpha, host: 'claude', sessionId: 'old', name: 'Alpha' })
+  const next = await mount()
+  if (change === 'project') threads[0].project = zeta
+  if (change === 'role') threads[0].role = 'asked'
+  if (change === 'host') threads[0].host = 'codex'
+  next.click('Continue the previous conversation')
+  expect(app.loadLocalStorage(projectIndex)).toEqual([old])
+  expect(next.input().readOnly).toBe(true)
+  expect(next.root.textContent).toContain('Start a new conversation')
+  next.click('Start a new conversation')
+  expect(next.input().readOnly).toBe(false)
+  expect(next.input().value).toBe('')
+  expect(next.root.querySelector('details')?.textContent).toContain('archived text')
+  expect(open).not.toHaveBeenCalled()
+  await next.view.onClose()
+})
+
+test('the chosen id stays with the local draft across a full erase and rewrite', async () => {
+  const { app, mount, open } = await recreatedProject()
+  const next = await mount()
+  next.click('Start a new conversation')
+  const chosen = app.loadLocalStorage(projectIndex) as { id: string; deleted?: boolean }[]
+  const id = chosen.find(link => !link.deleted)!.id
+  for (const text of ['first', 'rewritten']) {
+    next.write(text)
+    const saved = Object.values(app.loadLocalStorage(records) as Record<string, ConversationRecord>)
+    expect(saved.find(record => record.draft?.text === text)?.target.chatId).toBe(id)
+    expect(app.loadLocalStorage(projectIndex)).toEqual(chosen)
+    next.write('')
+  }
+  expect(open).not.toHaveBeenCalled()
+  await next.view.onClose()
+})
+
+test.each(['first character', 'rewrite after clearing'])('a chosen conversation keeps its id and draft through index failure on %s', async when => {
+  const { app, mount, open, chat } = await recreatedProject()
+  const next = await mount()
+  next.click('Start a new conversation')
+  const chosen = app.loadLocalStorage(projectIndex) as { id: string; deleted?: boolean }[]
+  const id = chosen.find(link => !link.deleted)!.id
+  if (when === 'rewrite after clearing') {
+    next.write('erase this')
+    next.write('')
+    expect(next.input().value).toBe('')
+  }
+  const save = app.saveLocalStorage.getMockImplementation()!
+  app.saveLocalStorage.mockImplementation((key, value) => {
+    if (key === projectIndex) throw new Error('index full')
+    save(key, value)
+  })
+  next.write('X')
+  app.saveLocalStorage.mockImplementation(save)
+  const stored = Object.values(app.loadLocalStorage(records) as Record<string, ConversationRecord>)
+  expect(stored.map(record => record.draft?.text).sort()).toEqual(['X', 'archived text'])
+  await next.view.onClose()
+  const again = await mount()
+  expect(again.input().value).toBe('X')
+  expect(again.input().readOnly).toBe(false)
+  expect(again.root.querySelector('details')?.textContent).toContain('archived text')
+  expect(open).not.toHaveBeenCalled()
+  again.submit('XY')
+  expect(open.mock.calls.map(([call]) => call.id)).toEqual([id])
+  expect(chat.sendCoordinator.mock.calls.map(([draft]) => draft.text)).toEqual(['XY'])
+  await again.view.onClose()
+})
+
+test('previous text is inside the selectable scroll area and outside the current log', async () => {
+  const { mount } = await recreatedProject()
+  const next = await mount()
+  next.click('Start a new conversation')
+  const previous = next.root.querySelector('.project-conversation details')
+  expect(previous?.textContent).toContain('archived text')
+  expect(previous?.closest('.ai-chat__messages')).not.toBeNull()
+  expect(next.root.querySelector('[role=log]')?.textContent).toBe('')
+  await next.view.onClose()
+})
+
+test.each(['active', 'deleted'])('a disabled AI leaves its %s text readable and allows a fresh chat only with an enabled AI', async state => {
+  const { plugin, app, write, view, mount, open, chat } = await center('claude')
+  write('only for Claude')
+  await view.onClose()
+  if (state === 'deleted') {
+    await app.fileManager.trashFile(app.vault.getFileByPath(alpha)!)
+    await app.vault.create(alpha, '')
+  }
+  plugin.settings.aiTaskEnabledHosts = ['codex']
+  const next = await mount()
+  expect(next.input().readOnly).toBe(true)
+  expect(next.root.textContent).toMatch(/turned off|disabled/i)
+  expect(next.input().value + next.root.textContent).toContain('only for Claude')
+  expect(next.root.textContent).toContain('Start a new conversation')
+  next.click('Start a new conversation')
+  await flushAsync()
+  expect(next.input().readOnly).toBe(false)
+  expect(next.input().value).toBe('')
+  expect(next.root.querySelector('details')?.textContent).toContain('only for Claude')
+  expect(open).not.toHaveBeenCalled()
+  open.mockReturnValueOnce({ ...chat, host: 'codex' })
+  next.submit('only for Codex')
+  expect(open.mock.calls.map(([call]) => call.host)).toEqual(['codex'])
+  expect(chat.sendCoordinator.mock.calls.map(([draft]) => draft.text)).toEqual(['only for Codex'])
+  await next.view.onClose()
+})
+
+test('re-enabling the previous AI restores the choice to continue without sending', async () => {
+  const { plugin, mount, open } = await recreatedProject()
+  plugin.settings.aiTaskEnabledHosts = ['codex']
+  const disabled = await mount()
+  expect(disabled.input().readOnly).toBe(true)
+  await disabled.view.onClose()
+  plugin.settings.aiTaskEnabledHosts = ['codex', 'claude']
+  const next = await mount()
+  next.click('Continue the previous conversation')
+  expect(next.input().value).toBe('archived text')
+  expect(next.input().readOnly).toBe(false)
+  expect(open).not.toHaveBeenCalled()
+  await next.view.onClose()
+})
+
 test('choosing a fresh conversation in two windows keeps the old draft readable and exactly one live link', async () => {
   const { write, app, view, mount, open, chat } = await center('claude')
   write('keep this old text')
@@ -2414,20 +2609,28 @@ test('moving A onto deleted B prefers the live link and preserves the old record
   await moved.view.onClose()
 })
 
-test('folder rename and delete only affect live links under that folder', async () => {
+test('folder rename follows archived threads too, while deletion skips already deleted links', async () => {
   const { app, view, plugin } = await center('claude')
   const entries = ['Projects/A.md', 'Projects/nested/B.md', 'Projects2/C.md', 'Projects/old.md'].map((path, n) =>
     ({ path, id: String(n), subjectId: String(n), host: 'claude', ...(n === 3 ? { deleted: true } : {}) }))
   app.saveLocalStorage(projectIndex, entries)
+  const threads = new ChatThreadStore(app)
+  threads.keep({ id: '3', role: 'coordinator', project: entries[3].path, host: 'claude', sessionId: 'old', name: 'Old' })
   const byId = () => (app.loadLocalStorage(projectIndex) as typeof entries).sort((a, b) => a.id.localeCompare(b.id))
+  threads.rename('Projects', 'Moved')
   moveConversation(plugin.app, 'Projects', 'Moved')
+  const archived = { ...entries[3], path: 'Moved/old.md' }
+  expect(threads.find('claude', 'old')?.project).toBe(archived.path)
   expect(byId()).toEqual([
-    { ...entries[0], path: 'Moved/A.md' }, { ...entries[1], path: 'Moved/nested/B.md' }, entries[2], entries[3],
+    { ...entries[0], path: 'Moved/A.md' }, { ...entries[1], path: 'Moved/nested/B.md' }, entries[2], archived,
   ])
   moveConversation(plugin.app, 'Moved')
   expect(byId()).toEqual([
-    { ...entries[0], path: 'Moved/A.md', deleted: true }, { ...entries[1], path: 'Moved/nested/B.md', deleted: true }, entries[2], entries[3],
+    { ...entries[0], path: 'Moved/A.md', deleted: true }, { ...entries[1], path: 'Moved/nested/B.md', deleted: true }, entries[2], archived,
   ])
+  const writes = app.saveLocalStorage.mock.calls.length
+  moveConversation(plugin.app, 'Moved')
+  expect(app.saveLocalStorage.mock.calls).toHaveLength(writes)
   await view.onClose()
 })
 
@@ -2460,20 +2663,24 @@ test.each(['missing', 'refused', 'interrupted'])('a %s session offers a fresh co
 })
 
 test('deleting a working project stops and ends just its own run even after closing the screen', async () => {
-  const { launch, app } = await throughManager('claude')
+  const { launch, app, renameFileInVault } = await throughManager('claude')
   const first = await launch()
   first.submit('in progress')
   await flush()
   const id = first.manager.getChatThreads()!.list()[0].id
   const chat = first.manager.getConversation(id)!
-  const stop = jest.spyOn(chat, 'stopReply')
+  const stop = jest.spyOn(first.manager, 'stopRun')
   const end = jest.spyOn(chat, 'end')
   await first.view.onClose()
   const unrelated = await app.vault.create(zeta, '')
   await app.fileManager.trashFile(unrelated)
+  const moved = renameFileInVault(alpha, zeta)
+  expect(first.manager.getRun(id)?.status).toBe('running')
   expect(stop).not.toHaveBeenCalled()
   expect(end).not.toHaveBeenCalled()
-  await app.fileManager.trashFile(app.vault.getFileByPath(alpha)!)
+  await app.fileManager.trashFile(moved)
+  expect(first.manager.getRun(id)?.status).toBe('interrupted')
+  expect(stop).toHaveBeenCalledWith(id)
   expect(stop).toHaveBeenCalledTimes(1)
   expect(end).toHaveBeenCalledTimes(1)
   expect(first.agents[0].prompts).toHaveLength(1)
