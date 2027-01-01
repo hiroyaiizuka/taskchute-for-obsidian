@@ -74,11 +74,7 @@ export class TaskExecutionService {
    * ticking timer. Callers coupling side effects to a human start (e.g. AI
    * runs) must gate on this flag.
    */
-  async startInstance(
-    inst: TaskInstance,
-    writeTargetDate?: (todayKey: string) => Promise<void>,
-    announce: (message: string) => void = message => { new Notice(message) },
-  ): Promise<boolean> {
+  async startInstance(inst: TaskInstance, writeTargetDate?: (todayKey: string) => Promise<void>): Promise<boolean> {
     const previousDate = inst.date
     let savedTimer: RunningTaskDeletion | undefined
     const previousState = inst.state
@@ -178,7 +174,7 @@ export class TaskExecutionService {
       this.host.startGlobalTimer()
       this.host.restartTimerService()
 
-      announce(
+      new Notice(
         this.host.tv('notices.taskStarted', 'Started {name}', {
           name: inst.task.name,
         }),
