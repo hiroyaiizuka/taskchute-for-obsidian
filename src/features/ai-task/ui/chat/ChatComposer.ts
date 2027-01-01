@@ -56,7 +56,7 @@ export class ChatComposer {
   private readonly resizing: ResizeObserver
   private attachments: ChatAttachment[] = []
   private destroyed = false
-  private imageRequest = 0
+  private imageRequest?: symbol
 
   constructor(
     parent: HTMLElement,
@@ -174,7 +174,7 @@ export class ChatComposer {
 
   render(): void {
     if (this.locked) {
-      this.imageRequest++
+      this.imageRequest = undefined
       this.closeMenus()
       this.modePicker.close()
       this.modelPicker.close()
@@ -232,12 +232,11 @@ export class ChatComposer {
   }
 
   private submit(): void {
-    if (this.locked || (this.isEmpty && !this.options.manualQueue)) return
+    if (this.locked || this.imageRequest || (this.isEmpty && !this.options.manualQueue)) return
     this.closeMenus()
     const draft: ChatDraft = { text: this.input.value.trim(), attachments: this.attachments }
     if (this.options.manualQueue) {
       if (this.options.onSend(draft)) {
-        this.imageRequest++
         this.replaceDraft({ text: '', attachments: [] })
       }
       return
@@ -265,7 +264,7 @@ export class ChatComposer {
     const label = stops ? t('aiChat.stop', 'Stop') : manual ? t('projectConversation.hold')
       : working ? t('aiChat.sendLater', 'Send later') : t('aiChat.send', 'Send')
     // A manual draft may still have a saved image marker after a reload.
-    const disabled = this.locked || (!this.options.manualQueue && this.isEmpty && !stops)
+    const disabled = this.locked || (!stops && (!!this.imageRequest || (!this.options.manualQueue && this.isEmpty)))
     if (this.sendButton.getAttribute('aria-label') === label && this.sendButton.disabled === disabled) return
     applyIcon(this.sendButton, stops ? 'square' : 'arrow-up')
     this.sendButton.setAttr('aria-label', label)
@@ -335,7 +334,27 @@ export class ChatComposer {
 
   private async addImages(files: readonly File[]): Promise<void> {
     if (this.locked) return
-    const request = ++this.imageRequest
+    if (!this.options.manualQueue) return this.addAttachments(await this.readImages(files))
+    // Do not send the previous image while its replacement is still loading.
+    const request = this.imageRequest = Symbol()
+    this.changed(false)
+    try {
+      const images = await this.readImages(files)
+      const image = images.at(-1)
+      if (!image || this.locked || request !== this.imageRequest) return
+      const notes = this.attachments.filter(item => item.kind === 'note')
+      if (notes.length !== this.attachments.length || images.length > 1) new Notice(t('projectConversation.imageReplaced'))
+      this.attachments = notes
+      this.addAttachments([image])
+    } finally {
+      if (request === this.imageRequest) {
+        this.imageRequest = undefined
+        this.changed(false)
+      }
+    }
+  }
+
+  private async readImages(files: readonly File[]): Promise<ChatAttachment[]> {
     const images: ChatAttachment[] = []
     for (const file of files) {
       if (!file.type.startsWith('image/')) continue
@@ -345,14 +364,7 @@ export class ChatComposer {
       }
       images.push({ kind: 'image', name: file.name, mimeType: file.type, data: toBase64(await file.arrayBuffer()) })
     }
-    if (this.options.manualQueue) {
-      const image = images.at(-1)
-      if (!image || this.locked || request !== this.imageRequest) return
-      const notes = this.attachments.filter(item => item.kind === 'note')
-      if (notes.length !== this.attachments.length || images.length > 1) new Notice(t('projectConversation.imageReplaced'))
-      this.attachments = notes
-      this.addAttachments([image])
-    } else this.addAttachments(images)
+    return images
   }
 
   private addAttachments(added: readonly ChatAttachment[]): void {

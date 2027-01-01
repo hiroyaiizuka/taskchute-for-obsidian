@@ -83,3 +83,26 @@ test('manual waiting text and stop hook apply only to the project queue', () => 
   expect(send.getAttribute('aria-label')).toBe('Add to waiting messages')
   composer.destroy()
 })
+
+test.each(['paste', 'drop'])('a pending %s cannot send the preceding image or attach after a takeover', async eventType => {
+  const { composer, options, input, send, parent } = mount()
+  composer.restore({ text: 'draft', attachments: [{ kind: 'image', name: 'old.png', mimeType: 'image/png', data: 'YQ==' }] })
+  let finish!: (bytes: ArrayBuffer) => void
+  const buffer = new Promise<ArrayBuffer>(resolve => { finish = resolve })
+  const event = new Event(eventType, { bubbles: true, cancelable: true })
+  Object.defineProperty(event, eventType === 'paste' ? 'clipboardData' : 'dataTransfer', {
+    value: { files: [{ type: 'image/png', name: 'new.png', size: 1, arrayBuffer: () => buffer }] },
+  })
+  input.dispatchEvent(event)
+  expect(event.defaultPrevented).toBe(true)
+  send.click()
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
+  expect(options.onSend).not.toHaveBeenCalled()
+  composer.setOptions({ ...options, readOnly: true })
+  composer.replaceDraft({ text: 'elsewhere', attachments: [] })
+  finish(new ArrayBuffer(1))
+  await buffer
+  expect(parent.querySelector('img')).toBeNull()
+  expect(input.value).toBe('elsewhere')
+  composer.destroy()
+})
