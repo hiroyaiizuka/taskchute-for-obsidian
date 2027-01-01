@@ -1796,6 +1796,13 @@ export class ChatView extends ItemView {
     }).open()
   }
 
+  /** The chat a run of a schedule had. False when there is none to open here: gone, archived, or of another computer. */
+  openBotRun(id: string): boolean {
+    if (!openViews.has(this) || !(this.runOf(id) || this.botThreads().some((thread) => thread.id === id))) return false
+    this.openTab(id, true)
+    return true
+  }
+
   /** What is being written stays with its tab: called while that is the active one. */
   private keepDraft(draft: ChatDraft | undefined): void {
     const id = this.openTabs?.active

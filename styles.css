@@ -15595,6 +15595,115 @@ details:not([open]) > summary.tc-section-heading > .tc-section-heading__arrow {
   color: var(--text-error);
 }
 
+/* A schedule that does the work: its lines are under each other. */
+.bot-view__content .bot-section .bot-section__row.is-task {
+  flex-wrap: nowrap;
+  align-items: flex-start;
+  height: auto;
+  min-height: var(--bot-row-height);
+  padding-block: 6px;
+}
+
+.bot-row.is-task > .bot-row__text {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+}
+
+.bot-row.is-task > .bot-row__text > div {
+  flex: none;
+  max-width: 100%;
+  margin-inline-start: 0;
+}
+
+.bot-row.is-task > .bot-row__text > div:not(.bot-row__name) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.bot-row__how,
+.bot-run__head {
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+body:not(.is-mobile) .bot-view__side .bot-row__how,
+body:not(.is-mobile) .bot-view__side .bot-run__head {
+  font-size: max(11px, calc(var(--font-text-size) * 11 / 16));
+}
+
+.bot-row__play {
+  --taskchute-icon-size: 11px;
+
+  margin-inline-end: 5px;
+  color: var(--text-muted);
+}
+
+.bot-row__state {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-accent);
+  font-size: var(--font-ui-smaller);
+  white-space: nowrap;
+}
+
+.bot-row__state::before {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentcolor;
+  content: "";
+}
+
+.bot-row__state.is-waiting,
+.bot-run.is-waiting > .bot-run__icon,
+.bot-run.is-task.is-skipped > .bot-run__icon {
+  color: var(--tc-waiting-color);
+}
+
+.bot-run__body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+}
+
+.bot-run__body > .bot-run__text {
+  display: -webkit-box;
+  flex: none;
+  max-width: 100%;
+  color: var(--text-normal);
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 5;
+}
+
+.bot-run__body > button.bot-run__open {
+  height: auto;
+  padding: 2px 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-accent);
+  font-size: var(--font-ui-small);
+}
+
+.bot-run__body > button.bot-run__open:hover {
+  text-decoration: underline;
+}
+
+.bot-run__body > button.bot-run__open:focus-visible {
+  box-shadow: 0 0 0 2px var(--background-modifier-border-focus);
+}
+
+.is-mobile .bot-run__body > button.bot-run__open {
+  min-height: var(--input-height);
+}
+
 body:not(.is-mobile) .bot-view__side :is(span.bot-section__title, .bot-card__title, .bot-suggestion__title, .bot-row__name) {
   font-size: min(var(--font-text-size), max(13px, calc(var(--font-text-size) * 13 / 16)));
 }

@@ -1,8 +1,10 @@
+import { chatAgentName } from '@/features/ai-task/chat/chatWording'
+import { AI_EXEC_MODE_VARIANTS } from '@/features/ai-task/config/AiTaskArgsCodec'
 import { getCurrentLocale, t } from '@/i18n'
 import { parseTime } from '@/utils/date'
 import type { JobSchedule } from '../botSchedule'
 import { jobNameOf } from '../botJobs'
-import type { BotJob, BotRun } from '../botTypes'
+import type { BotJob, BotJobPermission, BotRun } from '../botTypes'
 
 /** "Weekdays 8, 12, 16, 20:00", "Monday 9:00", "Every day 23:00". */
 export function scheduleText({ days, times }: Pick<JobSchedule, 'days' | 'times'>): string {
@@ -68,8 +70,33 @@ export function jobText(schedule: Pick<BotJob, 'on' | 'days' | 'times' | 'proble
 
 /** What came of a run, for its row. */
 export function runText(run: BotRun, now: Date): string {
-  const head = `${dayAndClock(new Date(run.startedAt), now)} ${run.name ?? jobNameOf(run.kind)}`
-  return [head, ...runResult(run)].join(' · ')
+  return [runHead(run, now), ...runResult(run)].join(' · ')
+}
+
+/** "Today 16:00 Patrol". */
+export function runHead(run: BotRun, now: Date): string {
+  return `${dayAndClock(new Date(run.startedAt), now)} ${run.name ?? jobNameOf(run.kind)}`
+}
+
+/** Of a job that does the work: with what, and how far it may go by itself. */
+export function taskText({ aiHost }: Pick<BotJob, 'aiHost'>, permission: BotJobPermission): string {
+  const mode = AI_EXEC_MODE_VARIANTS[aiHost ?? 'claude'].find(({ id }) => id === permission)
+  return [
+    t('bot.schedule.run', 'Run and do the work'),
+    ...(aiHost ? [chatAgentName(aiHost)] : []),
+    ...(mode ? [t(`taskChuteView.${mode.labelKey}`, mode.labelFallback)] : []),
+  ].join(' · ')
+}
+
+/** What a job that does the work is at. */
+export function taskStateText(status: 'running' | 'waiting'): string {
+  return status === 'waiting' ? t('bot.task.waiting', 'Needs permission') : t('bot.task.running', 'Running')
+}
+
+/** What came of a run that did the work. */
+export function taskResult(run: BotRun): string {
+  if (run.status === 'done') return run.text || t('bot.task.done', 'Finished')
+  return runResult(run).join(' · ')
 }
 
 function runResult(run: BotRun): string[] {
