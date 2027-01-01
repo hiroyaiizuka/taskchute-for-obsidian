@@ -1,7 +1,16 @@
-import { Component, Notice, TFile, TFolder } from 'obsidian'
+import { Component, MarkdownRenderer, Notice, TFile, TFolder } from 'obsidian'
 import { ChatList, type ActiveChat } from '@/features/ai-task/ui/chat/ChatList'
 import { FoldedProjects } from '@/features/ai-task/ui/chat/foldedProjects'
 import { projectMenuActions } from '@/features/project/projectMenuActions'
+import * as confirmations from '@/ui/modals/ConfirmModal'
+import { projectConversation } from '@/features/coordinator/projectConversation'
+import { moveConversation } from '@/features/coordinator/projectLinks'
+import type { ChatDraft, ChatPhase } from '@/features/ai-task/chat/ChatConversation'
+import type { ConversationRecord } from '@/features/ai-task/chat/ConversationRecord'
+import { Device, flush } from '@tests/features/ai-task/aiRunTurnsHarness'
+import { fakeConversation } from '@tests/features/ai-task/chat/fakeAcpClient'
+import { ChatThreadStore, type ChatThread } from '@/features/ai-task/chat/ChatThreadStore'
+import type { ChatItem } from '@/features/ai-task/chat/ChatTranscript'
 import { BotView } from '@/features/bot/ui/BotView'
 import * as deleteProjectModule from '@/features/project/deleteProject'
 import * as instructionsEditorModule from '@/features/project/instructions/openProjectInstructionsEditor'
@@ -371,7 +380,7 @@ function mountProjectView(plugin: TaskChutePluginLike): { view: ProjectView; roo
   return { view, root: view.containerEl }
 }
 
-function mountBotView(plugin: TaskChutePluginLike): { view: BotView; root: HTMLElement } {
+function mountBotView(plugin: TaskChutePluginLike, prepare?: ConstructorParameters<typeof BotView>[4]) {
   const leaf = {
     app: plugin.app,
     detach: jest.fn(),
@@ -389,9 +398,9 @@ function mountBotView(plugin: TaskChutePluginLike): { view: BotView; root: HTMLE
   }
   const view = new BotView(leaf as never, plugin, service as never, () => {
     throw new Error('chat should not open')
-  })
+  }, prepare)
   document.body.appendChild(view.containerEl)
-  return { view, root: view.contentEl }
+  return { view, root: view.contentEl, chats: service.chats }
 }
 
 describe('pinned project helpers and ordering', () => {
@@ -750,6 +759,197 @@ describe('BotView left project list menu, pinning, Pro items, and deletion', () 
 const alpha = 'Projects/Alpha.md'
 const zeta = 'Projects/Zeta.md'
 const goal = 'Goals/Goal.md'
+
+describe('Command center project selection', () => {
+  const other = 'Projects/Another/Alpha.md'
+
+  function detailsItem(root: HTMLElement) {
+    root.querySelector<HTMLElement>(`[data-project="${alpha}"] .bot-view__more`)!.click()
+    return menuItem('taskchute-view-projects')
+  }
+
+  async function openCenter(wait?: Promise<void>, withConversation = true) {
+    const vault = buildTestVault({ [alpha]: {}, [other]: {} })
+    Object.assign(vault.plugin, { aiTaskManager: {} })
+    Object.assign(vault.plugin.pathManager, { getAiLogsPath: () => 'AI/Logs', getAiLogsMonthPath: () => 'AI/Logs/month' })
+    const prepared: { file: TFile; signal: AbortSignal; dispose: jest.Mock }[] = []
+    const { view, root, chats } = mountBotView(vault.plugin, withConversation ? async ({ path, file, signal }) => {
+      const containerEl = document.createElement('article')
+      containerEl.textContent = path
+      const dispose = jest.fn()
+      prepared.push({ file, signal, dispose })
+      if (prepared.length === 1) await wait
+      return { containerEl, dispose }
+    } : undefined)
+    chats.canOpen = true
+    await view.onOpen()
+    const select = (path = alpha) => root.querySelector<HTMLElement>(`[data-project="${path}"] .bot-view__open`)!.click()
+    const conversations = () => Array.from(root.querySelectorAll('.bot-view__main article'), el => el.textContent)
+    return { ...vault, view, root, chats, select, conversations, prepared }
+  }
+
+  test.each([['ja', 'プロジェクトの詳細', '詳細を見る'], ['en', 'Project details', 'View details']] as const)(
+    'names the board in the command center conversation menu only (%s)', async (locale, details, original) => {
+      setObsidianLanguage(locale)
+      const { view, root, plugin, select, prepared } = await openCenter()
+      const item = detailsItem(root)
+      expect(item.textContent).toBe(details)
+      item.click()
+      await flushAsync()
+      expect(root.querySelector('[data-tab="tasks"].is-active')).not.toBeNull()
+      expect(prepared).toHaveLength(0)
+      select()
+      await flushAsync()
+      detailsItem(root).click()
+      await flushAsync()
+      expect(root.querySelector('[data-tab="tasks"].is-active')).not.toBeNull()
+      expect(prepared[0].dispose).toHaveBeenCalledTimes(1)
+      rightList(plugin, other).menu()
+      expect(menuItem('taskchute-view-projects').textContent).toBe(original)
+      await view.onClose()
+    },
+  )
+
+  test('keeps the project board and its tabs without a conversation provider', async () => {
+    const { view, root, select } = await openCenter(undefined, false)
+    expect(detailsItem(root).textContent).toBe('View details')
+    select()
+    await flushAsync()
+    expect(root.querySelector('[data-tab="tasks"].is-active')).not.toBeNull()
+    root.querySelector<HTMLElement>('[data-tab="materials"]')!.click()
+    select()
+    await flushAsync()
+    expect(root.querySelector('[data-tab="materials"].is-active')).not.toBeNull()
+    await view.onClose()
+  })
+
+  test('returns to the board on failure and retries only on another row click', async () => {
+    let fail!: () => void
+    const { view, root, select, prepared, conversations } = await openCenter(new Promise((_, reject) => {
+      fail = () => reject(new Error('Unavailable'))
+    }))
+    const error = jest.spyOn(console, 'error').mockImplementation(() => undefined)
+    select()
+    fail()
+    await flushAsync()
+    expect(error).toHaveBeenCalled()
+    expect(root.querySelector('[data-tab="tasks"].is-active')).not.toBeNull()
+    view.onAiTaskSettingsChanged()
+    expect(prepared).toHaveLength(1)
+    select()
+    await flushAsync()
+    expect(conversations()).toEqual([alpha])
+    await view.onClose()
+  })
+
+  test('switches between one conversation, details and memory on the same row', async () => {
+    const { view, root, select, conversations, prepared, createSpy } = await openCenter()
+    select()
+    await flushAsync()
+    expect(conversations()).toEqual([alpha])
+    expect(root.querySelector('.project-screen, .bot-view__side')).toBeNull()
+    select()
+    view.onAiTaskSettingsChanged()
+    expect(prepared).toHaveLength(1)
+    view.showProject(alpha, { tab: 'tasks' })
+    await flushAsync()
+    expect(conversations()).toEqual([])
+    expect(prepared[0].dispose).toHaveBeenCalledTimes(1)
+    expect(root.querySelector('[data-tab="tasks"].is-active')).not.toBeNull()
+    view.showProject(alpha, { tab: 'rules-memory', section: 'memory' })
+    await flushAsync()
+    expect(root.querySelector('[data-section="memory"].is-targeted')).not.toBeNull()
+    select()
+    await flushAsync()
+    expect(conversations()).toEqual([alpha])
+    expect(createSpy).not.toHaveBeenCalled()
+    await view.onClose()
+    expect(prepared[1].dispose).toHaveBeenCalledTimes(1)
+  })
+
+  test.each(['license', 'setting', 'unavailable', 'unsupported host'])('shows the board while blocked by %s', async reason => {
+    const { view, root, select, chats, setLicensed, plugin, prepared, conversations } = await openCenter()
+    select()
+    await flushAsync()
+    expect(conversations()).toEqual([alpha])
+    if (reason === 'license') setLicensed(false)
+    if (reason === 'setting') plugin.settings.aiTaskEnabled = false
+    if (reason === 'unavailable') chats.canOpen = false
+    if (reason === 'unsupported host') plugin.settings.aiTaskEnabledHosts = ['cursor']
+    view.onAiTaskSettingsChanged()
+    await flushAsync()
+    expect(detailsItem(root).textContent).toBe('View details')
+    expect(prepared[0].dispose).toHaveBeenCalledTimes(1)
+    expect(root.querySelector('[data-tab="tasks"].is-active')).not.toBeNull()
+    select()
+    expect(prepared).toHaveLength(1)
+    setLicensed(true)
+    plugin.settings.aiTaskEnabled = true
+    plugin.settings.aiTaskEnabledHosts = ['codex']
+    chats.canOpen = true
+    view.onAiTaskSettingsChanged()
+    await flushAsync()
+    expect(conversations()).toEqual([alpha])
+    await view.onClose()
+  })
+
+  test('discards a late result after switching to a namesake and back', async () => {
+    let finish!: () => void
+    const { view, select, prepared, conversations, files } = await openCenter(new Promise(resolve => { finish = resolve }))
+    select()
+    select(other)
+    await flushAsync()
+    expect(conversations()).toEqual([other])
+    expect(prepared[1].file).toBe(files.get(other))
+    expect(prepared[0].signal.aborted).toBe(true)
+    select()
+    finish()
+    await flushAsync()
+    expect(conversations()).toEqual([alpha])
+    expect(prepared[0].dispose).toHaveBeenCalledTimes(1)
+    expect(prepared[1].dispose).toHaveBeenCalledTimes(1)
+    expect(prepared[2].dispose).not.toHaveBeenCalled()
+    await view.onClose()
+  })
+
+  test('follows the selected file on rename and drops it on deletion even if its path is reused', async () => {
+    const { view, select, prepared, conversations, renameFileInVault, app } = await openCenter()
+    select()
+    await flushAsync()
+    const renamed = renameFileInVault(alpha, zeta)
+    view.onAiTaskSettingsChanged()
+    await flushAsync()
+    expect(conversations()).toEqual([zeta])
+    expect(prepared[0].dispose).toHaveBeenCalledTimes(1)
+    expect(prepared[1].file).toBe(renamed)
+    await app.fileManager.trashFile(renamed)
+    await app.vault.create(zeta, '')
+    view.onAiTaskSettingsChanged()
+    await flushAsync()
+    expect(conversations()).toEqual([])
+    expect(view.getState().project).toBeUndefined()
+    expect(prepared[1].dispose).toHaveBeenCalledTimes(1)
+    await view.onClose()
+  })
+
+  test.each(['replace', 'close', 'revoke'])('checks a pending selection again after %s', async reason => {
+    let finish!: () => void
+    const { view, select, prepared, conversations, app, setLicensed } = await openCenter(new Promise(resolve => { finish = resolve }))
+    select()
+    if (reason === 'replace') await app.vault.create(alpha, '')
+    if (reason === 'close') await view.onClose()
+    if (reason === 'revoke') setLicensed(false)
+    finish()
+    await flushAsync()
+    expect(conversations()).toEqual([])
+    expect(prepared[0].dispose).toHaveBeenCalledTimes(1)
+    if (reason !== 'close') {
+      view.onAiTaskSettingsChanged()
+      expect(prepared).toHaveLength(1)
+      await view.onClose()
+    }
+  })
+})
 
 function rightList(plugin: TaskChutePluginLike, project = zeta) {
   const createIn = jest.fn()
@@ -1202,6 +1402,1682 @@ describe('project menus beside the chats and in the command center', () => {
     await flushAsync()
     expect(view.getState().project).toBeUndefined()
     expect(root.querySelector('[data-section="memory"].is-targeted')).toBeNull()
+    await view.onClose()
+  })
+})
+
+async function center(host: 'claude' | 'codex') {
+  const vault = buildTestVault({ [alpha]: {} })
+  const { plugin } = vault
+  plugin.app.vault.on('rename', (file, from) => moveConversation(plugin.app, from, file.path))
+  plugin.app.vault.on('delete', file => moveConversation(plugin.app, file.path, undefined, plugin.aiTaskManager))
+  plugin.settings.aiTaskEnabledHosts = [host]
+  Object.assign(plugin.pathManager, { getAiLogsPath: () => 'AI/Logs', getAiLogsMonthPath: () => 'AI/Logs/month' })
+  const listeners = new Set<() => void>()
+  const threads: ChatThread[] = []
+  const receipts: (() => void)[] = []
+  const items: ChatItem[] = []
+  const chat = {
+    host, items, sessionId: 'session',
+    phase: { kind: 'idle' } as ChatPhase,
+    onChange: (cb: () => void) => { listeners.add(cb); return () => listeners.delete(cb) },
+    sendCoordinator: jest.fn(({ text, attachments }: ChatDraft, received: () => void) => {
+      receipts.push(received)
+      items.push({ id: items.length, kind: 'user', text, attachments })
+      const { project, id } = open.mock.calls[0][0]
+      if (!threads.length) threads.push({ role: 'coordinator', id, project, name: 'Alpha', host, sessionId: chat.sessionId })
+      phase({ kind: 'working' })
+      return true
+    }),
+    stopReply: jest.fn(() => phase({ kind: 'idle' })),
+  }
+  function phase(next: ChatPhase) {
+    chat.phase = next
+    listeners.forEach(fn => fn())
+  }
+  const open = jest.fn<typeof chat | undefined, [{ project: string; id: string; host: string; sessionId?: string }]>(() => chat)
+  const manager = {
+    openCoordinator: open, getChatThreads: () => ({ list: () => threads }),
+    getRun: () => undefined, getConversation: () => open.mock.calls.length ? chat : undefined,
+    getSessionHistory: () => undefined,
+  }
+  Object.assign(plugin, { aiTaskManager: manager })
+  async function mount(project?: string) {
+    const { view, root, chats } = mountBotView(plugin, selection => projectConversation(plugin, selection, jest.fn()))
+    chats.canOpen = true
+    await view.onOpen()
+    const select = async () => {
+      const row = project ? `[data-project="${project}"]` : '[data-project]'
+      root.querySelector<HTMLElement>(row + ' .bot-view__open')!.click()
+      await flushAsync()
+    }
+    await select()
+    const input = () => root.querySelector<HTMLTextAreaElement>('.project-conversation textarea')!
+    function write(text: string) {
+      input().value = text
+      input().dispatchEvent(new Event('input'))
+    }
+    function submit(text: string) {
+      write(text)
+      root.querySelector<HTMLButtonElement>('.project-conversation .mod-cta')!.click()
+    }
+    const click = (label: string, index = 0) => Array.from(root.querySelectorAll<HTMLButtonElement>('.project-conversation button'))
+      .filter(b => b.textContent === label)[index].click()
+    return { root, view, input, write, submit, select, click }
+  }
+  return { ...vault, ...await mount(), open, mount, manager, chat, phase, receipts, threads, items }
+}
+
+test.each(['claude', 'codex'] as const)('project conversation with %s opens, talks and continues', async host => {
+  const { root, view, input, write, submit, select, open, chat, receipts, phase, items } = await center(host)
+  expect(root.querySelectorAll('.project-conversation')).toHaveLength(1)
+  expect(root.querySelector('.ai-chat__list')).toBeNull()
+  write('次の準備を相談したい')
+  expect(open).not.toHaveBeenCalled()
+  submit('最初に何を決めよう？')
+  expect(open).toHaveBeenCalledTimes(1)
+  const { id } = open.mock.calls[0][0]
+  expect(open.mock.calls[0][0]).toEqual({ host, project: alpha, id })
+  expect(id).toMatch(/^ai-run-/)
+  items.push({ kind: 'reply', id: 1, text: 'まず日程を決めましょう。' })
+  receipts[0]()
+  phase({ kind: 'idle' })
+  expect(input().value).toBe('')
+  expect(root.querySelector('[role=alert]')?.textContent).toBe('')
+  view.showProject(alpha, { tab: 'tasks' })
+  await flushAsync()
+  expect(root.querySelector('[data-tab="tasks"].is-active')).not.toBeNull()
+  await select()
+  expect(root.querySelector('[role=log]')?.textContent).toContain('まず日程を決めましょう。')
+  expect(open).toHaveBeenCalledTimes(1)
+  submit('来週の金曜日はどうかな？')
+  expect(open.mock.calls[1][0]).toEqual({ id, host, project: alpha, sessionId: 'session' })
+  expect(chat.sendCoordinator.mock.calls.map(([draft]) => draft.text)).toEqual(['最初に何を決めよう？', '来週の金曜日はどうかな？'])
+  await view.onClose()
+})
+
+describe('coordinator delivery and recovery', () => {
+  test.each(['signIn', 'interrupted', 'unavailable', 'throw'] as const)('holds the first request after %s', async reason => {
+    const { phase, chat, submit, open, view, mount } = await center('claude')
+    if (reason === 'signIn') phase({ kind: 'signIn', state: 'choosing', methods: [] })
+    if (reason === 'interrupted') phase({ kind: 'interrupted' })
+    if (reason === 'unavailable') open.mockReturnValueOnce(undefined)
+    if (reason === 'throw') open.mockImplementationOnce(() => { throw new Error('offline') })
+    submit('first draft')
+    phase({ kind: 'idle' })
+    await view.onClose()
+    const again = await mount()
+    expect(again.root.textContent).toContain('first draft')
+    expect(chat.sendCoordinator).not.toHaveBeenCalled()
+    expect(open).toHaveBeenCalledTimes(1)
+    await again.view.onClose()
+  })
+
+  test.each(['stop', 'close', 'disable', 'replace', 'crash'] as const)('without a receipt, %s keeps incomplete output, the unconfirmed row and draft', async action => {
+    const { view, chat, plugin, phase, mount, items, submit, write, click } = await center('codex')
+    submit('before receipt')
+    items.push({ id: 1, kind: 'reply', text: 'partial reply' })
+    phase({ kind: 'working' })
+    write('still composing')
+    if (action === 'stop') click('Stop')
+    if (action === 'disable') {
+      plugin.settings.aiTaskEnabled = false
+      view.onAiTaskSettingsChanged()
+      plugin.settings.aiTaskEnabled = true
+    }
+    if (action === 'replace' || action === 'crash') Object.assign(plugin, { aiTaskLifecycleGeneration: 2 })
+    if (action !== 'crash') await view.onClose()
+    phase({ kind: 'idle' })
+    const again = await mount()
+    expect(again.input().value).toBe('still composing')
+    expect(again.root.querySelector('[role=log]')?.textContent).toContain('partial reply')
+    expect(again.root.querySelector('.ai-chat__end .ai-chat__item')?.textContent).toContain('before receipt')
+    expect(chat.sendCoordinator).toHaveBeenCalledTimes(1)
+    await again.view.onClose()
+    if (action === 'crash') await view.onClose()
+  })
+
+  test('discard A during opening does not send B when ready', async () => {
+    const { submit, click, phase, chat, root, view } = await center('claude')
+    jest.spyOn(confirmations, 'showConfirmModal').mockResolvedValue(true)
+    phase({ kind: 'opening' })
+    submit('A')
+    submit('B')
+    click('Discard')
+    await flushAsync()
+    phase({ kind: 'idle' })
+    expect(chat.sendCoordinator).not.toHaveBeenCalled()
+    expect(root.querySelectorAll('.ai-chat__end .ai-chat__item')).toHaveLength(1)
+    click('Send now')
+    expect(chat.sendCoordinator.mock.calls.map(([d]) => d.text)).toEqual(['B'])
+    await view.onClose()
+  })
+
+  test('the old window cannot send after takeover, even while waiting for the initial connection', async () => {
+    const { submit, write, mount, chat, phase, view } = await center('codex')
+    phase({ kind: 'opening' })
+    submit('A')
+    write('B')
+    const other = await mount()
+    expect(other.input().readOnly).toBe(true)
+    expect(other.input().value).toBe('B')
+    other.click('Take over here')
+    other.write('B edited')
+    phase({ kind: 'idle' })
+    submit('old')
+    expect(chat.sendCoordinator).not.toHaveBeenCalled()
+    other.click('Send now')
+    expect(chat.sendCoordinator.mock.calls.map(([d]) => d.text)).toEqual(['A'])
+    expect(other.input().value).toBe('B edited')
+    await view.onClose()
+    await other.view.onClose()
+  })
+
+  test('only the active row is sending until the reply ends without a receipt', async () => {
+    const { submit, phase, root, view, chat } = await center('claude')
+    const rows = () => root.querySelectorAll('.ai-chat__end .ai-chat__item')
+    submit('first')
+    submit('second')
+    expect(rows()[0].textContent).toContain('Sending')
+    expect(rows()[0].textContent).not.toMatch(/Delivery unconfirmed|Resend|Discard/)
+    expect(rows()[1].textContent).toContain('Not sent')
+    expect(rows()[1].textContent).toContain('Discard')
+    phase({ kind: 'idle' })
+    expect(rows()[0].textContent).toContain('Delivery unconfirmed')
+    expect(rows()[0].textContent).toContain('Resend')
+    expect(rows()[0].textContent).toContain('Discard')
+    expect(rows()[1].textContent).toContain('Not sent')
+    expect(chat.sendCoordinator).toHaveBeenCalledTimes(1)
+    await view.onClose()
+  })
+
+  test('resending needs fresh duplicate consent and a late receipt cannot clear another attempt', async () => {
+    const { submit, phase, chat, receipts, click, root, view } = await center('claude')
+    submit('pending')
+    phase({ kind: 'idle' })
+    const confirm = jest.spyOn(confirmations, 'showConfirmModal').mockImplementation(async (_app, opts) => !opts.title.includes('duplicate'))
+    click('Resend')
+    await flushAsync()
+    expect(confirm.mock.calls.at(-1)?.[1].title).toContain('duplicate')
+    expect(chat.sendCoordinator).toHaveBeenCalledTimes(1)
+    confirm.mockResolvedValue(true)
+    click('Resend')
+    await flushAsync()
+    expect(chat.sendCoordinator).toHaveBeenCalledTimes(2)
+    phase({ kind: 'idle' })
+    receipts[0]()
+    expect(root.textContent).toContain('Delivery unconfirmed')
+    receipts[1]()
+    expect(root.textContent).not.toContain('Delivery unconfirmed')
+    await view.onClose()
+  })
+
+  test('failed save preserves the input on screen and blocks submission', async () => {
+    const { app, submit, input, root, open, view } = await center('claude')
+    app.saveLocalStorage.mockImplementationOnce(() => { throw new Error('full') })
+    submit('cannot lose this')
+    expect(input().value).toBe('cannot lose this')
+    expect(root.querySelector('[role=alert]')?.textContent).toContain('Not saved')
+    expect(open).not.toHaveBeenCalled()
+    await view.onClose()
+  })
+
+  test('a deleted project needs an explicit choice to continue even when timestamps match', async () => {
+    const { app, write, mount, view, renameFileInVault, open } = await center('codex')
+    write('original')
+    await view.onClose()
+    const file = renameFileInVault(alpha, zeta)
+    const renamed = await mount()
+    expect(renamed.input().value).toBe('original')
+    expect(renamed.input().readOnly).toBe(false)
+    renamed.write('after rename')
+    await renamed.view.onClose()
+    await app.fileManager.trashFile(file)
+    const replacement = await app.vault.create(zeta, '')
+    replacement.stat.ctime = file.stat.ctime
+    const observer = await mount()
+    const other = await mount()
+    expect(other.input().readOnly).toBe(true)
+    other.click('Send')
+    expect(open).not.toHaveBeenCalled()
+    expect(other.root.textContent).toContain('Continue the previous conversation')
+    other.click('Continue the previous conversation')
+    await flushAsync()
+    expect(other.input().value).toBe('after rename')
+    expect(other.input().readOnly).toBe(false)
+    expect(observer.input().readOnly).toBe(true)
+    expect(observer.input().value).toBe('after rename')
+    expect(open).not.toHaveBeenCalled()
+    await observer.view.onClose()
+    await other.view.onClose()
+    const continued = await mount()
+    expect(continued.input().value).toBe('after rename')
+    expect(continued.root.textContent).not.toContain('Continue the previous conversation')
+    await continued.view.onClose()
+  })
+
+  test.each(['role', 'host', 'id', 'two'] as const)('conflicting %s prevents sending the saved draft', async conflict => {
+    const { submit, write, receipts, phase, mount, threads, view, open } = await center('claude')
+    submit('first')
+    receipts[0]()
+    phase({ kind: 'idle' })
+    write('preserved')
+    await view.onClose()
+    if (conflict === 'role') threads[0].role = 'asked'
+    if (conflict === 'host') threads[0].host = 'codex'
+    if (conflict === 'id') threads[0].id = 'different'
+    if (conflict === 'two') threads.push({ ...threads[0], sessionId: 'another' })
+    const again = await mount()
+    expect(again.input().value).toBe('preserved')
+    expect(again.input().readOnly).toBe(true)
+    again.click('Send')
+    expect(open).toHaveBeenCalledTimes(1)
+    await again.view.onClose()
+  })
+})
+
+async function attachImage(root: HTMLElement, name: string, row?: number) {
+  const field = row === undefined ? '.ai-chat__toolbar' : '.ai-chat__end .ai-chat__item'
+  const picker = root.querySelectorAll(field)[row ?? 0].querySelector<HTMLInputElement>('input[type=file]')!
+  Object.defineProperty(picker, 'files', { value: [new File([name], name, { type: 'image/png' })], configurable: true })
+  const done = new Promise<void>(resolve => {
+    const observer = new MutationObserver(() => {
+      if (root.textContent?.includes(name)) { observer.disconnect(); resolve() }
+    })
+    observer.observe(root, { subtree: true, childList: true })
+  })
+  picker.dispatchEvent(new Event('change'))
+  await done
+}
+
+test('an edited image marker survives reload, only the row with its own new image can send', async () => {
+  const { view, root, write, mount, app, open, chat } = await center('claude')
+  write('first')
+  await attachImage(root, 'private.png')
+  write('first edited')
+  expect(JSON.stringify(app.saveLocalStorage.mock.calls)).not.toContain('private.png')
+  expect(JSON.stringify(app.saveLocalStorage.mock.calls)).not.toContain(btoa('private.png'))
+  await view.onClose()
+  const again = await mount()
+  expect(again.input().value).toBe('first edited')
+  expect(again.root.textContent).toContain('Attach the image again')
+  again.submit('edited again')
+  expect(open).not.toHaveBeenCalled()
+  again.write('second')
+  await attachImage(again.root, 'second.png')
+  again.click('Send')
+  await again.view.onClose()
+  const both = await mount()
+  await attachImage(both.root, 'only-second.png', 1)
+  both.click('Send now', 0)
+  expect(open).not.toHaveBeenCalled()
+  both.click('Send now', 1)
+  expect(chat.sendCoordinator.mock.calls.map(([draft]) => draft)).toEqual([{
+    text: 'second', attachments: [{ kind: 'image', name: 'only-second.png', mimeType: 'image/png', data: btoa('only-second.png') }],
+  }])
+  await both.view.onClose()
+})
+
+test.each([false, true])('checks the selected note again when the connection is ready, replaced=%s', async replaced => {
+  const { view, root, input, write, click, phase, app, chat } = await center('codex')
+  const file = await app.vault.create('Brief.md', 'example')
+  Object.assign(app.workspace, { getActiveFile: () => file, getLastOpenFiles: () => [] })
+  Object.assign(app.vault, { getRoot: () => file.parent })
+  const scroll = HTMLElement.prototype.scrollIntoView
+  HTMLElement.prototype.scrollIntoView = jest.fn()
+  try {
+    write('read @Brief')
+    root.querySelector<HTMLElement>('.ai-chat__slash-row')!.dispatchEvent(new MouseEvent('mousedown'))
+    expect(input().value).toContain('Brief')
+    phase({ kind: 'opening' })
+    click('Send')
+    if (replaced) await app.vault.create('Brief.md', 'replacement')
+    phase({ kind: 'idle' })
+    if (replaced) {
+      expect(chat.sendCoordinator).not.toHaveBeenCalled()
+      expect(root.textContent).toContain('Attachments cannot be verified')
+    } else expect(chat.sendCoordinator.mock.calls[0][0].attachments).toEqual([{ kind: 'note', path: 'Brief.md', name: 'Brief' }])
+  } finally {
+    HTMLElement.prototype.scrollIntoView = scroll
+    await view.onClose()
+  }
+})
+
+test('a session that disappeared after a confirmed turn cannot become a new chat', async () => {
+  const { submit, receipts, phase, manager, threads, view, mount, open } = await center('claude')
+  submit('confirmed')
+  receipts[0]()
+  phase({ kind: 'idle' })
+  await view.onClose()
+  threads.pop()
+  manager.getConversation = () => undefined
+  const again = await mount()
+  again.submit('must stay here')
+  expect(open).toHaveBeenCalledTimes(1)
+  await again.view.onClose()
+})
+
+test('the last reply is read directly from the session file after restarting, without an AI launch', async () => {
+  const { submit, receipts, phase, manager, view, mount, open } = await center('claude')
+  submit('before restart')
+  receipts[0]()
+  phase({ kind: 'idle' })
+  await view.onClose()
+  Object.assign(manager, {
+    getConversation: () => undefined,
+    getSessionHistory: () => ({ history: { refresh: jest.fn(), page: () => ({ items: [{ host: 'claude', id: 'session' }] }) } }),
+    readPastChat: () => ({ items: [{ kind: 'reply', id: 1, text: 'from history' }] }),
+  })
+  const again = await mount()
+  expect(again.root.querySelector('[role=log]')?.textContent).toBe('from history')
+  expect(open).toHaveBeenCalledTimes(1)
+  await again.view.onClose()
+})
+
+test.each(['Continue the previous conversation', 'Start a new conversation'])('after restart the previous reply stays readable when choosing %s', async choice => {
+  const { submit, receipts, phase, app, view, manager, mount, open } = await center('claude')
+  submit('before restart')
+  receipts[0]()
+  phase({ kind: 'idle' })
+  await view.onClose()
+  await app.fileManager.trashFile(app.vault.getFileByPath(alpha)!)
+  await app.vault.create(alpha, '')
+  Object.assign(manager, {
+    getConversation: () => undefined,
+    getSessionHistory: () => ({ history: { refresh: jest.fn(), page: () => ({ items: [{ host: 'claude', id: 'session' }] }) } }),
+    readPastChat: () => ({ items: [{ kind: 'reply', id: 1, text: 'from history' }] }),
+  })
+  const next = await mount()
+  next.click(choice)
+  await flushAsync()
+  const old = next.root.querySelector<HTMLDetailsElement>('.project-conversation details')
+  if (choice.startsWith('Start')) {
+    expect(next.root.querySelector('[role=log]')?.textContent).toBe('')
+    old!.open = true
+    old!.dispatchEvent(new Event('toggle'))
+    await flushAsync()
+  } else expect(old).toBeNull()
+  expect((old ?? next.root.querySelector('[role=log]'))?.textContent).toContain('from history')
+  expect(open).toHaveBeenCalledTimes(1)
+  await next.view.onClose()
+})
+
+async function throughManager(host: 'claude' | 'codex') {
+  const { view, mount, plugin, app, renameFileInVault } = await center(host)
+  await view.onClose()
+  const device = new Device()
+  device.mode = 'chat'
+  device.app = plugin.app
+  Object.assign(app, device.storage())
+  Object.assign(app.vault.adapter, { getBasePath: () => '/vault' })
+  device.more = () => ({ chatThreads: new ChatThreadStore(device.storage()) })
+  async function launch() {
+    const win = device.openWindow()
+    win.deps.chat!.createConversation = options => fakeConversation({
+      ...options,
+      history: [
+        { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'start' } },
+        { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'response' } },
+      ],
+      setUp(client) {
+        Object.defineProperty(client, 'currentSessionId', { get: () => client.sessions.length ? 'session-1' : null })
+        win.agents.push(client)
+      },
+    }).chat
+    plugin.aiTaskManager = win.manager
+    return { ...await mount(), manager: win.manager, agents: win.agents }
+  }
+  return { device, launch, mount, app, renameFileInVault, plugin }
+}
+
+test.each(['claude', 'codex'] as const)('%s project screen delivers through the manager, then reopens after reload', async host => {
+  const { launch } = await throughManager(host)
+  const first = await launch()
+  first.write('start')
+  await flush()
+  expect(first.agents).toHaveLength(0)
+  first.click('Send')
+  await flush()
+  expect(first.agents).toHaveLength(1)
+  expect(first.agents[0].lastPrompt).toBe('start')
+  first.agents[0].say('response')
+  first.agents[0].finish()
+  await flush()
+  expect(first.root.querySelector('[role=alert]')?.textContent).toBe('')
+  expect(first.root.querySelector('.ai-chat__end .ai-chat__item')).toBeNull()
+  const id = first.manager.getChatThreads()?.list()[0].id
+  expect(id).toMatch(/^ai-run-/)
+  await first.view.onClose()
+  first.manager.prepareForRendererReload()
+  const next = await launch()
+  expect(next.agents).toHaveLength(0)
+  expect(next.root.querySelector('[role=log]')?.textContent).toContain('response')
+  next.submit('continue')
+  await flush()
+  expect(next.agents).toHaveLength(1)
+  expect(next.agents[0].sessions).toEqual(['session-1'])
+  expect(next.agents[0].lastPrompt).toBe('continue')
+  expect(next.manager.getChatThreads()?.list().map(t => t.id)).toEqual([id])
+  next.agents[0].finish()
+  await flush()
+  expect(next.root.querySelector('.ai-chat__end .ai-chat__item')).toBeNull()
+  await next.view.onClose()
+  next.manager.dispose()
+})
+
+test.each(['stop', 'close', 'disable', 'reload'] as const)('real manager and project screen keep one local copy after %s', async how => {
+  const { device, launch } = await throughManager('codex')
+  const first = await launch()
+  first.submit('still unconfirmed')
+  await flush()
+  first.agents[0].say('part of an answer')
+  first.write('text in progress')
+  if (how === 'stop') first.click('Stop')
+  if (how === 'close') await first.view.onClose()
+  if (how === 'disable') first.manager.dispose()
+  if (how === 'reload') first.manager.prepareForRendererReload()
+  first.agents[0].finish()
+  await flush()
+  if (how === 'stop' || how === 'close') first.manager.dispose()
+  if (how !== 'close') await first.view.onClose()
+  expect(first.agents[0].prompts).toHaveLength(1)
+  for (const text of ['still unconfirmed', 'text in progress']) {
+    expect([...device.stored].filter(([, value]) => JSON.stringify(value)?.includes(text)).map(([key]) => key))
+      .toEqual([how === 'close' && text === 'still unconfirmed'
+        ? 'taskchute-plus.ai-run-session-state.v1' : 'taskchute-plus.conversations.v1'])
+  }
+  const next = await launch()
+  expect(next.input().value).toBe('text in progress')
+  expect(next.root.querySelector('[role=log]')?.textContent).toContain('part of an answer')
+  const waiting = next.root.querySelector('.ai-chat__end .ai-chat__item')
+  if (how === 'close') {
+    expect(waiting).toBeNull()
+    expect(next.root.querySelector('[role=log]')?.textContent).toContain('still unconfirmed')
+  } else expect(waiting?.textContent).toContain('still unconfirmed')
+  expect(next.agents).toHaveLength(0)
+  await next.view.onClose()
+  next.manager.dispose()
+})
+
+test.each(['close', 'takeover', 'editing'] as const)('a verified receipt after %s updates the current window without disturbing its editor', async scenario => {
+  const { launch, mount } = await throughManager('claude')
+  const first = await launch()
+  first.submit('sent once')
+  await flush()
+  first.submit('still waiting')
+  first.write('a draft')
+  if (scenario === 'close') await first.view.onClose()
+  const other = await mount()
+  if (scenario !== 'close') other.click('Take over here')
+  expect(other.input().readOnly).toBe(false)
+  if (scenario === 'editing') other.write('edited in second window')
+  const input = other.input()
+  const text = input.value
+  input.focus()
+  input.setSelectionRange(1, 4, 'backward')
+  first.agents[0].say('got it')
+  first.agents[0].finish()
+  await flush()
+  const waiting = () => Array.from(other.root.querySelectorAll('.ai-chat__end .ai-chat__user-text'), el => el.textContent)
+  expect(waiting()).toEqual(['still waiting'])
+  expect(document.activeElement).toBe(input)
+  expect([input.value, input.selectionStart, input.selectionEnd, input.selectionDirection]).toEqual([text, 1, 4, 'backward'])
+  expect(other.input().readOnly).toBe(false)
+  if (scenario !== 'close') expect(first.input().readOnly).toBe(true)
+  other.write(text + '!')
+  expect(other.input().readOnly).toBe(false)
+  await other.view.onClose()
+  if (scenario !== 'close') await first.view.onClose()
+  const again = await mount()
+  expect(again.input().value).toBe(text + '!')
+  expect(again.root.querySelectorAll('.ai-chat__end .ai-chat__item')).toHaveLength(1)
+  expect(again.root.querySelector('.ai-chat__end .ai-chat__item')?.textContent).toContain('still waiting')
+  expect(first.agents).toHaveLength(1)
+  expect(first.agents[0].prompts).toHaveLength(1)
+  await again.view.onClose()
+  first.manager.dispose()
+})
+
+test.each(['run', 'session', 'host', 'role', 'file'] as const)('a receipt for a different %s cannot remove the original row', async change => {
+  const { view, submit, chat, manager, receipts, threads, mount, app } = await center('codex')
+  submit('protect this')
+  await view.onClose()
+  if (change === 'run') manager.getConversation = () => ({ ...chat })
+  if (change === 'session') chat.sessionId = threads[0].sessionId = 'different'
+  if (change === 'host') threads[0].host = 'claude'
+  if (change === 'role') threads[0].role = 'asked'
+  if (change === 'file') await app.vault.create(alpha, 'other file')
+  receipts[0]()
+  const again = await mount()
+  expect(again.root.querySelector('.ai-chat__end .ai-chat__item')?.textContent).toContain('protect this')
+  expect(chat.sendCoordinator).toHaveBeenCalledTimes(1)
+  await again.view.onClose()
+})
+
+test('a receipt for a discarded row cannot clear the waiting row', async () => {
+  const { view, submit, chat, receipts, click, mount, phase } = await center('codex')
+  jest.spyOn(confirmations, 'showConfirmModal').mockResolvedValue(true)
+  submit('discarded')
+  submit('waiting')
+  phase({ kind: 'idle' })
+  click('Discard')
+  await flushAsync()
+  await view.onClose()
+  receipts[0]()
+  const again = await mount()
+  expect(again.root.querySelectorAll('.ai-chat__end .ai-chat__item')).toHaveLength(1)
+  expect(again.root.querySelector('.ai-chat__end .ai-chat__item')?.textContent).toContain('waiting')
+  expect(chat.sendCoordinator).toHaveBeenCalledTimes(1)
+  await again.view.onClose()
+})
+
+test('a receipt follows a renamed project only while the original note is still present', async () => {
+  const { view, submit, chat, receipts, threads, renameFileInVault, mount } = await center('claude')
+  submit('first')
+  await view.onClose()
+  renameFileInVault(alpha, zeta)
+  threads[0].project = zeta
+  expect(chat.stopReply).not.toHaveBeenCalled()
+  receipts[0]()
+  const again = await mount()
+  expect(again.root.querySelector('[role=log]')?.textContent).toContain('first')
+  expect(again.root.querySelector('.ai-chat__end .ai-chat__item')).toBeNull()
+  expect(chat.sendCoordinator).toHaveBeenCalledTimes(1)
+  await again.view.onClose()
+})
+
+test('a receipt does not overwrite an edit that could not be saved', async () => {
+  const { app, submit, write, receipts, input, root, view, mount, chat } = await center('claude')
+  submit('verified')
+  write('last saved')
+  app.saveLocalStorage.mockImplementationOnce(() => { throw new Error('full') })
+  write('copy this first')
+  input().setSelectionRange(1, 5)
+  receipts[0]()
+  expect(input().value).toBe('copy this first')
+  expect([input().selectionStart, input().selectionEnd]).toEqual([1, 5])
+  expect(root.querySelector('[role=alert]')?.textContent).toContain('Not saved')
+  expect(root.querySelector('.ai-chat__end .ai-chat__item')).toBeNull()
+  await view.onClose()
+  const again = await mount()
+  expect(again.input().value).toBe('last saved')
+  expect(again.root.querySelector('.ai-chat__end .ai-chat__item')).toBeNull()
+  expect(chat.sendCoordinator).toHaveBeenCalledTimes(1)
+  await again.view.onClose()
+})
+
+test.each(['read', 'write'] as const)('a failed receipt %s keeps the row on screen and never sends again', async failure => {
+  const { app, submit, write, receipts, root, view, chat } = await center('claude')
+  submit('not yet recorded')
+  write('keep this')
+  if (failure === 'read') app.loadLocalStorage.mockImplementationOnce(() => { throw new Error('offline') })
+  else {
+    const save = app.saveLocalStorage.getMockImplementation()!
+    app.saveLocalStorage.mockImplementation((key, data) => {
+      if (key === 'taskchute-plus.conversations.v1') throw new Error('disk full')
+      save(key, data)
+    })
+  }
+  receipts[0]()
+  if (failure === 'write') expect(app.saveLocalStorage.mock.calls.at(-1)?.[0]).toBe('taskchute-plus.conversations.v1')
+  expect(root.querySelector('[role=alert]')?.textContent).toContain('Not saved')
+  expect(root.querySelector('.ai-chat__end .ai-chat__item')?.textContent).toContain('not yet recorded')
+  expect(root.querySelector('textarea')?.value).toBe('keep this')
+  expect(chat.sendCoordinator).toHaveBeenCalledTimes(1)
+  await view.onClose()
+})
+
+test('a failed receipt write retries the proof on reopen without another delivery', async () => {
+  const { app, submit, write, receipts, root, phase, view, chat, mount } = await center('codex')
+  submit('first')
+  receipts[0]()
+  phase({ kind: 'idle' })
+  submit('second')
+  write('keep this text')
+  app.saveLocalStorage.mockImplementationOnce(() => { throw new Error('full') })
+  receipts[1]()
+  expect(app.saveLocalStorage.mock.calls.at(-1)?.[0]).toBe('taskchute-plus.conversations.v1')
+  expect(root.querySelector('[role=alert]')?.textContent).toContain('Not saved')
+  expect(root.querySelector('.ai-chat__end .ai-chat__item')?.textContent).toContain('second')
+  phase({ kind: 'idle' })
+  await view.onClose()
+  const again = await mount()
+  expect(again.root.querySelector('.ai-chat__end .ai-chat__item')).toBeNull()
+  expect(again.input().value).toBe('keep this text')
+  expect(chat.sendCoordinator.mock.calls.map(([draft]) => draft.text)).toEqual(['first', 'second'])
+  await again.view.onClose()
+})
+
+test('clearing the last row after takeover keeps the old window read-only', async () => {
+  const { submit, chat, receipts, phase, input, view, mount } = await center('codex')
+  submit('the only row')
+  const second = await mount()
+  second.click('Take over here')
+  receipts[0]()
+  phase({ kind: 'idle' })
+  expect(second.root.querySelector('.ai-chat__end .ai-chat__item')).toBeNull()
+  expect(second.input().readOnly).toBe(false)
+  expect(input().readOnly).toBe(true)
+  submit('from the old window')
+  second.submit('from the owner')
+  expect(chat.sendCoordinator.mock.calls.map(([draft]) => draft.text)).toEqual(['the only row', 'from the owner'])
+  await view.onClose()
+  await second.view.onClose()
+})
+
+test('second open window sees the first reservation and can take it over before typing', async () => {
+  const first = await center('claude')
+  const second = await first.mount()
+  first.write('first words')
+  await flush()
+  expect(second.input().value).toEqual('first words')
+  expect(second.input().readOnly).toBe(true)
+  second.click('Take over here')
+  second.write('first words revised')
+  expect(first.input().readOnly).toBe(true)
+  expect(second.input().readOnly).toBe(false)
+  expect(first.open).not.toHaveBeenCalled()
+  expect(first.input().value).toBe('first words revised')
+  first.click('Send')
+  expect(first.chat.sendCoordinator).not.toHaveBeenCalled()
+  await first.view.onClose()
+  await second.view.onClose()
+})
+
+test('clearing a new reservation and writing again updates all observers without stealing ownership', async () => {
+  const first = await center('codex')
+  const second = await first.mount()
+  const third = await first.mount()
+  first.write('one')
+  first.write('one plus')
+  expect(second.input().value).toBe('one plus')
+  first.write('')
+  expect(second.input().value).toBe('')
+  first.write('two')
+  expect(first.input().readOnly).toBe(false)
+  expect(second.input().value).toBe('two')
+  expect(third.input().value).toBe('two')
+  third.click('Take over here')
+  third.write('three')
+  expect([first.input().readOnly, second.input().readOnly, third.input().readOnly]).toEqual([true, true, false])
+  expect([first.input().value, second.input().value]).toEqual(['three', 'three'])
+  expect(first.open).not.toHaveBeenCalled()
+  await first.view.onClose()
+  await second.view.onClose()
+  await third.view.onClose()
+})
+
+test('a reservation never overwrites unsaved text in another previously empty window', async () => {
+  const first = await center('claude')
+  const second = await first.mount()
+  second.input().value = 'my edit'
+  second.input().setSelectionRange(1, 4)
+  first.write('saved in the first window')
+  first.write('my edit')
+  first.write('another edit')
+  expect(second.input().value).toBe('my edit')
+  expect([second.input().selectionStart, second.input().selectionEnd]).toEqual([1, 4])
+  expect(second.input().readOnly).toBe(true)
+  expect(second.root.querySelector('[role=alert]')?.textContent).toContain('Not saved')
+  expect(first.open).not.toHaveBeenCalled()
+  await first.view.onClose()
+  await second.view.onClose()
+})
+
+test.each(['before', 'during'] as const)('two empty windows keep editing rights when receipt arrives %s the next edit', async when => {
+  const { launch, mount } = await throughManager('claude')
+  const first = await launch()
+  const second = await mount()
+  first.submit('first message')
+  await flush()
+  expect(second.root.querySelector('.ai-chat__end .ai-chat__item')?.textContent).toContain('first message')
+  second.click('Take over here')
+  if (when === 'during') second.write('draft')
+  first.agents[0].say('received it')
+  first.agents[0].finish()
+  await flush()
+  expect(second.root.querySelector('.ai-chat__end .ai-chat__item')).toBeNull()
+  expect(second.root.querySelector('[role=log]')?.textContent).toContain('received it')
+  expect(second.input().value).toBe(when === 'during' ? 'draft' : '')
+  second.write('second message')
+  expect(first.input().readOnly).toBe(true)
+  expect(first.input().value).toBe('second message')
+  first.click('Send')
+  expect(first.agents[0].prompts).toHaveLength(1)
+  second.click('Send')
+  await flush()
+  expect(first.agents).toHaveLength(1)
+  expect(first.agents[0].prompts).toHaveLength(2)
+  expect(first.agents[0].lastPrompt).toBe('second message')
+  first.agents[0].finish()
+  await flush()
+  await first.view.onClose()
+  await second.view.onClose()
+  first.manager.dispose()
+})
+
+test('a failed first session index write does not swallow the verified receipt', async () => {
+  const { app, submit, receipts, phase, mount, view, chat, root } = await center('claude')
+  submit('first')
+  submit('waiting')
+  app.saveLocalStorage.mockImplementationOnce(() => { throw new Error('index full') })
+  const before = app.saveLocalStorage.mock.calls.length
+  receipts[0]()
+  expect(app.saveLocalStorage.mock.calls[before][0]).toBe('taskchute-plus.project-chat-ids')
+  expect(app.loadLocalStorage('taskchute-plus.project-chat-ids')).toMatchObject([{ sessionId: chat.sessionId }])
+  expect(root.querySelectorAll('.ai-chat__end .ai-chat__item')).toHaveLength(1)
+  phase({ kind: 'idle' })
+  await view.onClose()
+  const again = await mount()
+  expect(again.root.querySelector('.ai-chat__end .ai-chat__item')?.textContent).toContain('waiting')
+  expect(again.root.textContent).not.toContain('Delivery unconfirmed')
+  expect(chat.sendCoordinator).toHaveBeenCalledTimes(1)
+  await again.view.onClose()
+})
+
+test.each(['Allow', 'Do not allow'])('only the project owner can answer a pending permission with %s', async label => {
+  const { launch, mount } = await throughManager('claude')
+  const first = await launch()
+  first.submit('edit the brief')
+  await flush()
+  const agent = first.agents[0]
+  const id = first.manager.getChatThreads()!.list()[0].id
+  const answer = jest.spyOn(first.manager.getConversation(id)!, 'answer')
+  const result = agent.events.onPermission({
+    sessionId: 'session-1', toolCall: { toolCallId: 'edit', title: 'Edit Brief.md',
+      content: [{ type: 'diff', path: 'Brief.md', oldText: 'alpha', newText: 'beta' }] },
+    options: [{ optionId: 'yes', name: 'Allow', kind: 'allow_once' }, { optionId: 'no', name: 'Reject', kind: 'reject_once' }],
+  }, new AbortController().signal)
+  await flush()
+  const card = first.root.querySelector('.ai-chat__permission')
+  expect(card?.textContent).toContain('Edit Brief.md')
+  expect(card?.textContent).toContain('beta')
+  const other = await mount()
+  expect(other.root.querySelector<HTMLButtonElement>('.ai-chat__permission button')!.disabled).toBe(true)
+  other.click('Take over here')
+  const oldChoice = card!.querySelector('button')!
+  expect(oldChoice.disabled).toBe(true)
+  oldChoice.dispatchEvent(new MouseEvent('click'))
+  expect(answer).not.toHaveBeenCalled()
+  other.write('next')
+  other.click(label)
+  expect(answer).toHaveBeenCalledTimes(1)
+  await expect(result).resolves.toEqual({ outcome: 'selected', optionId: label === 'Allow' ? 'yes' : 'no' })
+  expect(agent.prompts).toHaveLength(1)
+  agent.finish()
+  await flush()
+  expect(other.input().value).toBe('next')
+  expect(other.root.querySelector('.ai-chat__end .ai-chat__item')).toBeNull()
+  await other.view.onClose()
+  await first.view.onClose()
+  first.manager.dispose()
+})
+
+test('a stale permission cannot approve a changed request, run or unknown operation', async () => {
+  const { launch } = await throughManager('codex')
+  const first = await launch()
+  first.submit('read a file')
+  await flush()
+  const agent = first.agents[0]
+  const id = first.manager.getChatThreads()!.list()[0].id
+  const chat = first.manager.getConversation(id)!
+  const answer = jest.spyOn(chat, 'answer')
+  const request = { sessionId: 'session-1', toolCall: { toolCallId: 'one', title: 'Read Brief.md' },
+    options: [{ optionId: 'yes', name: 'Allow', kind: 'allow_once' as const }, { optionId: 'no', name: 'Reject', kind: 'reject_once' as const }] }
+  const controller = new AbortController()
+  const result = agent.events.onPermission(request, controller.signal)
+  await flush()
+  const allow = first.root.querySelector<HTMLButtonElement>('.ai-chat__permission button')!
+  expect(allow?.textContent).toBe('Allow')
+  const run = first.manager.getRun(id)!
+  const runLookup = jest.spyOn(first.manager, 'getRun').mockReturnValue({ ...run })
+  allow.click()
+  runLookup.mockRestore()
+  const item = chat.items.find(each => each.kind === 'permission')!
+  Object.assign(item, { title: 'Delete Brief.md' })
+  allow.click()
+  controller.abort()
+  await result
+  const next = agent.events.onPermission({ ...request, toolCall: { toolCallId: 'two', title: '' } }, new AbortController().signal)
+  await flush()
+  allow.click()
+  expect(answer).not.toHaveBeenCalled()
+  expect(Array.from(first.root.querySelectorAll('.ai-chat__permission button'), button => button.textContent)).toEqual(['Do not allow'])
+  first.click('Do not allow')
+  await expect(next).resolves.toEqual({ outcome: 'selected', optionId: 'no' })
+  agent.finish()
+  await flush()
+  await first.view.onClose()
+  first.manager.dispose()
+})
+
+test('reconfirming a restored note binds the chosen file to that row only', async () => {
+  const { app, root, write, click, view, mount, open, chat } = await center('codex')
+  const file = await app.vault.create('Brief.md', 'example')
+  Object.assign(app.workspace, { getActiveFile: () => file, getLastOpenFiles: () => [] })
+  Object.assign(app.vault, { getRoot: () => file.parent })
+  const scroll = HTMLElement.prototype.scrollIntoView
+  HTMLElement.prototype.scrollIntoView = jest.fn()
+  try {
+    write('first @Brief')
+    root.querySelector<HTMLElement>('.ai-chat__slash-row')!.dispatchEvent(new MouseEvent('mousedown'))
+    open.mockReturnValueOnce(undefined)
+    click('Send')
+    expect(open).toHaveBeenCalledTimes(1)
+    open.mockClear()
+    write('read @Brief')
+    root.querySelector<HTMLElement>('.ai-chat__slash-row')!.dispatchEvent(new MouseEvent('mousedown'))
+  } finally { HTMLElement.prototype.scrollIntoView = scroll }
+  await view.onClose()
+  const again = await mount()
+  const text = again.input().value
+  again.click('Send')
+  expect(open).not.toHaveBeenCalled()
+  const attach = () => again.root.querySelectorAll('.ai-chat__end .ai-chat__item')[1].querySelector('button')!
+  expect(attach().textContent).toContain('Brief.md')
+  const confirm = jest.spyOn(confirmations, 'showConfirmModal').mockResolvedValue(true)
+  attach().click()
+  await app.vault.create('Brief.md', 'replacement')
+  await flushAsync()
+  again.click('Send now', 1)
+  expect(open).not.toHaveBeenCalled()
+  confirm.mockResolvedValueOnce(false)
+  attach().click()
+  await flushAsync()
+  again.click('Send now', 1)
+  expect(open).not.toHaveBeenCalled()
+  attach().click()
+  await flushAsync()
+  expect(confirm.mock.calls.at(-1)?.[1].message).toContain('Brief.md')
+  expect(confirm.mock.calls.at(-1)?.[1].message).toContain(text)
+  expect(open).not.toHaveBeenCalled()
+  await app.vault.create('Brief.md', 'new again')
+  again.click('Send now', 1)
+  expect(open).not.toHaveBeenCalled()
+  expect(attach().textContent).toContain('Brief.md')
+  attach().click()
+  await flushAsync()
+  again.click('Send now')
+  expect(open).not.toHaveBeenCalled()
+  again.click('Send now', 1)
+  expect(chat.sendCoordinator.mock.calls.map(([draft]) => draft)).toEqual([{
+    text, attachments: [{ kind: 'note', path: 'Brief.md', name: 'Brief' }],
+  }])
+  await again.view.onClose()
+})
+
+test('project replies use safe Markdown and keep a selection above a streaming reply', async () => {
+  const { root, submit, items, phase, view } = await center('claude')
+  submit('question')
+  const answer = ['## Plan', '', '- one', '- two', '', '```ts', 'const n = 1', '```', '',
+    '| A | B |', '| --- | --- |', '| 1 | 2 |', '', 'line one  ', 'line two'].join('\n')
+  const render = jest.mocked(MarkdownRenderer.render).mockClear()
+  items.push({ id: 1, kind: 'reply', text: answer })
+  phase({ kind: 'working' })
+  await flushAsync()
+  expect(render.mock.calls.map(call => call[1])).toEqual([answer])
+  const messages = root.querySelector<HTMLElement>('.ai-chat__messages')!
+  const first = messages.querySelector('.ai-chat__reply.markdown-rendered')!
+  const selection = window.getSelection()!
+  selection.selectAllChildren(first)
+  Object.defineProperties(messages, { clientHeight: { value: 100 }, scrollHeight: { value: 500 } })
+  messages.scrollTop = 25
+  items.push({ id: 2, kind: 'reply', text: 'partial' })
+  phase({ kind: 'working' })
+  items[2] = { id: 2, kind: 'reply', text: 'partial ![remote](https://example.invalid/a.png)' }
+  phase({ kind: 'working' })
+  await flushAsync()
+  expect(render.mock.calls.at(-1)?.[1]).not.toContain('![')
+  expect(messages.querySelectorAll('.ai-chat__reply')[1].textContent).toBe(items[2].text)
+  expect(selection.toString()).toBe(answer)
+  expect(messages.scrollTop).toBe(25)
+  await view.onClose()
+})
+
+test('a streaming project reply keeps rendered Markdown until the newest render finishes', async () => {
+  const { root, submit, items, phase, view } = await center('claude')
+  submit('question')
+  const messages = root.querySelector<HTMLElement>('.ai-chat__messages')!
+  const selection = window.getSelection()!
+  selection.selectAllChildren(messages.querySelector('.ai-chat__user-text')!)
+  const heading = () => messages.querySelector('h2')?.textContent
+  Object.defineProperties(messages, {
+    clientHeight: { value: 100 },
+    scrollHeight: { get: () => heading() === 'latest' ? 800 : 500 },
+  })
+  messages.scrollTop = 25
+  function stream(title: string) {
+    let finish!: () => void
+    jest.mocked(MarkdownRenderer.render).mockImplementationOnce((_app, markdown, el) => new Promise<void>(done => {
+      finish = () => { el.createEl('h2', { text: markdown.slice(3) }); done() }
+    }))
+    items[1] = { id: 1, kind: 'reply', text: '## ' + title }
+    phase({ kind: 'working' })
+    return finish
+  }
+  const first = stream('first')
+  expect(messages.textContent).not.toContain('##')
+  first()
+  await flushAsync()
+  const slow = stream('older')
+  const latest = stream('latest')
+  expect(messages.textContent).not.toContain('##')
+  expect(heading()).toBe('first')
+  expect(messages.scrollTop).toBe(25)
+  messages.scrollTop = 395
+  latest()
+  await flushAsync()
+  expect(heading()).toBe('latest')
+  expect(messages.scrollTop).toBe(800)
+  messages.scrollTop = 50
+  slow()
+  await flushAsync()
+  expect(heading()).toBe('latest')
+  expect(messages.scrollTop).toBe(50)
+  expect(selection.toString()).toBe('question')
+  selection.selectAllChildren(messages.querySelector('h2')!)
+  const afterClose = stream('closed')
+  expect(selection.toString()).toBe('latest')
+  const last = messages.querySelector('[data-kind="reply"]')!
+  await view.onClose()
+  afterClose()
+  await flushAsync()
+  expect(last.textContent).toBe('latest')
+})
+
+test('a failed project Markdown render still shows the reply as plain text', async () => {
+  const { root, submit, items, phase, view } = await center('claude')
+  submit('question')
+  jest.mocked(MarkdownRenderer.render).mockRejectedValueOnce(new Error('render failed'))
+  items.push({ id: 1, kind: 'reply', text: '<b>answer</b>' })
+  phase({ kind: 'working' })
+  await flushAsync()
+  expect(root.querySelector('.ai-chat__reply')?.textContent).toBe('<b>answer</b>')
+  await view.onClose()
+})
+
+test.each(['ja', 'en'] as const)('an interrupted project reply reports uncertain delivery in %s', async locale => {
+  setObsidianLanguage(locale)
+  const { submit, phase, root, items, chat, view } = await center('codex')
+  submit('question')
+  items.push({ id: 1, kind: 'reply', text: 'partial answer' })
+  phase({ kind: 'working' })
+  phase({ kind: 'interrupted' })
+  await flushAsync()
+  const status = root.querySelector('.ai-chat__end')!.textContent
+  expect(status).not.toMatch(/送っていません|No message was sent/)
+  expect(status).toMatch(locale === 'ja' ? /送.*確認できません/ : /confirm.*sent/i)
+  expect(root.querySelector('[role=log]')?.textContent).toContain('partial answer')
+  expect(root.querySelector('.ai-chat__end:last-child')?.textContent).toContain('question')
+  expect(chat.sendCoordinator).toHaveBeenCalledTimes(1)
+  await view.onClose()
+})
+
+test('an interruption before project handoff still explains that nothing was sent', async () => {
+  const { submit, phase, root, chat, view } = await center('claude')
+  phase({ kind: 'interrupted' })
+  submit('question')
+  expect(root.querySelector('.ai-chat__end')?.textContent).toContain('No message was sent')
+  expect(chat.sendCoordinator).not.toHaveBeenCalled()
+  await view.onClose()
+})
+
+test('after Stop the next submit explains how to release the held message without sending it', async () => {
+  const { submit, click, root, chat, view, receipts } = await center('codex')
+  submit('first')
+  click('Stop')
+  submit('revised')
+  const warning = root.querySelector('[role=alert]')!
+  expect(warning.textContent).toMatch(/unconfirmed/i)
+  expect(warning.textContent).toMatch(/resend/i)
+  expect(warning.textContent).toMatch(/discard/i)
+  expect(root.querySelector('.ai-chat__end:last-child')?.textContent).toContain('revised')
+  receipts[0]()
+  expect(warning.textContent).toBe('')
+  expect(chat.sendCoordinator.mock.calls.map(([draft]) => draft.text)).toEqual(['first'])
+  await view.onClose()
+})
+
+test('starting fresh stops only the working project and preserves the previous partial answer', async () => {
+  const { launch, mount, plugin } = await throughManager('claude')
+  const first = await launch()
+  first.submit('previous question')
+  await flush()
+  first.agents[0].say('answer so far')
+  await flush()
+  const [thread] = first.manager.getChatThreads()!.list()
+  const stop = jest.spyOn(first.manager, 'stopRun')
+  await first.view.onClose()
+  plugin.settings.aiTaskEnabledHosts = ['codex']
+  const next = await mount()
+  expect(stop).not.toHaveBeenCalled()
+  next.click('Start a new conversation')
+  await flush()
+  expect(stop.mock.calls).toEqual([[thread.id]])
+  expect(first.manager.getRun(thread.id)?.status).toBe('interrupted')
+  expect(next.root.querySelector('[role=log]')?.textContent).toBe('')
+  const old = next.root.querySelector('details')!
+  old.dispatchEvent(new Event('toggle'))
+  await flushAsync()
+  expect(old.textContent).toContain('previous question')
+  expect(old.textContent).toContain('answer so far')
+  expect(first.agents).toHaveLength(1)
+  expect(first.agents[0].prompts).toHaveLength(1)
+  await next.view.onClose()
+  Object.assign(first.manager, {
+    getConversation: () => undefined,
+    getSessionHistory: () => ({ history: { refresh: jest.fn(), page: () => ({ items: [{ host: 'claude', id: thread.sessionId }] }) } }),
+    readPastChat: () => ({ items: [{ kind: 'reply', id: 1, text: 'answer so far' }] }),
+  })
+  const again = await mount()
+  const previous = again.root.querySelector('details')!
+  previous.dispatchEvent(new Event('toggle'))
+  await flushAsync()
+  expect(previous.textContent).toContain('answer so far')
+  await again.view.onClose()
+  first.manager.dispose()
+})
+
+test.each(['role', 'project', 'host'])('starting fresh never stops a run with a different %s', async conflict => {
+  const { launch, mount, plugin } = await throughManager('claude')
+  const first = await launch()
+  first.submit('old request')
+  await flush()
+  const id = first.manager.getChatThreads()!.list()[0].id
+  const run = first.manager.getRun(id)!
+  const stop = jest.spyOn(first.manager, 'stopRun')
+  await first.view.onClose()
+  plugin.settings.aiTaskEnabledHosts = ['codex']
+  const next = await mount()
+  const other = { ...run, origin: { ...run.origin } }
+  if (conflict === 'role') other.origin.role = 'asked'
+  if (conflict === 'project') other.origin.project = zeta
+  if (conflict === 'host') other.host = 'codex'
+  const lookup = jest.spyOn(first.manager, 'getRun').mockReturnValue(other)
+  next.click('Start a new conversation')
+  expect(stop).not.toHaveBeenCalled()
+  lookup.mockRestore()
+  await next.view.onClose()
+  first.manager.dispose()
+})
+
+test('the stop button survives reply chunks between press and release', async () => {
+  const { root, submit, items, phase, chat, view } = await center('claude')
+  submit('long answer')
+  const stop = Array.from(root.querySelectorAll('button')).find(button => button.textContent === 'Stop')!
+  stop.dispatchEvent(new MouseEvent('mousedown'))
+  items.push({ id: 2, kind: 'reply', text: 'word' })
+  phase({ kind: 'working' })
+  expect(root.contains(stop)).toBe(true)
+  stop.click()
+  expect(chat.stopReply).toHaveBeenCalledTimes(1)
+  expect(root.contains(stop)).toBe(false)
+  await view.onClose()
+})
+
+test('a same-path replacement without a delete notification continues without sending automatically', async () => {
+  const { app, submit, write, receipts, phase, view, mount, chat } = await center('claude')
+  const file = app.vault.getFileByPath(alpha)!
+  submit('first')
+  write('second')
+  file.stat.ctime++
+  receipts[0]()
+  phase({ kind: 'idle' })
+  await view.onClose()
+  file.stat.ctime++
+  const again = await mount()
+  expect(again.input().value).toBe('second')
+  expect(again.input().readOnly).toBe(false)
+  expect(again.root.querySelector('.ai-chat__end .ai-chat__item')).toBeNull()
+  again.write('revised')
+  await again.view.onClose()
+  const replacement = await app.vault.create(alpha, 'new project')
+  replacement.stat.ctime = file.stat.ctime
+  const other = await mount()
+  expect(other.input().value).toBe('revised')
+  expect(other.input().readOnly).toBe(false)
+  expect(chat.sendCoordinator).toHaveBeenCalledTimes(1)
+  other.click('Send')
+  expect(chat.sendCoordinator).toHaveBeenCalledTimes(2)
+  await other.view.onClose()
+})
+
+test('after restart a changed creation time alone does not block the saved conversation', async () => {
+  const first = await center('codex')
+  first.write('previous project')
+  await first.view.onClose()
+  const next = await center('codex')
+  await next.view.onClose()
+  next.app.vault.getFileByPath(alpha)!.stat.ctime = first.app.vault.getFileByPath(alpha)!.stat.ctime + 1
+  for (const key of ['taskchute-plus.project-chat-ids', 'taskchute-plus.conversations.v1']) {
+    next.app.saveLocalStorage(key, first.app.loadLocalStorage(key))
+  }
+  const again = await next.mount()
+  expect(again.input().value).toBe('previous project')
+  expect(again.input().readOnly).toBe(false)
+  expect(next.open).not.toHaveBeenCalled()
+  again.click('Send')
+  expect(next.chat.sendCoordinator).toHaveBeenCalledTimes(1)
+  await again.view.onClose()
+})
+
+const projectIndex = 'taskchute-plus.project-chat-ids'
+const records = 'taskchute-plus.conversations.v1'
+
+async function recreatedProject() {
+  const first = await center('claude')
+  first.write('archived text')
+  await first.view.onClose()
+  await first.app.fileManager.trashFile(first.app.vault.getFileByPath(alpha)!)
+  await first.app.vault.create(alpha, '')
+  return first
+}
+
+test('renaming after starting fresh keeps the previous conversation with the new path', async () => {
+  const { mount, renameFileInVault, open } = await recreatedProject()
+  const fresh = await mount()
+  fresh.click('Start a new conversation')
+  fresh.write('current draft')
+  await fresh.view.onClose()
+  renameFileInVault(alpha, zeta)
+  const moved = await mount()
+  expect(moved.input().value).toBe('current draft')
+  expect(moved.root.querySelector('.project-conversation details')?.textContent).toEqual(expect.stringContaining('archived text'))
+  expect(open).not.toHaveBeenCalled()
+  await moved.view.onClose()
+})
+
+test('reusing the former path cannot offer a draft that moved away', async () => {
+  const { app, mount, renameFileInVault, open } = await recreatedProject()
+  const fresh = await mount()
+  fresh.click('Start a new conversation')
+  await fresh.view.onClose()
+  renameFileInVault(alpha, zeta)
+  await app.vault.create(alpha, '')
+  const unrelated = await mount(alpha)
+  expect(unrelated.root.textContent).not.toContain('Continue the previous conversation')
+  expect(unrelated.root.textContent).not.toContain('archived text')
+  expect(unrelated.input().readOnly).toBe(false)
+  expect(unrelated.input().value).toBe('')
+  expect(open).not.toHaveBeenCalled()
+  await unrelated.view.onClose()
+})
+
+test('renaming before a choice still lets the owner continue the draft at the new path', async () => {
+  const { mount, renameFileInVault, open } = await recreatedProject()
+  renameFileInVault(alpha, zeta)
+  const moved = await mount()
+  expect(moved.root.textContent).toContain('Continue the previous conversation')
+  moved.click('Continue the previous conversation')
+  expect(moved.input().value).toBe('archived text')
+  expect(moved.input().readOnly).toBe(false)
+  expect(open).not.toHaveBeenCalled()
+  await moved.view.onClose()
+})
+
+test.each(['project', 'role', 'host'])('continue rechecks a thread whose %s changed after the choice appeared', async change => {
+  const { app, mount, open, threads } = await recreatedProject()
+  const [old] = app.loadLocalStorage(projectIndex) as { id: string }[]
+  threads.push({ id: old.id, role: 'coordinator', project: alpha, host: 'claude', sessionId: 'old', name: 'Alpha' })
+  const next = await mount()
+  if (change === 'project') threads[0].project = zeta
+  if (change === 'role') threads[0].role = 'asked'
+  if (change === 'host') threads[0].host = 'codex'
+  next.click('Continue the previous conversation')
+  expect(app.loadLocalStorage(projectIndex)).toEqual([old])
+  expect(next.input().readOnly).toBe(true)
+  expect(next.root.textContent).toContain('Start a new conversation')
+  next.click('Start a new conversation')
+  expect(next.input().readOnly).toBe(false)
+  expect(next.input().value).toBe('')
+  expect(next.root.querySelector('details')?.textContent).toContain('archived text')
+  expect(open).not.toHaveBeenCalled()
+  await next.view.onClose()
+})
+
+test('the chosen id stays with the local draft across a full erase and rewrite', async () => {
+  const { app, mount, open } = await recreatedProject()
+  const next = await mount()
+  next.click('Start a new conversation')
+  const chosen = app.loadLocalStorage(projectIndex) as { id: string; deleted?: boolean }[]
+  const id = chosen.find(link => !link.deleted)!.id
+  for (const text of ['first', 'rewritten']) {
+    next.write(text)
+    const saved = Object.values(app.loadLocalStorage(records) as Record<string, ConversationRecord>)
+    expect(saved.find(record => record.draft?.text === text)?.target.chatId).toBe(id)
+    expect(app.loadLocalStorage(projectIndex)).toEqual(chosen)
+    next.write('')
+  }
+  expect(open).not.toHaveBeenCalled()
+  await next.view.onClose()
+})
+
+test.each(['first character', 'rewrite after clearing'])('a chosen conversation keeps its id and draft through index failure on %s', async when => {
+  const { app, mount, open, chat } = await recreatedProject()
+  const next = await mount()
+  next.click('Start a new conversation')
+  const chosen = app.loadLocalStorage(projectIndex) as { id: string; deleted?: boolean }[]
+  const id = chosen.find(link => !link.deleted)!.id
+  if (when === 'rewrite after clearing') {
+    next.write('erase this')
+    next.write('')
+    expect(next.input().value).toBe('')
+  }
+  const save = app.saveLocalStorage.getMockImplementation()!
+  app.saveLocalStorage.mockImplementation((key, value) => {
+    if (key === projectIndex) throw new Error('index full')
+    save(key, value)
+  })
+  next.write('X')
+  app.saveLocalStorage.mockImplementation(save)
+  const stored = Object.values(app.loadLocalStorage(records) as Record<string, ConversationRecord>)
+  expect(stored.map(record => record.draft?.text).sort()).toEqual(['X', 'archived text'])
+  await next.view.onClose()
+  const again = await mount()
+  expect(again.input().value).toBe('X')
+  expect(again.input().readOnly).toBe(false)
+  expect(again.root.querySelector('details')?.textContent).toContain('archived text')
+  expect(open).not.toHaveBeenCalled()
+  again.submit('XY')
+  expect(open.mock.calls.map(([call]) => call.id)).toEqual([id])
+  expect(chat.sendCoordinator.mock.calls.map(([draft]) => draft.text)).toEqual(['XY'])
+  await again.view.onClose()
+})
+
+test('previous text is inside the selectable scroll area and outside the current log', async () => {
+  const { mount } = await recreatedProject()
+  const next = await mount()
+  next.click('Start a new conversation')
+  const previous = next.root.querySelector('.project-conversation details')
+  expect(previous?.textContent).toContain('archived text')
+  expect(previous?.closest('.ai-chat__messages')).not.toBeNull()
+  expect(next.root.querySelector('[role=log]')?.textContent).toBe('')
+  await next.view.onClose()
+})
+
+test.each(['active', 'deleted'])('a disabled AI leaves its %s text readable and allows a fresh chat only with an enabled AI', async state => {
+  const { plugin, app, write, view, mount, open, chat } = await center('claude')
+  write('only for Claude')
+  await view.onClose()
+  if (state === 'deleted') {
+    await app.fileManager.trashFile(app.vault.getFileByPath(alpha)!)
+    await app.vault.create(alpha, '')
+  }
+  plugin.settings.aiTaskEnabledHosts = ['codex']
+  const next = await mount()
+  expect(next.input().readOnly).toBe(true)
+  expect(next.root.textContent).toMatch(/turned off|disabled/i)
+  expect(next.input().value + next.root.textContent).toContain('only for Claude')
+  expect(next.root.textContent).toContain('Start a new conversation')
+  next.click('Start a new conversation')
+  await flushAsync()
+  expect(next.input().readOnly).toBe(false)
+  expect(next.input().value).toBe('')
+  expect(next.root.querySelector('details')?.textContent).toContain('only for Claude')
+  expect(open).not.toHaveBeenCalled()
+  open.mockReturnValueOnce({ ...chat, host: 'codex' })
+  next.submit('only for Codex')
+  expect(open.mock.calls.map(([call]) => call.host)).toEqual(['codex'])
+  expect(chat.sendCoordinator.mock.calls.map(([draft]) => draft.text)).toEqual(['only for Codex'])
+  await next.view.onClose()
+})
+
+test('re-enabling the previous AI restores the choice to continue without sending', async () => {
+  const { plugin, mount, open } = await recreatedProject()
+  plugin.settings.aiTaskEnabledHosts = ['codex']
+  const disabled = await mount()
+  expect(disabled.input().readOnly).toBe(true)
+  await disabled.view.onClose()
+  plugin.settings.aiTaskEnabledHosts = ['codex', 'claude']
+  const next = await mount()
+  next.click('Continue the previous conversation')
+  expect(next.input().value).toBe('archived text')
+  expect(next.input().readOnly).toBe(false)
+  expect(open).not.toHaveBeenCalled()
+  await next.view.onClose()
+})
+
+test('choosing a fresh conversation in two windows keeps the old draft readable and exactly one live link', async () => {
+  const { write, app, view, mount, open, chat } = await center('claude')
+  write('keep this old text')
+  const old = app.loadLocalStorage(projectIndex) as { id: string; subjectId: string }[]
+  const previous = app.loadLocalStorage(records)
+  await view.onClose()
+  await app.fileManager.trashFile(app.vault.getFileByPath(alpha)!)
+  await app.vault.create(alpha, 'new')
+  const before = app.saveLocalStorage.mock.calls.length
+  const left = await mount()
+  const right = await mount()
+  expect(app.saveLocalStorage.mock.calls.slice(before).filter(([key]) => [projectIndex, records].includes(key))).toEqual([])
+  expect(open).not.toHaveBeenCalled()
+  const stale = Array.from(right.root.querySelectorAll('button')).find(b => b.textContent === 'Continue the previous conversation')!
+  expect(stale).toBeDefined()
+  left.click('Start a new conversation')
+  stale.click()
+  await flushAsync()
+  expect(left.input().value).toBe('')
+  expect(left.root.textContent).toContain('keep this old text')
+  expect(app.loadLocalStorage(records)).toEqual(previous)
+  expect(open).not.toHaveBeenCalled()
+  left.write('new only')
+  expect(right.input().readOnly).toBe(true)
+  expect(right.input().value).toBe('new only')
+  await left.view.onClose()
+  await right.view.onClose()
+  const next = await mount()
+  expect(next.input().value).toBe('new only')
+  expect(next.root.textContent).toContain('keep this old text')
+  expect(next.root.textContent).not.toContain('Continue the previous conversation')
+  next.click('Send')
+  expect(chat.sendCoordinator.mock.calls.map(([draft]) => draft.text)).toEqual(['new only'])
+  const all = app.loadLocalStorage(projectIndex) as { id: string; subjectId: string; deleted?: boolean }[]
+  expect(all.filter(each => !each.deleted)).toHaveLength(1)
+  expect(all.find(each => each.deleted)).toMatchObject(old[0])
+  expect(all.find(each => !each.deleted)?.subjectId).not.toBe(old[0].subjectId)
+  expect(all.find(each => !each.deleted)?.id).not.toBe(old[0].id)
+  await next.view.onClose()
+})
+
+test('moving A onto deleted B prefers the live link and preserves the old records and thread', async () => {
+  const { write, app, view, mount, renameFileInVault, threads, chat, open } = await center('codex')
+  write('old B')
+  await view.onClose()
+  const b = renameFileInVault(alpha, zeta)
+  const [old] = app.loadLocalStorage(projectIndex) as { id: string }[]
+  threads.push({ id: old.id, name: 'old B', sessionId: 'previous', role: 'coordinator', project: zeta, host: 'codex' })
+  await app.fileManager.trashFile(b)
+  await app.vault.create(alpha, 'A')
+  const a = await mount()
+  a.write('from A')
+  await a.view.onClose()
+  renameFileInVault(alpha, zeta)
+  const moved = await mount()
+  expect(moved.input().value).toBe('from A')
+  expect(moved.input().readOnly).toBe(false)
+  expect(moved.root.querySelector('[role=log]')?.textContent).not.toContain('old B')
+  expect(moved.root.querySelector('.project-conversation details summary')?.textContent).toBe('Previous conversation')
+  expect(moved.root.querySelector('.project-conversation details')?.textContent).toContain('old B')
+  moved.click('Send')
+  expect(open.mock.calls[0][0].id).not.toBe(old.id)
+  expect(chat.sendCoordinator.mock.calls[0][0].text).toBe('from A')
+  expect(JSON.stringify(app.loadLocalStorage(records))).toContain('old B')
+  await moved.view.onClose()
+})
+
+test('folder rename follows archived threads too, while deletion skips already deleted links', async () => {
+  const { app, view, plugin } = await center('claude')
+  const entries = ['Projects/A.md', 'Projects/nested/B.md', 'Projects2/C.md', 'Projects/old.md'].map((path, n) =>
+    ({ path, id: String(n), subjectId: String(n), host: 'claude', ...(n === 3 ? { deleted: true } : {}) }))
+  app.saveLocalStorage(projectIndex, entries)
+  const threads = new ChatThreadStore(app)
+  threads.keep({ id: '3', role: 'coordinator', project: entries[3].path, host: 'claude', sessionId: 'old', name: 'Old' })
+  const byId = () => (app.loadLocalStorage(projectIndex) as typeof entries).sort((a, b) => a.id.localeCompare(b.id))
+  threads.rename('Projects', 'Moved')
+  moveConversation(plugin.app, 'Projects', 'Moved')
+  const archived = { ...entries[3], path: 'Moved/old.md' }
+  expect(threads.find('claude', 'old')?.project).toBe(archived.path)
+  expect(byId()).toEqual([
+    { ...entries[0], path: 'Moved/A.md' }, { ...entries[1], path: 'Moved/nested/B.md' }, entries[2], archived,
+  ])
+  moveConversation(plugin.app, 'Moved')
+  expect(byId()).toEqual([
+    { ...entries[0], path: 'Moved/A.md', deleted: true }, { ...entries[1], path: 'Moved/nested/B.md', deleted: true }, entries[2], archived,
+  ])
+  const writes = app.saveLocalStorage.mock.calls.length
+  moveConversation(plugin.app, 'Moved')
+  expect(app.saveLocalStorage.mock.calls).toHaveLength(writes)
+  await view.onClose()
+})
+
+test.each(['missing', 'refused', 'interrupted'])('a %s session offers a fresh conversation without forwarding the previous text', async why => {
+  const { submit, write, receipts, phase, view, mount, threads, open, manager, chat } = await center('claude')
+  submit('first')
+  receipts[0]()
+  phase({ kind: 'idle' })
+  write('for my old session')
+  await view.onClose()
+  const oldId = threads[0].id
+  if (why === 'missing') threads.pop()
+  manager.getConversation = () => undefined
+  const again = await mount()
+  if (why === 'refused') open.mockReturnValueOnce(undefined)
+  if (why === 'interrupted') phase({ kind: 'interrupted' })
+  if (why !== 'missing') again.click('Send')
+  expect(again.root.textContent).toContain('Start a new conversation')
+  again.click('Start a new conversation')
+  await flushAsync()
+  expect(again.input().value).toBe('')
+  expect(again.root.textContent).toContain('for my old session')
+  expect(chat.sendCoordinator).toHaveBeenCalledTimes(1)
+  phase({ kind: 'idle' })
+  open.mockReturnValueOnce({ ...chat, sessionId: 'fresh-session', items: [] })
+  again.submit('fresh')
+  expect(open.mock.calls.at(-1)?.[0].id).not.toBe(oldId)
+  expect(chat.sendCoordinator.mock.calls.map(([draft]) => draft.text)).toEqual(['first', 'fresh'])
+  await again.view.onClose()
+})
+
+test('deleting a working project stops and ends just its own run even after closing the screen', async () => {
+  const { launch, app, renameFileInVault } = await throughManager('claude')
+  const first = await launch()
+  first.submit('in progress')
+  await flush()
+  const id = first.manager.getChatThreads()!.list()[0].id
+  const chat = first.manager.getConversation(id)!
+  const stop = jest.spyOn(first.manager, 'stopRun')
+  const end = jest.spyOn(chat, 'end')
+  await first.view.onClose()
+  const unrelated = await app.vault.create(zeta, '')
+  await app.fileManager.trashFile(unrelated)
+  const moved = renameFileInVault(alpha, zeta)
+  expect(first.manager.getRun(id)?.status).toBe('running')
+  expect(stop).not.toHaveBeenCalled()
+  expect(end).not.toHaveBeenCalled()
+  await app.fileManager.trashFile(moved)
+  expect(first.manager.getRun(id)?.status).toBe('interrupted')
+  expect(stop).toHaveBeenCalledWith(id)
+  expect(stop).toHaveBeenCalledTimes(1)
+  expect(end).toHaveBeenCalledTimes(1)
+  expect(first.agents[0].prompts).toHaveLength(1)
+  first.manager.dispose()
+})
+
+test('after deletion explicit continuation reopens the same session without reusing its ended run', async () => {
+  const { launch, app, mount } = await throughManager('claude')
+  const first = await launch()
+  first.submit('start')
+  await flush()
+  first.agents[0].say('response')
+  first.agents[0].finish()
+  await flush()
+  const id = first.manager.getChatThreads()!.list()[0].id
+  await first.view.onClose()
+  await app.fileManager.trashFile(app.vault.getFileByPath(alpha)!)
+  await app.vault.create(alpha, '')
+  const next = await mount()
+  expect(next.root.textContent).toContain('Continue the previous conversation')
+  next.click('Continue the previous conversation')
+  await flush()
+  expect(first.agents).toHaveLength(1)
+  next.submit('continue')
+  await flush()
+  expect(first.agents).toHaveLength(2)
+  expect(first.agents[1].lastPrompt).toBe('continue')
+  expect(first.manager.getChatThreads()!.list().map(t => t.id)).toEqual([id])
+  await next.view.onClose()
+  first.manager.dispose()
+})
+
+test('reply updates follow the bottom only when the reader is near it', async () => {
+  const { root, submit, phase, view } = await center('codex')
+  submit('question')
+  const messages = root.querySelector<HTMLElement>('.ai-chat__messages')!
+  Object.defineProperties(messages, { clientHeight: { value: 100 }, scrollHeight: { value: 500 } })
+  messages.scrollTop = 15
+  phase({ kind: 'working' })
+  expect(messages.scrollTop).toBe(15)
+  messages.scrollTop = 395
+  phase({ kind: 'working' })
+  expect(messages.scrollTop).toBe(500)
+  await view.onClose()
+})
+
+test('the image picker clears its previous selection before opening again', async () => {
+  const { root, click, view } = await center('claude')
+  const field = root.querySelector<HTMLInputElement>('.ai-chat__toolbar input[type=file]')!
+  Object.defineProperty(field, 'value', { value: 'same.png', writable: true })
+  const values: string[] = []
+  field.addEventListener('click', () => values.push(field.value))
+  click('Add image')
+  expect(values).toEqual([''])
+  await view.onClose()
+})
+
+test('an idle run bound to the former file can continue after an unobserved same-path replacement', async () => {
+  const { launch, app, mount } = await throughManager('claude')
+  const first = await launch()
+  first.submit('start')
+  await flush()
+  first.agents[0].say('response')
+  first.agents[0].finish()
+  await flush()
+  const id = first.manager.getChatThreads()!.list()[0].id
+  await first.view.onClose()
+  await app.vault.create(alpha, 'external save')
+  const next = await mount()
+  expect(first.agents).toHaveLength(1)
+  expect(first.agents[0].prompts).toHaveLength(1)
+  next.submit('continue')
+  await flush()
+  expect(first.agents.map(agent => agent.prompts.length).reduce((a, b) => a + b)).toBe(2)
+  expect(first.manager.getChatThreads()!.list().map(t => t.id)).toEqual([id])
+  await next.view.onClose()
+  first.manager.dispose()
+})
+
+test.each(['rename', 'delete'])('a draft saved without its first index follows %s before reopening', async action => {
+  const { app, view, write, mount, open, renameFileInVault } = await center('claude')
+  const save = app.saveLocalStorage.getMockImplementation()!
+  app.saveLocalStorage.mockImplementation((key, value) => {
+    if (key === projectIndex) throw new Error('index full')
+    save(key, value)
+  })
+  write('original draft')
+  app.saveLocalStorage.mockImplementation(save)
+  expect(app.loadLocalStorage(projectIndex)).toBeNull()
+  expect(Object.keys(app.loadLocalStorage(records) as object)).toHaveLength(1)
+  await view.onClose()
+  if (action === 'rename') renameFileInVault(alpha, zeta)
+  else await app.fileManager.trashFile(app.vault.getFileByPath(alpha)!)
+  await app.vault.create(alpha, '')
+  const replacement = await mount(alpha)
+  expect(replacement.input().value).toBe('')
+  if (action === 'rename') {
+    expect(replacement.input().readOnly).toBe(false)
+    expect(replacement.root.textContent).not.toContain('original draft')
+    const moved = await mount(zeta)
+    expect(moved.input().value).toBe('original draft')
+    expect(moved.input().readOnly).toBe(false)
+    await moved.view.onClose()
+  } else {
+    expect(replacement.input().readOnly).toBe(true)
+    replacement.click('Continue the previous conversation')
+    expect(replacement.input().value).toBe('original draft')
+  }
+  expect(open).not.toHaveBeenCalled()
+  await replacement.view.onClose()
+})
+
+test('two empty windows cannot reserve separate records when the first index write fails', async () => {
+  const { app, write, mount, view, open } = await center('claude')
+  const other = await mount()
+  const save = app.saveLocalStorage.getMockImplementation()!
+  app.saveLocalStorage.mockImplementation((key, value) => {
+    if (key === projectIndex) throw new Error('index full')
+    save(key, value)
+  })
+  write('stored first')
+  other.write('copy before closing')
+  expect(other.input().value).toBe('copy before closing')
+  expect(other.input().readOnly).toBe(true)
+  expect(Object.keys(app.loadLocalStorage(records) as object)).toHaveLength(1)
+  app.saveLocalStorage.mockImplementation(save)
+  await view.onClose()
+  await other.view.onClose()
+  const next = await mount()
+  expect(next.input().value).toBe('stored first')
+  expect(open).not.toHaveBeenCalled()
+  await next.view.onClose()
+})
+
+describe('completing the selected project', () => {
+  test.each(['done', 'completed'])('%s keeps the draft, reply, permission and stop controls in the same conversation', async status => {
+    const { launch, app } = await throughManager('claude')
+    const { view, root, submit, write, input, click, agents, manager } = await launch()
+    submit('review the brief')
+    await flush()
+    const agent = agents[0]
+    agent.say('First findings')
+    const result = agent.events.onPermission({
+      sessionId: 'session-1', toolCall: { toolCallId: 'edit', title: 'Edit Brief.md' },
+      options: [{ optionId: 'yes', name: 'Allow', kind: 'allow_once' }],
+    }, new AbortController().signal)
+    await flush()
+    write('my next question')
+    const editor = input()
+    await app.fileManager.processFrontMatter(app.vault.getFileByPath(alpha)!, fm => { fm.status = status })
+    view.onAiTaskSettingsChanged()
+    await flush()
+    expect(root.querySelector('[data-project]')).toBeNull()
+    expect(root.contains(editor)).toBe(true)
+    expect(input().value).toBe('my next question')
+    expect(root.querySelector('[role=log]')?.textContent).toContain('First findings')
+    click('Allow')
+    await expect(result).resolves.toEqual({ outcome: 'selected', optionId: 'yes' })
+    agent.say('More findings')
+    await flush()
+    click('Stop')
+    await flush()
+    expect(agent.cancelled).toBe(1)
+    expect(agent.prompts).toHaveLength(1)
+    expect(input().value).toBe('my next question')
+    expect(root.querySelector('[role=log]')?.textContent).toContain('More findings')
+    await view.onClose()
+    manager.dispose()
+  })
+
+  test.each(['conversation', 'board'])('completion during opening keeps the %s but a stale row cannot reopen it', async screen => {
+    const { app, plugin, files, view, root } = await center('codex')
+    const file = files.get(alpha)!
+    await app.vault.create(zeta, '')
+    view.showProject(zeta, { tab: 'tasks' })
+    await flushAsync()
+    if (screen === 'board') plugin.settings.aiTaskEnabled = false
+    const row = root.querySelector<HTMLElement>(`[data-project="${alpha}"] .bot-view__open`)!
+    row.click()
+    await app.fileManager.processFrontMatter(file, fm => { fm.status = 'completed' })
+    await flushAsync()
+    expect(view.getState().project).toBe(alpha)
+    expect(root.querySelector(screen === 'board' ? '[data-tab="tasks"].is-active' : '.project-conversation')).not.toBeNull()
+    view.showProject(zeta, { tab: 'tasks' })
+    await flushAsync()
+    row.click()
+    await flushAsync()
+    expect(view.getState().project).toBe(zeta)
+    expect(root.querySelector('.project-conversation')).toBeNull()
+    await view.onClose()
+  })
+
+  test.each(['delete', 'replace'])('still drops the completed project on %s', async change => {
+    const { app, files, view, root } = await center('claude')
+    const file = files.get(alpha)!
+    await app.fileManager.processFrontMatter(file, fm => { fm.status = 'done' })
+    if (change === 'delete') await app.fileManager.trashFile(file)
+    else await app.vault.create(alpha, 'replacement')
+    view.onAiTaskSettingsChanged()
+    await flushAsync()
+    expect(view.getState().project).toBeUndefined()
+    expect(root.querySelector('.project-conversation')).toBeNull()
     await view.onClose()
   })
 })

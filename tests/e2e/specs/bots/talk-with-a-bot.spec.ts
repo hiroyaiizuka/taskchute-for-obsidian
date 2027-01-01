@@ -358,10 +358,15 @@ test("the chats with a Bot are tabs: a new one, back to the first, closed and op
   await expect(chat(page).locator('[data-kind="user"]')).toHaveText("How are things?")
 
   // Also after a look at something else.
-  const row = botView(page).locator(".bot-view__row", { hasText: "Course site" })
-  await row.last().getByRole("button").first().click()
+  const project = botView(page).locator(".bot-view__row[data-project]", { hasText: "Course site" })
+  await project.locator(".bot-view__open").click()
+  await expect(botView(page).locator(".project-conversation .ai-chat__input")).toHaveValue("")
+  await project.hover()
+  await project.locator(".bot-view__more").click()
+  await page.locator(".menu .menu-item-title", { hasText: /^Project details$/ }).click()
+  await expect(botView(page).locator(".project-screen__title")).toHaveText("📁 Course site")
   await expect(chat(page)).toHaveCount(0)
-  await row.first().getByRole("button").first().click()
+  await botView(page).locator(".bot-view__row[data-bot]", { hasText: "Course site" }).locator(".bot-view__open").click()
   await expect(input).toHaveValue("Half written")
 
   // Its AI is at work: that is asked first, and stops with the tab.

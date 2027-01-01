@@ -112,7 +112,9 @@ test("a Bot is renamed, archived and deleted, and a project is shown in its plac
   await expect(view(page).locator('.bot-view__row[data-bot].is-shown [aria-current="page"]')).toHaveText("🤖 Manager")
   expect(fs.readFileSync(file("Manager"), "utf8")).toBe("The course opens in January.")
 
-  await row(page, "Newsletter").click()
+  await row(page, "Newsletter").locator(".bot-view__open").click()
+  await expect(view(page).locator(".project-conversation .ai-chat__input")).toBeVisible()
+  await chooseFromMenu(page, "Newsletter", "Project details")
   await expect(view(page).locator(".project-screen__title")).toHaveText("📁 Newsletter")
   await expect(view(page).locator(".project-screen__column")).toHaveCount(4)
 
