@@ -453,3 +453,18 @@ test('unissued task cannot send only text after losing image evidence',()=>exerc
 test('automatic initial alone stays saved off the personal list',()=>exercise('autoOnly'))
 test('automatic initial beside a draft only offers the draft',()=>exercise('autoDraft'))
 test('issued task cannot fall back to text when image evidence is missing',()=>exercise('issuedImage'))
+
+test('a draft beside an automatic first prompt has no interruption mark or count', async () => {
+  await exercise('autoDraft')
+  const root = w.pane!.el
+  const copy = single(w.manager!['deps'].sessionState!.readBeforeFirst!()!)
+  const row = single(rows(root, copy.owner.runId))
+  const kind = root.querySelector('[data-kind="projects"]')!
+  expect(row.textContent).toContain('Draft')
+  expect({
+    dot: !!row.querySelector('.ai-chat__state.is-interrupted'),
+    mark: kind.querySelector('.ai-chat__kind-mark')?.textContent,
+    label: kind.getAttribute('aria-label'),
+    title: kind.getAttribute('title'),
+  }).toEqual({ dot: false, mark: '', label: 'Projects', title: 'Projects' })
+})

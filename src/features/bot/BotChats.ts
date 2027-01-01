@@ -15,7 +15,7 @@ import { chatPrompt } from './botPrompt'
 import { readJobChanges, type JobChange } from './botJobChange'
 import { isSameSchedule, nextTime } from './botSchedule'
 import type { Bot } from './botTypes'
-import { dayAndClock, runText, stateText } from './ui/botText'
+import { dayAndClock, stateText } from './ui/botText'
 
 const ANSWERED_STORAGE_KEY = 'taskchute-plus.bot-changes.v1'
 const WRITTEN_STORAGE_KEY = 'taskchute-plus.bot-notes.v1'
@@ -71,11 +71,6 @@ export class BotChats implements ChatBots {
   host(room: string): AiTaskHost | undefined {
     const host = this.inRoom(room)?.host
     return host && getEnabledAiHosts(this.plugin.settings).includes(host) ? host : undefined
-  }
-
-  lastRun(room: string): string {
-    const run = this.store.runs(this.inRoom(room)?.id ?? '')[0]
-    return run ? runText(run, new Date()) : ''
   }
 
   /** What the Bot in `room` knows when a chat begins; undefined when it is gone. */

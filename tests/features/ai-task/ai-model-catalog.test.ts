@@ -43,6 +43,17 @@ describe('AiModelCatalog', () => {
 
   const create = () => new AiModelCatalog(storage, fetcher, undefined, () => now)
 
+  test('an empty saved list does not hide built-ins or delay a fresh list', () => {
+    storage.data.set(AI_MODEL_CATALOG_STORAGE_KEY, {
+      version: 1, hosts: { codex: { models: [], fetchedAt: now } },
+    })
+    const catalog = create()
+    expect(catalog.state('codex').models).toEqual(new AiModelCatalog({}).state('codex').models)
+    expect(catalog.state('codex').fetchedAt).toBeNull()
+    catalog.refreshIfStale('codex')
+    expect(fetcher).toHaveBeenCalledWith('codex')
+  })
+
   test('shows the built-in list until a list is fetched, and Claude Code never fetches', () => {
     const catalog = create()
     expect(catalog.state('codex')).toMatchObject({ fetchedAt: null, canFetch: true, fetching: false })

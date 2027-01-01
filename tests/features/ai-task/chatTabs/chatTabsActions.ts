@@ -7,6 +7,7 @@
  * let one of those answers come.
  */
 import type { StopStyle } from './fakeShells'
+import { selectChatKindFor, visitChatRow } from './selectChatKind'
 import type { Pane, World } from './chatTabsWorld'
 import { closeMenu, itemsOfMenu, resized } from './fakeObsidian'
 
@@ -53,7 +54,8 @@ const pickInMenu = (world: World, opener: HTMLElement | undefined, title: string
 const openRow = (selector: string, wanted: (row: HTMLElement) => Wanted): Act => (world, pane) => {
   if (pane.isMiddle) return null
   if (world.isNarrow && pane.shown !== 'list') pane.find('.ai-chat__back')?.click()
-  const row = Array.from(pane.el.querySelectorAll<HTMLElement>(selector)).find((each) => !each.closest('.ai-chat__list .is-hidden'))
+  const rows = Array.from(pane.el.querySelectorAll<HTMLElement>(selector))
+  const row = rows.find(each => !each.closest('.ai-chat__list .is-hidden')) ?? rows.find(visitChatRow)
   if (!row) return world.isNarrow ? { wanted: { tab: 'list' } } : null
   return press(row.querySelector<HTMLElement>('.ai-chat__row-self') ?? undefined, { wanted: wanted(row) })
 }
@@ -112,7 +114,11 @@ export const ACTIONS = {
   'row:bot': openRow('[data-session="past-bot"]', () => ({ tab: 'claude:past-bot' })),
   'row:live': openRow('[data-run]', (row) => ({ tab: row.dataset['run'] ?? '' })),
   'row:far': openRow('[data-elsewhere]', () => ({ tab: 'far' })),
-  'row:close': (_world, pane) => press(pane.find('[data-run] [aria-label="Stop and close"]'), { closed: pane.find('[data-run]')?.dataset['run'] }),
+  'row:close': (_world, pane) => {
+    const close = pane.find('[data-run] [aria-label="Stop and close"]')
+    selectChatKindFor(close)
+    return press(close, { closed: close?.closest<HTMLElement>('[data-run]')?.dataset.run })
+  },
   // What can be opened anew.
   new: (world, pane) => pickInMenu(world, pane.find('.ai-chat__new'), 'Claude', { wanted: { madeBy: 'new' } }),
   'new:codex': (world, pane) => {
@@ -127,7 +133,11 @@ export const ACTIONS = {
     host.click()
     return press(dialog?.querySelector<HTMLButtonElement>('.mod-cta') ?? undefined, { wanted })
   },
-  'new:course': (world, pane) => pickInMenu(world, pane.find('.ai-chat__list-heading button'), 'Course', { wanted: { madeBy: 'new' } }),
+  'new:course': (world, pane) => {
+    const add = pane.find('.ai-chat__list-heading button')
+    selectChatKindFor(add)
+    return pickInMenu(world, add, 'Course', { wanted: { madeBy: 'new' } })
+  },
   bot: (_world, pane) => (pane.isMiddle ? null : (pane.openBot(), { wanted: { madeBy: 'new' } })),
   term: newTerminal('quick'),
   'term:lingers': newTerminal('lingers'),

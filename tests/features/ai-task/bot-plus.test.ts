@@ -809,3 +809,114 @@ test('a temporarily missing chat returns to the left when resumed on the right',
   await world.pass(500)
   expect(bot.el.textContent).toContain('Here again')
 })
+
+describe.each(['Claude', 'Codex'])('the start of a %s Bot chat', title => {
+  test('does not repeat the last automatic run', async () => {
+    const pane = await open()
+    const host = pane.view['host']
+    const bots = { ...host.bots!()!, lastRun: () => 'Yesterday’s automatic report' }
+    host.bots = () => bots
+    await add(pane, title)
+    expect(pane.find('.ai-chat__messages')!.textContent).not.toContain('Yesterday’s automatic report')
+  })
+
+  test('shows the name and question only until the first send, including after a tab switch', async () => {
+    const pane = await open()
+    const start = () => pane.find('.ai-chat__start')?.textContent
+    const first = await add(pane, title)
+    expect(start()).toContain('Coach')
+    expect(start()).toContain('Where shall we start?')
+    const second = await add(pane, title)
+    await select(pane, first)
+    expect(start()).toContain('Where shall we start?')
+    await send(pane, 'Plan the day')
+    const sent = pane.shown
+    expect(world.processes[0].messages).toEqual(['Plan the day'])
+    expect(start()).not.toContain('Where shall we start?')
+    await select(pane, second)
+    expect(start()).toContain('Where shall we start?')
+    await select(pane, sent)
+    expect(start()).not.toContain('Where shall we start?')
+  })
+
+  test('hides the question while the first send waits for startup', async () => {
+    const pane = await open()
+    await add(pane, title)
+    world.holding = 'new:codex'
+    await send(pane, 'Ready')
+    expect(world.waits.some(wait => wait.what === 'start')).toBe(true)
+    expect(pane.el.textContent).not.toContain('Where shall we start?')
+    world.holding = null
+    for (const wait of world.waits.splice(0)) wait.answer(true)
+    await world.pass(500)
+    expect(world.processes[0].messages).toEqual(['Ready'])
+  })
+
+  test('keeps the question for a draft but hides it for a queued first message', async () => {
+    const pane = await open()
+    await add(pane, title)
+    const startup = jest.spyOn(AgentProcess.prototype, 'newSession').mockImplementationOnce(() => new Promise<string>(() => {}))
+    try {
+      write(pane, 'Draft')
+      await world.pass(500)
+      expect(pane.el.textContent).toContain('Where shall we start?')
+      await send(pane, 'In the queue')
+      expect(pane.find('.ai-chat__queued')?.textContent).toContain('In the queue')
+      expect(pane.el.textContent).not.toContain('Where shall we start?')
+    } finally {
+      startup.mockRestore()
+    }
+  })
+
+  test('keeps an empty history free of the question during and after loading', async () => {
+    const host = title === 'Claude' ? 'claude' : 'codex'
+    const old = world.sessions.get('past-bot')!
+    const id = 'empty'
+    world.sessions.set(id, { ...old, id, host })
+    const manager = world.manager!
+    manager.getChatThreads()!.keep({ id, host, sessionId: id, name: id, bot: BOT, startedAt: old.at })
+    const pane = await open()
+    await add(pane, title)
+    const read = jest.spyOn(manager, 'readPastChat').mockImplementationOnce(async session => {
+      await world.wait('file')
+      return { session, items: [], version: '1' }
+    })
+    world.holding = 'history'
+    pane.view.openBotChat(id)
+    await world.pass(500)
+    expect(pane.el.textContent).not.toContain('Where shall we start?')
+    world.holding = null
+    for (const wait of world.waits.splice(0)) wait.answer(true)
+    await world.pass(500)
+    expect(read).toHaveBeenCalled()
+    expect(pane.shown).toBe(id)
+    expect(pane.find('.ai-chat__started')).toBeDefined()
+    expect(pane.el.textContent).not.toContain('Where shall we start?')
+  })
+})
+
+test('only a Bot chat gets the question in the right sidebar', async () => {
+  const pane = await open(false)
+  expect(pane.el.textContent).not.toContain('Where shall we start?')
+  pane.view.openNew({ bot: BOT })
+  await world.pass(500)
+  expect(pane.find('.ai-chat__start')?.textContent).toContain('Where shall we start?')
+})
+
+test('a failed slash check returns the first Bot message and restores the greeting', async () => {
+  const pane = await open()
+  await add(pane)
+  world.holding = 'new:codex'
+  write(pane, '/')
+  pane.find('.ai-chat__slash-check')!.click()
+  await world.pass(500)
+  expect(pane.el.textContent).toContain('Where shall we start?')
+  await send(pane, 'Ready')
+  expect(pane.el.textContent).not.toContain('Where shall we start?')
+  world.holding = null
+  world.waits.find(wait => wait.what === 'start')!.answer(false)
+  await world.pass(500)
+  expect(pane.el.textContent).toContain('Where shall we start?')
+  expect(pane.input!.value).toBe('Ready')
+  expect(world.processes.flatMap(agent => agent.messages)).toEqual([])
+})

@@ -5,7 +5,7 @@ import { createNotes } from "../../helpers/vault"
 
 test.use({ isolatedHome: true })
 
-test("a long chat name fits beside the project controls and matches its tab", async ({ obsidian, home }) => {
+test("a long chat name fits beside the project controls at 12px", async ({ obsidian, home }) => {
   const { page } = obsidian
   await page.setViewportSize({ width: 1440, height: 900 })
   await enableAiTasks(page, writeFakeAgent(home!, { turns: [[reply("Ready.")]] }).cli)
@@ -28,19 +28,19 @@ test("a long chat name fits beside the project controls and matches its tab", as
     workspace.rightSplit.setSize(px)
   }, width)
   await resize(720)
-  await pane.locator(".ai-chat__list-tab", { hasText: "All" }).click()
+  await pane.locator('.ai-chat__kinds [data-kind="projects"]').click()
   const group = pane.locator(".ai-chat__group-head", { hasText: project })
   const title = pane.locator(".ai-chat__row:visible .nav-file-title-content", { hasText: "Review the entire" })
   const tab = pane.locator(".ai-chat__open-tab-name")
   for (const size of [16, 24]) {
     await pane.evaluate((el, px) => el.style.setProperty("--font-text-size", px + "px"), size)
-    await expect(group.locator(".ai-chat__group-name")).toHaveCSS("font-size", size === 16 ? "12px" : "18px")
+    await expect(group.locator(".ai-chat__group-name")).toHaveCSS("font-size", "12px")
     if (size === 16) {
       await expect(group).toHaveCSS("height", "26px")
       await expect(pane.locator(".ai-chat__pane-tabs")).toHaveCSS("height", "30px")
     }
     for (const name of [title, tab]) {
-      await expect(name).toHaveCSS("font-size", size === 16 ? "11px" : "16.5px")
+      await expect(name).toHaveCSS("font-size", name === title ? "12px" : size === 16 ? "11px" : "16.5px")
       await expect(name).toHaveCSS("text-overflow", "ellipsis")
       expect(await name.evaluate((el) => el.clientHeight >= el.scrollHeight && el.clientWidth > 0)).toBe(true)
     }

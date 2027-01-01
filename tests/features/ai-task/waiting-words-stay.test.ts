@@ -1,3 +1,4 @@
+import { selectChatKindFor, visitChatRow } from './chatTabs/selectChatKind'
 import { Notice, TFile } from 'obsidian'
 import { AcpAuthRequiredError } from '@/features/ai-task/acp/AcpClient'
 import { AcpRequestError } from '@/features/ai-task/acp/AcpConnection'
@@ -98,6 +99,7 @@ const sent = (): string[] => w.processes.flatMap(({ messages }) => messages)
 /** A row that is not shown is still in the page. Nobody can press it. */
 const isShown = (el: Element | null | undefined) => !!el && !el.closest('.ai-chat__list .is-hidden')
 async function press(el: HTMLElement | null | undefined, what: string): Promise<void> {
+  selectChatKindFor(el)
   if (!el || !isShown(el)) throw new Error(`Nothing to press for ${what}`)
   el.click()
   await w.pass(500)
@@ -120,6 +122,7 @@ async function say(text: string): Promise<void> {
 const pastRow = async (id: string) => {
   const row = w.pane!.find(`[data-session="${id}"] .ai-chat__row-self`)
   const thread = w.manager!.getChatThreads()!.list().find(({ sessionId }) => sessionId === id)
+  selectChatKindFor(row)
   const at = isShown(row) ? -1 : (w.pane!.view['paneTabs'] as { recovery?: unknown; sessionId?: string; conversation?: { sessionId?: string } | null }[])
     .findIndex((tab) => !tab.recovery && (tab.conversation?.sessionId ?? tab.sessionId) === id)
   if (at >= 0) return press(w.pane!.tabs[at].button, id)
@@ -128,7 +131,7 @@ const pastRow = async (id: string) => {
   await w.pass(500)
 }
 /** False while only the row of its copy leads to it. */
-const hasWay = (id: string) => isShown(w.pane!.find(`[data-session="${id}"] .ai-chat__row-self`)) || !!w.manager!.getChatThreads()!.list().find(({ sessionId }) => sessionId === id)?.project
+const hasWay = (id: string) => visitChatRow(w.pane!.find(`[data-session="${id}"] .ai-chat__row-self`)) || !!w.manager!.getChatThreads()!.list().find(({ sessionId }) => sessionId === id)?.project
 async function close(): Promise<void> {
   const { tabs, shown } = w.pane!
   await press(tabs.find(({ id }) => id === shown)?.close, '×')
@@ -208,7 +211,7 @@ async function find(text: string): Promise<Found | undefined> {
     if (found) return found
   }
   for (const id of [...[...w.sessions.keys()].filter((each) => each.startsWith('new-')), 'past-a']) {
-    if (!isShown(w.pane!.find(`[data-session="${id}"] .ai-chat__row-self`))) continue
+    if (!visitChatRow(w.pane!.find(`[data-session="${id}"] .ai-chat__row-self`))) continue
     await goTo(id)
     const found = look(`chat ${id}`)
     if (found) return found
@@ -3096,7 +3099,7 @@ describe('the row of a copy stands for its chat', () => {
   const stop = () => leavings['■ of the task']()
   const shut = async () => { await close(); await w.pass(2000) }
   /** Of the chat itself, not of its copy. */
-  const own = () => all('[data-session^="new-"]').filter(isShown)
+  const own = () => all('[data-session^="new-"]').filter(visitChatRow)
   const PICTURE = { kind: 'image', name: 'p.png', mimeType: 'image/png', data: 'AAAA' }
   const sayWithPicture = async (text: string) => {
     w.pane!.view['screen']!.composer.restore({ text, attachments: [PICTURE] } as never)
@@ -3117,7 +3120,7 @@ describe('the row of a copy stands for its chat', () => {
     add()
     for (const { button: tab } of w.pane!.tabs) { await press(tab, 'a tab'); add() }
     for (const session of own().map(({ dataset }) => dataset.session!)) { await goTo(session); add() }
-    for (const run of all('[data-run]').filter((row) => isShown(row) && !copies().includes(row)).map(({ dataset }) => dataset.run!)) { await press(w.pane!.find(`[data-run="${run}"] .ai-chat__row-self`), 'a chat'); add() }
+    for (const run of all('[data-run]').filter((row) => visitChatRow(row) && !copies().includes(row)).map(({ dataset }) => dataset.run!)) { await press(w.pane!.find(`[data-run="${run}"] .ai-chat__row-self`), 'a chat'); add() }
     for (const key of copies().map(keyOf)) { await openCopy(key); add() }
     return [...seen]
   }

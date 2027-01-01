@@ -137,7 +137,10 @@ test('renders untrusted text literally and offers only the pending question opti
     { runId: 'a', taskId: 'task', itemId: 'q', question: 'Publish?', options: ['Yes'] },
   ] }
   update(list({ waiting: [thread] }))
-  expect(document.body.textContent).toMatch(/Waiting for you · 1.*Publish\?/)
+  const waiting = document.querySelector('.tc-threads__waiting')!
+  expect(waiting.querySelector('summary > :first-child')?.textContent).toBe('Waiting for you')
+  expect(waiting.querySelector('.tc-section-heading__badge')?.textContent).toBe('1')
+  expect(waiting.querySelector('.tc-threads__question')?.textContent).toBe('Publish?')
   read.mockResolvedValueOnce([
     { kind: 'user', id: 1, text: 'Review', attachments: [{ kind: 'note', path: 'A.md', name: 'A.md' }] },
     { kind: 'reply', id: 2, text: '<button>reply</button>' },

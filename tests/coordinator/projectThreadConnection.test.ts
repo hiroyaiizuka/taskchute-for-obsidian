@@ -241,7 +241,7 @@ test.each(['permission', 'resolve', 'changed option'])('rechecks %s after an unr
   await world.pass(300)
   const panel = main.querySelector<HTMLElement>('.tc-threads')!
   const open = Array.from(panel.querySelectorAll<HTMLButtonElement>('.tc-threads__open'))
-    .find(el => el.title === 'Review')!
+    .find(el => el.querySelector('.tc-threads__name')?.textContent === 'Review')!
   open.click()
   await world.pass(100)
   const answer = jest.spyOn(manager.getConversation(record.id)!, 'answer')

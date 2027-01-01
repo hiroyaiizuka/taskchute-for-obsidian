@@ -52,6 +52,7 @@ test("with nothing left, a job at its time is left out and says why", async ({ o
   await expect(page.locator(".ai-chat__quota")).toContainText("0% left")
 
   await makePatrolDue(page)
+  await botView(page).locator('[data-section="runs"] .bot-section__fold').click()
   await expect(botView(page).locator(".bot-run")).toContainText("Did not run, nothing was left of the AI’s plan")
   await page.screenshot({ path: testInfo.outputPath("used-up.png") })
   expect(agent.messages()).toHaveLength(1)

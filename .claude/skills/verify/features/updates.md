@@ -38,6 +38,10 @@ All seven tests are partly by code in the same way: the spec copies `main.js` in
 
 - On Windows six of the seven tests are skipped, because 3.0.1 kept no separate terminal process there. Only the AI task that was starting runs.
 - Only `main.js` is the old one. The manifest and styles are this build's, and the vault is new. So the spec proves nothing about the version shown, old folders or old settings.
-- The reload does not come with every update. It comes on a computer when 2.1.0 to 3.0.1 ran in the same window, or when the AI part a later version left running does not fit the new one. In the code no message announces it, and it can wait up to 8 seconds for Obsidian to save its settings. It clears the stubbed license and settings, so set them again.
+- The reload does not come with every update. It comes on a computer when 2.1.0 to 3.0.1 ran in the same window, or when the AI part a later version left running does not fit the new one. A reload clears the stubbed license and settings, so set them again. Check how long Obsidian takes to save its settings.
+  - If the save finishes within 8 seconds, the window reloads once without a notice.
+  - After 8 seconds, a waiting notice appears once. If the save finishes before 60 seconds, the notice disappears and the window reloads once.
+  - At 60 seconds, the notice asks you to wait about another minute before restarting Obsidian. It stays until dismissed. The window does not reload even if the save finishes later. AI tasks from version 3.0.2 or later stop 10 seconds after the timeout. For version 3.0.1 or earlier, check detachment and process exit separately. TaskChute disconnects from the old runtime, but terminal AI tasks may keep running for the default 30 minutes after the last client disconnects or longer.
+  - If you turn the plugin off during the wait, any waiting notice disappears and the window does not reload.
 - "This build" is the `main.js` in the repository root. With `TASKCHUTE_E2E_SKIP_BUILD=1` a stale one is tested.
 - The tests wait 3 to 12 seconds on purpose to see that nothing happens. Do not shorten that.

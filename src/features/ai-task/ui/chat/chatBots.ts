@@ -9,8 +9,6 @@ export interface ChatBots {
   host(room: string): AiTaskHost | undefined
   /** Undefined when it is gone. */
   name(room: string): string | undefined
-  /** What it did last; empty when nothing. */
-  lastRun(room: string): string
   /** Draws what it wrote for the pane into `el`. */
   drawBlock(el: HTMLElement, block: ReplyBlock, chat: BotChat): void
 }

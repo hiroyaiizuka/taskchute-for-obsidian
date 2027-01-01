@@ -31,7 +31,7 @@ test('a narrow pane opens on the input and the list button still opens the list'
   expect(pane.screen).toBe('list')
   await pane.press('New chat')
   expect(pane.screen).toBe('chat New chat')
-  pane.view.showList('all')
+  pane.view.showList()
   expect(pane.screen).toBe('list')
   expect(pane.runs.size).toBe(0)
 })
@@ -206,7 +206,7 @@ test.each([
   const finish = pane.waits.hold('refresh')
   jest.spyOn(pane.manager!.getSessionHistory()!.history, 'refresh').mockImplementationOnce(() => pane.waits.of('refresh'))
   await pane.open()
-  if (action === 'list') pane.view.showList('all')
+  if (action === 'list') pane.view.showList()
   if (action === 'new') pane.view.openNew({})
   if (action === 'row') await pane.openPast('A')
   if (action === 'run') {
@@ -252,7 +252,7 @@ test('a session id arriving in the background keeps the draft on reopen', async 
   pane.recorded.add('A')
   await pane.openPast('A')
   talk.sessionId = 'late'
-  pane.view.showList('all')
+  pane.view.showList()
   await pane.close()
   await pane.open()
   await pane.press('New chat')
