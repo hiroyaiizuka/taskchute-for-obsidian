@@ -759,3 +759,32 @@ test('a full-access confirmation belongs to the open tab and cannot grant permis
   expect(second.find('.ai-chat-mode__trigger')!.textContent).toBe('Manual')
   expect(world.processes.flatMap(agent => agent.prompts)).toEqual([])
 })
+
+test('a past chat without a live agent never offers a permission change through either control', async () => {
+  const pane = await open()
+  await history(pane, 'row:a')
+  const check = (status: string, canConnect: boolean) => {
+    writeCommand(pane, '/mode')
+    expect(Array.from(pane.view.contentEl.querySelectorAll('.ai-chat__slash-row'), row => row.textContent)).not.toContain('Mode')
+    writeCommand(pane, '')
+    const button = pane.find<HTMLButtonElement>('.ai-chat-mode__trigger')!
+    expect(button.textContent).toBe('Permissions: ' + status)
+    button.click()
+    expect(document.querySelectorAll('.ai-chat-mode__row')).toHaveLength(0)
+    const connect = document.querySelector<HTMLButtonElement>('.ai-chat-mode__actions button')
+    expect(!!connect).toBe(canConnect)
+    connect?.click()
+  }
+  world.holding = 'connect'
+  check('Not connected', true)
+  await pass()
+  check('Connecting…', false)
+  world.holding = null
+  world.waits.find(wait => wait.what === 'start')!.answer(false)
+  await pass()
+  jest.spyOn(FakeAcpClient.prototype, 'authState').mockResolvedValueOnce('unauthenticated')
+  check('Connection failed', true)
+  await pass()
+  check('Waiting for sign-in', false)
+  expect(calls).toEqual([])
+})

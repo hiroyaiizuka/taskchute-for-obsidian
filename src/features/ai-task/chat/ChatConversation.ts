@@ -572,7 +572,7 @@ export class ChatConversation {
 
   /** What the user can choose: not the mode, where it may only answer. */
   get options(): readonly SessionConfigOption[] {
-    if (this.deps.isReplyOnly) return this.options_.filter(({ category }) => category !== 'mode')
+    if (this.deps.isReplyOnly || this.phase.kind === 'ended') return this.options_.filter(({ category }) => category !== 'mode')
     // Show the latest choice while the requested mode is being applied.
     const restoring = this.phase_.kind === 'opening' || this.phase_.kind === 'interrupted' ||
       this.phase_.kind === 'setup' || this.phase_.kind === 'signIn'
@@ -594,11 +594,14 @@ export class ChatConversation {
       if (this.ended || this.modeSelection !== modeSelection) return false
       const mode = this.options.find((entry) => entry.category === 'mode' && entry.id === drawn.id)
       if (mode?.type !== 'select' || mode === MANUAL_MODE_OPTION || !choicesOf(mode).some((choice) => choice.value === value)) return false
+      const sameSnapshot = this.generation === generation && mode.currentValue === drawn.currentValue
+      const offline = !this.client?.currentSessionId && this.phase_.kind !== 'idle' && this.phase_.kind !== 'working'
+      if (sameSnapshot && offline && !this.openingMode?.explicit) return true
       if (value === 'plan' && drawn.currentValue === value) {
         return menu === this.modeMenu && mode.currentValue === value && notified !== undefined && notified === this.notifiedPlan()
       }
       if (mode.currentValue === value) return false
-      if (this.generation === generation && mode.currentValue === drawn.currentValue) return true
+      if (sameSnapshot) return true
       // A reconnect or refusal changes the snapshot, not the user's last choice.
       return this.canRetryMode(value)
     }
@@ -2200,7 +2203,8 @@ export class ChatConversation {
     this.restoringMode = undefined
     const { client } = this
     const fullAccess = getAcpAgent(this.host).modes?.['skip-permissions']
-    if (client && this.sessionId && !this.deps.isReplyOnly && fullAccess && this.wantedSettings.mode === fullAccess) {
+    const initialMode = this.isBlank && this.deps.settings?.mode === fullAccess
+    if (client && this.sessionId && !initialMode && !this.deps.isReplyOnly && fullAccess && this.wantedSettings.mode === fullAccess) {
       delete this.wantedSettings.mode
     }
     this.client = null
