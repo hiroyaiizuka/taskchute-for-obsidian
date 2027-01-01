@@ -8,6 +8,7 @@ import { Notice } from 'obsidian'
 import type { ChatAttachment } from '@/features/ai-task/chat/ChatTranscript'
 import { ACTIONS } from '../chatTabs/chatTabsActions'
 import { AgentProcess, World, type Pane } from '../chatTabs/chatTabsWorld'
+import { selectChatKindFor, visitChatRow } from '../chatTabs/selectChatKind'
 
 jest.mock('obsidian', () =>
   jest.requireActual<typeof import('../chatTabs/fakeObsidian')>('../chatTabs/fakeObsidian').fakeObsidian(jest.requireActual('obsidian')),
@@ -164,6 +165,14 @@ describe('after Stop, a message that waited', () => {
   })
 })
 
+function expectInterruptedSessionMark(): void {
+  const button = pane().find('[data-kind="sessions"]')!
+  expect(button.closest('.is-hidden,[hidden]')).toBeNull()
+  expect(button.getAttribute('aria-pressed')).toBe('false')
+  expect(button.querySelector('.ai-chat__kind-mark')?.textContent).toBe('!')
+  expect(button.getAttribute('aria-label')).toBe('Sessions · Interrupted: 1')
+}
+
 describe('after ■, the messages that waited', () => {
   test('are in the chat it goes on in, and only the new one is sent', async () => {
     await working('waits 1', 'waits 2')
@@ -195,8 +204,10 @@ describe('after ■, the messages that waited', () => {
 
   /** The row of its copy stands for the chat in the list. */
   const fromList = () => {
-    const shown = Array.from(pane().el.querySelectorAll<HTMLElement>('.ai-chat__row')).filter((row) => !row.closest('.ai-chat__list .is-hidden'))
-    shown.find(({ textContent }) => /Delivery unconfirmed|Not sent/.test(textContent ?? ''))!.querySelector<HTMLElement>('.ai-chat__row-self')!.click()
+    const rows = Array.from(pane().el.querySelectorAll<HTMLElement>('.ai-chat__row'))
+    const copy = rows.find(row => /Delivery unconfirmed|Not sent/.test(row.textContent ?? ''))
+    expect(visitChatRow(copy)).toBe(true)
+    copy!.querySelector<HTMLElement>('.ai-chat__row-self')!.click()
   }
   test.each<[string, () => Promise<void>]>([
     ['another chat was looked at', async () => {
@@ -226,6 +237,7 @@ describe('after ■, the messages that waited', () => {
     await working('waits')
     await stopRun()
     await does('x:0')
+    expectInterruptedSessionMark()
     fromList()
     await world.pass(500)
     expect(now()).toEqual({ sent: ['one'], waiting: ['one', 'waits'] })
@@ -346,6 +358,7 @@ describe('after ■, the messages that waited', () => {
         if (world.confirm) await does('yes')
         const row = pane().find('[data-run] .ai-chat__row-self, [data-session^="new-"] .ai-chat__row-self')
         expect(row).toBeDefined()
+        selectChatKindFor(row)
         expect(row!.closest('.is-hidden,[hidden]')).toBeNull()
         row!.click()
         await world.pass(500)
@@ -959,6 +972,8 @@ test('right after Stop a close and reopen preserves the warning and both equal m
   await does('x:0')
   await does('yes')
   const row = pane().find('[data-run="' + run + '"] .ai-chat__row-self')!
+  expectInterruptedSessionMark()
+  selectChatKindFor(row)
   expect(row.closest('.is-hidden,[hidden]')).toBeNull()
   row.click()
   await world.pass(500)
