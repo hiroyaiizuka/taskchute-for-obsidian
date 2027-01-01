@@ -874,7 +874,7 @@ test.each([true, false])('sending before the chat has a number only restarts a t
   pane.write('/')
   expect(el().querySelector('.ai-chat__slash-message')?.textContent).toBe(present
     ? "Commands can't be listed before you send in this chat. Sending a message starts the task again."
-    : 'This run has no session to resume.')
+    : "This chat can't be continued. Start a new chat.")
   expect(el().querySelector('.ai-chat__slash-check')).toBeNull()
   expect(sent()).toEqual([])
   expect(days.timers()).toEqual([])

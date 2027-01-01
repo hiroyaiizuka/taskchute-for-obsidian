@@ -2065,6 +2065,7 @@ export const ja = {
     emptyCommands: "この AI からのコマンド候補はありません。",
     savedCommands: "前回の候補です。接続後に変わることがあります。",
     connectToCheck: "接続して確認する",
+    cannotContinue: "この会話は続きから再開できません。新しい会話を始めてください。",
     commandsAfterTaskRestart: "この会話では、送る前にコマンドの候補を出せません。文を送ると、タスクをもう一度始めます。",
     checkCommands: "まだ候補を受け取っていません。AI に接続すると候補が出ます。メッセージは送りません。",
     commandsConnecting: "AI に接続しています…",

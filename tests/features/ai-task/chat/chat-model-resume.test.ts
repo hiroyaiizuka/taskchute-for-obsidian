@@ -999,7 +999,7 @@ test.each(['missing', 'replaced', 'no longer an AI task'])('an unavailable task 
     taskId: reason === 'replaced' ? '00000000-0000-4000-8000-000000000002' : '00000000-0000-4000-8000-000000000001',
   } }) })
   writeCommand(pane, '/')
-  expect(menuText(pane)).toContain('This run has no session to resume.')
+  expect(menuText(pane)).toContain("This chat can't be continued. Start a new chat.")
   expect(checkButton(pane)).toBeUndefined()
   expect(pane.view['screen']!.composer['options'].connection).toEqual({ kind: 'disconnected', reason: 'noSession' })
 })
