@@ -14,7 +14,7 @@ test("compact project rows and bot chat tabs grow with the reading font", async 
   const bot = view.locator(".bot-view__row[data-bot]")
   const tabs = view.locator(".ai-chat__tabs")
   const job = view.locator('[data-job="patrol"]')
-  await view.locator(".ai-chat__input").click()
+  await view.getByRole("button", { name: "Talk to the bot" }).click()
   const input = view.locator("textarea")
   await input.fill("Review the full course outline and prepare next week's exercises")
   await input.press("Enter")

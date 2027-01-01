@@ -36,7 +36,7 @@ import { BotNameTakenError } from '../BotStore'
 import { TopGoals, findTarget, projectsOf } from '../botScope'
 import { targetOf, type Bot, type BotItem, type BotSuggestion } from '../botTypes'
 import { getAiQuotas } from '@/features/ai-task/quota/AiQuotas'
-import { drawBotChats, redrawBotList } from './botChatRows'
+import { drawBotChats } from './botChatRows'
 import { BotHome } from './BotHome'
 import { BotMemo } from './BotMemo'
 import { BotOutputs } from './BotOutputs'
@@ -326,10 +326,6 @@ export class BotView extends ItemView {
   }
 
   private drawList(): void {
-    redrawBotList(this.rowsEl, () => this.drawRows())
-  }
-
-  private drawRows(): void {
     const { store } = this.service
     const el = this.rowsEl
     const shown = this.projectPath === null ? this.shownBot()?.id : undefined

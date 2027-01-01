@@ -14,14 +14,6 @@ const tabs = (pane: Locator) => pane.locator(".ai-chat__tab")
 const active = (pane: Locator) => pane.locator(".ai-chat__tab.is-active")
 const capture = (page: Page, name: string) => page.screenshot({ path: test.info().outputPath(name + ".png") })
 
-async function resume(page: Page, title: string) {
-  const view = botView(page)
-  await expect(view.locator(".bot-view__chat", { hasText: title })).toHaveCount(0)
-  await view.locator(".bot-view__all-chats").click()
-  await view.locator(".bot-view__history-chat", { hasText: title }).click()
-  await expect(view.locator(".bot-view__chat", { hasText: title })).toHaveAttribute("aria-current", "true")
-}
-
 async function choose(pane: Locator, label = "Claude") {
   await pane.locator(".ai-chat__new").click()
   await pane.page().locator(".menu .menu-item-title").filter({ hasText: new RegExp("^" + label + "$") }).first().click()
@@ -110,7 +102,7 @@ test.describe("Add chats and terminals to a Bot", () => {
     await expect(tabs(pane)).toHaveCount(1)
     await capture(page, "closed")
     const starts = agent.starts()
-    await resume(page, "Outline the first lesson")
+    await row.click()
     await expect(pane.locator(".ai-chat__reply")).toHaveText("Done.")
     await row.click()
     await expect(tabs(pane)).toHaveCount(2)
@@ -150,11 +142,11 @@ test.describe("Add chats and terminals to a Bot", () => {
     await fold.click()
     await expect(row).toHaveCount(0)
     await fold.click()
-    await expect(botView(page).locator(".bot-view__all-chats")).toBeVisible()
+    await expect(row).toBeVisible()
     expect(agent.starts()).toHaveLength(1)
     const sent = agent.received().find(entry => entry.method === "session/prompt")!.params.sessionId
     expect(sent).toBeTruthy()
-    await resume(page, "Review the last lesson")
+    await row.click()
     await expect(pane.locator(".ai-chat__reply")).toHaveText("Done.")
     await capture(page, "replayed")
     await choose(pane)
@@ -268,7 +260,7 @@ test.describe("Add chats and terminals to a Bot", () => {
     await active(pane).hover()
     await active(pane).locator(".ai-chat__tab-close").click()
     await expect(pane.locator(".ai-chat__reply")).toHaveCount(0)
-    await resume(page, "Cursor lesson")
+    await botView(page).locator(".bot-view__chat", { hasText: "Cursor lesson" }).click()
     await expect(pane.locator(".ai-chat__reply")).toHaveText("Done.")
     expect(cursor.messages()).toHaveLength(1)
     await input(pane).fill("Continue lesson")

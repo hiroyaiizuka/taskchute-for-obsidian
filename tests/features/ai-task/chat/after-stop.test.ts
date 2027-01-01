@@ -300,7 +300,8 @@ describe('a chat with a Bot whose tab is closed after a message was given to it'
     await does('x:1')
     if (world.confirm) await does('yes')
     expect(pane().tabs.map(tab => tab.id)).not.toContain(id)
-    await pane().fromHistory()
+    pane().list.querySelector<HTMLElement>('.bot-view__chat')!.click()
+    await world.pass(500)
     expect(pane().shown).toBe(id)
   }
 
