@@ -2334,6 +2334,94 @@ test('project replies use safe Markdown and keep a selection above a streaming r
   await view.onClose()
 })
 
+test('a streaming project reply keeps rendered Markdown until the newest render finishes', async () => {
+  const { root, submit, items, phase, view } = await center('claude')
+  submit('question')
+  const messages = root.querySelector<HTMLElement>('.ai-chat__messages')!
+  const selection = window.getSelection()!
+  selection.selectAllChildren(messages.querySelector('.ai-chat__user-text')!)
+  const heading = () => messages.querySelector('h2')?.textContent
+  Object.defineProperties(messages, {
+    clientHeight: { value: 100 },
+    scrollHeight: { get: () => heading() === 'latest' ? 800 : 500 },
+  })
+  messages.scrollTop = 25
+  function stream(title: string) {
+    let finish!: () => void
+    jest.mocked(MarkdownRenderer.render).mockImplementationOnce((_app, markdown, el) => new Promise<void>(done => {
+      finish = () => { el.createEl('h2', { text: markdown.slice(3) }); done() }
+    }))
+    items[1] = { id: 1, kind: 'reply', text: '## ' + title }
+    phase({ kind: 'working' })
+    return finish
+  }
+  const first = stream('first')
+  expect(messages.textContent).not.toContain('##')
+  first()
+  await flushAsync()
+  const slow = stream('older')
+  const latest = stream('latest')
+  expect(messages.textContent).not.toContain('##')
+  expect(heading()).toBe('first')
+  expect(messages.scrollTop).toBe(25)
+  messages.scrollTop = 395
+  latest()
+  await flushAsync()
+  expect(heading()).toBe('latest')
+  expect(messages.scrollTop).toBe(800)
+  messages.scrollTop = 50
+  slow()
+  await flushAsync()
+  expect(heading()).toBe('latest')
+  expect(messages.scrollTop).toBe(50)
+  expect(selection.toString()).toBe('question')
+  selection.selectAllChildren(messages.querySelector('h2')!)
+  const afterClose = stream('closed')
+  expect(selection.toString()).toBe('latest')
+  const last = messages.querySelector('[data-kind="reply"]')!
+  await view.onClose()
+  afterClose()
+  await flushAsync()
+  expect(last.textContent).toBe('latest')
+})
+
+test('a failed project Markdown render still shows the reply as plain text', async () => {
+  const { root, submit, items, phase, view } = await center('claude')
+  submit('question')
+  jest.mocked(MarkdownRenderer.render).mockRejectedValueOnce(new Error('render failed'))
+  items.push({ id: 1, kind: 'reply', text: '<b>answer</b>' })
+  phase({ kind: 'working' })
+  await flushAsync()
+  expect(root.querySelector('.ai-chat__reply')?.textContent).toBe('<b>answer</b>')
+  await view.onClose()
+})
+
+test.each(['ja', 'en'] as const)('an interrupted project reply reports uncertain delivery in %s', async locale => {
+  setObsidianLanguage(locale)
+  const { submit, phase, root, items, chat, view } = await center('codex')
+  submit('question')
+  items.push({ id: 1, kind: 'reply', text: 'partial answer' })
+  phase({ kind: 'working' })
+  phase({ kind: 'interrupted' })
+  await flushAsync()
+  const status = root.querySelector('.ai-chat__end')!.textContent
+  expect(status).not.toMatch(/送っていません|No message was sent/)
+  expect(status).toMatch(locale === 'ja' ? /送.*確認できません/ : /confirm.*sent/i)
+  expect(root.querySelector('[role=log]')?.textContent).toContain('partial answer')
+  expect(root.querySelector('.ai-chat__end:last-child')?.textContent).toContain('question')
+  expect(chat.sendCoordinator).toHaveBeenCalledTimes(1)
+  await view.onClose()
+})
+
+test('an interruption before project handoff still explains that nothing was sent', async () => {
+  const { submit, phase, root, chat, view } = await center('claude')
+  phase({ kind: 'interrupted' })
+  submit('question')
+  expect(root.querySelector('.ai-chat__end')?.textContent).toContain('No message was sent')
+  expect(chat.sendCoordinator).not.toHaveBeenCalled()
+  await view.onClose()
+})
+
 test('after Stop the next submit explains how to release the held message without sending it', async () => {
   const { submit, click, root, chat, view, receipts } = await center('codex')
   submit('first')
@@ -2920,4 +3008,76 @@ test('two empty windows cannot reserve separate records when the first index wri
   expect(next.input().value).toBe('stored first')
   expect(open).not.toHaveBeenCalled()
   await next.view.onClose()
+})
+
+describe('completing the selected project', () => {
+  test.each(['done', 'completed'])('%s keeps the draft, reply, permission and stop controls in the same conversation', async status => {
+    const { launch, app } = await throughManager('claude')
+    const { view, root, submit, write, input, click, agents, manager } = await launch()
+    submit('review the brief')
+    await flush()
+    const agent = agents[0]
+    agent.say('First findings')
+    const result = agent.events.onPermission({
+      sessionId: 'session-1', toolCall: { toolCallId: 'edit', title: 'Edit Brief.md' },
+      options: [{ optionId: 'yes', name: 'Allow', kind: 'allow_once' }],
+    }, new AbortController().signal)
+    await flush()
+    write('my next question')
+    const editor = input()
+    await app.fileManager.processFrontMatter(app.vault.getFileByPath(alpha)!, fm => { fm.status = status })
+    view.onAiTaskSettingsChanged()
+    await flush()
+    expect(root.querySelector('[data-project]')).toBeNull()
+    expect(root.contains(editor)).toBe(true)
+    expect(input().value).toBe('my next question')
+    expect(root.querySelector('[role=log]')?.textContent).toContain('First findings')
+    click('Allow')
+    await expect(result).resolves.toEqual({ outcome: 'selected', optionId: 'yes' })
+    agent.say('More findings')
+    await flush()
+    click('Stop')
+    await flush()
+    expect(agent.cancelled).toBe(1)
+    expect(agent.prompts).toHaveLength(1)
+    expect(input().value).toBe('my next question')
+    expect(root.querySelector('[role=log]')?.textContent).toContain('More findings')
+    await view.onClose()
+    manager.dispose()
+  })
+
+  test.each(['conversation', 'board'])('completion during opening keeps the %s but a stale row cannot reopen it', async screen => {
+    const { app, plugin, files, view, root } = await center('codex')
+    const file = files.get(alpha)!
+    await app.vault.create(zeta, '')
+    view.showProject(zeta, { tab: 'tasks' })
+    await flushAsync()
+    if (screen === 'board') plugin.settings.aiTaskEnabled = false
+    const row = root.querySelector<HTMLElement>(`[data-project="${alpha}"] .bot-view__open`)!
+    row.click()
+    await app.fileManager.processFrontMatter(file, fm => { fm.status = 'completed' })
+    await flushAsync()
+    expect(view.getState().project).toBe(alpha)
+    expect(root.querySelector(screen === 'board' ? '[data-tab="tasks"].is-active' : '.project-conversation')).not.toBeNull()
+    view.showProject(zeta, { tab: 'tasks' })
+    await flushAsync()
+    row.click()
+    await flushAsync()
+    expect(view.getState().project).toBe(zeta)
+    expect(root.querySelector('.project-conversation')).toBeNull()
+    await view.onClose()
+  })
+
+  test.each(['delete', 'replace'])('still drops the completed project on %s', async change => {
+    const { app, files, view, root } = await center('claude')
+    const file = files.get(alpha)!
+    await app.fileManager.processFrontMatter(file, fm => { fm.status = 'done' })
+    if (change === 'delete') await app.fileManager.trashFile(file)
+    else await app.vault.create(alpha, 'replacement')
+    view.onAiTaskSettingsChanged()
+    await flushAsync()
+    expect(view.getState().project).toBeUndefined()
+    expect(root.querySelector('.project-conversation')).toBeNull()
+    await view.onClose()
+  })
 })

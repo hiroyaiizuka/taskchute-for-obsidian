@@ -207,11 +207,13 @@ function device(s: State) {
 
 const perFile = ['create', 'delete', 'rename', 'write', 'send', 'clear', 'continue', 'new', 'indexFault',
   'offlineDelete', 'offlineRename', 'offlineReplace', 'replyRename', 'replyDelete', 'replySwitch', 'replyNew', 'twoWindows'] as const
-type Action = `${typeof perFile[number]}${Name}` | 'renameFolder' | 'deleteFolder' | 'restart' | 'disable' | 'restore'
+const folderRenames = ['renameFolder', 'folderThenNotes', 'notesThenFolder'] as const
+type FolderRename = typeof folderRenames[number]
+type Action = `${typeof perFile[number]}${Name}` | FolderRename | 'deleteFolder' | 'restart' | 'disable' | 'restore'
   | 'breakIndex' | 'recoverIndex'
 const actions: Action[] = [
   ...names.flatMap(n => perFile.map(op => `${op}${n}` as const)),
-  'renameFolder', 'deleteFolder', 'restart', 'disable', 'restore', 'breakIndex', 'recoverIndex',
+  ...folderRenames, 'deleteFolder', 'restart', 'disable', 'restore', 'breakIndex', 'recoverIndex',
 ]
 
 function remove(p: Project) {
@@ -231,6 +233,18 @@ function rename(s: State, d: ReturnType<typeof device>, name: Name, other: Name)
   s.projects[name] = absent()
 }
 
+function renameFolder(s: State, d: ReturnType<typeof device>, order: FolderRename | 'notesOnly') {
+  const to = s.folder === 'Projects' ? 'Moved' : 'Projects'
+  // Both notifications describe one move, so each carries the original path.
+  function notes() {
+    for (const name of names) if (s.projects[name].exists) d.notify(path(s, name), `${to}/${name}.md`)
+  }
+  if (order === 'notesThenFolder' || order === 'notesOnly') notes()
+  if (order !== 'notesOnly') d.notify(s.folder, to)
+  if (order === 'folderThenNotes') notes()
+  s.folder = to
+}
+
 async function step(s: State, action: Action) {
   if (action === 'breakIndex') { s.indexDown = true; return }
   if (action === 'recoverIndex') { delete s.indexDown; return }
@@ -241,19 +255,17 @@ async function step(s: State, action: Action) {
     s.host = action === 'disable' ? 'codex' : 'claude'
     return
   }
-  if (!s.folderExists && (action === 'renameFolder' || action === 'deleteFolder')) return
   if (action === 'deleteFolder') {
+    if (!s.folderExists) return
     const d = device(s)
     s.folderExists = false
     d.notify(s.folder)
     for (const n of names) remove(s.projects[n])
     return
   }
-  if (action === 'renameFolder') {
-    const d = device(s)
-    const to = s.folder === 'Projects' ? 'Moved' : 'Projects'
-    d.notify(s.folder, to)
-    s.folder = to
+  const order = folderRenames.find(op => op === action)
+  if (order) {
+    if (s.folderExists) renameFolder(s, device(s), order)
     return
   }
   const name = action.slice(-1) as Name
@@ -380,6 +392,44 @@ test.each([
     .toEqual({ draft: a === 'draft' ? 'A1' : '', sent: a === 'sent' ? ['A1'] : [],
       previous: [['B2']], blocked: false, live: 1, sentToAI: [] })
   ui.dispose()
+})
+
+test.each([...folderRenames, 'notesOnly' as const].flatMap(order =>
+  ['sent', 'draft', 'working'].map(state => ({ order, state })),
+))('folder move $order keeps the $state link and archives the former destination', async ({ order, state }) => {
+  // Projects/B disappeared offline. Move Moved/B onto its still-indexed path.
+  const s = await run('createB', 'writeB', 'sendB', 'offlineDeleteB')
+  s.folder = 'Moved'
+  s.projects.B = { exists: true, previous: [] }
+  const d = device(s)
+  const ui = await d.open('B')
+  ui.write('source')
+  if (state === 'working') d.delay()
+  if (state !== 'draft') ui.send.click()
+  const id = links(d.app).find(l => l.path === 'Moved/B.md')!.id
+  if (state === 'working') expect(s.storage[records]).toContain('source')
+  renameFolder(s, d, order)
+  if (state === 'working') d.finishReply()
+  ui.dispose()
+  const all = links(d.app)
+  expect(all.filter(l => !l.deleted).map(l => [l.path, l.id])).toEqual([['Projects/B.md', id]])
+  expect(all.filter(l => l.deleted).map(l => l.path)).toEqual(['Projects/B.md'])
+  if (state === 'working') {
+    const thread = d.threads.list().find(t => t.id === id)!
+    expect(all.find(l => l.id === id)?.sessionId).toBe(thread.sessionId)
+    expect(Object.keys(JSON.parse(s.storage[records] ?? 'null') ?? {})).toEqual([])
+  }
+  expect(d.deliveries).toEqual(state === 'draft' ? [] : [['Moved/B.md', 'claude', 'source']])
+  await step(s, 'restart')
+  const reopened = device(s)
+  const next = await reopened.open('B')
+  expect(next.input.readOnly || next.send.disabled).toBe(false)
+  expect(await next.read()).toEqual({
+    draft: state === 'draft' ? 'source' : '', sent: state === 'draft' ? [] : ['source'], previous: [['B1']],
+  })
+  if (state === 'working') expect(next.root.querySelector('[data-kind=reply]')?.textContent).toBe('reply to source')
+  expect(reopened.deliveries).toEqual([])
+  next.dispose()
 })
 
 test.each(['rename draft', 'rename sent', 'delete draft'])('review 2: index unavailable on %s', async scenario => {
