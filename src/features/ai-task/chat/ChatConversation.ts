@@ -2051,7 +2051,13 @@ export class ChatConversation {
           : { type: 'resource', resource: { uri, text, mimeType } },
       )
     }
-    if (commandLast) blocks.push({ type: 'text', text: draft.text })
+    if (commandLast) {
+      // claude-agent-acp's promptToClaude expands MCP names only in the first text block.
+      const text = blocks.some(block => block.type === 'text')
+        ? draft.text.replace(/^\/mcp:([^:\s]+):(\S+)/u, '/$1:$2 (MCP)')
+        : draft.text
+      blocks.push({ type: 'text', text })
+    }
     return blocks
   }
 

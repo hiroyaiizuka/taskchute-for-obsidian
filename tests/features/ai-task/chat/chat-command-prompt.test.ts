@@ -71,3 +71,34 @@ test('checking after a stop or a lost connection holds every command until indiv
   expect(chat.queue.find(row => row.text === command.text)?.deliveryWarning).toMatch(/duplicate/i)
   expect(chat.queue.find(row => row.text === '/other')?.attachments).toEqual([image])
 })
+
+test('Claude keeps the MCP command recognizable even when a note occupies the first text block', async () => {
+  const { chat, clients } = fakeConversation()
+  chat.start()
+  chat.send({ text: '/mcp:docs:find tea', attachments: [note] })
+  await flush()
+  expect(clients[0].prompts).toEqual([[
+    { type: 'text', text: `<context ref="${uri}">\ntext of Notes/a.md\n</context>` },
+    { type: 'text', text: '/docs:find (MCP) tea' },
+  ]])
+  clients[0].finish()
+  await flush()
+  chat.send({ text: '/mcp:docs:find tea', attachments: [image] })
+  await flush()
+  expect(clients[0].prompts[1].at(-1)).toEqual({ type: 'text', text: '/mcp:docs:find tea' })
+})
+
+test('the coordinator hands a Claude command to ACP once after the note, with no extra prompt', async () => {
+  const { chat, clients } = fakeConversation({
+    coordinatorCurrent: () => true,
+    setUp: client => Object.assign(client, { currentSessionId: 'session-1' }),
+    instructions: async () => 'Initial instructions',
+  })
+  chat.start()
+  await flush()
+  expect(chat.sendCoordinator({ ...command, attachments: [note] }, jest.fn())).toBe(true)
+  await flush()
+  expect(clients[0].prompts).toEqual([[
+    { type: 'text', text: `<context ref="${uri}">\ntext of Notes/a.md\n</context>` }, block,
+  ]])
+})

@@ -601,3 +601,24 @@ test.each(['failed', 'sign-in'])('a %s replay keeps the selected Bot row and its
   expect(pane.input!.value).toBe('/review')
   expect(world.processes.flatMap(agent => [...agent.prompts, ...agent.steered])).toEqual([])
 })
+
+test('a connection check leaves held and unconfirmed messages in the same chat without sending', async () => {
+  const pane = await open()
+  await history(pane, 'row:a')
+  pane.view['conversation']!.showEvents([], undefined, false, [
+    { id: 'one', attempt: 1, intent: 'stopped', evidence: 'queued', text: '/review main' },
+    { id: 'two', attempt: 1, intent: 'stopped', evidence: 'unknown', text: '/compact' },
+  ])
+  await pass()
+  writeCommand(pane, '/')
+  checkButton(pane)!.click()
+  await pass()
+  expect(world.processes).toHaveLength(1)
+  expect(world.processes[0].prompts).toEqual([])
+  expect(world.processes[0].steered).toEqual([])
+  expect(pane.view['conversation']?.queue).toMatchObject([
+    { text: '/review main', isHeld: true },
+    { text: '/compact', isHeld: true, deliveryWarning: expect.stringMatching(/duplicate/i) },
+  ])
+  expect(pane.input!.value).toBe('/')
+})
