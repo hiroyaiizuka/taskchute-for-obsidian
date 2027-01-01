@@ -274,6 +274,24 @@ test('an old host reservation blocks reuse until its owner confirms discarding t
   expect(fresh.draft?.text).toBe('different')
 })
 
+test('a reserved conversation keeps its number before the first session and after clearing the draft', () => {
+  const { first, open } = device()
+  const id = 'ai-run-123-1-01234567'
+  const initial = view(first.reserve('project-1', draft('first'), undefined, id))
+  expect(first.list()).toEqual([id])
+  expect(initial.target.chatId).toBe(id)
+  expect(first.edit(initial, draft('')).status).toBe('cleared')
+  expect(first.list()).toEqual([])
+  first.close()
+  const next = open()
+  const restored = view(next.reserve('project-1', draft('second'), undefined, id))
+  expect(view(next.open(id))).toEqual(restored)
+  const waiting = view(next.enqueue(restored))
+  expect(prepared(next.prepare(waiting, waiting.rows[0].id)).take()).toMatchObject({
+    status: 'send', target: { chatId: id, sessionId: null }, row: { text: 'second' },
+  })
+})
+
 test('an existing conversation without its session keeps local input separate from a fresh reservation', () => {
   const { first, open, target } = device()
   const saved = view(first.reserve('project-1', draft('not a new chat'), 'existing'))
