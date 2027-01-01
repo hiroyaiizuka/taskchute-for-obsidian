@@ -285,16 +285,52 @@ test('a reserved conversation keeps its number before the first session and afte
   first.close()
   const next = open()
   const restored = view(next.reserve('project-1', draft('second'), undefined, id))
-  expect(view(next.open(id))).toEqual(restored)
-  const waiting = view(next.enqueue(restored))
+  const latest = view(next.open(id))
+  expect(latest).toEqual(restored)
+  const waiting = view(next.enqueue(latest))
   expect(prepared(next.prepare(waiting, waiting.rows[0].id)).take()).toMatchObject({
     status: 'send', target: { chatId: id, sessionId: null }, row: { text: 'second' },
   })
 })
 
+test('a reserved number cannot replace a different reservation or cross projects', () => {
+  const { first, open, target, data } = device()
+  const id = crypto.randomUUID()
+  const original = view(first.reserve('project-1', draft('private'), undefined, id))
+  const saved = [...data]
+  const other = open()
+  expect(view(other.reserve('project-1', draft('second'), undefined, id), 'elsewhere')).toEqual(original)
+  expect(other.reserve('project-1', draft('second'), undefined, 'different').status).toBe('stale')
+  target.subjectId = 'project-2'
+  expect(other.reserve('project-2', draft('second'), undefined, id).status).toBe('stale')
+  expect(other.reserve('project-3', draft('second'), undefined, 'unused').status).toBe('stale')
+  expect([...data]).toEqual(saved)
+})
+
+test.each(['host', 'role'])('a reserved number does not authorize a different %s', field => {
+  const { first, open, target } = device()
+  const original = view(first.reserve('project-1', draft('private'), undefined, 'reserved'))
+  first.close()
+  Object.assign(target, { [field]: field === 'host' ? 'codex' : 'different' })
+  const next = open()
+  const changed = view(next.reserve('project-1', draft('other'), undefined, 'reserved'), 'targetChanged')
+  expect(changed).toEqual(original)
+  expect(next.enqueue(changed).status).toBe('stale')
+})
+
+test('a reservation cannot combine with an existing chat or stand in for an issued session', () => {
+  const { first, target } = device()
+  expect(first.reserve('project-1', draft('one'), 'existing', 'reserved').status).toBe('stale')
+  expect(first.reserve('project-1', draft('one'), undefined, ' ').status).toBe('stale')
+  target.sessionId = 's1'
+  expect(first.reserve('project-1', draft('one'), undefined, 'reserved').status).toBe('stale')
+  expect(first.list()).toEqual([])
+})
+
 test('an existing conversation without its session keeps local input separate from a fresh reservation', () => {
   const { first, open, target } = device()
   const saved = view(first.reserve('project-1', draft('not a new chat'), 'existing'))
+  expect(first.reserve('project-1', draft('new'), undefined, 'existing').status).toBe('stale')
   first.close()
   const next = open()
   const restored = view(next.open('existing'))
