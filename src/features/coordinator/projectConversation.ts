@@ -23,6 +23,11 @@ import { links, projectLinks, type Link } from './projectLinks'
 
 const projectWindows = new WeakMap<TFile, { subjectId: string; windows: Set<(id: string) => void> }>()
 
+// Full access requires the permission picker. Older Claude versions also offer to clear the conversation.
+const hiddenPlanChoices = new Set([
+  'exit-plan-bypass', 'exit-plan-clear-auto', 'exit-plan-clear-bypass', 'exit-plan-clear-accept-edits',
+])
+
 function planLabels(active: ChatConversation, item: Extract<ChatItem, { kind: 'permission' }>) {
   if (active.host !== 'claude' || !['Approve Plan', 'ExitPlanMode', 'Ready to code?'].includes(item.title)) return
   const [body] = item.content
@@ -32,16 +37,16 @@ function planLabels(active: ChatConversation, item: Extract<ChatItem, { kind: 'p
     ['exit-plan-accept-edits', 'allow_always', 'acceptEdits', 'Accept edits'],
     ['exit-plan-auto', 'allow_always', 'auto', 'Auto'],
     ['reject', 'reject_once'],
-    ['exit-plan-bypass', 'allow_always'],
   ] as const
   const options = new Map(item.options.map(option => [option.optionId, option]))
-  if (options.size !== item.options.length ||
-      item.options.some(option => !choices.some(([id, kind]) => id === option.optionId && kind === option.kind))) return
+  if (options.size !== item.options.length || item.options.some(({ optionId, kind }) => hiddenPlanChoices.has(optionId)
+    ? kind !== 'allow_always'
+    : !choices.some(([id, type]) => id === optionId && type === kind))) return
   const modes = active.options.filter(option => option.category === 'mode').flatMap(choicesOf)
   const labels = new Map<typeof item.options[number], string>()
   for (const [id, , value, fallback] of choices) {
     const option = options.get(id)
-    if (!option || id === 'exit-plan-bypass') continue
+    if (!option) continue
     labels.set(option, value ? t('projectConversation.proceed', undefined, {
       mode: agentText(modes.find(mode => mode.value === value)?.name ?? fallback),
     }) : t('projectConversation.keepPlanning'))
@@ -522,8 +527,7 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
       else known = false
     }
     for (const option of plan?.keys() ?? item.options) {
-      // Full access must be confirmed in the permission picker, never on the plan card.
-      if (option.optionId === 'exit-plan-bypass') continue
+      if (hiddenPlanChoices.has(option.optionId)) continue
       const planChoice = active.host === 'claude' && option.kind === 'allow_always' &&
         ['exit-plan-auto', 'exit-plan-accept-edits'].includes(option.optionId)
       if (option.kind !== 'reject_once' && !(known && (option.kind === 'allow_once' || planChoice))) continue

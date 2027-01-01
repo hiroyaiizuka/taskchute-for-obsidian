@@ -3719,7 +3719,7 @@ describe('project settings across turns', () => {
   }
 
   const planText = '1. 内容を整理する。\n2. 案内文を作る。'
-  async function requestPlan(variant: string, locale: 'ja' | 'en' = 'en') {
+  async function requestPlan(variant: string, locale: 'ja' | 'en' = 'en', clear?: PermissionOption) {
     setObsidianLanguage(locale)
     const screen = await started(variant === 'codex' ? 'codex' : 'claude')
     const { client, root, submit } = screen
@@ -3747,6 +3747,7 @@ describe('project settings across turns', () => {
     if (variant === 'duplicate') options.push(options[0])
     if (variant === 'mapped rejection') options[0].kind = 'reject_once'
     if (variant === 'one-time bypass') options[1].kind = 'allow_once'
+    if (clear) options.unshift(clear)
     const title = variant === 'custom' ? 'Ready to code?' : variant === 'missing names' ? 'ExitPlanMode' : 'Approve Plan'
     const toolCall = { toolCallId: 'plan', title }
     const content = [{ type: 'content' as const, content: { type: 'text' as const, text: planText } }]
@@ -3791,6 +3792,39 @@ describe('project settings across turns', () => {
       await view.onClose()
       manager.dispose()
     }
+  })
+
+  const clearOptions = [
+    { variant: 'auto', optionId: 'exit-plan-clear-auto', name: 'Yes, clear context (42% used) and use auto mode' },
+    { variant: 'bypass first', optionId: 'exit-plan-clear-bypass', name: 'Yes, clear context and bypass permissions' },
+    { variant: 'edits', optionId: 'exit-plan-clear-accept-edits', name: 'Yes, clear context and auto-accept edits' },
+  ]
+  test.each([
+    ['0.89.1', true], ['0.108.0', true], ['0.108.0', false], ['0.117.0', true],
+    ['0.117.0', false], ['0.117.1', false], ['0.119.0', false],
+  ] as const)('Claude %s plan card with clear context offered: %s', async (_version, clear) => {
+    for (const { variant, optionId, name } of clearOptions) {
+      const { screen, card, buttons, answer } = await requestPlan(variant, 'en', clear ? { optionId, name, kind: 'allow_always' } : undefined)
+      expect(card.firstElementChild?.textContent).toBe('Proceed with this plan?')
+      expect(card.querySelector('pre')?.textContent).toBe(planText)
+      const edits = variant === 'edits'
+      expect(buttons.map(b => b.textContent)).toEqual(['Proceed · Manual', edits ? 'Proceed · Accept edits' : 'Proceed · Auto', 'Keep planning'])
+      buttons[1].click()
+      expect(await answer).toEqual({ outcome: 'selected', optionId: edits ? 'exit-plan-accept-edits' : 'exit-plan-auto' })
+      await screen.view.onClose()
+      screen.manager.dispose()
+    }
+  })
+
+  test.each(clearOptions)('fallback plan card never offers $optionId or bypass', async ({ optionId, name }) => {
+    const { screen, card, buttons, answer } = await requestPlan('auto', 'en', { optionId, name, kind: 'allow_once' })
+    expect(card.firstElementChild?.textContent).toBe('Allow this?')
+    expect(card.textContent).not.toMatch(/clear context|bypass/)
+    expect(buttons).toHaveLength(3)
+    buttons[2].click()
+    expect(await answer).toEqual({ outcome: 'selected', optionId: 'reject' })
+    await screen.view.onClose()
+    screen.manager.dispose()
   })
 
   test.each(['one-time bypass', 'duplicate', 'codex', 'no text'])('plan card keeps the original prompt for %s', async variant => {
