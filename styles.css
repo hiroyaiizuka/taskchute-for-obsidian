@@ -62,7 +62,7 @@
    property uses it. So every token built out of a core variable is declared
    here, on the same element that publishes them. */
 body {
-  --tc-waiting-color: color-mix(in srgb, var(--color-orange) 70%, var(--text-normal));
+  --tc-waiting-color: color-mix(in srgb, var(--color-orange) 93%, var(--text-normal));
 
   /* Shared modal metrics. `--tc-modal-gutter` is the inset every plugin dialog
      uses for its content and for Obsidian's floating close button, so the two
@@ -89,6 +89,10 @@ body {
      never drew. `color-mix()` takes the accent as it is actually published. */
   --tc-focus-ring: 0 0 0 2px
     color-mix(in srgb, var(--interactive-accent) 20%, transparent);
+}
+
+body.theme-dark {
+  --tc-waiting-color: var(--color-orange);
 }
 
 /* On a phone core sizes the close button as a touch target
@@ -14792,10 +14796,14 @@ body:not(.is-mobile) .tc-section-heading {
 .tc-section-heading__badge {
   padding: 0 7px;
   border-radius: 9px;
-  background: var(--tc-waiting-color);
-  color: var(--background-primary);
+  background: var(--color-orange);
+  color: var(--text-normal);
   font-size: 11px;
   line-height: 17px;
+}
+
+.theme-dark .tc-section-heading__badge {
+  color: var(--background-primary);
 }
 
 .tc-section-heading__failure {
