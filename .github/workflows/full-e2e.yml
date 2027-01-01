@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: 05cdc156cce3adaa80ddca394e77a3393545f118
+  PRODUCT_SHA: 8b2df4bc149739edd3488975df4429b428c66a08
 jobs:
   full:
     name: start-${{ matrix.side }}
@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        side: [before-1, before-2, after-1, after-2]
+        side: [before-1, after-1]
     env:
       SIDE: ${{ matrix.side }}
       BEFORE_SHA: 17234deda8df7606d74959e74548ed896aa605dd
@@ -99,7 +99,7 @@ jobs:
           const reload = (page: Page) => page.evaluate(() => (window.app.workspace.getLeavesOfType("taskchute-view")[0].view as unknown as View).reloadTasksAndRestore())
           const savedTimers = (vaultDir: string) => {
             const dir = path.join(vaultDir, "TaskChute", "Logs")
-            return fs.readdirSync(dir).filter((name) => /running/i.test(name)).map((name) => name + " " + fs.readFileSync(path.join(dir, name), "utf8").slice(0, 600))
+            return fs.readdirSync(dir).filter((name) => /running/i.test(name)).map((name) => name + " " + fs.readFileSync(path.join(dir, name), "utf8"))
           }
 
           test("open and start a made-up day", async ({ obsidian }, testInfo) => {
@@ -126,13 +126,28 @@ jobs:
             await showBoard(page, "mixed")
             await watch(page)
             const today = await page.evaluate(() => { const d = new Date(); return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, "0")).join("-") })
-            const waits = [-1, 0, 1, 2, 4, 6, 8, 12, 16, 24, 32, 48]
+            const waits = [-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 16]
             const file = (wait: number) => "TaskChute/Task/Start" + wait + ".md"
             await createNotes(page, Object.fromEntries(waits.map((wait) => [file(wait), ["---", "tags:", "  - task", 'target_date: "' + today + '"', "---", ""]])))
             await openTaskChute(page)
             await page.waitForTimeout(3000)
+            const timers = (target: string) => {
+              const dir = path.join(vaultDir, "TaskChute", "Logs")
+              return fs.readdirSync(dir).filter((name) => /running/i.test(name)).flatMap((name) => {
+                const data = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8")) as unknown
+                const rows = Array.isArray(data) ? data : Object.values(data as object).flat()
+                return rows.filter((row) => JSON.stringify(row).includes(target))
+              }).length
+            }
+            const records = (target: string) => {
+              const dir = path.join(vaultDir, "TaskChute", "Logs")
+              const name = fs.readdirSync(dir).find((entry) => entry.endsWith("-tasks.json"))
+              if (!name) return 0
+              return Object.values(JSON.parse(fs.readFileSync(path.join(dir, name), "utf8")).taskExecutions ?? {}).flat().filter((row) => JSON.stringify(row).includes(target)).length
+            }
+            const notices = () => page.evaluate(() => Array.from(document.querySelectorAll(".notice")).map((el) => el.textContent))
             for (const wait of waits) {
-              const from = (await readLog(page)).length
+              await page.evaluate(() => document.querySelectorAll(".notice").forEach((el) => el.remove()))
               await page.evaluate(async ([target, delay]) => {
                 const view = window.app.workspace.getLeavesOfType("taskchute-view")[0].view as unknown as View
                 if (Number(delay) >= 0) {
@@ -141,19 +156,26 @@ jobs:
                 }
                 document.querySelector<HTMLElement>('.taskchute-view-root .task-item[data-task-path="' + target + '"] .play-stop-button')!.click()
               }, [file(wait), String(wait)] as const)
-              await page.waitForTimeout(2500)
-              const shown = await rowState(taskRow(page, file(wait)))
-              const saved = savedTimers(vaultDir).some((text) => text.includes(file(wait)))
-              const log = (await readLog(page)).slice(from)
-              await reload(page)
-              console.log("RESULT " + JSON.stringify({ side: process.env.SIDE, wait, shown, saved, afterReload: await rowState(taskRow(page, file(wait))), log: shown === "running" ? log.length : log }))
+              await page.waitForTimeout(1500)
+              const row = taskRow(page, file(wait))
+              const first = { shown: await rowState(row), notices: await notices(), timers: timers(file(wait)), records: records(file(wait)) }
+              if (first.shown === "idle") await page.screenshot({ path: testInfo.outputPath("idle-" + wait + ".png") })
+              let again: unknown = null
+              if (first.shown === "idle") {
+                await row.locator(".play-stop-button").click()
+                await page.waitForTimeout(1500)
+                again = { shown: await rowState(row), timers: timers(file(wait)), records: records(file(wait)) }
+              }
+              await row.locator(".play-stop-button").click()
+              await page.waitForTimeout(1500)
+              console.log("RESULT " + JSON.stringify({ side: process.env.SIDE, wait, first, again, stopped: { shown: await rowState(row), timers: timers(file(wait)), records: records(file(wait)) } }))
             }
           })
           SPEC
           mkdir -p proof
           code=0
           xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:e2e -- tests/e2e/specs/today/start-race.spec.ts -g "press start while" --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/forced.txt || code=$?
-          xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:e2e -- tests/e2e/specs/today/start-race.spec.ts -g "open and start" --repeat-each=15 --workers=1 --retries=0 --max-failures=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
+          find e2e-results/output -type f -name 'idle-*.png' -exec cp {} proof/ \; || true
           if [ "$code" != 0 ]; then
             mkdir -p proof/failed
             cp -R e2e-results/output proof/failed/ || true
