@@ -521,21 +521,21 @@ export class BotStore {
     await this.reload()
   }
 
+  /** `chatRunId` null: its chat leads nowhere, as no agent was asked in it. */
   async endRun(
     bot: Bot,
     runId: string,
     end: Pick<BotRun, 'status' | 'text'> & Partial<Pick<BotRun, 'cards' | 'suggestions' | 'chatRunId'>>,
   ): Promise<void> {
     const { text, chatRunId, ...fields } = end
-    await this.changeNote(`${this.roomNow(bot) ?? bot.room}/runs/${runId}.md`, (note) => ({
-      fields: {
-        ...note.fields,
-        ...fields,
-        ...(chatRunId ? { chatRunId } : {}),
-        endedAt: new Date().toISOString(),
-      },
-      body: text,
-    }))
+    await this.changeNote(`${this.roomNow(bot) ?? bot.room}/runs/${runId}.md`, (note) => {
+      const { chatRunId: known, ...kept } = note.fields
+      const chat = chatRunId === undefined ? known : chatRunId
+      return {
+        fields: { ...kept, ...fields, ...(chat ? { chatRunId: chat } : {}), endedAt: new Date().toISOString() },
+        body: text,
+      }
+    })
     await this.reload()
   }
 

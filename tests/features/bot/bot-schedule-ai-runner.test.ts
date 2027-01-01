@@ -661,6 +661,71 @@ describe('when the AI turns out to be signed out', () => {
   })
 })
 
+describe('the chat a run that failed leads to', () => {
+  const chatOf = (vault: BotVault, store: BotStore, botId: string) => {
+    const [run] = store.runs(botId)
+    expect(run.status).toBe('failed')
+    return { chatRunId: run.chatRunId, note: [...vault.texts].find(([path]) => path.endsWith(`/runs/${run.runId}.md`))![1] }
+  }
+
+  test('is none when the permission could not be set: no agent was asked, and nothing is kept of it', async () => {
+    const { world: w, vault, store, runner, bot } = await createHarness()
+    jest.spyOn(AgentProcess.prototype, 'start').mockImplementation(async function (this: AgentProcess) {
+      this.configOptions = MODES('bypassPermissions', ['default', 'bypassPermissions']) as never
+      this.isRunning = true
+    })
+    await runner.run(store.bot(bot.id)!, await store.addJob(bot, TASK))
+    await w.pass(200)
+    expect(w.processes[0].messages).toEqual([])
+    const { chatRunId, note } = chatOf(vault, store, bot.id)
+    expect(chatRunId).toBeUndefined()
+    expect(note).not.toContain('chatRunId')
+  })
+
+  test('is none when the schedule was turned off while it was prepared', async () => {
+    const { world: w, vault, store, runner, bot } = await createHarness()
+    const job = await store.addJob(bot, TASK)
+    const letGo = holdDigest()
+    void runner.run(store.bot(bot.id)!, job)
+    await w.pass(200)
+    expect(store.runs(bot.id)[0].chatRunId).toBeDefined()
+    await store.changeJob(store.bot(bot.id)!, job, { on: false })
+    letGo()
+    await w.pass(200)
+    expect(chatOf(vault, store, bot.id).chatRunId).toBeUndefined()
+  })
+
+  test('stays when the agent had been asked', async () => {
+    const { world: w, vault, store, runner, bot } = await createHarness()
+    await runner.run(store.bot(bot.id)!, await store.addJob(bot, TASK))
+    await w.pass(200)
+    expect(w.processes[0].messages).toEqual([TASK.prompt])
+    const { chatRunId } = store.runs(bot.id)[0]
+    w.processes[0].fail(new Error('out of memory'))
+    await w.pass(200)
+    expect(chatOf(vault, store, bot.id).chatRunId).toBe(chatRunId)
+    expect(chatRunId).toBeDefined()
+  })
+
+  test.each([
+    ['is none when it is found opened and not asked', false],
+    ['stays when it is found cut off, as it may have been asked', true],
+  ])('%s', async (_what, isGone) => {
+    const { world: w, vault, store, plugin, runner, bot } = await createHarness()
+    const job = await store.addJob(bot, TASK)
+    const record = await w.manager!.startAgentSession({ host: 'claude', cwd: '/vault', name: '', prompt: '', bot: bot.room })
+    await w.pass(200)
+    await store.addRun(bot, { kind: job.id, name: job.name, status: 'running', skipped: null, aiTask: true, chatRunId: record.id })
+    if (isGone) {
+      w.reload()
+      await w.pass(200)
+      ;(plugin as { aiTaskManager: unknown }).aiTaskManager = w.manager
+    }
+    await runner['tasks'].settle(store.bot(bot.id)!)
+    expect(chatOf(vault, store, bot.id).chatRunId).toBe(isGone ? record.id : undefined)
+  })
+})
+
 describe('when the vault cannot be written', () => {
   beforeEach(() => {
     jest.spyOn(console, 'error').mockImplementation(() => undefined)

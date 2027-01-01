@@ -337,7 +337,9 @@ export class BotTaskRunner {
       const bot = this.store.bot(botId)
       if (bot && botRunId) {
         const said = wasHandedOver && task.isDowngraded ? withDowngradeNote(text) : text
-        await this.store.endRun(bot, botRunId, { status, text: said, chatRunId: chat?.record.id })
+        // One in which no agent was asked is not kept, unless the user wrote in it.
+        const isKept = wasHandedOver || (!!chat && userTookOver(chat.conversation, message))
+        await this.store.endRun(bot, botRunId, { status, text: said, chatRunId: isKept ? chat?.record.id : null })
       }
     } catch (error) {
       console.error('[Bot] Could not keep a run', error)
@@ -371,7 +373,9 @@ export class BotTaskRunner {
         try {
           // Opened, and cut off before its message went out.
           if (chat && !message) this.plugin.aiTaskManager?.stopRun(chat.record.id)
-          await this.store.endRun(bot, run.runId, { status: 'failed', text: '' })
+          // Without its chat nobody knows whether its agent was asked.
+          const wasAsked = !chat || chat.conversation.deliveries.some(({ handed }) => handed)
+          await this.store.endRun(bot, run.runId, { status: 'failed', text: '', chatRunId: wasAsked ? undefined : null })
         } finally {
           release()
         }
