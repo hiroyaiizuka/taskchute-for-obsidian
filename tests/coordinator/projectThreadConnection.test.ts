@@ -547,3 +547,27 @@ test('browsing the list, another thread and another project leaves the original 
   expect(world.processes).toHaveLength(2)
   await view.onClose()
 })
+
+test('new thread questions follow the end without moving a reader further up', async () => {
+  const { panel, questions, view } = await workingThread()
+  const log = panel.querySelector<HTMLElement>('.ai-chat__messages')!
+  let top = 600
+  Object.defineProperties(log, {
+    clientHeight: { value: 400 },
+    scrollHeight: { get: () => 1000 + 200 * log.querySelectorAll('.tc-threads__requests .ai-chat__card').length },
+    scrollTop: { get: () => top, set: (value: number) => { top = Math.min(value, log.scrollHeight - log.clientHeight) } },
+  })
+  log.dispatchEvent(new Event('scroll'))
+  questions(1)
+  expect(log.scrollHeight).toBe(1200)
+  expect(log.scrollTop).toBe(800)
+  questions(2)
+  expect(log.scrollTop).toBe(1000)
+  log.scrollTop = 250
+  log.dispatchEvent(new Event('scroll'))
+  for (const count of [3, 3, 1, 0]) {
+    questions(count)
+    expect(log.scrollTop).toBe(250)
+  }
+  await view.onClose()
+})

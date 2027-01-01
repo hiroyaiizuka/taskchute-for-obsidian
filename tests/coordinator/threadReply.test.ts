@@ -645,3 +645,53 @@ test.each([true, false].flatMap(sideFirst => [true, false].map(check => ({ sideF
     expect(w.processes).toHaveLength(1)
     expect(w.processes[0].messages).toEqual(['FIRST', 'SECOND'])
   })
+
+test.each(['same project', 'other project', 'bot', 'goal', 'coordinator', 'different session'])(
+  'opening a thread after session assignment but before registration: %s', async kind => {
+    const { ChatConversation } = await import('@/features/ai-task/chat/ChatConversation')
+    const prototype = ChatConversation.prototype as unknown as { applySettings(opening: boolean): Promise<void> }
+    const apply = prototype.applySettings
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    jest.spyOn(prototype, 'applySettings').mockImplementationOnce(async function (this: typeof prototype, opening) {
+      await gate
+      await apply.call(this, opening)
+    })
+    const project = 'Projects/Test.md'
+    const manager = w.manager!
+    const run = await manager.startAgentSession({ project, host: 'claude', name: 'Fresh', cwd: '/vault', prompt: 'Begin' })
+    await w.pass(300)
+    expect(run.sessionId).toBeTruthy()
+    expect(manager.getChatThreads()!.find(run.host, run.sessionId)).toBeUndefined()
+    if (kind === 'different session') run.sessionId = 'another'
+    else if (kind !== 'same project') {
+      Object.assign(run.origin!, kind === 'other project' ? { project: 'Other.md' }
+        : kind === 'coordinator' ? { role: 'coordinator' } : { [kind]: 'Elsewhere' })
+    }
+    const host = w['host']()
+    const view = new ChatView({ app: host.app } as unknown as WorkspaceLeaf, host, undefined, {
+      id: run.id, project, permission: jest.fn(),
+    })
+    views.push(view)
+    document.body.append(view.containerEl)
+    await view.onOpen()
+    await w.pass(300)
+    const input = view.contentEl.querySelector('textarea')
+    expect(w.processes[0].messages).toEqual([])
+    release()
+    if (kind !== 'same project') {
+      expect(view.contentEl.textContent).not.toContain('Begin')
+      expect(input).toBeNull()
+      return
+    }
+    expect(view.contentEl.textContent).toContain('Begin')
+    expect(input).not.toBeNull()
+    await w.pass(500)
+    w.processes[0].reply()
+    await w.pass(500)
+    expect(view.contentEl.querySelector('textarea')).toBe(input)
+    expect(input!.readOnly).toBe(false)
+    expect(view.contentEl.textContent).toContain('Reply 1')
+    expect(w.processes).toHaveLength(1)
+    expect(w.processes[0].messages).toEqual(['Begin'])
+  })
