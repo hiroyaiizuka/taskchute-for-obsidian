@@ -1909,6 +1909,7 @@ export const en = {
     takeOver: "Take over here",
     historyChanged: "The conversation has changed. Send this message here?",
     past: "Past chats",
+    pastGap: "Part of this conversation could not be shown. Nothing was deleted from it.",
     noPast: "No past chats yet.",
     openChats: "Open chats",
     closeTab: "Close",

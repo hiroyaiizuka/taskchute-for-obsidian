@@ -1902,6 +1902,7 @@ export const ja = {
     takeOver: "この画面で引き取る",
     historyChanged: "会話の履歴が変わりました。この文を今の会話に送りますか？",
     past: "前の会話",
+    pastGap: "ここに表示できない部分があります。会話の記録は消えていません。",
     noPast: "前の会話はまだありません。",
     openChats: "開いている会話",
     closeTab: "閉じる",
