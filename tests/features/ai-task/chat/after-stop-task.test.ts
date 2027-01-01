@@ -1540,7 +1540,7 @@ describe('after checking a task connection', () => {
     }
   })
 
-  test.each([true, false])('history uses the original task identity after reload (replacement: %s)', async replaced => {
+  async function sendFromHistory(replaced: boolean) {
     Object.defineProperty(FakeAcpClient.prototype, 'currentSessionId', { configurable: true, get: () => 'session-1' })
     const device = historyOnDevice()
     const { sessionHistory } = (days.app as unknown as { window: Window }).window.deps
@@ -1575,6 +1575,11 @@ describe('after checking a task connection', () => {
     expect(days.timers()).toHaveLength(replaced ? 0 : 1)
     expect(days.live().map(run => run.taskPath)).toEqual([replaced ? '' : REPORT])
     await reply()
+    return before
+  }
+
+  test.each([true, false])('history uses the original task identity after reload (replacement: %s)', async replaced => {
+    const before = await sendFromHistory(replaced)
     await closeChatRun(days.app.plugin, days.live()[0].id)
     await drawn()
     if (replaced) expect(days.logged()).toEqual(before)
@@ -1737,5 +1742,28 @@ describe('after checking a task connection', () => {
       checked: { starts: 1, live: 1, timers: 0, sent: [REQUEST] }, pending: ['Two'],
       active: { live: 1, timers: 1, sent: [REQUEST, 'One', 'Two'], left: [] }, logs: 1,
     })
+  })
+
+  test.each(['stop', 'reload'])('history keeps the original task identity through a chat-only run (%s)', async action => {
+    const before = await sendFromHistory(true)
+    const id = days.live()[0].id
+    if (action === 'reload') await restart(id)
+    else {
+      await closeChatRun(days.app.plugin, id)
+      await drawn()
+    }
+    const delivered = action === 'reload' ? [] : ['Later words']
+    for (const text of ['Second', 'Third']) {
+      await write(text)
+      delivered.push(text)
+      const timers = days.timers()
+      const live = days.live().map(run => [run.taskPath, run.taskId])
+      await reply()
+      await closeChatRun(days.app.plugin, days.live()[0].id)
+      await drawn()
+      expect({ timers, live, sent: sent(), log: days.logged(), other: work().entries.filter(
+        entry => (entry as { taskId?: string }).taskId === 'tc-other',
+      ) }).toEqual({ timers: [], live: [['', undefined]], sent: delivered, log: before, other: [] })
+    }
   })
 })
