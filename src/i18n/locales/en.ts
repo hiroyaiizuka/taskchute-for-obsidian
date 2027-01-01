@@ -1984,6 +1984,7 @@ export const en = {
     readTool: "Read {name}",
     message: "Message {agent}",
     messageBot: "Talk to the bot",
+    botGreeting: "Where shall we start?",
     messageLater: "Sent when {agent} is done",
     send: "Send",
     stop: "Stop",
@@ -2189,7 +2190,11 @@ export const en = {
     copy: "Copy",
     copied: "Copied",
   },
+  projectConversation: {
+    greeting: "What would you like to work on?",
+  },
   threadPanel: {
+    noActive: "There are no threads in progress.",
     title: "Threads",
     working: "Working",
     resting: "Ready to review",
@@ -2317,6 +2322,7 @@ export const en = {
     runs: "Last run",
     saveFailed: "Could not save it.",
     schedule: {
+      heading: "Schedule",
       add: "Add a schedule",
       addTime: "Add a time",
       days: "Days",

@@ -1113,3 +1113,9 @@ test('the slash menu hides keyboard hints on touch screens only', () => {
   expect(readRule(css, '.ai-chat__slash-keys {')).not.toContain('display: none')
   expect(css).toMatch(/@media \(hover: none\)\s*\{\s*\.ai-chat__slash-keys\s*\{\s*display: none;/)
 })
+
+test('waiting thread icons use the same theme color as waiting Bot icons', () => {
+  const css = styles()
+  expect(readRule(css, '.tc-bot-item-row.is-needs_you > .tc-bot-item-row__kind {')).toContain('color: var(--tc-waiting-color);')
+  expect(readRule(css, '.tc-threads__icon.is-waiting {')).toContain('color: var(--tc-waiting-color);')
+})
