@@ -16,6 +16,7 @@ export interface ChatSlashMenuHost {
 
 /** The list over the input while a message starts with "/": the agent's commands, and its settings. */
 export class ChatSlashMenu extends ChatInputMenu {
+  private drawn = ''
   private query: string | null = null
   private dismissedQuery: string | null = null
   /** The setting whose choices are listed. */
@@ -49,7 +50,20 @@ export class ChatSlashMenu extends ChatInputMenu {
     this.render()
   }
 
+  reset(signedIn: boolean): void {
+    this.drawn = ''
+    if (signedIn) this.dismissedQuery = null
+  }
+
+  protected render(sections = this.sections()): void {
+    const state = JSON.stringify([this.query, this.openOption, sections])
+    if (this.drawn === state) return
+    this.drawn = state
+    super.render(sections)
+  }
+
   close(): void {
+    this.drawn = ''
     this.query = null
     this.openOption = null
     super.close()
@@ -147,6 +161,10 @@ function commandStatus(list: ChatCommandList | undefined, available: number, mat
   const connection = list && list.source !== 'live' ? list.connection : undefined
   switch (connection?.kind) {
     case 'disconnected':
+      if ('reason' in connection) {
+        messages.push(connection.reason)
+        break
+      }
       if (!available) messages.push(t('aiChat.checkCommands', 'No commands received yet. Connect to see suggestions. No message will be sent.'))
       action = { label: t('aiChat.connectToCheck', 'Connect to check'), run: connection.connect }
       break

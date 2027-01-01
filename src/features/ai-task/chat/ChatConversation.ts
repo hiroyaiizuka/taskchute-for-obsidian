@@ -1894,7 +1894,8 @@ export class ChatConversation {
   // --- a turn ---
 
   private isCommand({ text }: ChatDraft): boolean {
-    return /^\/[^\s/／@＠]+(?:\s|$)/u.test(text)
+    const name = /^\/([^\s/／@＠]+)(?:\s|$)/u.exec(text)?.[1]
+    return !!name && (this.commands_ === null || this.commands_.some(command => command.name === name))
   }
 
   /** An opening message may already be on screen. */

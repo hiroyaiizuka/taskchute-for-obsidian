@@ -840,3 +840,100 @@ test.each(['plan', 'bypassPermissions'])('the checked permission %s is verified 
     expect(pane.input!.value).toBe('Keep the selected permissions')
   }
 })
+
+test.each(['off', 'no session'])('an unavailable connection explains why instead of offering a button (%s)', async reason => {
+  const pane = reason === 'off' ? await open() : await stoppedTask(true)
+  if (reason === 'off') {
+    await history(pane, 'row:a')
+    const settings = pane.view['host'].settings() as { aiTaskEnabledHosts: readonly string[] }
+    settings.aiTaskEnabledHosts = ['codex']
+    pane.settingsChanged()
+    await pass()
+  }
+  const count = world.processes.length
+  writeCommand(pane, '/')
+  expect(menuText(pane)).toContain(reason === 'off' ? 'This AI is turned off' : 'no session to resume')
+  expect(checkButton(pane)).toBeUndefined()
+  expect(world.processes).toHaveLength(count)
+})
+
+test('a reply leaves the scrolled list and its close button in place until the commands change', async () => {
+  const pane = await open()
+  pane.view.openNew({ host: 'claude' })
+  await pass()
+  await send(pane, 'Working')
+  const agent = world.processes[0]
+  agent.events.onUpdate({
+    sessionUpdate: 'available_commands_update',
+    availableCommands: Array.from({ length: 40 }, (_, i) => ({ name: 'command-' + i, description: '' })),
+  })
+  writeCommand(pane, '/')
+  await pass()
+  const close = pane.find('.ai-chat__slash-close')
+  const list = pane.find('.ai-chat__slash-list')!
+  list.scrollTop = 200
+  agent.say('Another word')
+  await pass()
+  expect(pane.find('.ai-chat__slash-list')?.scrollTop).toBe(200)
+  expect(pane.find('.ai-chat__slash-list') === list).toBe(true)
+  expect(pane.find('.ai-chat__slash-close') === close).toBe(true)
+  announce(agent)
+  await pass()
+  expect(menuText(pane)).toContain('Check a branch')
+  expect(menuText(pane)).not.toContain('command-1')
+})
+
+test('Back to the list in a restored Bot chat without a transcript opens the Bot history without starting the AI', async () => {
+  world.canRead = false
+  world.reopenBotThread()
+  world.openPane(true)
+  await pass()
+  const pane = world.pane!
+  const history = jest.spyOn(pane.view, 'choosePast')
+  const back = Array.from(pane.el.querySelectorAll('button')).find(button => button.textContent === 'Back to the list')
+  back!.click()
+  await pass()
+  expect(history).toHaveBeenCalledTimes(1)
+  expect(world.processes).toHaveLength(0)
+})
+
+test('clicking the same slash opens the list again only after leaving sign-in', async () => {
+  const pane = await open()
+  await history(pane, 'row:a')
+  jest.spyOn(FakeAcpClient.prototype, 'authState').mockImplementationOnce(async function (this: FakeAcpClient) {
+    this.signInMethods = [{ id: 'browser', name: 'In the browser' }]
+    return 'unauthenticated'
+  })
+  writeCommand(pane, '/')
+  checkButton(pane)!.click()
+  await pass()
+  pane.find('.ai-chat__slash-close')!.click()
+  pane.input!.click()
+  expect(menuText(pane)).toBeUndefined()
+  pane.find('.is-sign-in .mod-cta')!.click()
+  await pass()
+  announce(world.processes.at(-1)!)
+  await pass()
+  pane.input!.click()
+  expect(menuText(pane)).toContain('Check a branch')
+  pane.find('.ai-chat__slash-close')!.click()
+  pane.input!.click()
+  expect(menuText(pane)).toBeUndefined()
+  expect(calls).toEqual([])
+})
+
+test('a failed connection check gives the draft submitted while waiting back to the input', async () => {
+  const pane = await open()
+  await history(pane, 'row:a')
+  writeCommand(pane, '/')
+  world.holding = 'connect'
+  checkButton(pane)!.click()
+  await pass()
+  await send(pane, 'Keep this text')
+  world.holding = null
+  world.waits.find(wait => wait.what === 'start')!.answer(false)
+  await pass()
+  expect(pane.input!.value).toBe('Keep this text')
+  expect(pane.view['chatTab']!.resuming).toBeUndefined()
+  expect(calls).toEqual([])
+})

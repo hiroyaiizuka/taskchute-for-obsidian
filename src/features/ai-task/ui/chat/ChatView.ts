@@ -574,7 +574,10 @@ export class ChatView extends ItemView {
 
   /** AI was turned on or off. */
   onAiTaskSettingsChanged(): void {
-    if (this.host.manager() === this.manager) return
+    if (this.host.manager() === this.manager) {
+      if (this.conversation) this.screen?.composer.setOptions(this.composerOptions(this.conversation))
+      return
+    }
     this.watchManager()
     if (this.onlyBot || !this.manager) this.showList()
     else void this.restoreRightTabs()
@@ -2485,7 +2488,7 @@ export class ChatView extends ItemView {
       if (this.screen && !local.items.length) {
         const start = this.screen.messages.startEl
         start.empty()
-        textButton(start, t('aiChat.back', 'Back to the list'), () => this.showList('all'))
+        textButton(start, t('aiChat.back', 'Back to the list'), () => this.onlyBot ? void this.choosePast() : this.showList('all'))
       }
       return true
     }
@@ -3618,6 +3621,12 @@ export class ChatView extends ItemView {
       if (phase.kind === 'opening' || (phase.kind === 'setup' && phase.checking)) return { kind: 'connecting' }
       if (phase.kind === 'signIn') return { kind: 'signIn' }
       if (phase.kind === 'idle' || phase.kind === 'working') return { kind: 'connected' }
+    }
+    if (!getEnabledAiHosts(this.host.settings()).includes(conversation.host)) {
+      return { kind: 'disconnected', reason: t('aiChat.chooseEnabledAgent', 'This AI is turned off. Choose an enabled AI.') }
+    }
+    if (tab?.local !== conversation && phase.kind === 'ended' && !conversation.sessionId) {
+      return { kind: 'disconnected', reason: t('taskChuteView.aiTask.notices.sessionUnavailable', 'This run has no session to resume.') }
     }
     const failed = tab?.checking === 'failed' || tab?.local?.attempted || phase.kind === 'interrupted' || phase.kind === 'setup'
     return {
