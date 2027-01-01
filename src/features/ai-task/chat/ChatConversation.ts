@@ -1097,7 +1097,7 @@ export class ChatConversation {
     if (from.sessionId !== undefined && from.sessionId !== this.sessionId_) return
     const pick = from.modelPending
     from.modelPending = undefined
-    this.setWantedSettings(pick)
+    this.setWantedSettings(pick, from.hasPickedSettings)
     from.changed()
   }
 
@@ -1275,8 +1275,19 @@ export class ChatConversation {
     return typeof effort === 'string' && effort ? { model, thought_level: effort, effortSource: 'current' } : { model }
   }
 
+  private settingsPicked = false
+
+  /** A refused choice still expresses which AI the person intended to use. */
+  get hasPickedSettings(): boolean {
+    return this.settingsPicked
+  }
+
   /** An omitted model keeps the pending one. An empty model explicitly clears it. */
-  setWantedSettings({ model, thought_level, modelSource, effortSource, fromDefaults }: ChatModelSelection): void {
+  setWantedSettings({ model, thought_level, modelSource, effortSource, fromDefaults }: ChatModelSelection, picked?: boolean): void {
+    this.settingsPicked ||= picked ?? (!fromDefaults && (
+      (model !== undefined && (!modelSource || modelSource === 'explicit')) ||
+      (thought_level !== undefined && (!effortSource || effortSource === 'explicit'))
+    ))
     this.rememberCoordinatorModel({ model, thought_level, modelSource, effortSource, fromDefaults })
     const previous = this.pendingSettings
     const source = fromDefaults ? 'saved' : 'explicit'
@@ -1371,10 +1382,11 @@ export class ChatConversation {
     const option = this.options_.find((candidate) => candidate.id === id)
     if (option === MANUAL_MODE_OPTION || (option?.category === 'mode' && this.deps.isReplyOnly)) return
     if (option?.category === 'mode' || option?.category === 'model' || option?.category === 'thought_level') {
+      if (source === 'menu' || source === 'picker') this.settingsPicked = true
       this.chooseForCoordinator(option.category, value)
     }
     if (option?.category === 'model' && this.needsModelConfirmation) {
-      if (choicesOf(option).some((choice) => choice.value === value)) this.setWantedSettings(this.recoverySelection(value))
+      if (choicesOf(option).some((choice) => choice.value === value)) this.setWantedSettings(this.recoverySelection(value), false)
       return
     }
     if (option?.category === 'mode') {

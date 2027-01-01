@@ -111,8 +111,16 @@ test("the central project conversation continues after viewing details", async (
   await capture(view, "continued")
 
   await view.locator(".bot-view__row[data-bot] .bot-view__open").click()
-  await expect(view.getByRole("button", { name: "Bot に話しかける" })).toBeVisible()
-  await expect(view.locator(".bot-view__chat, .ai-chat__item")).toHaveCount(0)
+  const homeRow = view.locator(".bot-view__home")
+  const homeChat = view.locator(".ai-chat")
+  await expect(homeRow).toHaveCount(1)
+  await expect(homeChat.locator(".ai-chat__input")).toBeVisible()
+  await expect(homeChat.locator(".ai-chat__input")).toHaveValue("")
+  await expect(view.locator(".bot-view__chat:not(.bot-view__home), .ai-chat__item")).toHaveCount(0)
+  for (const text of [question, answer, followUp, continuation]) {
+    await expect(homeRow).not.toContainText(text)
+    await expect(homeChat).not.toContainText(text)
+  }
   await page.keyboard.press("ControlOrMeta+p")
   await page.locator(".prompt-input:visible").fill("AI の会話を開く")
   await page.locator(".suggestion-item:visible", { hasText: "AI の会話を開く" }).first().click()

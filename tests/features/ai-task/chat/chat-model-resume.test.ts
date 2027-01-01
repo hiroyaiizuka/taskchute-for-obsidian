@@ -512,7 +512,7 @@ test.each(['history', 'bot'])('explicit %s launch reports progress, failure and 
   world.openPane(source === 'bot')
   await pass()
   const pane = world.pane!
-  if (source === 'bot') pane.find('.ai-chat__start-button')!.click()
+  if (source === 'bot') pane.startBotChat()
   else await history(pane, 'row:a')
   await pass()
   expect(world.processes).toHaveLength(1)
@@ -591,8 +591,8 @@ test.each(['failed', 'sign-in'])('a %s replay keeps the selected Bot row and its
   const pane = world.pane!
   if (state === 'failed') jest.spyOn(FakeAcpClient.prototype, 'start').mockRejectedValueOnce(new Error('offline'))
   else jest.spyOn(FakeAcpClient.prototype, 'authState').mockResolvedValueOnce('unauthenticated')
-  const row = () => pane.list.querySelector<HTMLButtonElement>('.bot-view__chat')
-  row()!.click()
+  const row = () => pane.list.querySelector<HTMLButtonElement>('.bot-view__chat[title="past-bot"]')
+  await pane.fromHistory('past-bot')
   await pass()
   writeCommand(pane, '/review')
   expect(menuText(pane)).toContain(state === 'failed' ? 'Could not connect' : 'Waiting for sign-in')
@@ -659,7 +659,7 @@ test.each(['opening', 'replying', 'bot', 'disabled', 'stopped', 'another tab'])(
   world.openPane(when === 'bot')
   await pass()
   const pane = world.pane!
-  if (when === 'bot') pane.find('.ai-chat__start-button')!.click()
+  if (when === 'bot') pane.startBotChat()
   else await history(pane, 'row:a')
   await pass()
   const opening = when !== 'replying' && when !== 'bot'
@@ -1445,7 +1445,7 @@ async function returnedBotMessage() {
   world.openPane(true)
   await pass()
   const pane = world.pane!
-  pane.find('.ai-chat__start-button')!.click()
+  pane.startBotChat()
   await pass()
   await send(pane, 'First question')
   await send(pane, 'Waiting question')
@@ -1714,7 +1714,7 @@ test.each(['direct', 'automatic', 'Send now', 'stop preparing', 'Edit then send'
     }
     const next = await reloadBotModule()
     if (route.startsWith('close')) {
-      next.list.querySelector<HTMLElement>('.bot-view__chat[title="First question"]')!.click()
+      await next.fromHistory('First question')
       await pass()
     }
     expect(world.processes.flatMap(a => a.messages).filter(text => text === returnedText)).toHaveLength(unsent ? 0 : 1)
@@ -1831,7 +1831,7 @@ test.each(['sent', 'before reply', 'before handoff', 'crash', 'failure', 'erase'
   world.openPane(true)
   await pass()
   const pane = world.pane!
-  pane.find('.ai-chat__start-button')!.click()
+  pane.startBotChat()
   await pass()
   await send(pane, 'First question')
   await send(pane, 'WAITS')
@@ -1895,7 +1895,7 @@ test.each(botCases)('Bot delivery $stage $op edit=$edit', async ({ stage, op, ed
   world.openPane(true)
   await pass()
   let pane = world.pane!
-  pane.find('.ai-chat__start-button')!.click()
+  pane.startBotChat()
   await pass()
   await send(pane, 'First question')
   await send(pane, 'WAITS')
@@ -2039,7 +2039,7 @@ test.each(otherBotCases)('Bot stopped from another pane $stage $exit second=$sec
   world.openPane(true)
   await pass()
   let pane = world.pane!
-  pane.find('.ai-chat__start-button')!.click()
+  pane.startBotChat()
   await pass()
   await send(pane, 'First question')
   await send(pane, 'WAITS')
@@ -2079,6 +2079,8 @@ test.each(otherBotCases)('Bot stopped from another pane $stage $exit second=$sec
   ACTIONS.yes(world, other)
   await pass()
   expect(world.manager!.getRun(run)).toBeUndefined()
+  pane.view.openBotChat(id)
+  await pass()
   const messages = (selector: string) => Array.from(pane.el.querySelectorAll(selector), el => el.textContent ?? '')
   const visible = () => [pane.input?.value ?? '', ...messages('.ai-chat__queued-text, .ai-chat__user-text')]
   expect(counts(visible())).toEqual([1, second ? 1 : 0])
@@ -2212,7 +2214,7 @@ async function stopSharedBot(stage: string, stop: string, second: string, writin
   world.openPane(true)
   await pass()
   let a = world.pane!
-  a.find('.ai-chat__start-button')!.click()
+  a.startBotChat()
   await pass()
   await send(a, 'First question')
   if (second) {
@@ -2322,6 +2324,8 @@ test.each(['opening', 'preparing'].flatMap(stage => ['request', 'list'].map(stop
 
 test.each(['AB', 'BA'])('shared Bot opening without a second send, write on B, close %s', async order => {
   const { A, B, id } = await stopSharedBot('opening', 'A', 'none', false)
+  B.view.openBotChat(id)
+  await pass()
   writeCommand(B, [B.input!.value, 'Writing'].filter(Boolean).join('\n'))
   await pass()
   for (const pane of order === 'AB' ? [A, B] : [B, A]) {
