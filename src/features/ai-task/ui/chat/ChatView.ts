@@ -18,6 +18,8 @@ import { splitReply } from '@/features/ai-task/chat/replyBlocks'
 import { defaultChatSessionArgs } from '@/features/ai-task/acp/acpAgents'
 import { chatAgentName, dayAndTime } from '@/features/ai-task/chat/chatWording'
 import type { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
+import { readAiTaskConfig } from '@/features/ai-task/services/AiTaskFrontmatterReader'
+import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
 import type { AgentSessionListItem } from '@/features/ai-task/sessions/AgentSessionHistory'
 import { AI_TASK_HOSTS, type AiRunRecord, type AiTaskHost, type Owner, type Recovery, type Row } from '@/features/ai-task/types'
 import { getEnabledAiHosts, resolveDefaultAiHost } from '@/features/ai-task/config/enabledAgents'
@@ -3648,10 +3650,23 @@ export class ChatView extends ItemView {
       if (phase.kind === 'idle' || phase.kind === 'working') return { kind: 'connected' }
     }
     if (!getEnabledAiHosts(this.host.settings()).includes(conversation.host)) {
-      return { kind: 'disconnected', reason: t('aiChat.chooseEnabledAgent', 'This AI is turned off. Choose an enabled AI.') }
+      return { kind: 'disconnected', reason: 'aiOff' }
     }
     if (tab?.local !== conversation && phase.kind === 'ended' && !conversation.sessionId) {
-      return { kind: 'disconnected', reason: t('taskChuteView.aiTask.notices.sessionUnavailable', 'This run has no session to resume.') }
+      const record = this.shownOrigin().bot ? undefined : this.shownRecord()
+      const { app } = this.host
+      const manager = this.manager
+      return {
+        kind: 'disconnected',
+        get reason(): 'startsTask' | 'noSession' {
+          if (!record?.taskPath || !manager || manager.getActiveRunForTask(record.taskPath)) return 'noSession'
+          const file = app.vault.getFileByPath(record.taskPath)
+          const data = file && app.metadataCache.getFileCache(file)?.frontmatter
+          if (!data || !readAiTaskConfig(data)) return 'noSession'
+          if (record.taskId !== undefined && record.taskId !== extractTaskIdFromFrontmatter(data)) return 'noSession'
+          return 'startsTask'
+        },
+      }
     }
     const failed = tab?.checking === 'failed' || tab?.local?.attempted || phase.kind === 'interrupted' || phase.kind === 'setup'
     return {

@@ -861,3 +861,27 @@ test.each(['send', 'fail'])('a checked task starts its timer only for the first 
   expect(days.timers()).toEqual([])
   expect(days.logged()).toContain('Report 16 09:00-09:05')
 })
+
+test.each([true, false])('sending before the chat has a number only restarts a task with its note (present: %s)', async present => {
+  await started()
+  await stopTask()
+  heal()
+  const host = pane.view['host']
+  const resume = jest.spyOn(host, 'resumeTask')
+  const vault = days.app.vault.app.vault
+  if (!present) jest.spyOn(vault, 'getFileByPath').mockReturnValue(null)
+  expect(pane.view['conversation']?.sessionId).toBeUndefined()
+  pane.write('/')
+  expect(el().querySelector('.ai-chat__slash-message')?.textContent).toBe(present
+    ? "Commands can't be listed before you send in this chat. Sending a message starts the task again."
+    : 'This run has no session to resume.')
+  expect(el().querySelector('.ai-chat__slash-check')).toBeNull()
+  expect(sent()).toEqual([])
+  expect(days.timers()).toEqual([])
+  await write('Add a table.')
+  expect(resume).toHaveBeenCalledTimes(1)
+  expect(sent()).toEqual(present ? ['Add a table.'] : [])
+  expect(days.timers()).toEqual(present ? ['Report 16 09:00'] : [])
+  if (present) expect(days.live()).toMatchObject([{ taskPath: REPORT }])
+  else expect(pane.input.value).toBe('Add a table.')
+})

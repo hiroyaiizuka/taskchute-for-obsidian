@@ -852,7 +852,7 @@ test.each(['off', 'no session'])('an unavailable connection explains why instead
   }
   const count = world.processes.length
   writeCommand(pane, '/')
-  expect(menuText(pane)).toContain(reason === 'off' ? 'This AI is turned off' : 'no session to resume')
+  expect(menuText(pane)).toContain(reason === 'off' ? 'This AI is turned off' : "Commands can't be listed before you send in this chat. Sending a message starts the task again.")
   expect(checkButton(pane)).toBeUndefined()
   expect(world.processes).toHaveLength(count)
 })
@@ -988,4 +988,18 @@ test.each([
   expect(conversations.mock.calls.map(([options]) => options.allowsEverything)).toEqual(check ? [true, false, false] : [true, false])
   expect(world.processes.slice(1).flatMap(agent => agent.messages)).toEqual(['/review main'])
   expect(manager.getActiveRunForTask(file.path)?.id).toBe(pane.view['chatTab']!.runId)
+})
+
+test.each(['missing', 'replaced', 'no longer an AI task'])('an unavailable task does not promise a restart (%s)', async reason => {
+  const pane = await stoppedTask(true)
+  const app = pane.view['host'].app
+  if (reason === 'missing') jest.spyOn(app.vault, 'getFileByPath').mockReturnValue(null)
+  else Object.assign(app.metadataCache, { getFileCache: () => ({ frontmatter: {
+    ai_task: reason === 'replaced',
+    taskId: reason === 'replaced' ? '00000000-0000-4000-8000-000000000002' : '00000000-0000-4000-8000-000000000001',
+  } }) })
+  writeCommand(pane, '/')
+  expect(menuText(pane)).toContain('This run has no session to resume.')
+  expect(checkButton(pane)).toBeUndefined()
+  expect(pane.view['screen']!.composer['options'].connection).toEqual({ kind: 'disconnected', reason: 'noSession' })
 })

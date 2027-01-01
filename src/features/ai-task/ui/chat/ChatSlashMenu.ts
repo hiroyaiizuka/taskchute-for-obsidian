@@ -162,7 +162,10 @@ function commandStatus(list: ChatCommandList | undefined, available: number, mat
   switch (connection?.kind) {
     case 'disconnected':
       if ('reason' in connection) {
-        messages.push(connection.reason)
+        const { reason } = connection
+        if (reason === 'aiOff') messages.push(t('aiChat.chooseEnabledAgent', 'This AI is turned off. Choose an enabled AI.'))
+        else if (reason === 'startsTask') messages.push(t('aiChat.commandsAfterTaskRestart', "Commands can't be listed before you send in this chat. Sending a message starts the task again."))
+        else messages.push(t('taskChuteView.aiTask.notices.sessionUnavailable', 'This run has no session to resume.'))
         break
       }
       if (!available) messages.push(t('aiChat.checkCommands', 'No commands received yet. Connect to see suggestions. No message will be sent.'))
