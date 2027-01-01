@@ -2018,8 +2018,9 @@ export class ChatView extends ItemView {
       const thread = threads.get(id)
       const run = this.runOf(id)
       const chat = run && this.manager?.getConversation(run.id)
+      const state = run && chat ? stateOf(run, chat) : 'idle'
       return {
-        id, home, working: !!chat && chatActivity(chat) === 'working',
+        id, home, working: state === 'working', waiting: state === 'waiting',
         title: home ? t('bot.homeChat.title', 'Home chat') : thread?.name || shared.get(id)?.name ||
           (this.isOfSchedule(run) && run?.taskName) || t('aiChat.newChat', 'New chat'),
         at: Math.max(thread?.startedAt ?? 0, latest.get(id) ?? 0, shared.get(id)?.updatedAt ?? 0),

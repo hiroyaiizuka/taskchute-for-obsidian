@@ -1,7 +1,13 @@
-import { wasFinalReply, wasIdleReply, wasStopped, type ChatItem } from './ChatTranscript'
+import { wasFinalReply, wasIdleReply, wasPastReply, wasStopped, type ChatItem } from './ChatTranscript'
 export type Step = Extract<ChatItem, { kind: 'tool' | 'thought' | 'reply' }>
 export type Tool = Extract<ChatItem, { kind: 'tool' }>
 export type Work = { kind: 'work'; items: Step[]; failures: Tool[]; active: boolean }
+
+function startsBackgroundWork(tool: Tool): boolean {
+  const input = tool.input && typeof tool.input === 'object' ? (tool.input as { run_in_background?: unknown }) : undefined
+  if (input?.run_in_background === true) return true
+  return (tool.name === 'Agent' || tool.name === 'Task') && input?.run_in_background !== false
+}
 
 /** Keep anything that could be a structured answer, including an unfinished Bot block. */
 function aside(text: string): boolean {
@@ -19,6 +25,13 @@ export function withoutPlans(items: readonly ChatItem[]) {
 /** Look ahead only within this user's turn. A later tool can turn a short reply into a progress note. */
 export function workGroups(source: readonly ChatItem[], working: boolean, waiting = false) {
   const items = source.filter(item => item.kind !== 'reply' || item.text.trim())
+  const afterBackground = new Set<number>()
+  let backgroundStarted = false
+  for (const item of items) {
+    if (item.kind === 'user') backgroundStarted = false
+    else if (item.kind === 'tool' && startsBackgroundWork(item)) backgroundStarted = true
+    else if (backgroundStarted && item.kind === 'reply' && wasPastReply(item)) afterBackground.add(item.id)
+  }
   const lastReplies = new Set<number>()
   const notes = new Set<number>()
   let live = working
@@ -33,7 +46,7 @@ export function workGroups(source: readonly ChatItem[], working: boolean, waitin
     else if (item.kind === 'tool' || item.kind === 'thought') workAhead = true
     else if (item.kind === 'reply') {
       if (!replyAhead) lastReplies.add(item.id)
-      if (workAhead && !question && (replyAhead || live) && aside(item.text)) notes.add(item.id)
+      if (workAhead && !question && (replyAhead || live) && !afterBackground.has(item.id) && aside(item.text)) notes.add(item.id)
       if (!idle) replyAhead = true
     }
   }
@@ -52,7 +65,7 @@ export function workGroups(source: readonly ChatItem[], working: boolean, waitin
       latest = group
     } else {
       group = undefined
-      if (item.kind === 'user' || wasFinalReply(item) || wasIdleReply(item)) latest = undefined
+      if (item.kind === 'user' || wasFinalReply(item) || wasIdleReply(item) || wasPastReply(item)) latest = undefined
       rows.push(item)
     }
   }

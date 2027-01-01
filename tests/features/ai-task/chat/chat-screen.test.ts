@@ -1695,4 +1695,88 @@ describe('work folds under split decisions, background replies and unfolded prom
     screen.follow()
     expect(top).toBe(0)
   })
+
+  test('reopening from a Claude JSONL record or session/load keeps post-background replies visible while live follow-ups still fold progress notes', async () => {
+    const { pastItems } = await import('@/features/ai-task/chat/ChatTranscript')
+    const { claudeUpdates } = await import('@/features/ai-task/sessions/claudeConversation')
+
+    // 1. Reopened from recorded Claude JSONL (Bash run_in_background: true and Agent subagent)
+    const lines = [
+      { type: 'user', uuid: 'u1', parentUuid: null, cwd: '/vault', message: { role: 'user', content: 'テストとビルドを実行して' } },
+      { type: 'assistant', uuid: 'a0', parentUuid: 'u1', cwd: '/vault', message: { id: 'm0', role: 'assistant', content: [{ type: 'text', text: '準備します。' }] } },
+      { type: 'assistant', uuid: 'a1', parentUuid: 'a0', cwd: '/vault', message: { id: 'm1', role: 'assistant', content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'npm test' } }] } },
+      { type: 'user', uuid: 'u2', parentUuid: 'a1', cwd: '/vault', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: 'FAIL', is_error: true }] } },
+      { type: 'assistant', uuid: 'a2', parentUuid: 'u2', cwd: '/vault', message: { id: 'm2', role: 'assistant', content: [{ type: 'tool_use', id: 't2', name: 'Bash', input: { command: 'npm run build', run_in_background: true } }] } },
+      { type: 'user', uuid: 'u3', parentUuid: 'a2', cwd: '/vault', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't2', content: 'Running in background' }] } },
+      { type: 'assistant', uuid: 'a3', parentUuid: 'u3', cwd: '/vault', message: { id: 'm3', role: 'assistant', content: [{ type: 'text', text: 'テストは失敗しました。' }] } },
+      { type: 'user', uuid: 'u4', parentUuid: 'a3', cwd: '/vault', origin: { kind: 'task-notification' }, message: { role: 'user', content: '<task-notification>done</task-notification>' } },
+      { type: 'assistant', uuid: 'a4', parentUuid: 'u4', cwd: '/vault', message: { id: 'm4', role: 'assistant', content: [{ type: 'thinking', thinking: 'ビルド結果を確認', signature: 'CAMSEioCAQIKDBABQgh0aGlua2luZyIBCQ==' }, { type: 'text', text: 'ビルドは成功です。' }] } },
+      { type: 'user', uuid: 'u5', parentUuid: 'a4', cwd: '/vault', message: { role: 'user', content: '下請けでも調べて' } },
+      { type: 'assistant', uuid: 'a5', parentUuid: 'u5', cwd: '/vault', message: { id: 'm5', role: 'assistant', content: [{ type: 'tool_use', id: 't3', name: 'Agent', input: { description: '調査', prompt: '原因を探して' } }] } },
+      { type: 'user', uuid: 'u6', parentUuid: 'a5', cwd: '/vault', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't3', content: 'launched' }] } },
+      { type: 'assistant', uuid: 'a6', parentUuid: 'u6', cwd: '/vault', message: { id: 'm6', role: 'assistant', content: [{ type: 'text', text: '調査を始めました。' }] } },
+      { type: 'assistant', uuid: 'a7', parentUuid: 'a6', cwd: '/vault', message: { id: 'm7', role: 'assistant', content: [{ type: 'thinking', thinking: '報告を整理', signature: 'CAMSEioCAQIKDBABQgh0aGlua2luZyIBCQ==' }, { type: 'text', text: '原因は設定漏れです。' }] } },
+    ]
+    const updates = claudeUpdates(lines, '/vault')
+    const { chat: fileChat } = fakeConversation()
+    fileChat.showItems(pastItems(updates))
+    const fileEl = document.createElement('div')
+    const fileScreen = new ChatMessages(fileEl, { vault: { adapter: {} } } as unknown as App, fileChat)
+    fileScreen.render()
+    await flush()
+    expect(Array.from(fileEl.querySelectorAll('.ai-chat__reply'), row => row.textContent)).toEqual([
+      'テストは失敗しました。',
+      'ビルドは成功です。',
+      '調査を始めました。',
+      '原因は設定漏れです。',
+    ])
+
+    // 2. Reopened via session/load replay, then continued live on the same screen
+    const { chat: replayedChat, clients } = fakeConversation({ sessionId: 'session-849', history: updates })
+    replayedChat.start()
+    await flush()
+    const el = document.createElement('div')
+    const screen = new ChatMessages(el, { vault: { adapter: {} } } as unknown as App, replayedChat)
+    const draw = async () => {
+      screen.render()
+      await flush()
+    }
+    await draw()
+    expect(Array.from(el.querySelectorAll('.ai-chat__reply'), row => row.textContent)).toEqual([
+      'テストは失敗しました。',
+      'ビルドは成功です。',
+      '調査を始めました。',
+      '原因は設定漏れです。',
+    ])
+
+    // New live turn on the reopened screen still folds mid-turn progress notes
+    replayedChat.send({ text: '直して', attachments: [] })
+    await flush()
+    const client = clients[0]
+    client.say('確認します。')
+    client.events.onUpdate({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'live-bg',
+      title: 'npm run watch',
+      kind: 'execute',
+      status: 'completed',
+      rawInput: { command: 'npm run watch', run_in_background: true },
+    })
+    client.say('ファイルを直します。')
+    client.events.onUpdate({ sessionUpdate: 'tool_call', toolCallId: 'live-edit', title: 'Edit a.ts', kind: 'edit', status: 'completed' })
+    client.say('直しました。')
+    client.finish()
+    await flush()
+    client.events.onUpdate({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '監視結果' } })
+    client.say('監視も通りました。')
+    await draw()
+    expect(Array.from(el.querySelectorAll('.ai-chat__reply'), row => row.textContent)).toEqual([
+      'テストは失敗しました。',
+      'ビルドは成功です。',
+      '調査を始めました。',
+      '原因は設定漏れです。',
+      '直しました。',
+      '監視も通りました。',
+    ])
+  })
 })
