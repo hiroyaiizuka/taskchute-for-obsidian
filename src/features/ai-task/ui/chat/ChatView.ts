@@ -2012,12 +2012,13 @@ export class ChatView extends ItemView {
     if (ticket) tab.initialQueue = { ticket, drafts, task: record }
   }
 
-  private submitRight(tab: PaneChat, chat: ChatConversation, input: ChatDraft): void {
+  private submitRight(tab: PaneChat, chat: ChatConversation, input: ChatDraft, source?: 'user'): void {
     const initial = tab.initialQueue
-    if (!initial) return chat.send(input)
+    const submit = () => source ? chat.send(input, source) : chat.send(input)
+    if (!initial) return submit()
     const previous = new Set(chat.queue)
     const ids = new Set(chat.deliveries.map(r => r.id))
-    chat.send(input)
+    submit()
     // send assigns an opaque ID and a new queued object synchronously. Never pair by text or index.
     const added = chat.queue.filter(q => !previous.has(q))
     const fresh = chat.deliveries.filter(r => !ids.has(r.id))
@@ -3595,7 +3596,7 @@ export class ChatView extends ItemView {
         if (this.chatTab && this.screen) this.saveDraft(this.chatTab)
       },
       onSend: (draft) => {
-        if (conversation === this.conversation) void this.send(draft)
+        if (conversation === this.conversation) void this.send(draft, 'user')
       },
       onOpenNewTab: (host, settings) => {
         if (this.conversation !== conversation || !getEnabledAiHosts(this.host.settings()).includes(host)) return
@@ -3731,7 +3732,7 @@ export class ChatView extends ItemView {
             if (this.conversation !== conversation || tab?.resuming || !conversation.queue.includes(draft)) return
             // It is with the tab before it leaves the chat: it is never in neither.
             const id = bound(conversation, draft)?.id
-            void this.send({ text: draft.text, attachments: draft.attachments })
+            void this.send({ text: draft.text, attachments: draft.attachments }, conversation.isUserDraft?.(draft) ? 'user' : undefined)
             // A run of the chat that is there already took all that waits along, and this one with it.
             const { conversation: now } = this
             const taken = conversation.unqueue(draft.id) || !now || !id ? undefined : now.queue.find((each) => (bound(now, each)?.id ?? each.copyId) === id)
@@ -3835,7 +3836,7 @@ export class ChatView extends ItemView {
     } catch (error) { notifyFailure(error) } finally { cancel() }
   }
 
-  private async send(draft: ChatDraft): Promise<void> {
+  private async send(draft: ChatDraft, source?: 'user'): Promise<void> {
     const { conversation, shown, manager, chatTab: tab } = this
     if (!conversation || !shown || !manager || !tab) return
     if (!this.botMatches(this.shownOrigin().bot, !conversation.isBlank && !!conversation.sessionId)) {
@@ -3851,7 +3852,7 @@ export class ChatView extends ItemView {
       return
     }
     if (shown.kind === 'run' && conversation.phase.kind !== 'ended') {
-      this.submitRight(tab, conversation, draft)
+      this.submitRight(tab, conversation, draft, source)
       return
     }
     const { sessionId } = conversation
@@ -3864,7 +3865,7 @@ export class ChatView extends ItemView {
     const live = sessionId === undefined ? undefined : this.liveRun(conversation.host, sessionId)
     if (live) {
       this.openRun(live.id)
-      return this.shown === shown ? this.screen?.composer.restore(draft) : this.send(draft)
+      return this.shown === shown ? this.screen?.composer.restore(draft) : this.send(draft, source)
     }
     const first = conversation.items.find((item) => item.kind === 'user')
     const firstMessage = first?.kind === 'user' ? first.text : ''
@@ -3889,7 +3890,7 @@ export class ChatView extends ItemView {
         tab.resuming = undefined
         started.takeQueue(tab.conversation ?? conversation)
         const before = !this.onlyBot && sessionId !== undefined && started.phase.kind === 'opening' ? started.items.length : undefined
-        started.send(draft)
+        started.send(draft, source)
         const added = before === undefined ? undefined : started.items[before]
         if (added?.kind === 'user') openingMessages.set(started, { item: added, returned: false })
         // A newly typed chat can acquire its thread after the tab was created.

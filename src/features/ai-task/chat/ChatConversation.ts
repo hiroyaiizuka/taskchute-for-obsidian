@@ -109,8 +109,9 @@ type Delivery = Readonly<{
   evidence: 'queued' | 'notDelivered' | 'authRefused' | 'unknown' | 'received'
   intent: 'active' | 'stopped' | 'closed' | 'cancelled'
 }>
-type Entry = { draft: Tracked; view: Delivery; choice?: symbol; origin?: ChatConversation }
+type Entry = { draft: Tracked; view: Delivery; choice?: symbol; origin?: ChatConversation; source?: 'user' }
 type RestoredRow = {
+  source?: 'user'
   id: string
   attempt: number
   text: string
@@ -192,6 +193,8 @@ export interface ChatConversationDeps {
   onEvent?(event: AiStreamEvent): void
   /** What waits is another now, or is just about to be handed over: it is kept before anything else happens. */
   onWaiting?(): void
+  /** Bind the thread at handoff. Only a receipt for this attempt can use it. */
+  onUserPrompt?(): ((sentAt: number) => void) | undefined
   coordinatorCurrent?(step?: 'handoff' | 'refused'): boolean
   /** The user did something in it; not what it does by itself, nor that it is read. */
   onUsed?(): void
@@ -254,7 +257,11 @@ export class ChatConversation {
   /** What happened beside the chat since the last message. */
   private mentions: string[] = []
   /** What was handed over in the middle of this turn: after a stop nobody knows whether the agent read it. */
-  private turn: { injected: QueuedDraft[]; stopped?: true; failed?: true; isHeld?: true; noContinuation?: true; received?: () => void } = { injected: [] }
+  private turn: {
+    injected: QueuedDraft[]; stopped?: true; failed?: true; isHeld?: true; noContinuation?: true
+    received?: () => void
+    userReceipt?: (attempt: Delivery) => void
+  } = { injected: [] }
   private commands_: readonly AvailableCommand[] | null = null
   private options_: readonly SessionConfigOption[] = []
   private restoringMode?: Promise<void>
@@ -350,14 +357,14 @@ export class ChatConversation {
     if (this.taskPrompt && !this.messages.get(this.taskPrompt)?.view.handed) this.stopRequests()
   }
 
-  private accept(input: ChatDraft, message = Symbol()): Tracked {
+  private accept(input: ChatDraft, message = Symbol(), source?: 'user'): Tracked {
     const attachments = Object.freeze(input.attachments.map(a => Object.freeze({ ...a })))
     const draft = { text: input.text, attachments, [messageKey]: message }
     const view: Delivery = Object.freeze({
       id: window.crypto.randomUUID(), message, attempt: 1, text: input.text, images: attachments.filter(a => a.kind === 'image').length,
       handed: false, evidence: 'queued', intent: 'active',
     })
-    this.messages.set(message, { draft, view })
+    this.messages.set(message, { draft, view, source })
     return draft
   }
 
@@ -369,9 +376,14 @@ export class ChatConversation {
   private record(draft: ChatDraft, change: Partial<Delivery>): void {
     const entry = this.entry(draft)
     if (!entry || entry.view.evidence === 'received') return
-    entry.view = Object.freeze({ ...entry.view, ...change })
+    const before = entry.view
+    entry.view = Object.freeze({ ...before, ...change })
     entry.choice = undefined
-    if (this.turn.received && draft === this.given && change.evidence === 'received' && entry.view.intent === 'active') {
+    if (draft !== this.given || change.evidence !== 'received' || entry.view.intent !== 'active') return
+    const userReceipt = this.turn.userReceipt
+    delete this.turn.userReceipt
+    userReceipt?.(before)
+    if (this.turn.received) {
       const received = this.turn.received
       delete this.turn.received
       this.deps.onEvent?.({ kind: 'user-text', text: draft.text })
@@ -432,7 +444,7 @@ export class ChatConversation {
       message, id, attempt, text, images: 0, handed: evidence === 'unknown',
       evidence: evidence === 'queued' ? 'notDelivered' : evidence, intent: 'closed',
     })
-    return this.prepareEntry({ draft, view }, this, valid, true)
+    return this.prepareEntry({ draft, view, source: row.source }, this, valid, true)
   }
 
   private prepareEntry(entry: Entry, target: ChatConversation, owns: () => boolean, restored: boolean): Resend | undefined {
@@ -630,10 +642,10 @@ export class ChatConversation {
   }
 
   /** Sends a message, or keeps it until the agent is free. */
-  send(draft: ChatDraft): void {
+  send(draft: ChatDraft, source?: 'user'): void {
     if (this.deps.coordinatorCurrent) return
     if (this.ended || (draft.text.trim().length === 0 && draft.attachments.length === 0)) return
-    draft = this.accept(draft)
+    draft = this.accept(draft, undefined, source)
     this.deps.onUsed?.()
     if (this.recoveryModel === null || (this.modeUnconfirmed && !this.awaitingRestriction())) {
       this.queue_ = [...this.queue_, { ...draft, id: this.nextDraftId++, isHeld: true }]
@@ -655,6 +667,10 @@ export class ChatConversation {
     this.queue_ = [...this.queue_, { ...draft, id: this.nextDraftId++, isHeld: false }]
     this.changingMode?.recheck?.()
     this.changed()
+  }
+
+  isUserDraft(draft: ChatDraft): boolean {
+    return this.entry(draft)?.source === 'user'
   }
 
   /** ConversationStore owns waiting lines. Only a receipt puts one in the run history. */
@@ -842,6 +858,7 @@ export class ChatConversation {
         from.messages.delete(entry.view.message)
         this.messages.set(entry.view.message, {
           draft: entry.draft, view: Object.freeze({ ...entry.view }), origin: isUnnamed ? undefined : entry.origin ?? from,
+          source: sameSession ? entry.source : undefined,
         })
       }
     }
@@ -1855,7 +1872,17 @@ export class ChatConversation {
       this.record(draft, { evidence: 'unknown', handed: true })
       this.deps.onWaiting?.()
       const turn = this.turn
-      const attempt = this.entry(draft)?.view
+      const entry = this.entry(draft)
+      const attempt = entry?.view
+      const session = this.sessionId
+      if (entry?.source === 'user' && session && client.currentSessionId === session) {
+        const received = this.deps.onUserPrompt?.()
+        const sentAt = Date.now()
+        if (received) turn.userReceipt = before => {
+          if (before === attempt && this.client === client && this.turn === turn && !turn.stopped &&
+              this.sessionId === session && client.currentSessionId === session) received(sentAt)
+        }
+      }
       reason = await client.prompt(prompt, () => {
         if (this.client !== client || this.sessionId !== client.currentSessionId || this.turn !== turn || turn.stopped ||
             this.given !== draft || this.unsent !== draft || this.entry(draft)?.view !== attempt) return
