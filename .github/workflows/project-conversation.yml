@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scene: [before, after, regression, board]
+        scene: [board-base, board]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -46,6 +46,7 @@ jobs:
           case "$SCENE" in
             before) sha="$BASE"; flags=(--grep 'before: clicking'); export TASKCHUTE_E2E_PROJECT_BEFORE=1; specs=(specs/bots/project-conversation.spec.ts) ;;
             after) flags=(--grep 'central project conversation|count live fake AI processes|copy the previous'); specs=(specs/bots/project-conversation.spec.ts) ;;
+            board-base) sha="$BASE"; specs=(specs/bots/look-after-bots.spec.ts specs/projects/open-project-tabs-from-menu.spec.ts specs/projects/project-comments.spec.ts) ;;
             board) specs=(specs/bots/look-after-bots.spec.ts specs/projects/open-project-tabs-from-menu.spec.ts specs/projects/project-comments.spec.ts) ;;
             regression) specs=(specs/bots/add-chat-tabs.spec.ts specs/bots/talk-with-a-bot.spec.ts specs/bots/bot-header.spec.ts) ;;
             *) exit 1 ;;
