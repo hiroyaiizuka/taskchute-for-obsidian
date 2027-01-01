@@ -781,7 +781,7 @@ describe('the list', () => {
     input.value = 'on it'
     await list.refresh()
     expect(visible(list)).toEqual(['projects', 'sessions'])
-    expect(headings(list)).toEqual(['Projects', 'Sessions', 'Past week'])
+    expect(headings(list)).toEqual(['Projects', 'Sessions'])
     expect(list.el.querySelector('[data-session] .ai-chat__row-snippet')?.textContent).toBe('on it today')
     expect(list.el.querySelector('[data-run] .ai-chat__row-snippet')?.textContent).toBe('on it')
     input.value = ''
@@ -843,5 +843,22 @@ describe('the list', () => {
     expect(page).toHaveBeenCalledWith(expect.objectContaining({ cursor: 50 }))
     expect(visible(list)).toEqual(['sessions'])
     expect(list.el.querySelector('[data-session="older"]')).not.toBeNull()
+  })
+
+  test('a chat started nine days ago stays above the past week of sessions', async () => {
+    const hour = 3_600_000
+    const { list } = setUp([past('17h', { updatedAt: Date.now() - 17 * hour }), past('3h')], {
+      active: () => [{ ...running, startedAt: Date.now() - 9 * 24 * hour }],
+    })
+    await list.refresh()
+    const rows = list.el.querySelectorAll('.ai-chat__age:not(.is-hidden), .nav-file-title-content')
+    expect(Array.from(rows, el => el.textContent)).toEqual(['Running', 'Past week', 'Past 3h', 'Past 17h'])
+  })
+
+  test('ongoing sessions alone have no past week heading', async () => {
+    const { list } = setUp([])
+    await list.refresh()
+    expect(visible(list)).toEqual(['sessions'])
+    expect(headings(list)).toEqual([])
   })
 })

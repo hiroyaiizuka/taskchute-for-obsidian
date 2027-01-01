@@ -258,11 +258,10 @@ export class ChatList {
       group.activeEl.empty()
       for (const chat of own) this.activeRow(group.activeEl, chat)
       let past = 0
-      for (const [index, { el, headingEl }] of group.past.entries()) {
+      for (const { el, headingEl } of group.past) {
         const left = this.markPast(el, listed)
         past += left
-        // Those going on are below the first heading.
-        headingEl?.toggleClass('is-hidden', left + (index === 0 ? own.length : 0) === 0)
+        headingEl?.toggleClass('is-hidden', left === 0)
       }
       group.el.toggleClass('is-hidden', own.length + past === 0)
       group.waitingEl?.toggleClass('is-waiting', own.some(({ state }) => state === 'waiting'))
@@ -359,10 +358,9 @@ export class ChatList {
     const heading = (text: string): HTMLElement => rowsEl.createDiv({ cls: 'ai-chat__age', text })
     let group: Group
     if (section === 'sessions') {
-      const thisWeek = heading(t('aiChat.pastWeek', 'Past week'))
       const activeEl = rowsEl.createDiv()
       const past = [
-        { headingEl: thisWeek, el: rowsEl.createDiv(), maxAge: WEEK_MS },
+        { headingEl: heading(t('aiChat.pastWeek', 'Past week')), el: rowsEl.createDiv(), maxAge: WEEK_MS },
         { headingEl: heading(t('aiChat.pastTwoWeeks', 'Past 2 weeks')), el: rowsEl.createDiv(), maxAge: 2 * WEEK_MS },
         { headingEl: heading(t('aiChat.older', 'Older')), el: rowsEl.createDiv(), maxAge: Infinity },
       ]
