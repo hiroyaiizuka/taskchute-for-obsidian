@@ -13747,59 +13747,7 @@ body:not(.is-mobile) .ai-chat__group-head.tree-item-self {
   display: none;
 }
 
-.ai-chat__work > summary,
-.ai-chat__work details > summary,
-details.ai-chat__failure > summary {
-  cursor: pointer;
-  min-height: 26px;
-}
-
-.ai-chat__work-label {
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.ai-chat__work-check {
-  color: var(--text-success);
-}
-
-.ai-chat__working .ai-chat__work-check {
-  display: none;
-}
-
-.ai-chat__work > .ai-chat__working::before {
-  content: "";
-  flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background-color: var(--color-orange);
-}
-
-.ai-chat__failure {
-  margin-top: var(--size-4-2);
-  padding: var(--size-2-2) var(--size-4-2);
-  border: 1px solid var(--background-modifier-error);
-  border-radius: var(--tc-radius-sm);
-}
-
-.ai-chat__tool-status {
-  flex: none;
-}
-
-:is(.is-mobile, .is-phone) :is(.ai-chat__work, .ai-chat__failure) .ai-chat__fold-summary {
-  min-height: 44px;
-}
-
-@media (pointer: coarse) {
-  :is(.ai-chat__work, .ai-chat__failure) .ai-chat__fold-summary {
-    min-height: 44px;
-  }
-}
-
-:is(.ai-chat__work, .ai-chat__thought)[open] > summary > .ai-chat__fold-mark {
+.ai-chat__thought[open] .ai-chat__fold-mark {
   transform: rotate(90deg);
 }
 
@@ -13834,7 +13782,6 @@ details.ai-chat__failure > summary {
 }
 
 .ai-chat__plain {
-  user-select: text;
   white-space: pre-wrap;
 }
 
@@ -14859,6 +14806,15 @@ body:not(.is-mobile) .ai-chat__composer {
 .bot-view__chats > button[aria-current] {
   background: var(--background-modifier-active-hover);
   color: var(--text-normal);
+}
+
+.bot-view__chats > button.bot-view__home {
+  justify-content: flex-start;
+  font-weight: var(--font-semibold);
+}
+
+.bot-view__home .bot-view__time {
+  margin-inline-start: auto;
 }
 
 .bot-view__time {
