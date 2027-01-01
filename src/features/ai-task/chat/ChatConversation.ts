@@ -787,7 +787,12 @@ export class ChatConversation {
     if (!this.deps.coordinatorCurrent || !previous.deps.coordinatorCurrent || this.host !== previous.host ||
         this.deps.cwd !== previous.deps.cwd || this.sessionId !== previous.sessionId || !previous.coordinatorChoices) return
     this.coordinatorChoices = new Map()
+    if (previous.modeUnconfirmed) this.requireModeSelection()
+    const pick = previous.modelPending
     for (const [category, choice] of previous.coordinatorChoices) {
+      if (category === 'mode' && previous.modeUnconfirmed) continue
+      if (category === 'thought_level' && pick?.modelSource === 'explicit' && pick.effortSource !== 'explicit' &&
+          nextSetting(previous.options_, { model: pick.model }, new Set())) continue
       const { value } = choice
       const full = category === 'mode' && value === getAcpAgent(this.host).modes?.['skip-permissions']
       // A full-access pick passed the picker confirmation. It belongs to this session alone.
@@ -1292,7 +1297,7 @@ export class ChatConversation {
         delete this.wantedSettings.thought_level
       }
     } catch (error) {
-      if (choice && this.client === client) choice.refused = true
+      if (choice && this.client === client && error instanceof AcpRequestError) choice.refused = true
       throw error
     } finally {
       this.settingReports.delete(report)
@@ -1484,7 +1489,9 @@ export class ChatConversation {
     }
     if ((pick.conflict || !selected) && this.changingMode === pick) {
       // A changed restriction can be checked with a fresh request. Never replay an escalation.
-      const retry = !rechecking && !this.modeUnconfirmed && pick.restriction && actual?.currentValue === pick.restriction &&
+      // In projects, confirming a different value would leave the original pick available for reconnect.
+      const retry = !this.deps.coordinatorCurrent && !rechecking && !this.modeUnconfirmed &&
+        pick.restriction && actual?.currentValue === pick.restriction &&
         choicesOf(actual).some((choice) => choice.value === pick.restriction)
       this.changingMode = undefined
       this.modeUnconfirmed = true
@@ -2080,7 +2087,7 @@ export class ChatConversation {
       const instructions = retry ? retry.instructions : owed ? await this.deps.instructions?.() : undefined
       if (this.client !== client) return
       if ((client.currentSessionId !== undefined && client.currentSessionId !== this.sessionId) || (retry && !retry.restored && !retry.check()) ||
-          (this.deps.coordinatorCurrent && (this.turn.stopped || this.changingMode || this.modeUnconfirmed ||
+          (this.deps.coordinatorCurrent && (this.turn.stopped || this.changingMode || this.modeUnconfirmed || this.unapprovedCoordinatorAccess ||
             this.turn.isHeld || !this.deps.coordinatorCurrent('handoff')))) {
         this.record(draft, { evidence: retry?.uncertain ? 'unknown' : 'notDelivered', intent: 'stopped' })
         if (retry?.uncertain) this.signInHold = { draft, delivery: true }
