@@ -828,3 +828,36 @@ test.each(['tc-report', undefined])('quit waits for × on a task started with id
   expect(store.readClosed()).toMatchObject([{ owner: { runId: id }, rows: [{ taskPrompt: true }, { text: 'Wait for me.', evidence: 'queued' }] }])
   expect(sent()).not.toContain('Wait for me.')
 })
+
+test.each(['send', 'fail'])('a checked task starts its timer only for the first submission (%s)', async action => {
+  heal()
+  await started()
+  await reply()
+  await stopTask()
+  const host = pane.view['host']
+  host.stop = record => closeChatRun(days.app.plugin, record.id)
+  const resume = jest.spyOn(host, 'resumeTask')
+  pane.write('/')
+  await press('Connect to check')
+  expect(resume).not.toHaveBeenCalled()
+  expect(sent()).toEqual([REQUEST])
+  expect(days.timers()).toEqual([])
+  if (action === 'fail') jest.spyOn(FakeAcpClient.prototype, 'start').mockRejectedValueOnce(new Error('offline'))
+  await write('/review main')
+  expect(resume).toHaveBeenCalledTimes(1)
+  if (action === 'fail') {
+    expect(days.timers()).toEqual([])
+    expect(pane.input.value).toBe('/review main')
+    expect(sent()).toEqual([REQUEST])
+    return
+  }
+  expect(days.timers()).toEqual(['Report 16 09:00'])
+  expect(sent()).toEqual([REQUEST, '/review main'])
+  await reply()
+  days.app.wait(5)
+  const [view] = days.app.views
+  await view.stopInstance(view.taskInstances.find(({ state }) => state === 'running')!)
+  await drawn()
+  expect(days.timers()).toEqual([])
+  expect(days.logged()).toContain('Report 16 09:00-09:05')
+})
