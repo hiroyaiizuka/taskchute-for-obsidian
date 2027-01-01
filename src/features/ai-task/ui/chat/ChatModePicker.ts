@@ -23,7 +23,7 @@ export function modeState(chat: ChatConversation, connection: ChatConnectionStat
       const { reason } = connection
       if (reason === 'aiOff') return t('aiChat.chooseEnabledAgent', 'This AI is turned off. Choose an enabled AI.')
       if (reason === 'startsTask') return modeText('startsTask', "Permissions can't be checked before you send in this chat. Sending a message starts the task again.")
-      return t('taskChuteView.aiTask.notices.sessionUnavailable', 'This run has no session to resume.')
+      return t('aiChat.cannotContinue', "This chat can't be continued. Start a new chat.")
     } }
   }
   if (connection.kind === 'connected') {
@@ -43,7 +43,7 @@ const title = () => modeText('title', 'Permissions for this chat')
 
 function confirmFullAccess(list: HTMLElement, back: () => void, allow: () => void): void {
   list.empty()
-  list.createDiv({ text: modeText('confirm', 'Allow all actions in this chat without asking?') })
+  list.createDiv({ cls: 'ai-chat-mode__description', text: modeText('confirm', 'Allow all actions in this chat without asking?') })
   const actions = list.createDiv({ cls: 'ai-chat-mode__actions' })
   const cancel = textButton(actions, modeText('back', 'Back'), back)
   const confirm = textButton(actions, modeText('allowAll', 'Allow everything'), () => {
@@ -172,7 +172,7 @@ export class ChatModePicker {
       const popup = this.open(button)
       const list = popup.createDiv({ cls: 'ai-chat-mode__list' })
       if (this.explain) {
-        list.createDiv({ text: this.explain() })
+        list.createDiv({ cls: 'ai-chat-mode__description', text: this.explain() })
         popup.querySelector('button')?.focus()
         return
       }
@@ -187,15 +187,15 @@ export class ChatModePicker {
         const text = failed
           ? modeText('failedHint', 'Could not connect to the AI. Try connecting again.')
           : modeText('explain', 'Connect to see the current permissions and choices.')
-        list.createDiv({ text })
-        list.createDiv({ cls: 'ai-chat-mode__detail', text: modeText('noSend', 'No message will be sent.') })
+        list.createDiv({ cls: 'ai-chat-mode__description', text })
+        list.createDiv({ cls: 'ai-chat-mode__description ai-chat-mode__detail', text: modeText('noSend', 'No message will be sent.') })
         const actions = list.createDiv({ cls: 'ai-chat-mode__actions' })
         const action = failed ? modeText('retry', 'Try again') : modeText('connect', 'Connect to check')
         textButton(actions, action, () => finish(() => this.connect?.()), 'mod-cta').focus()
         if (!choices.length) return
       }
       if (!chat || !option) return
-      if (state.previous) list.createDiv({ cls: 'ai-chat-mode__detail', text: modeText('previous', 'Previous choices. They may change when connected.') })
+      if (state.previous) list.createDiv({ cls: 'ai-chat-mode__description ai-chat-mode__detail', text: modeText('previous', 'Previous choices. They may change when connected.') })
       const allowed = chat.checkModeSelection(option)
       const refresh = drawChoices(list.createDiv(), choices, current, value => finish(() => {
         if (current?.full && current.value === value) return

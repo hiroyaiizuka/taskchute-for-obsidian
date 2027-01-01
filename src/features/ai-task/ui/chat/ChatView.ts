@@ -3774,6 +3774,7 @@ export class ChatView extends ItemView {
         request.cancelSettings = () => {
           if (tab.resuming !== request || !request.cancelSettings) return
           controller.abort()
+          preview.cancelTaskMode()
           this.giveBack(tab, draft)
           this.scheduleDraw()
         }
@@ -3813,6 +3814,7 @@ export class ChatView extends ItemView {
       checked.starting = false
       const pane = this.paneOf(tab)
       if (tab.resuming === request) {
+        preview.cancelTaskMode()
         if (created && tab.runId === created.id && current(created.id)) {
           const record = manager.getRun(runId)
           Object.assign(tab, { runId, record, conversation: preview })

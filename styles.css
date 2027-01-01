@@ -14205,6 +14205,10 @@ body:not(.is-mobile) .ai-chat__composer {
   font-weight: var(--font-semibold);
 }
 
+.ai-chat-mode__description {
+  padding-inline-start: var(--size-4-1);
+}
+
 .ai-chat-mode__actions {
   display: flex;
   align-items: center;

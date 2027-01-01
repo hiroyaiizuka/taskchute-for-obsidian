@@ -619,13 +619,28 @@ export class ChatConversation {
     })
   }
 
+  cancelTaskMode(): void {
+    const pending = this.changingMode
+    const full = pending && pending.value === getAcpAgent(this.host).modes?.['skip-permissions']
+    if (!this.modeForTask && !full) return
+    this.modeForTask = undefined
+    if (full) this.changingMode = undefined
+    this.requireModeSelection()
+  }
+
   /** The timer belongs to a fresh run. Confirm its settings before handing over the first message. */
   async matchCheckedSettings(checked: ChatConversation): Promise<'matched' | 'mode' | 'settings'> {
     if (checked.host !== this.host || checked.deps.cwd !== this.deps.cwd || !checked.sessionId) return 'settings'
     const { modeForTask, modeSelection, generation } = checked
     checked.modeForTask = undefined
+    const fail = (reason: 'mode' | 'settings') => {
+      if ((modeForTask || reason === 'mode') && checked.modeSelection === modeSelection && checked.generation === generation) {
+        checked.requireModeSelection()
+      }
+      return reason
+    }
     await this.whenOpened()
-    if (!this.settled || !checked.settled || this.sessionId !== checked.sessionId) return 'settings'
+    if (!this.settled || !checked.settled || this.sessionId !== checked.sessionId) return fail('settings')
     const valueOf = (chat: ChatConversation, category: ChatSettingCategory) =>
       chat.options_.find(option => option.category === category && option.type === 'select')
     const categories = ['model', 'thought_level', 'mode'] as const
@@ -634,16 +649,16 @@ export class ChatConversation {
       const option = valueOf(this, category)
       if (value === option?.currentValue) continue
       const failure = category === 'mode' ? 'mode' : 'settings'
-      if (!option || typeof value !== 'string' || !choicesOf(option).some(choice => choice.value === value)) return failure
+      if (!option || typeof value !== 'string' || !choicesOf(option).some(choice => choice.value === value)) return fail(failure)
       if (category === 'mode' && !this.canRetryMode(value) &&
           (modeForTask !== value || checked.modeSelection !== modeSelection || checked.generation !== generation ||
-           valueOf(checked, category)?.currentValue !== value)) return 'mode'
+           valueOf(checked, category)?.currentValue !== value)) return fail('mode')
       await this.setOption(option.id, value, 'handoff')
-      if (!this.settled || !checked.settled || valueOf(this, category)?.currentValue !== value) return failure
+      if (!this.settled || !checked.settled || valueOf(this, category)?.currentValue !== value) return fail(failure)
     }
     const mismatch = wanted.find(({ category, value }) =>
       valueOf(this, category)?.currentValue !== value || valueOf(checked, category)?.currentValue !== value)
-    return !mismatch ? 'matched' : mismatch.category === 'mode' ? 'mode' : 'settings'
+    return mismatch ? fail(mismatch.category === 'mode' ? 'mode' : 'settings') : 'matched'
   }
 
   /** What the user can choose: not the mode, where it may only answer. */
@@ -1205,6 +1220,7 @@ export class ChatConversation {
   private async setOtherOption(client: AcpClient, id: string, value: string): Promise<void> {
     // As in setOption, permission writes can overlap only on an open session.
     if (this.deps.isReplyOnly || !client.currentSessionId) return client.setConfigOption(id, value)
+    const pick = this.modelPending
     let mode: string | undefined
     const request = client.setConfigOption(id, value, (reported) => { mode = reported })
     // A refusal has no snapshot. The original request still reports the error to its caller.
@@ -1214,11 +1230,11 @@ export class ChatConversation {
     if (this.openingMode?.explicit) this.openingMode.reports?.push(report)
     try {
       await request
-      if (this.finishSettingsCheck && !client.configOptions.some(option => option.id === id && option.currentValue === value)) {
+      if (pick === this.modelPending && this.finishSettingsCheck && !client.configOptions.some(option => option.id === id && option.currentValue === value)) {
         this.finishSettingsCheck(false)
       }
     } catch (error) {
-      this.finishSettingsCheck?.(false)
+      if (pick === this.modelPending) this.finishSettingsCheck?.(false)
       throw error
     } finally {
       this.settingReports.delete(report)

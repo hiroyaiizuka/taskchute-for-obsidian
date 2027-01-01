@@ -2106,6 +2106,7 @@ export const en = {
     emptyCommands: "No commands from this AI.",
     savedCommands: "Previous commands. They may change when connected.",
     connectToCheck: "Connect to check",
+    cannotContinue: "This chat can't be continued. Start a new chat.",
     commandsAfterTaskRestart: "Commands can't be listed before you send in this chat. Sending a message starts the task again.",
     checkCommands: "No commands received yet. Connect to see suggestions. No message will be sent.",
     commandsConnecting: "Connecting to the AI…",
