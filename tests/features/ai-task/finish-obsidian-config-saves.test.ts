@@ -547,7 +547,7 @@ describe('finishing Obsidian settings saves before the reload of an update', () 
     expect(mockWentOn).toEqual([])
     expect(mockNotices[0].hide).toHaveBeenCalledTimes(1)
     expect(mockNotices).toHaveLength(2)
-    expect(mockNotices[1]).toMatchObject({ text: 'Settings are still being saved. AI tasks from the previous version will stop. Wait about a minute, then restart Obsidian.', duration: 0 })
+    expect(mockNotices[1]).toMatchObject({ text: 'Settings are still being saved. You can no longer control AI tasks from the previous version here. AI tasks in a terminal may keep running for a while. Wait about a minute, then restart Obsidian.', duration: 0 })
     expect(mockNotices[1].hide).not.toHaveBeenCalled()
     expect(jest.getTimerCount()).toBe(0)
   })
@@ -1070,7 +1070,7 @@ describe('finishing Obsidian settings saves before the reload of an update', () 
         update(obsidian)
         await jest.advanceTimersByTimeAsync(60_000)
         const warning = mockNotices[1]
-        expect(warning).toMatchObject({ text: 'Settings are still being saved. AI tasks from the previous version will stop. Wait about a minute, then restart Obsidian.', duration: 0 })
+        expect(warning).toMatchObject({ text: 'Settings are still being saved. You can no longer control AI tasks from the previous version here. AI tasks in a terminal may keep running for a while. Wait about a minute, then restart Obsidian.', duration: 0 })
         if (outcome === 'dismissed') warning.hide()
         await jest.advanceTimersByTimeAsync(60_000)
         expect(obsidian.events).toEqual([`write ${LIST}`])
@@ -1234,7 +1234,7 @@ describe('finishing Obsidian settings saves before the reload of an update', () 
         await jest.advanceTimersByTimeAsync(60_000)
         expect(mockNotices.map(notice => notice.text)).toEqual([
           'TaskChute の更新中です。設定の保存を待っています。',
-          '設定の保存が終わっていません。前のバージョンで実行中の AI は停止します。1分ほど待ってから、Obsidian を開き直してください。',
+          '設定の保存が終わっていません。前のバージョンで実行中の AI は、ここから操作できなくなります。ターミナルの AI は、しばらく動き続けることがあります。1分ほど待ってから、Obsidian を開き直してください。',
         ])
       } finally {
         setObsidianLanguage('en')

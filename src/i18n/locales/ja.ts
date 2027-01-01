@@ -273,7 +273,7 @@ export const ja = {
   },
   notices: {
     waitingForConfigSave: 'TaskChute の更新中です。設定の保存を待っています。',
-    configSaveTimeout: '設定の保存が終わっていません。前のバージョンで実行中の AI は停止します。1分ほど待ってから、Obsidian を開き直してください。',
+    configSaveTimeout: '設定の保存が終わっていません。前のバージョンで実行中の AI は、ここから操作できなくなります。ターミナルの AI は、しばらく動き続けることがあります。1分ほど待ってから、Obsidian を開き直してください。',
     viewNotOpen: "TaskChuteビューが開かれていません",
     sessionHistoryUnavailable: "AI と会話するには、AI タスクを有効にしてください。",
     folderCreationFailed: "{label}の作成に失敗しました",
