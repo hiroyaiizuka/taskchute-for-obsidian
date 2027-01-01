@@ -132,7 +132,7 @@ export const ja = {
       pathShimUnsupported:
         "Windowsの.cmd/.bat/.ps1 shimは手動CLIパスに使用できません。空欄で自動検出するか、実体の実行ファイル／パッケージentrypointを指定してください。",
       botsHereName: "このパソコンで Bot を動かす",
-      botsHereDesc: "Bot は1台のパソコンで、Obsidian が開いている間、スケジュールの時刻に動きます。",
+      botsHereDesc: "Bot は1台のパソコンで、Obsidian が開いている間、スケジュールの時刻に動きます。切り替えは、同期が終わってから効きます。",
       botsElsewhere: "いまは {name} で動いています。",
       defaultHostName: "既定の AI",
       defaultHostDesc: "新しく AI タスクを作るときや、ツリーで人のタスクを AI で始めるときに最初に選ばれる AI です。オンの AI から選べます。",

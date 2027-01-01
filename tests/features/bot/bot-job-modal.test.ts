@@ -6,7 +6,7 @@ import {
 } from '@/features/ai-task/services/AiSkipPermissionsConsent'
 import { BotStore, JobNameTakenError } from '@/features/bot/BotStore'
 import { readJobChanges } from '@/features/bot/botJobChange'
-import {
+import { BOT_SKIP_CONSENT_STORAGE_KEY,
   effectiveJobPermission,
   maySkipPermissions,
 } from '@/features/bot/botSkipConsent'
@@ -315,7 +315,8 @@ describe('BotJobModal AI schedule form', () => {
     const { app, store, bot } = await createEnv()
     setSkipPermissionsAllowedOnThisDevice(app, true)
 
-    // 1. A new schedule proposed by a Bot in chat never becomes skip-permissions.
+    // 1. What a Bot proposes in chat cannot name the permission: none of it is taken.
+    const before = store.bot(bot.id)!.jobs
     const proposedNew = readJobChanges(
       {
         new: {
@@ -329,13 +330,12 @@ describe('BotJobModal AI schedule form', () => {
         },
       },
       store.bot(bot.id)!.jobs,
-    )!
-    await store.applyJobChanges(store.bot(bot.id)!, proposedNew)
-    const createdByBot = store.bot(bot.id)!.jobs.find((entry) => entry.name === 'Bot proposed')!
-    expect(createdByBot.kind).toBe('look')
-    expect(effectiveJobPermission(app, bot.id, createdByBot)).toBe('manual')
+    )
+    expect(proposedNew).toBeNull()
+    await store.reload()
+    expect(store.bot(bot.id)!.jobs).toEqual(before)
 
-    // 2. Even on a human-approved skip-permissions schedule, a Bot proposal changing `task` invalidates skip-permissions consent.
+    // 2. Nor is a proposal about a skip-permissions schedule the user approved.
     const { root } = openScheduleModal(app, store, bot)
     root.querySelector<HTMLInputElement>('input[type="text"]')!.value = 'Approved tidy'
     wayButton(root, 'ai-task').click()
@@ -348,14 +348,23 @@ describe('BotJobModal AI schedule form', () => {
     const approved = store.bot(bot.id)!.jobs.find((entry) => entry.name === 'Approved tidy')!
     expect(effectiveJobPermission(app, bot.id, approved)).toBe('skip-permissions')
 
-    const proposedEdit = readJobChanges(
-      { [approved.id]: { task: 'Modified prompt from Bot proposal' } },
-      store.bot(bot.id)!.jobs,
-    )!
-    await store.applyJobChanges(store.bot(bot.id)!, proposedEdit)
-    const afterBotEdit = store.bot(bot.id)!.jobs.find((entry) => entry.id === approved.id)!
-    expect(maySkipPermissions(app, bot.id, afterBotEdit)).toBe(false)
-    expect(effectiveJobPermission(app, bot.id, afterBotEdit)).toBe('auto')
+    const consents = app.loadLocalStorage(BOT_SKIP_CONSENT_STORAGE_KEY)
+    for (const change of [{ task: 'Modified prompt from Bot proposal' }, { times: ['11:00'] }, { on: false }, { delete: true }]) {
+      expect(readJobChanges({ [approved.id]: change }, store.bot(bot.id)!.jobs)).toBeNull()
+    }
+    await store.reload()
+    const afterProposals = store.bot(bot.id)!.jobs.find((entry) => entry.id === approved.id)!
+    expect(afterProposals).toEqual(approved)
+    expect(app.loadLocalStorage(BOT_SKIP_CONSENT_STORAGE_KEY)).toEqual(consents)
+    expect(maySkipPermissions(app, bot.id, afterProposals)).toBe(true)
+    expect(effectiveJobPermission(app, bot.id, afterProposals)).toBe('skip-permissions')
+
+    // 3. Its prompt changed in any other way takes the consent back.
+    await store.changeJob(store.bot(bot.id)!, afterProposals, { prompt: 'Modified prompt' })
+    const afterEdit = store.bot(bot.id)!.jobs.find((entry) => entry.id === approved.id)!
+    expect(afterEdit.prompt).toBe('Modified prompt')
+    expect(maySkipPermissions(app, bot.id, afterEdit)).toBe(false)
+    expect(effectiveJobPermission(app, bot.id, afterEdit)).toBe('auto')
   })
 
   test('completes / skill suggestions from ChatCommandStore without starting an AI, handles Escape without closing the modal, and allows / text when empty', async () => {

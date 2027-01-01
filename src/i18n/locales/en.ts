@@ -134,7 +134,7 @@ export const en = {
       pathShimUnsupported:
         "Windows .cmd/.bat/.ps1 shims cannot be used as manual CLI paths. Leave this empty for auto-detection or select the actual executable/package entrypoint.",
       botsHereName: "Bots work on this computer",
-      botsHereDesc: "Bots work on one computer, at the times of their schedule, while Obsidian is open there.",
+      botsHereDesc: "Bots work on one computer, at the times of their schedule, while Obsidian is open there. Switching takes effect once the sync is done.",
       botsElsewhere: "Now: {name}",
       defaultHostName: "Default AI",
       defaultHostDesc:
