@@ -2185,6 +2185,10 @@ export const ja = {
   },
   projectConversation: {
     greeting: "何を進めますか？",
+    waitingHint: "「今すぐ送る」を押すまで送信を保留します。",
+    hold: "待つ文に追加",
+    replaceImage: "画像を差し替える",
+    imageReplaced: "最後の画像だけを添付しました。1件につき1枚まで送れます。",
   },
   threadPanel: {
     noActive: "進行中のスレッドはありません。",

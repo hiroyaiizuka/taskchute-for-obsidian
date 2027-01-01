@@ -2192,6 +2192,10 @@ export const en = {
   },
   projectConversation: {
     greeting: "What would you like to work on?",
+    waitingHint: "Waiting messages stay here until you send them.",
+    hold: "Add to waiting messages",
+    replaceImage: "Replace image",
+    imageReplaced: "Only the last image is attached. You can send one image per message.",
   },
   threadPanel: {
     noActive: "There are no threads in progress.",

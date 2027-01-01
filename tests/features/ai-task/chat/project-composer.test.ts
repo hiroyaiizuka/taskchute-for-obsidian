@@ -1,0 +1,85 @@
+import type { App } from 'obsidian'
+import type { TaskChuteSettings } from '@/types'
+import { ChatComposer } from '@/features/ai-task/ui/chat/ChatComposer'
+import { fakeConversation } from './fakeAcpClient'
+
+beforeAll(() => {
+  window.ResizeObserver = class {
+    observe = jest.fn()
+    unobserve = jest.fn()
+    disconnect = jest.fn()
+  }
+})
+
+afterEach(() => document.body.empty())
+
+function mount() {
+  const { chat } = fakeConversation()
+  const parent = document.body.createDiv()
+  const options = {
+    conversation: chat, app: {} as App, recordsFolder: () => '', isOver: false, hosts: ['claude'] as const,
+    settings: {} as TaskChuteSettings, onOpenNewTab: jest.fn(), onSend: jest.fn(() => false),
+    manualQueue: true, readOnly: false, onDraft: jest.fn(), beforeStop: jest.fn(),
+  }
+  const composer = new ChatComposer(parent, options)
+  const input = parent.querySelector('textarea')!
+  const send = parent.querySelector<HTMLButtonElement>('.ai-chat__send')!
+  return { composer, options, parent, input, send, chat }
+}
+
+test('accepts a project draft before clearing it, including note and image', () => {
+  const { composer, options, input, send } = mount()
+  const draft = { text: 'ready', attachments: [
+    { kind: 'image', mimeType: 'image/png', data: 'YQ==', name: 'plan.png' },
+    { kind: 'note', path: 'Plan.md', name: 'Plan' },
+  ] } as const
+  composer.restore(draft)
+  send.click()
+  expect(options.onSend).toHaveBeenCalledWith(draft)
+  expect(composer.draft).toEqual(draft)
+  options.onSend.mockImplementation(() => input.value === 'ready')
+  send.click()
+  expect(composer.draft).toEqual({ text: '', attachments: [] })
+  composer.destroy()
+})
+
+test('a read-only project draft cannot be submitted or change settings', () => {
+  const { composer, options, input, parent } = mount()
+  composer.restore({ text: 'mine', attachments: [] })
+  options.readOnly = true
+  composer.setOptions(options)
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
+  expect(options.onSend).not.toHaveBeenCalled()
+  expect(input.readOnly).toBe(true)
+  expect(Array.from(parent.querySelectorAll('.ai-chat__composer-tools button:enabled'))).toHaveLength(0)
+  composer.destroy()
+})
+
+test('replaces a saved revision without prepending or publishing it as an edit', () => {
+  const { composer, options, input } = mount()
+  composer.replaceDraft({ text: 'first', attachments: [] })
+  composer.replaceDraft({ text: 'second', attachments: [] })
+  input.setSelectionRange(1, 3)
+  composer.render()
+  expect(input.value).toBe('second')
+  expect(input.selectionStart).toBe(1)
+  expect(input.selectionEnd).toBe(3)
+  expect(options.onDraft).not.toHaveBeenCalled()
+  composer.destroy()
+})
+
+test('manual waiting text and stop hook apply only to the project queue', () => {
+  const { composer, options, input, send, chat } = mount()
+  jest.spyOn(chat, 'phase', 'get').mockReturnValue({ kind: 'working' })
+  jest.spyOn(chat, 'canStop', 'get').mockReturnValue(true)
+  const stop = jest.spyOn(chat, 'stopReply').mockImplementation(() => {
+    expect(options.beforeStop).toHaveBeenCalledTimes(1)
+  })
+  composer.render()
+  send.click()
+  expect(stop).toHaveBeenCalledTimes(1)
+  composer.replaceDraft({ text: 'wait', attachments: [] })
+  expect(input.placeholder).toContain('Waiting messages')
+  expect(send.getAttribute('aria-label')).toBe('Add to waiting messages')
+  composer.destroy()
+})
