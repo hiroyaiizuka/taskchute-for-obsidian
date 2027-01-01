@@ -845,14 +845,14 @@ export class BotView extends ItemView {
     side.empty()
     const top = side.createDiv({ cls: 'bot-view__side-top' })
     const tabsEl = top.createDiv({
-      cls: 'bot-view__tabs',
+      cls: 'ai-board-view-switch project-screen__tabs bot-view__tabs',
       attr: { role: 'group', 'aria-label': t('projectScreen.tabs.label', 'What to show') },
     })
     const names: Record<BotTab, string> = { home: t('bot.tab.home', 'Home'), memo: t('bot.tab.memo', 'Notes'), outputs: t('aiChat.outputs', 'Outputs') }
     for (const tab of TABS) {
       const isActive = tab === this.tab
       const button = tabsEl.createEl('button', {
-        cls: 'bot-view__tab',
+        cls: `ai-board-view-switch__segment${isActive ? ' is-active' : ''}`,
         attr: { type: 'button', 'data-tab': tab, 'aria-pressed': String(isActive) },
         text: names[tab],
       })

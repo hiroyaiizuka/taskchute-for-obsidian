@@ -63,6 +63,7 @@ jest.mock('@/features/ai-task/ui/chat/ChatList', () => ({
     render = (): void => undefined
     refresh = (): Promise<void> => Promise.resolve()
     destroy = (): void => undefined
+    showTab = (): void => undefined
   },
 }))
 

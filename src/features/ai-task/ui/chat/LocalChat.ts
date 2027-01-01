@@ -1,4 +1,3 @@
-import type { ChatCommandStore } from '@/features/ai-task/chat/ChatCommandStore'
 import { ChatConversation, type ChatDraft, type ChatPhase } from '@/features/ai-task/chat/ChatConversation'
 import type { AiTaskHost } from '@/features/ai-task/types'
 import type { ChatModelSelection } from './ChatModelPicker'
@@ -14,7 +13,7 @@ export interface LocalChat extends ChatConversation {
 }
 
 /** A composer and cached model choices, with no agent or permission to launch one. */
-export function localChat(host: AiTaskHost, settings?: ChatModelSelection, sessionId?: string, context?: { cwd: string; commandStore: ChatCommandStore }): LocalChat {
+export function localChat(host: AiTaskHost, settings?: ChatModelSelection, sessionId?: string): LocalChat {
   class LocalConversation extends ChatConversation {
     starting = false
     attempted = false
@@ -26,7 +25,7 @@ export function localChat(host: AiTaskHost, settings?: ChatModelSelection, sessi
   }
 
   const chat = new LocalConversation({
-    host, sessionId, cwd: '', ...context, clientVersion: '',
+    host, sessionId, cwd: '', clientVersion: '',
     gateway: { spawnProcess: unavailable }, resolveLaunch: unavailable, checkSetup: unavailable,
     noteUri: unavailable, readNote: unavailable, noticeText: unavailable,
   })

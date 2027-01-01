@@ -72,8 +72,6 @@ function readStoredHost(value: unknown): StoredHost | null {
   if (typeof value !== 'object' || value === null) return null
   const host = value as Record<string, unknown>
   if (!Array.isArray(host['models']) || typeof host['fetchedAt'] !== 'number') return null
-  const models = host['models'].filter(isListedModel)
-  if (!models.length) return null
   const firstSeen: Record<string, number> = {}
   if (typeof host['firstSeen'] === 'object' && host['firstSeen'] !== null) {
     for (const [id, at] of Object.entries(host['firstSeen'] as Record<string, unknown>)) {
@@ -81,7 +79,7 @@ function readStoredHost(value: unknown): StoredHost | null {
     }
   }
   return {
-    models,
+    models: host['models'].filter(isListedModel),
     fetchedAt: host['fetchedAt'],
     firstSeen,
     chosen: Array.isArray(host['chosen']) ? host['chosen'].filter((id): id is string => typeof id === 'string') : [],

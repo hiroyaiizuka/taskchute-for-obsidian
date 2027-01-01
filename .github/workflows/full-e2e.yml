@@ -1,5 +1,5 @@
-name: Full desktop suite on Linux Obsidian
-# Runs every spec of tests/e2e once against the commit named below. Lives on verify/320-full only.
+name: Repeat one desktop spec on Linux Obsidian
+# Repeats the spec that failed once, against the commit named below. Lives on verify/320-full only.
 on:
   push:
     branches: [verify/320-full]
@@ -10,10 +10,10 @@ concurrency:
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: 7c1c9082e9bd7d34204b686036ae5d709ab74463
+  PRODUCT_SHA: 17234deda8df7606d74959e74548ed896aa605dd
 jobs:
   full:
-    name: full-${{ matrix.part }}
+    name: repeat-${{ matrix.part }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -54,13 +54,13 @@ jobs:
           grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
           mkdir -p proof
           npm run test:e2e -- --list > proof/all.txt
-          npm run test:e2e -- --list --shard="$PART/6" > proof/list.txt
+          npm run test:e2e -- --list tests/e2e/specs/projects/project-comments.spec.ts -g "keeps the button only until explicitly switched off" --repeat-each=60 > proof/list.txt
           tail -n 1 proof/all.txt
           tail -n 1 proof/list.txt
-          grep -Eq '^Total: [1-9][0-9]* tests? in ' proof/list.txt
+          grep -Eq '^Total: 60 tests in ' proof/list.txt
           export PLAYWRIGHT_JSON_OUTPUT_NAME="$PWD/proof/results.json"
           code=0
-          xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:e2e -- --shard="$PART/6" --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
+          xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:e2e -- tests/e2e/specs/projects/project-comments.spec.ts -g "keeps the button only until explicitly switched off" --repeat-each=60 --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
           if [ "$code" != 0 ]; then
             mkdir -p proof/failed
             cp -R e2e-results/output proof/failed/ || true
@@ -70,7 +70,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: full-${{ matrix.part }}
+          name: repeat-${{ matrix.part }}
           path: proof/
           retention-days: 14
           if-no-files-found: error

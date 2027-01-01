@@ -285,7 +285,6 @@ export async function bootstrapPlugin(
     settings: () => plugin.settings,
     resumeTask: (chat) => resumeChatTask(plugin, chat),
     stop: (record) => closeChatRun(plugin, record.id),
-    cancelStart: (record) => closeChatRun(plugin, record.id, true),
     openSettings: () => {
       plugin.app.setting?.open()
       plugin.app.setting?.openTabById(plugin.manifest.id)

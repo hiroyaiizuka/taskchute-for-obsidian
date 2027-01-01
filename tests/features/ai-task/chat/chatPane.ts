@@ -505,6 +505,7 @@ export function fakeChatList(): unknown {
       render = (): void => undefined
       refresh = (): Promise<void> => Promise.resolve()
       destroy = (): void => undefined
+      showTab = (): void => undefined
     },
   }
 }

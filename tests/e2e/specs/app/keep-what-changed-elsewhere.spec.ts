@@ -52,9 +52,7 @@ async function changeOutside(page: Page, vaultDir: string, file: string, from: s
 }
 
 async function closeStopped(page: Page): Promise<void> {
-  await stopped(page).filter({ visible: true }).evaluateAll(([notice]) => {
-    if (notice instanceof HTMLElement) notice.click()
-  })
+  await stopped(page).click()
   await expect(stopped(page)).toHaveCount(0)
 }
 

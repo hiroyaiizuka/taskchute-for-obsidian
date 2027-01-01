@@ -35,9 +35,6 @@ export async function makeBot(page: Page): Promise<void> {
     },
     { id: PLUGIN_ID, project: PROJECT },
   )
-  const schedule = botView(page).locator('[data-section="schedule"] .bot-section__fold')
-  await expect(schedule).toHaveAttribute("aria-expanded", "false")
-  await schedule.click()
   await expect(botView(page).locator('[data-job="patrol"]')).toBeVisible()
 }
 

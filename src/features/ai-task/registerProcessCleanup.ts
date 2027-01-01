@@ -1,5 +1,4 @@
 import { Platform, type Plugin } from 'obsidian'
-import { pendingChatStops } from '../goal/closeChatRun'
 import type { AiTaskManager } from './services/AiTaskManager'
 import {
   AI_TASK_TERMINAL_SHUTDOWN_GRACE_MS,
@@ -105,7 +104,6 @@ function createPendingDisposalRegistry(): PendingDisposalRegistry {
 export function getSharedAiTaskManagersPendingDisposal(
   app: object,
   root: object = window,
-  requestReload = reloadRendererOnce,
 ): Set<AiTaskManager> {
   const registryRoot = root as PendingDisposalRegistryRoot
   const found = registryRoot[AI_TASK_PENDING_DISPOSAL_REGISTRY_KEY]
@@ -126,7 +124,7 @@ export function getSharedAiTaskManagersPendingDisposal(
     pending = new Set<AiTaskManager>()
     registrySet(registry, app, pending)
   }
-  if (retireLegacyPendingDisposals(pending) > 0) requestReload(app)
+  if (retireLegacyPendingDisposals(pending) > 0) reloadRendererOnce(app)
   return pending
 }
 
@@ -252,7 +250,6 @@ export function registerAiTaskAppShutdownCleanup(
 ): void {
   host.registerEvent(
     host.app.workspace.on('quit', (tasks) => {
-      for (const stop of pendingChatStops(host)) tasks.addPromise(stop)
       // Managers already removed by settings OFF are unambiguously shutting
       // down and must keep their force-kill completion attached to app quit.
       for (const manager of host.aiTaskManagersPendingDisposal ?? []) {

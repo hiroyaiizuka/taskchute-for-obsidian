@@ -1,5 +1,4 @@
 import type { SessionUpdate } from '@agentclientprotocol/sdk'
-import { ChatCommandStore } from '@/features/ai-task/chat/ChatCommandStore'
 import { PastChats } from '@/features/ai-task/chat/PastChats'
 import type { ChatConversation } from '@/features/ai-task/chat/ChatConversation'
 import { AgentSessionHistory } from '@/features/ai-task/sessions/AgentSessionHistory'
@@ -39,13 +38,8 @@ function device() {
   const history = new AgentSessionHistory(memory.fs, sources, new SessionArchiveStore({}))
   const pastChats = new PastChats(() => history)
   const started: FakeAcpClient[] = []
-  const storage = new Map<string, unknown>()
-  const commandStore = new ChatCommandStore({
-    loadLocalStorage: key => storage.get(key),
-    saveLocalStorage: (key, value) => storage.set(key, value),
-  })
   const make = (host: 'claude' | 'cursor', n: number, more: Parameters<typeof fakeConversation>[0] = {}) =>
-    fakeConversation({ host, commandStore, sessionId: idOf(n), history: replay, setUp: (client) => started.push(client), ...more }).chat
+    fakeConversation({ host, sessionId: idOf(n), history: replay, setUp: (client) => started.push(client), ...more }).chat
   return {
     ...memory,
     started,
@@ -160,7 +154,7 @@ describe('going on with a past chat', () => {
 })
 
 describe('the commands of an agent that has not started', () => {
-  test('come only from the same session and agent', async () => {
+  test('are those it named in an earlier chat', async () => {
     const { view, started } = device()
     const commands = [{ name: 'review', description: 'Review' }]
     await view('cursor', 1)
@@ -168,7 +162,6 @@ describe('the commands of an agent that has not started', () => {
     const chat = await view('cursor', 1)
     expect(started).toHaveLength(1)
     expect(chat.commands).toEqual(commands)
-    expect((await view('cursor', 2)).commands).toEqual([])
-    expect((await view('claude', 1)).commands).toEqual([])
+    expect((await view('claude')).commands).toEqual([])
   })
 })

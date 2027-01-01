@@ -3,7 +3,6 @@
  * another tab and back, closes the tab, or opens Obsidian again. The real pane
  * and the real manager; everything is pressed on screen.
  */
-import { selectChatKindFor } from '../chatTabs/selectChatKind'
 import { TFile } from 'obsidian'
 import type { AiTaskManagerDeps } from '@/features/ai-task/services/AiTaskManager'
 import { showAiChatRun } from '@/features/ai-task/ui/chat/showAiChat'
@@ -104,7 +103,6 @@ function write(text: string): void {
 }
 async function click(el: HTMLElement | null | undefined, what: string): Promise<void> {
   if (!el) throw new Error(`No ${what}`)
-  selectChatKindFor(el)
   el.click()
   await wait()
 }
@@ -198,9 +196,7 @@ async function find(chat: Chat): Promise<string> {
   }
   const rows = (): HTMLElement[] => Array.from(pane().el.querySelectorAll<HTMLElement>('[data-run]:not(.is-hidden), [data-session]:not(.is-hidden)'))
   for (const [at, { dataset }] of rows().entries()) {
-    const row = rows()[at]?.querySelector<HTMLElement>('.ai-chat__row-self')
-    selectChatKindFor(row)
-    row?.click()
+    rows()[at]?.querySelector<HTMLElement>('.ai-chat__row-self')?.click()
     await wait()
     found = seen(`its row (${dataset['run'] ? 'run' : 'past'})`)
     if (found) return found
@@ -254,7 +250,7 @@ async function measure(kind: string, start: Start, away: Away, back: Back, then:
     else if (away === 'terminal') await click(tabOf(terminal), 'the terminal')
     else if (away === 'list') {
       // Beside the chat, the list is only looked at.
-      const lists = pane().el.querySelectorAll<HTMLElement>('.ai-chat__kinds button:not(.is-hidden)')
+      const lists = pane().el.querySelectorAll<HTMLElement>('.ai-chat__list-tab')
       await click(lists[0], 'the list')
       await click(lists[1], 'the list')
     } else {

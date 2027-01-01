@@ -369,6 +369,7 @@ async function open(f: Fixture) {
         state: 'idle',
         host: 'codex',
         snippet: '',
+        onScreen: true,
       })),
     projectMenu: projectMenuActions(f.plugin),
     folded: new FoldedProjects(f.plugin.app),
@@ -378,10 +379,12 @@ async function open(f: Fixture) {
     known: () => new Map(),
     elsewhere: () => [],
     selected: () => ({}),
+    screenName: () => undefined,
     openActive: jest.fn(),
     openPast: jest.fn(),
     openElsewhere: jest.fn(),
     close: jest.fn(),
+    create: jest.fn(),
     createIn,
     createForGoal: jest.fn(),
     chooseProject: jest.fn(),
@@ -1091,10 +1094,10 @@ const conflictVault =
 
     const chatEntries: ActiveChat[] = [
       ...(legacy
-        ? [{ project: legacy.path, runId: '1', startedAt: 10, title: 'Legacy', state: 'idle' as const, host: 'codex' as const, snippet: '' }]
+        ? [{ project: legacy.path, runId: '1', startedAt: 10, title: 'Legacy', state: 'idle' as const, host: 'codex' as const, snippet: '', onScreen: true }]
         : []),
-      { project: zeta.path, runId: '2', startedAt: 30, title: 'Zeta', state: 'idle', host: 'codex', snippet: '' },
-      { project: alpha.path, runId: '3', startedAt: 20, title: 'Alpha', state: 'idle', host: 'codex', snippet: '' },
+      { project: zeta.path, runId: '2', startedAt: 30, title: 'Zeta', state: 'idle', host: 'codex', snippet: '', onScreen: true },
+      { project: alpha.path, runId: '3', startedAt: 20, title: 'Alpha', state: 'idle', host: 'codex', snippet: '', onScreen: true },
     ]
     const list = new ChatList(document.body.createDiv(), {
       active: () => chatEntries,
@@ -1106,10 +1109,12 @@ const conflictVault =
       known: () => new Map(),
       elsewhere: () => [],
       selected: () => ({}),
+      screenName: () => undefined,
       openActive: jest.fn(),
       openPast: jest.fn(),
       openElsewhere: jest.fn(),
       close: jest.fn(),
+      create: jest.fn(),
       createIn: jest.fn(),
       createForGoal: jest.fn(),
       chooseProject: jest.fn(),
