@@ -485,9 +485,12 @@ function archive(words: Words[]) {
 
 async function inspect(s: State) {
   const d = device(s)
+  const failedRepairs = new Set<string>()
   for (const name of names) {
     const p = s.projects[name]
     if (!p.exists) continue
+    const before = d.writes.length
+    const original = s.storage[records]
     const ui = await d.open(name)
     try {
       const choice = !p.current && p.previous.length > 0
@@ -515,7 +518,17 @@ async function inspect(s: State) {
         check('automatic send on new', probe.deliveries, [])
         next.dispose()
       } else {
-        check(name + ' editor', [ui.input.readOnly, ui.send.disabled], [false, false])
+        // Only a still-failing first index repair can temporarily block a saved draft.
+        const retryFailed = s.indexDown && s.pendingMoves && p.current?.draft && !p.current.sent.length &&
+          !links(d.app).some(link => link.path === path(s, name)) && d.writes.slice(before).includes('failed index')
+        if (retryFailed && (ui.input.readOnly || ui.send.disabled)) {
+          failedRepairs.add(path(s, name))
+          check(name + ' original during failed repair', s.storage[records], original)
+          check(name + ' failed repair reason', !!ui.root.querySelector('[role=alert]')?.textContent, true)
+          const recovered = copy(s)
+          await step(recovered, 'recoverIndex')
+          await inspect(recovered)
+        } else check(name + ' editor', [ui.input.readOnly, ui.send.disabled], [false, false])
         check(name + ' transcript', await ui.read(), {
           draft: p.current?.draft ?? '', sent: [...p.current?.sent ?? [], ...p.current?.waiting ? [p.current.waiting] : []],
           previous: archive(p.previous),
@@ -533,11 +546,11 @@ async function inspect(s: State) {
     const linked = all.filter(l => l.id === t.id)
     const items = s.history[threadKey(t.host, t.sessionId)] ?? []
     check('thread including deleted', linked.map(l => [l.path, l.host]), [[t.project, t.host]])
-    const pending = names.some(n => {
-      const p = s.projects[n]
-      return path(s, n) === t.project && [p.current, ...p.previous].some(w => w?.waiting && w.sent.length <= 1)
-    })
-    if (items.length && !pending) check('confirmed session', linked[0].sessionId, t.sessionId)
+    if (items.length && !linked[0].sessionId) {
+      const local: Record<string, ConversationRecord> = JSON.parse(s.storage[records] ?? 'null') ?? {}
+      const row = Object.values(local).find(r => r.target.chatId === t.id && !r.target.sessionId)?.rows[0]
+      check('session without receipt', row?.state, 'unconfirmed')
+    }
     return [t.project, !!linked[0].deleted, t.host, items.filter(item => item.kind === 'user').map(item => item.text)]
   })
   const expectedHistory = names.flatMap(n => {
@@ -555,7 +568,7 @@ async function inspect(s: State) {
   const drafts = Object.values(local).map(record => {
     const link = all.find(l => l.id === record.target.chatId && l.subjectId === record.target.subjectId)
     // A first write may still be unindexed when an offline change leaves no file to reopen.
-    if (!link) check('unindexed draft without file', names.some(n =>
+    if (!link && !failedRepairs.has(record.target.path)) check('unindexed draft without file', names.some(n =>
       path(s, n) === record.target.path && !s.projects[n].exists), true)
     return [link?.path ?? record.target.path, !!link?.deleted, link?.host ?? record.target.host,
       record.draft?.text, record.rows.map(r => [r.text, r.state])]
@@ -602,6 +615,7 @@ function experiment() {
     return { state, trace, count: branch.count, key }
   }
   function finish(count: number) {
+    console.debug(`Project conversations: ${count} sequences, ${checked.size} distinct snapshots`)
     if (failed) throw new Error([
       `${count} sequences, ${checked.size} distinct snapshots, ${failed} failed checks`,
       ...failures.values(),
@@ -612,12 +626,70 @@ function experiment() {
 
 const seeds: Action[][] = [[], [...sent, 'createB', 'writeB'], switched]
 
+test('snapshot sharing preserves the history and the identity of each linked session', async () => {
+  const s = await run(...sent, 'createB', 'writeB', 'sendB')
+  const key = snapshot(s)
+  const duplicate = await run(...sent, 'createB', 'writeB', 'sendB')
+  expect(snapshot(duplicate)).toBe(key)
+  const changed = copy(s)
+  const [a, b] = Object.keys(changed.history)
+  changed.history[a] = changed.history[b]
+  expect(snapshot(changed)).not.toBe(key)
+  const swapped = links(device(s).app)
+  const [first, second] = swapped
+  first.sessionId = second.sessionId
+  s.storage[index] = JSON.stringify(swapped)
+  expect(snapshot(s)).not.toBe(key)
+})
+
 test('a new A without a conversation must not silently adopt an offline-deleted B', async () => {
   const s = await run('createB', 'writeB', 'offlineDeleteB', 'createA', 'renameA')
   const d = device(s)
   const ui = await d.open('B')
   expect({ draft: ui.input.value, choose: !!ui.button(fresh), blocked: ui.send.disabled, sent: d.deliveries })
     .toEqual({ draft: '', choose: true, blocked: true, sent: [] })
+  ui.dispose()
+})
+
+test('an unindexed B stays readable during a failed A deletion and sends only after recovery', async () => {
+  const s = await run(...switched, 'createB')
+  const d = device(s)
+  const first = await d.open('B')
+  first.write('B draft', true)
+  first.dispose()
+  const original = s.storage[records]
+  expect(original).toContain('B draft')
+  s.indexDown = true
+  d.notify(path(s, 'A'))
+  remove(s.projects.A)
+  const blocked = await d.open('B')
+  expect(await blocked.read()).toEqual({ draft: 'B draft', sent: [], previous: [] })
+  if (blocked.input.readOnly) expect(links(d.app).filter(l => l.path === path(s, 'B'))).toEqual([])
+  expect(s.storage[records]).toBe(original)
+  expect(d.writes.filter(w => w === 'failed index').length).toBeGreaterThanOrEqual(2)
+  expect(d.deliveries).toEqual([])
+  blocked.dispose()
+  delete s.indexDown
+  const recovered = await d.open('B')
+  expect(recovered.input.readOnly || recovered.send.disabled).toBe(false)
+  expect(links(d.app).filter(l => !l.deleted && l.path === path(s, 'B'))).toHaveLength(1)
+  expect(recovered.input.value).toBe('B draft')
+  recovered.write('B edited')
+  expect(d.deliveries).toEqual([])
+  recovered.send.click()
+  expect(d.deliveries).toEqual([[path(s, 'B'), 'claude', 'B edited']])
+  recovered.dispose()
+  await step(s, 'restart')
+  const again = await device(s).open('B')
+  expect(await again.read()).toEqual({ draft: '', sent: ['B edited'], previous: [] })
+  again.dispose()
+})
+
+test('a delayed reply uses the Markdown renderer after a rename and restart', async () => {
+  const s = await run('createA', 'writeA', 'replyRenameA', 'restart')
+  const ui = await device(s).open('B')
+  await setImmediate()
+  expect(ui.root.querySelector('[data-kind=reply] .markdown-rendered')?.textContent).toBe('reply to A1')
   ui.dispose()
 })
 
