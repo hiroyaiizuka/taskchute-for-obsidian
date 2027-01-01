@@ -99,6 +99,7 @@ export interface ChatViewHost {
 type CancelQuestion = (owns: () => boolean) => Promise<boolean>
 
 export interface FixedThread {
+  questions?: HTMLElement
   pendingQuestion?(): CancelQuestion | undefined
   id: string
   project: string
@@ -3706,7 +3707,9 @@ export class ChatView extends ItemView {
   private makeMessages(conversation: ChatConversation): ChatMessages {
     const drawBlock = this.shownOrigin().bot === undefined ? undefined : this.blockDrawer(conversation)
     const toTerminal = !this.thread && this.manager?.supportsShellSessions() ? (command: string) => void this.toTerminal(command) : undefined
-    return this.addChild(new ChatMessages(this.chatEl, this.host.app, conversation, drawBlock, toTerminal, this.thread?.permission))
+    const messages = this.addChild(new ChatMessages(this.chatEl, this.host.app, conversation, drawBlock, toTerminal, this.thread?.permission))
+    if (this.thread?.questions) messages.endEl.before(this.thread.questions)
+    return messages
   }
 
   private buildChat(conversation: ChatConversation): void {

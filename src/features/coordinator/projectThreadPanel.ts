@@ -119,8 +119,9 @@ export function mountProjectThreadPanel(slot: HTMLElement, plugin: TaskChutePlug
       const apply: Apply = (_, action, confirmation, valid) => {
         if (detail === current) void act(current.row, action, confirmation, valid)
       }
+      const requests = target.createDiv('tc-threads__requests')
       const chat = createChat?.({
-        id: row.chat.id, project,
+        id: row.chat.id, project, questions: requests,
         pendingQuestion() {
           const source = current.row
           if (source.pendingQuestions.length !== 1) return
@@ -138,7 +139,6 @@ export function mountProjectThreadPanel(slot: HTMLElement, plugin: TaskChutePlug
           showPermission(card, current.row, item, apply)
         },
       })
-      const requests = target.createDiv('tc-threads__requests')
       const offline = !chat && localChat(row.chat.host)
       const log = offline && new ChatMessages(target, plugin.app, offline)
       if (log) {
@@ -159,7 +159,8 @@ export function mountProjectThreadPanel(slot: HTMLElement, plugin: TaskChutePlug
         if (chat) {
           requests.empty()
           for (const question of next.pendingQuestions) {
-            showQuestion(requests, question, option => apply(next, { kind: 'question', question, option }))
+            const card = requests.createDiv('ai-chat__card')
+            showQuestion(card, question, option => apply(next, { kind: 'question', question, option }))
           }
           for (const [card, item] of cards) {
             if (!target.contains(card)) cards.delete(card)

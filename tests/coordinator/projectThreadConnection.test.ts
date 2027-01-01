@@ -334,3 +334,53 @@ test('releases each feed on a namesake switch, rename, board, AI disable and clo
   closed()
   expect(world.processes).toHaveLength(0)
 })
+
+test('question cards follow the messages inside the scrolling history above the thread composer', async () => {
+  const feed = jest.spyOn(await import('@/features/coordinator/threadFeed'), 'watchProjectThreads')
+  const { ThreadListStore } = await import('@/features/coordinator/threadList')
+  const lists = jest.spyOn(ThreadListStore.prototype, 'read')
+  const { view, main } = await openCenter()
+  const panel = main.querySelector<HTMLElement>('.tc-threads')!
+  panel.querySelector<HTMLElement>('.tc-threads__open')!.click()
+  await world.pass(300)
+  const input = panel.querySelector('textarea')!
+  const pendingQuestions = ['First?', 'Long question '.repeat(50)].map((question, i) => ({
+    runId: 'run', taskId: 'task', itemId: 'q' + i, question, options: ['Yes', 'No'],
+  }))
+  const result = lists.mock.results.at(-1)!
+  if (result.type !== 'return') throw Error('Missing thread list')
+  const row = (await result.value)!.groups.resting[0]
+  const update = feed.mock.calls.at(-1)![2]
+  update({ waiting: 1, groups: {
+    waiting: [{ ...row, questions: pendingQuestions.length, pendingQuestions }],
+    pinned: [], working: [], resting: [], closed: [],
+  } })
+  const history = panel.querySelector('.ai-chat__messages')!
+  const cards = history.querySelectorAll('.ai-chat__card')
+  expect(cards).toHaveLength(2)
+  for (const [i, question] of pendingQuestions.entries()) {
+    expect(cards[i].textContent).toContain(question.question)
+    expect(cards[i].querySelectorAll('button')).toHaveLength(2)
+  }
+  expect(history.querySelector('.ai-chat__items')!.compareDocumentPosition(cards[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(cards[1].compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(cards[1].compareDocumentPosition(history.querySelector('.ai-chat__end')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(history.contains(input)).toBe(false)
+  expect(panel.querySelector('textarea')).toBe(input)
+  await view.onClose()
+})
+
+test('the empty thread composer stops only the project reply on screen', async () => {
+  const { view, main } = await openCenter()
+  const { agent, unrelated } = await startTwoProjects()
+  const panel = main.querySelector<HTMLElement>('.tc-threads')!
+  Array.from(panel.querySelectorAll<HTMLButtonElement>('.tc-threads__open'))
+    .find(el => el.querySelector('.tc-threads__name')?.textContent === 'Review')!.click()
+  await world.pass(300)
+  expect(panel.querySelector('textarea')?.value).toBe('')
+  panel.querySelector<HTMLButtonElement>('.ai-chat__send[aria-label="Stop"]:enabled')!.click()
+  await world.pass(300)
+  expect(agent.cancelled).toBe(1)
+  expect(unrelated.cancelled).toBe(0)
+  await view.onClose()
+})

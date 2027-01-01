@@ -16495,7 +16495,7 @@ body:not(.is-mobile) .bot-view__side :is(.bot-row__reason, .bot-row__when, .bot-
   padding-block-end: 12px;
 }
 
-.tc-threads__requests:not(:empty) {
+.tc-threads__slot > .tc-threads__requests:not(:empty) {
   max-height: 35%;
   padding: 0 12px 12px;
   overflow-y: auto;
@@ -16509,6 +16509,10 @@ body:not(.is-mobile) .bot-view__side :is(.bot-row__reason, .bot-row__when, .bot-
 
 .tc-threads__requests > div {
   margin-block-start: 10px;
+}
+
+.tc-threads__requests + .ai-chat__end:not(:empty) {
+  margin-top: var(--ai-chat-space);
 }
 
 .tc-threads__permission pre {
