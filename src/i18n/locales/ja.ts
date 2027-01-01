@@ -2235,7 +2235,7 @@ export const ja = {
       cancel: "やめる",
       title: "ホームチャット",
       working: "作業中",
-      history: "履歴 {count}件 ›",
+      history: "履歴 {count}件",
       missing: "前の会話の記録を読み込めませんでした。",
     },
     edit: "編集",

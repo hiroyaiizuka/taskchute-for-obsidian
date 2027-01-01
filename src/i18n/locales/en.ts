@@ -2242,7 +2242,7 @@ export const en = {
       cancel: "Cancel",
       title: "Home chat",
       working: "Working",
-      history: "History ({count}) ›",
+      history: "History ({count})",
       missing: "The previous chat could not be read.",
     },
     edit: "Edit",

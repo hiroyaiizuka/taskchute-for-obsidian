@@ -14807,6 +14807,12 @@ body.is-mobile .bot-view__chat-line > button.bot-view__chat-close {
   height: 40px;
 }
 
+.bot-view__history {
+  max-height: 36vh;
+  overflow-y: auto;
+}
+
+.bot-view__history > button,
 .bot-view__chats .bot-view__chat,
 .bot-view__chats > button {
   display: flex;
@@ -14822,6 +14828,15 @@ body.is-mobile .bot-view__chat-line > button.bot-view__chat-close {
   font-size: var(--font-ui-small);
 }
 
+.bot-view__history > button {
+  height: 32px;
+}
+
+body.is-mobile .bot-view__history > button {
+  height: 44px;
+}
+
+.bot-view__history > button:hover,
 .bot-view__chats .bot-view__chat:hover,
 .bot-view__chats > button:hover {
   background: var(--background-modifier-hover);

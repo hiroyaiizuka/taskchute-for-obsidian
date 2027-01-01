@@ -1896,7 +1896,7 @@ export class ChatView extends ItemView {
     this.openTab(id, true)
   }
 
-  async choosePast(): Promise<void> {
+  async pastBotChats() {
     const { manager, onlyBot } = this
     const found = manager?.getSessionHistory()
     if (!found || !onlyBot) return
@@ -1910,10 +1910,20 @@ export class ChatView extends ItemView {
       if (thread) this.missingChats.delete(thread.id)
     }
     this.renderBotTabs()
-    const choices = items.map((item) => ({ item, title: threads.get(threadKey(item.host, item.id))?.name || item.title, when: dayAndTime(item.updatedAt) }))
-    new PastChatsModal(this.host.app, choices, (item) => {
-      const id = threads.get(threadKey(item.host, item.id))?.id
-      if (id !== undefined) this.openBotChat(id)
+    const current = this.openBotIds()
+    return items.flatMap(item => {
+      const thread = threads.get(threadKey(item.host, item.id))
+      if (!thread || current.has(thread.id)) return []
+      return [{ id: thread.id, item, title: thread.name || item.title, when: dayAndTime(item.updatedAt) }]
+    }).sort((a, b) => b.item.updatedAt - a.item.updatedAt)
+  }
+
+  async choosePast(): Promise<void> {
+    const choices = await this.pastBotChats().catch(() => { new Notice(t('aiChat.unsent.readFailed')) })
+    if (!choices) return
+    new PastChatsModal(this.host.app, choices, item => {
+      const picked = choices.find(choice => choice.item === item)
+      if (picked) this.openBotChat(picked.id)
     }).open()
   }
 
