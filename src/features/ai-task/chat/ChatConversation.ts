@@ -297,7 +297,6 @@ export class ChatConversation {
   private launchSettingsApplied = false
   /** Separate from the settings to restore: an agent can refuse a pick. */
   private modelPending?: ChatModelSelection
-  private resumePick?: ChatModelSelection
   /** A model picked while the permission picker is unavailable. Null requires another pick. */
   private recoveryModel?: string | null
   /** Resume only a send deferred by this change. An earlier error may have left other drafts waiting. */
@@ -849,15 +848,20 @@ export class ChatConversation {
     this.changed()
   }
 
-  /** Takes over what waits in the conversation that this one goes on from. */
-  takeQueue(from: ChatConversation): void {
+  takeResumePick(from: ChatConversation): void {
+    if (from === this || from.phase.kind !== 'ended' || !from.modelPending || from.host !== this.host) return
+    if (from.sessionId !== undefined && from.sessionId !== this.sessionId_) return
+    const pick = from.modelPending
+    from.modelPending = undefined
+    this.setWantedSettings(pick)
+    from.changed()
+  }
+
+  /** A replay can show the picker while the stopped run still owns the queue. */
+  takeQueue(from: ChatConversation, selectionFrom = from): void {
+    this.takeResumePick(selectionFrom)
     if (from === this) return
     const sameSession = this.sessionId_ !== undefined && from.sessionId === this.sessionId_ && from.host === this.host
-    if (sameSession && from.resumePick) {
-      const pick = from.resumePick
-      from.resumePick = undefined
-      this.setWantedSettings(pick)
-    }
     // A task that was started anew asks its request by itself.
     if (this.taskPrompt) from.queue_ = from.queue_.filter(draft => !from.isOwnRequest(draft))
     else if (from.holdsRequest && from.taskPrompt) {
@@ -999,7 +1003,6 @@ export class ChatConversation {
   }
 
   get pendingSettings(): Readonly<ChatLaunchSettings & ChatModelSelection> | undefined {
-    if (this.resumePick) return this.resumePick
     if (this.modelPending) return this.modelPending
     const { kind } = this.phase_
     if (kind !== 'opening' && kind !== 'setup' && kind !== 'signIn' && kind !== 'interrupted') return undefined
@@ -1032,7 +1035,7 @@ export class ChatConversation {
   setWantedSettings({ model, thought_level, modelSource, effortSource, fromDefaults }: ChatModelSelection): void {
     const previous = this.pendingSettings
     const source = fromDefaults ? 'saved' : 'explicit'
-    const pick: ChatModelSelection = {
+    this.modelPending = {
       model: model ?? previous?.model,
       modelSource: model === undefined ? previous?.modelSource : modelSource ?? source,
       thought_level,
@@ -1040,11 +1043,9 @@ export class ChatConversation {
       fromDefaults,
     }
     if (this.phase.kind === 'ended') {
-      this.resumePick = pick
       this.changed()
       return
     }
-    this.modelPending = pick
     if (model !== undefined && this.needsModelConfirmation) {
       this.recoveryModel = model || undefined
     }

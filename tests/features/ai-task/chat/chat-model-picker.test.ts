@@ -403,8 +403,19 @@ describe('ChatModelPicker (LEV-818)', () => {
     expect(modelTitles()).toEqual(['Default model', 'Saved model'])
   })
 
-  test.each(['opening', 'idle', 'refused'])('applies the past chat pick before its first resumed message (%s)', async (state) => {
-    const { pane } = await openHistory()
+  test.each(['opening', 'idle', 'refused', 'held'])('applies the past chat pick before its first resumed message (%s)', async (state) => {
+    const { pane, local } = await openHistory()
+    if (state === 'held') {
+      press('.mod-cta')
+      local.showEvents([], undefined, false, [
+        { id: 'old', attempt: 0, text: 'Held', evidence: 'queued', intent: 'stopped' },
+      ])
+      const replay = localChat('claude', undefined, 'past')
+      Object.assign(manager, { viewConversation: () => replay })
+      list().openPast(past('past'))
+      await settle()
+      pane.contentEl.querySelector<HTMLButtonElement>('.ai-chat-model-picker__trigger')!.click()
+    }
     const calls: string[] = []
     const { chat, clients } = fakeConversation({
       sessionId: 'past',
@@ -435,7 +446,7 @@ describe('ChatModelPicker (LEV-818)', () => {
         }
         runs.set(record.id, { record, chat, clients, calls, releaseSession: null })
         chat.start()
-        if (state === 'idle') await new Promise<void>(resolve => {
+        if (state === 'idle' || state === 'held') await new Promise<void>(resolve => {
           const off = chat.onChange(() => {
             if (chat.phase.kind !== 'idle') return
             off()
@@ -451,8 +462,22 @@ describe('ChatModelPicker (LEV-818)', () => {
     input.value = 'Resume'
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
     await settle()
+    if (state === 'held') expect(chat.queue).toMatchObject([{ text: 'Held', isHeld: true }])
     expect(calls).toEqual(state === 'refused' ? ['model=opus'] : ['model=opus', 'thought_level=high', 'prompt'])
     if (state === 'refused') expect(chat.undelivered?.text).toBe('Resume')
+  })
+
+  test('an unnamed task hands its selection to the same AI only once', () => {
+    const { chat } = fakeConversation({ host: 'claude' })
+    chat.end()
+    chat.setWantedSettings({ model: 'opus', thought_level: 'high' })
+    const other = fakeConversation({ host: 'codex' }).chat
+    other.takeQueue(chat)
+    expect(other.pendingSettings).toBeUndefined()
+    const next = fakeConversation({ host: 'claude' }).chat
+    next.takeQueue(chat)
+    expect(next.pendingSettings).toMatchObject({ model: 'opus', thought_level: 'high' })
+    expect(chat.pendingSettings).toBeUndefined()
   })
 
   test('retains a choice made after the process ended only for the same session', () => {
