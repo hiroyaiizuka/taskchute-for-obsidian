@@ -159,8 +159,14 @@ describe('Claude Code: what cannot be read of the conversation is said where it 
     expect(await shown('claude', `${jsonl(...talk)}${cut}`)).toEqual(['user: asked', 'reply: answered'])
   })
 
+  const goesOn = [{ ...user('m', 'nowhere', 'Continue'), isMeta: true }, reply('n', 'm', 'done')]
+  test('what was lost where Claude Code went on by itself after it was cut off', async () => {
+    expect(await claude(...talk, ...goesOn)).toEqual(['user: asked', 'reply: answered', GAP, 'reply: done'])
+  })
+
   test.each<[string, Line[]]>([
     ['a line whose parent is missing stands behind others', [...talk, user('c', 'nowhere', 'again'), reply('d', 'c', 'done')]],
+    ['it went on after it was cut off, and something had been taken back before', [...talk, user('x', 'b', 'taken back'), user('y', 'b', 'instead'), reply('z', 'y', 'well'), ...goesOn]],
     ['a message has no place', [...talk, { ...user('', null, 'lost'), uuid: undefined }]],
     ['the lines go round in a circle', [user('a', 'b', 'asked'), reply('b', 'a', 'answered'), user('c', 'b', 'again')]],
     ['a message is newer than the branch the agent is on', [...talk, user('c', 'b', 'again'), { type: 'system', subtype: 'turn_duration', uuid: 'd', parentUuid: 'b' }]],

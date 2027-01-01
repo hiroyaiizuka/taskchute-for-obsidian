@@ -131,14 +131,18 @@ export function activeClaudeRows(lines: readonly JsonRecord[]): ClaudeRow[] {
     taken.add(row.uuid)
     branch.push(row)
   }
-  const [first] = branch.reverse()
+  // Lines that name one before them that is not in the file.
+  const cuts = new Set(branch.reverse().filter((row, index) =>
+    (typeof row['parentUuid'] === 'string' && row['parentUuid'] !== branch[index - 1]?.uuid) || (index === 0 && row['subtype'] === 'compact_boundary')))
   const whole = withParallelCalls(branch, own, taken)
   // Something newer than the branch: the end is not where it was looked for.
   if (!taken.has(newest.uuid)) unknownForm('branch')
+  // Something taken back before a cut: what it goes on from is not certain.
+  const isWhole = (cut: ClaudeRow) => own.slice(0, own.indexOf(cut)).every((row) => !isSpeech(row) || taken.has(row.uuid))
+  if (![...cuts].every(isWhole)) unknownForm('parentUuid')
 
-  // What was said before the first line is not in the file when that names a line before it.
-  const isCut = typeof first['parentUuid'] === 'string' || first['subtype'] === 'compact_boundary'
-  return [...(isCut ? [GAP_ROW] : []), ...withWhatWasSent([...whole, ...behind(end, own)]), ...(isMissing ? [GAP_ROW] : [])]
+  const shown = withWhatWasSent([...whole.flatMap((row) => (cuts.has(row) ? [GAP_ROW, row] : [row])), ...behind(end, own)])
+  return isMissing ? [...shown, GAP_ROW] : shown
 }
 
 /** The lines after a message at the end of a branch that are not messages themselves. */
@@ -159,6 +163,7 @@ function withWhatWasSent(rows: readonly ClaudeRow[]): ClaudeRow[] {
   return rows.flatMap((row, index) => {
     // Calls the desktop app runs itself: which of them show depends on more than the line.
     if (isSpeech(row)) return row['isVirtual'] === true || row['hostHiddenToolUseIds'] || row['ranByToolUseId'] ? [GAP_ROW] : [row]
+    if (row === GAP_ROW) return [row]
     const words = wordsIn(row)
     const isSent = words['type'] === 'queued_command'
     if (isQuiet(row) || !(isSent || mayHoldWords(words))) return []
@@ -190,8 +195,14 @@ function parentFinder(rows: readonly ClaudeRow[]): (row: ClaudeRow) => ClaudeRow
   const places = new Map<unknown, number>(rows.map((row, index) => [row.uuid, index]))
   const start = rows.findIndex((row) => isSpeech(row) && !isOfOtherAgent(row))
   return (row) => {
-    // Nothing was said before it in the file: it is where the conversation begins.
-    const missing = (what: string) => ((places.get(row.uuid) ?? 0) <= start ? undefined : unknownForm(what))
+    const missing = (what: string) => {
+      const place = places.get(row.uuid) ?? 0
+      // Nothing was said before it in the file: it is where the conversation begins.
+      if (place <= start) return undefined
+      // Not the user but Claude Code goes on after it was cut off: from where it was.
+      if (row['isMeta'] !== true || typeof row['parentUuid'] !== 'string') return unknownForm(what)
+      return rows.slice(0, place).filter((other) => !isOfOtherAgent(other) && other.type !== 'progress').pop()
+    }
     const parent = row['parentUuid']
     if (typeof parent === 'string') return rows[places.get(parent) ?? -1] ?? missing('parentUuid')
     if (row['subtype'] !== 'compact_boundary') return undefined
