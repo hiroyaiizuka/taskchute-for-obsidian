@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: ceae292a2e1154602b7cd465ea2c01687c3117e8
+  PRODUCT_SHA: 05cdc156cce3adaa80ddca394e77a3393545f118
 jobs:
   full:
     name: shots-${{ matrix.side }}
@@ -157,7 +157,12 @@ jobs:
           code=0
           xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- tests/e2e/specs/today/shots.spec.ts --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
           find e2e-results/output -type f \( -name 'off-*.png' -o -name 'on-*.png' -o -name gaps.json -o -name error-context.md \) -exec cp {} proof/ \; || true
-          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- tests/e2e/specs/today/align-task-rows.spec.ts --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/align.txt || code=$?
+          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- tests/e2e/specs/today/align-task-rows.spec.ts tests/e2e/specs/today/show-project-link.spec.ts --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/align.txt || code=$?
+          if [ "$code" != 0 ]; then
+            mkdir -p proof/failed
+            cp -R e2e-results/output proof/failed/ || true
+            find proof/failed -type d \( -name run -o -name home \) -prune -exec rm -rf {} +
+          fi
           exit "$code"
       - uses: actions/upload-artifact@v7
         if: always()
