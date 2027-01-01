@@ -45,6 +45,7 @@ Goals and projects
 - [Goal tree](./goal-tree.md)
 - [Project board](./project-board.md)
 - [Project screen](./project-screen.md)
+- [Talk about a project](./project-chat.md)
 - [What a project tells its AI](./project-instructions.md)
 
 AI

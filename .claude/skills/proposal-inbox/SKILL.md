@@ -118,7 +118,7 @@ record. A pass proves nothing under "Not covered".
 
 ## Which code a step stands for
 
-Synced with `885760ca`. Paths are under `src/features/goal/`.
+Synced with `f1718791`. Paths are under `src/features/goal/`.
 
 | Step | Code |
 | --- | --- |
@@ -128,7 +128,7 @@ Synced with `885760ca`. Paths are under `src/features/goal/`.
 | `Note` | `recordWrites` in `goalSession.ts` and `UnappliedProposalImporter.apply`. After a write, the list also records `preview.matched`. Recording can finish after a plugin stop. |
 | `Remove` | `consume` in `proposal/ProposalInbox.ts`, and the end of `UnappliedProposalImporter.apply`. |
 | `SaveLeftovers` | `proposal/UnappliedProposalWatcher.ts` waits for the claims in `ProposalInbox.ts`. The list opens a fresh preview and excludes recorded and matched items. |
-| `Matches` | `inspectNotes` in `proposal/UnappliedProposalImporter.ts` uses `proposal/proposalNoteMatch.ts`. For an undated task it needs one matching note with the right link and heading and a creation time at or after the proposal's modification time. |
+| `Matches` | `inspectNotes` in `proposal/UnappliedProposalImporter.ts` uses `proposal/proposalNoteMatch.ts`. When the list is opened with an unrecorded task while `Task` and `Tasks` both hold notes and none was chosen, `preview` asks for the folder before it calls `inspectNotes`. The scan every 30 seconds does not ask. For an undated task it needs one matching note with the right link and heading and a creation time at or after the proposal's modification time. |
 | `SendAgain`, `SendRevised` | `resumeSessionTask.ts` reuses the proposal path, even when starting again from the first message without a session ID. `watchProposal` in `proposal/ProposalInbox.ts` detects a rewrite. The conversation uses records and retry choices in `goalSession.ts` without matching notes. |
 
 After a change here, confirm each row, then move the commit above forward.
