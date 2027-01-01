@@ -1,3 +1,5 @@
+import fs from "node:fs"
+import path from "node:path"
 import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, enableAiTasks } from "../../helpers/aiTask"
 import { BotTask, DUE, TASK_NAME, TASK_PROMPT, chatsBegun, modesOfMessages, taskRuns } from "../../helpers/botTasks"
@@ -79,4 +81,36 @@ test.describe("A Bot does the work of a schedule at its time", () => {
       expect(taskRuns(vaultDir)).toEqual(["running"])
     })
   }
+
+  test("the user talks to the Bot while the AI of a schedule starts, and each has its own chat", async ({ obsidian, home }) => {
+    const { page, vaultDir } = obsidian
+    const canStart = path.join(home!, "can-start")
+    const QUESTION = "What is left this week?"
+    const agent = writeFakeAgent(home!, { startsWith: canStart, turns: [[reply("Moved three notes.")]], answersTo: { [QUESTION]: "Two tasks." } })
+    const task = await BotTask.make(page, agent, "manual")
+
+    expect(await task.lookAt(DUE + 1)).toBe("running")
+    await expect.poll(() => agent.received().filter(({ method }) => method === "initialize").length, { timeout: 20_000 }).toBe(1)
+
+    await botView(page).getByRole("button", { name: "Talk to the bot" }).click()
+    const chat = botView(page).locator(".ai-chat")
+    await chat.locator("textarea").fill(QUESTION)
+    await chat.locator("textarea").press("Enter")
+    expect(agent.messages()).toEqual([])
+    fs.writeFileSync(canStart, "")
+
+    await expect(chat.locator(".ai-chat__reply")).toHaveText("Two tasks.", { timeout: 20_000 })
+    await expect(chat.locator('[data-kind="user"]')).toHaveText(QUESTION)
+    await expect(chat.locator(".ai-chat-mode__trigger")).toHaveText("Auto")
+    await expect.poll(() => taskRuns(vaultDir), { timeout: 20_000 }).toEqual(["done"])
+    // The answer of the schedule's chat is in its run, and the user's is not.
+    await expect(botView(page).locator(".bot-run")).toContainText("Moved three notes.")
+    expect(chatsBegun(agent)).toBe(2)
+    // Each was sent once, in the mode of its own chat.
+    expect(agent.messages()).toHaveLength(2)
+    expect(modesOfMessages(agent).sort()).toEqual(["auto", "default"])
+    const ofSchedule = agent.messages().filter((message) => message.includes("started automatically at a scheduled time"))
+    expect(ofSchedule).toHaveLength(1)
+    expect(ofSchedule[0]).not.toContain(QUESTION)
+  })
 })
