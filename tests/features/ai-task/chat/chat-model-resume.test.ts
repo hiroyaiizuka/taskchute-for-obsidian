@@ -1902,3 +1902,143 @@ test.each(['sent', 'before reply', 'before handoff', 'crash', 'failure', 'erase'
     World.leave = previous
   }
 })
+
+const botStages = ['draft', 'opening', 'preparing', 'queued', 'handed']
+const botOperations = ['close', 'stop', 'die', 'off', 'fail', 'pane', 'reload', 'crash']
+const botCases = botStages.flatMap(stage => botOperations.filter(op => op !== 'fail' || stage === 'opening')
+  .flatMap(op => [false, true].map(edit => ({ stage, op, edit }))))
+
+test.each(botCases)('Bot ownership $stage $op edit=$edit', async ({ stage, op, edit }) => {
+  world.openPane(true)
+  await pass()
+  let pane = world.pane!
+  pane.find('.ai-chat__start-button')!.click()
+  await pass()
+  await send(pane, 'First question')
+  await send(pane, 'WAITS')
+  if (edit) await send(pane, 'SECOND')
+  pane.view['conversation']!.stopReply()
+  await pass()
+  world.manager!.stopRun(pane.view['chatTab']!.runId!)
+  await pass()
+  await botQueueAction(pane, 'Edit')
+  expect(pane.input!.value).toBe('WAITS')
+  let ready!: () => void
+  jest.spyOn(FakeAcpClient.prototype, 'start').mockImplementationOnce(function (this: FakeAcpClient) {
+    return new Promise<void>((resolve, reject) => {
+      ready = () => {
+        if (op === 'fail' || (op === 'die' && stage === 'opening')) return reject(new Error('Offline'))
+        this.isRunning = true
+        resolve()
+      }
+    })
+  })
+  writeCommand(pane, '/')
+  checkButton(pane)!.click()
+  await pass()
+  writeCommand(pane, 'WAITS')
+  const chat = pane.view['conversation']!
+  let prepared: (() => void) | undefined
+  if (stage === 'preparing') chat['deps'].instructions = () => new Promise(resolve => { prepared = () => resolve(undefined) })
+  if (stage !== 'opening') {
+    ready()
+    await pass()
+  }
+  if (stage === 'queued') {
+    chat.send({ text: 'Busy', attachments: [] }, 'user')
+    await pass()
+  }
+  if (stage !== 'draft') {
+    enterCommand(pane)
+    await pass()
+  }
+  if (edit) await botQueueAction(pane, 'Edit')
+  const count = (texts: string[], word: string) => texts.join('\n').split(word).length - 1
+  const received = () => world.processes.flatMap(agent => agent.messages)
+  const device = () => Object.values((storedBotDraft() ?? {}) as Record<string, string>)
+  const held = () => world.manager!['deps'].sessionState!.load().flatMap(s => s.record.waiting?.map(r => r.text) ?? [])
+  const copies = (texts: string[]) => ['WAITS', 'SECOND'].map(word => count(texts, word))
+  const expected = [1, edit ? 1 : 0]
+  expect(copies(device())).toEqual([stage === 'draft' || stage === 'opening' ? 1 : 0, expected[1]])
+  expect(copies(held())).toEqual([stage === 'queued' || stage === 'preparing' ? 1 : 0, 0])
+  expect(count(received(), 'WAITS')).toBe(stage === 'handed' ? 1 : 0)
+  if (stage === 'preparing') expect(prepared).toBeDefined()
+  if (stage === 'queued') expect(chat.queue.some(row => row.text === 'WAITS')).toBe(true)
+  const run = pane.view['chatTab']!.runId!
+  const id = pane.shown
+  const reopen = async () => {
+    if (!pane.input || pane.shown !== id) {
+      const row = pane.list.querySelector<HTMLElement>('.bot-view__chat[title="First question"]')
+      if (row) row.click()
+      else pane.view.openBotChat(id)
+      await pass()
+    }
+  }
+  const previous = World.leave
+  try {
+    if (op === 'close') {
+      pane.tabs.find(tab => tab.id === id)!.close!.click()
+      await pass()
+      ACTIONS.yes(world, pane)
+      await pass()
+      expect(pane.tabs.map(tab => tab.id)).not.toContain(id)
+    } else if (op === 'stop') world.manager!.stopRun(run)
+    else if (op === 'die') {
+      world.processes.at(-1)!.die()
+      if (stage === 'opening') ready()
+    } else if (op === 'fail') ready()
+    else if (op === 'off') {
+      world.turnOff()
+      await pass()
+      await world.turnOn()
+    } else if (op === 'pane') {
+      world.closePane()
+      await pass()
+      world.openPane(true)
+      await pass()
+      pane = world.pane!
+    }
+    await pass()
+    if (op !== 'pane') {
+      if (op === 'crash') World.leave = 'killed'
+      pane = await reloadBotModule()
+    }
+    await reopen()
+    const messages = (selector: string) => Array.from(pane.el.querySelectorAll(selector), el => el.textContent ?? '')
+    expect(copies([pane.input?.value ?? '', ...messages('.ai-chat__queued-text, .ai-chat__user-text')])).toEqual(expected)
+    expect(copies(received())).toEqual([stage === 'handed' ? 1 : 0, 0])
+    if (op === 'pane') {
+      if (stage === 'opening') ready()
+      prepared?.()
+      await pass()
+    }
+    for (let i = 0; i < 6; i++) {
+      world.processes.forEach(agent => agent.reply())
+      await pass()
+      if (/WAITS|SECOND/.test(pane.input?.value ?? '')) enterCommand(pane)
+      else {
+        const row = Array.from(pane.el.querySelectorAll<HTMLElement>('.ai-chat__queued:not(.has-warning)'))
+          .find(el => /WAITS|SECOND/.test(el.textContent ?? ''))
+        if (!row) {
+          const resume = pane.find<HTMLButtonElement>('.ai-chat__card.is-interrupted .mod-cta')
+          if (!resume || !/WAITS|SECOND/.test(pane.view['conversation']?.undelivered?.text ?? '')) break
+          resume.click()
+          await pass()
+          continue
+        }
+        const button = row.querySelector<HTMLButtonElement>('.ai-chat__queued-send') ?? row.querySelector<HTMLButtonElement>('[aria-label="Edit"]')
+        if (!button) break
+        button.click()
+      }
+      await pass()
+    }
+    world.processes.forEach(agent => agent.reply())
+    await pass()
+    expect(copies(received())).toEqual(expected)
+    expect(copies(device())).toEqual([0, 0])
+    expect(copies([pane.input?.value ?? '', ...messages('.ai-chat__queued-text')])).toEqual([0, 0])
+    expect(copies(messages('.ai-chat__user-text'))).toEqual(expected)
+  } finally {
+    World.leave = previous
+  }
+})

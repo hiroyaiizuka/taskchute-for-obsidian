@@ -3684,7 +3684,14 @@ export class AiTaskManager {
         sessionId: internal.record.sessionId,
         onWaiting: () => this.keepWaiting(internal),
       })
-      internal.chat.showEvents(internal.record.events, internal.record.undelivered, internal.record.requestHeld, internal.record.waiting)
+      const { events, waiting, origin, undelivered, requestHeld, taskPath, host, sessionId } = internal.record
+      // A crash during preparation left a provisional line as well as the actionable Bot row.
+      const last = events.at(-1)
+      const row = waiting?.[0]
+      const queued = !taskPath && !undelivered && row?.shown && row.evidence === 'notDelivered' &&
+        last?.kind === 'user-text' && !last.request && row.text === last.text &&
+        (origin?.bot ?? this.deps.chatThreads?.find(host, sessionId)?.bot)
+      internal.chat.showEvents(queued ? events.slice(0, -1) : events, undelivered, requestHeld, waiting)
       internal.chat.onChange(() => this.keepWaiting(internal))
     }
     return internal.chat
