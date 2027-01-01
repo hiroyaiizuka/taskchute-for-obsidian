@@ -937,3 +937,55 @@ test('a failed connection check gives the draft submitted while waiting back to 
   expect(pane.view['chatTab']!.resuming).toBeUndefined()
   expect(calls).toEqual([])
 })
+
+test.each([
+  ['cursor', '--force', true],
+  ['cursor', '--force', false],
+  ['antigravity', '--dangerously-skip-permissions', true],
+  ['antigravity', '--dangerously-skip-permissions', false],
+] as const)('%s resumes a task launched with %s without reapplying it (check first: %s)', async (host, flag, check) => {
+  world.manager?.dispose()
+  world = new World([host])
+  world.canRead = true
+  const file = Object.assign(new TFile(), { path: 'Tasks/T.md', basename: 'T', stat: { mtime: 10, size: 20, ctime: 1 } })
+  const manager = world.manager!
+  const deps = manager['deps']
+  const app = world['app']
+  const find = (path: string) => path === file.path ? file : null
+  Object.assign(app.vault, deps.app.vault, { getAbstractFileByPath: find, getFileByPath: find, cachedRead: async () => '' })
+  Object.assign(app.metadataCache, { getFileCache: (note: unknown) => note === file
+    ? { frontmatter: { taskId: '00000000-0000-4000-8000-000000000001', ai_task: true, ai_task_host: host, ai_task_args: flag } } : null })
+  deps.app = app
+  deps.listTaskNotes = () => [file]
+  deps.chatOriginProvider!.getOrigin = () => ({ project: COURSE })
+  const conversations = jest.spyOn(deps.chat!, 'createConversation')
+  const pane = await open()
+  const resume = jest.spyOn(pane.view['host'], 'resumeTask').mockImplementation(async chat => {
+    if (chat.taskPath !== file.path) return undefined
+    const session = { prompt: '', cwd: chat.cwd, resumeSessionId: chat.sessionId }
+    const prepared = await manager.prepareSessionRun(file, { host: chat.host, modelId: '', effort: 'automatic', mode: 'brainstorm', session })
+    return (await manager.startPreparedRun(prepared, {})).id
+  })
+  const run = await manager.startRun(file, { mode: 'chat', allowSkipPermissions: true })
+  await pass()
+  pane.view.openRun(run.id)
+  await pass()
+  await send(pane, 'First request')
+  world.processes[0].reply()
+  await pass()
+  manager.stopRun(run.id)
+  await pass()
+  expect(pane.view['conversation']?.sessionId).toBeTruthy()
+  if (check) {
+    writeCommand(pane, '/')
+    checkButton(pane)!.click()
+    await pass()
+    expect(resume).not.toHaveBeenCalled()
+    expect(world.processes.slice(1).flatMap(agent => agent.messages)).toEqual([])
+  }
+  await send(pane, '/review main')
+  expect(resume).toHaveBeenCalledTimes(1)
+  expect(conversations.mock.calls.map(([options]) => options.allowsEverything)).toEqual(check ? [true, false, false] : [true, false])
+  expect(world.processes.slice(1).flatMap(agent => agent.messages)).toEqual(['/review main'])
+  expect(manager.getActiveRunForTask(file.path)?.id).toBe(pane.view['chatTab']!.runId)
+})
