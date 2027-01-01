@@ -10,7 +10,7 @@ import type { BotNotes } from './botPrompt'
 import { AGENTS_NOTE, MEMORY_NOTE, SKILLS_FOLDER, SOUL_NOTE } from './botNoteNames'
 import { countField, readItemExchanges, readNoteParts, textField, viaField, writeNoteParts, type NoteParts } from './botNote'
 import type { JobChange } from './botJobChange'
-import { changeJobNote, giveJobId, inJobOrder, newBotJobs, newJobNote, originalJobs, readJobNote, type JobInput } from './botJobs'
+import { changeJobNote, giveJobId, inJobOrder, newBotJobs, newJobNote, normalizeJobChange, originalJobs, readJobNote, type JobInput } from './botJobs'
 import {
   targetOf,
   type Bot,
@@ -220,9 +220,12 @@ export class BotStore {
   // --- its schedules ---
 
   /** Throws when another schedule of the Bot has the name. */
-  async addJob(bot: Bot, job: JobInput): Promise<void> {
-    await this.makeJob(await this.withJobNotes(bot), job)
+  async addJob(bot: Bot, job: JobInput): Promise<BotJob> {
+    const id = await this.makeJob(await this.withJobNotes(bot), job)
     await this.reload()
+    const created = this.bot(bot.id)?.jobs.find((entry) => entry.id === id)
+    if (!created) throw new Error('The new schedule could not be read')
+    return created
   }
 
   /**
@@ -234,11 +237,12 @@ export class BotStore {
     const current = await this.withJobNotes(bot)
     const file = this.jobFile(current, job)
     const { name = job.name, ...rest } = change
+    const normalized = normalizeJobChange(rest)
     const path = `${current.room}/${JOBS_FOLDER}/${name}.md`
     if (name !== job.name && this.isTaken(path, file)) throw new JobNameTakenError(name)
     this.read.delete(file.path)
     await this.app.vault.process(file, (text) => {
-      const changed = changeJobNote(text, asShown ? mergeEdit<Partial<JobInput>>(job, rest, readJobNote(text, file.path)) : rest)
+      const changed = changeJobNote(text, asShown ? mergeEdit<Partial<JobInput>>(job, normalized, readJobNote(text, file.path)) : normalized)
       if (changed === null) throw new Error(`The properties of ${file.path} cannot be read`)
       return changed
     })
@@ -310,11 +314,13 @@ export class BotStore {
     }
   }
 
-  private async makeJob({ room }: Bot, job: JobInput): Promise<void> {
+  private async makeJob({ room }: Bot, job: JobInput): Promise<string> {
     const path = `${room}/${JOBS_FOLDER}/${job.name}.md`
     if (this.isTaken(path)) throw new JobNameTakenError(job.name)
+    const id = newId('job')
     await this.ensureFolder(`${room}/${JOBS_FOLDER}`)
-    await this.app.vault.create(path, newJobNote(newId('job'), job, new Date().toISOString()))
+    await this.app.vault.create(path, newJobNote(id, job, new Date().toISOString()))
+    return id
   }
 
   private freeJobName(room: string, name: string): string {
@@ -478,24 +484,56 @@ export class BotStore {
 
   // --- the runs ---
 
-  async addRun(bot: Bot, run: Pick<BotRun, 'kind' | 'status' | 'skipped'> & Partial<Pick<BotRun, 'name'>>, at = new Date()): Promise<string> {
+  async addRun(
+    bot: Bot,
+    run: Pick<BotRun, 'kind' | 'status' | 'skipped'> & Partial<Pick<BotRun, 'name' | 'aiTask' | 'chatRunId' | 'text'>>,
+    at = new Date(),
+  ): Promise<string> {
+    const { text = '', aiTask, chatRunId, ...rest } = run
     const runId = `${formatDate(at)}-${formatTime(at).replace(':', '')}-${newId('run')}`
     await this.ensureFolder(`${bot.room}/runs`)
     await this.app.vault.create(
       `${bot.room}/runs/${runId}.md`,
       writeNoteParts({
-        fields: { schemaVersion: SCHEMA_VERSION, runId, ...run, startedAt: at.toISOString(), endedAt: null, cards: 0, suggestions: 0 },
-        body: '',
+        fields: {
+          schemaVersion: SCHEMA_VERSION,
+          runId,
+          ...rest,
+          ...(aiTask ? { aiTask: true } : {}),
+          ...(chatRunId ? { chatRunId } : {}),
+          startedAt: at.toISOString(),
+          endedAt: run.status === 'skipped' ? at.toISOString() : null,
+          cards: 0,
+          suggestions: 0,
+        },
+        body: text,
       }),
     )
     await this.reload()
     return runId
   }
 
-  async endRun(bot: Bot, runId: string, end: Pick<BotRun, 'status' | 'text'> & Partial<Pick<BotRun, 'cards' | 'suggestions'>>): Promise<void> {
-    const { text, ...fields } = end
+  async setRunChat(bot: Bot, runId: string, chatRunId: string): Promise<void> {
     await this.changeNote(`${this.roomNow(bot) ?? bot.room}/runs/${runId}.md`, (note) => ({
-      fields: { ...note.fields, ...fields, endedAt: new Date().toISOString() },
+      fields: { ...note.fields, chatRunId },
+      body: note.body,
+    }))
+    await this.reload()
+  }
+
+  async endRun(
+    bot: Bot,
+    runId: string,
+    end: Pick<BotRun, 'status' | 'text'> & Partial<Pick<BotRun, 'cards' | 'suggestions' | 'chatRunId'>>,
+  ): Promise<void> {
+    const { text, chatRunId, ...fields } = end
+    await this.changeNote(`${this.roomNow(bot) ?? bot.room}/runs/${runId}.md`, (note) => ({
+      fields: {
+        ...note.fields,
+        ...fields,
+        ...(chatRunId ? { chatRunId } : {}),
+        endedAt: new Date().toISOString(),
+      },
       body: text,
     }))
     await this.reload()
@@ -834,6 +872,7 @@ function readRun({ fields, body }: NoteParts, file: TFile): BotRun | null {
   const startedAt = textField(fields, 'startedAt')
   if (!kind || !status || !startedAt) return null
   const { skipped } = fields
+  const chatRunId = textField(fields, 'chatRunId')
   return {
     runId: file.basename,
     kind,
@@ -843,7 +882,9 @@ function readRun({ fields, body }: NoteParts, file: TFile): BotRun | null {
     endedAt: textField(fields, 'endedAt'),
     cards: countField(fields, 'cards'),
     suggestions: countField(fields, 'suggestions'),
-    skipped: skipped === 'closed' || skipped === 'limit' || skipped === 'quota' ? skipped : null,
+    skipped: skipped === 'closed' || skipped === 'limit' || skipped === 'quota' || skipped === 'busy' ? skipped : null,
     text: body,
+    ...(fields['aiTask'] === true ? { aiTask: true } : {}),
+    ...(chatRunId ? { chatRunId } : {}),
   }
 }

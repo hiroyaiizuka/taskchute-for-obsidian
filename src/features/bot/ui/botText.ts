@@ -1,4 +1,4 @@
-import { getCurrentLocale, t } from '@/i18n'
+import { getCurrentLocale, t, type TranslationKey } from '@/i18n'
 import { parseTime } from '@/utils/date'
 import type { JobSchedule } from '../botSchedule'
 import { jobNameOf } from '../botJobs'
@@ -62,6 +62,7 @@ export function stateText(schedule: Pick<JobSchedule, 'on' | 'days' | 'times'>):
 export function jobText(schedule: Pick<BotJob, 'on' | 'days' | 'times' | 'problem'>): string {
   if (schedule.problem === 'times') return t('bot.schedule.unreadable', 'Its days or times cannot be read')
   if (schedule.problem === 'sameId') return t('bot.schedule.sameId', 'There is another note with the same ID')
+  if (schedule.problem === 'host') return t('bot.schedule.unknownHost' as TranslationKey, 'Choose Claude Code or Codex')
   return stateText(schedule)
 }
 
@@ -78,8 +79,10 @@ function runResult(run: BotRun): string[] {
     case 'failed':
       return [run.text || t('bot.run.failed', 'Stopped halfway')]
     case 'skipped':
+      if (run.skipped === 'busy') return [t('bot.run.busy' as TranslationKey, 'Did not start because the previous run was still active.')]
       if (run.skipped === 'limit') return [t('bot.run.limit', 'Today’s runs were used up')]
       if (run.skipped === 'quota') return [t('bot.run.quota', 'Did not run, nothing was left of the AI’s plan')]
+      if (run.aiTask) return [t('bot.run.late' as TranslationKey, 'Did not start because it was more than an hour late.')]
       return [t('bot.run.closed', 'Did not run, Obsidian was closed')]
     case 'done':
       return [
