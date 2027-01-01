@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: adca929f78dd3744af4f336917b47840065218bf
+  PRODUCT_SHA: e3517a719044b4e8a9112458095a817bc1780ff8
 jobs:
   full:
     name: shots-${{ matrix.side }}
@@ -53,44 +53,54 @@ jobs:
           npm run build
           export TASKCHUTE_E2E_SKIP_BUILD=1
           sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
-          cat > tests/e2e/specs/bots/shots853.spec.ts <<'SPEC'
-          // LEV-852・ホームチャットの「新しく始める」の撮影。コミットしない。流す時だけ tests/e2e/specs/bots/shots853.spec.ts へ写し、
-          //   npm run test:e2e -- specs/bots/shots853.spec.ts
-          // を打つ。画像は e2e-results/output/ の下。空のホーム、会話があるホーム、枠と背景を消すテーマCSS適用時、
-          // Bot画面の幅を狭くした時、幅400px、押した後を明暗で撮る。
+          cat > tests/e2e/specs/bots/shots855.spec.ts <<'SPEC'
+          // LEV-854・狭い幅と広い3列での入力欄の位置・余白の前後比較撮影。コミットしない。
+          // 流す時だけ tests/e2e/specs/bots/shots855.spec.ts へ写し、
+          //   npm run test:e2e -- specs/bots/shots855.spec.ts
+          // を打つ。画像と measurements.json は e2e-results/output/ の下。
+          // 土台（f17187911b6a397d191c7003fcdab6853498ab6e）で入力欄が画面外に切れていても最後まで落ちずに完走し、
+          // 各場面の入力欄下端・送信ボタン下端・画面高・下余白を measurements.json に残す。
+          import fs from "node:fs"
           import type { Locator, Page, TestInfo } from "@playwright/test"
           import { expect, test } from "../../fixtures"
-          import { enableAiTasks } from "../../helpers/aiTask"
-          import { botView, makeBot } from "../../helpers/bots"
-          import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
-          import { NoonClock } from "../../helpers/noonClock"
+          import { PLUGIN_ID, enableAiTasks } from "../../helpers/aiTask"
+          import { PROJECT, botView, makeBot } from "../../helpers/bots"
+          import { writeFakeAgent } from "../../helpers/fakeAgent"
+          import { createNotes } from "../../helpers/vault"
 
           test.use({ isolatedHome: true, language: "ja" })
 
-          // 変わる前の版では、確かめずに最初の2場面と、押した後だけを撮る。
-          const BEFORE = process.env.TC_BEFORE === "1"
+          const PAST_ONE = "先週の議事録を整理する"
+          const PAST_TWO = "公開前の案内文を見直す"
+          const LONG_PROMPT = "公開までの確認項目を詳しく並べてください"
+          const PROJECT_PROMPT = "講座サイトの進行状況をまとめてください"
+          const THREAD_PROMPT = "FAQ の草案を確認してください"
+          const LONG_REPLY = Array.from(
+            { length: 32 },
+            (_, index) => `${index + 1}. 確認項目 ${index + 1}: 受講開始日・視聴期限・案内メール・質問受付の導線を点検します。`,
+          ).join("\n\n")
 
-          const FIRST_PROMPT = "今日の優先タスクを整理して"
-          const FIRST_REPLY = "優先タスクを3件に整理しました。上から順に進められます。"
-          const CARRIED_DRAFT = "次の相談メモ"
+          type WidthMode = "420" | "580" | "wide"
 
-          const STRIPPED_THEME_ID = "lev852-stripped-button-theme"
-          const STRIPPED_THEME_CSS = `
-            body button:not(.mod-cta),
-            body button.clickable-icon,
-            .workspace-leaf-content button:not(.mod-cta),
-            .workspace-leaf-content button.clickable-icon {
-              border: none;
-              border-color: transparent;
-              background: transparent;
-              background-color: transparent;
-              box-shadow: none;
-            }
-          `
-
-          const chats = (page: Page) => botView(page).locator(".bot-view__chats")
-          const restartButton = (page: Page) => botView(page).locator(".bot-view__restart")
-          const tabsBar = (page: Page) => botView(page).locator(".ai-chat > .ai-chat__tabs")
+          interface ShotMeasurement {
+            shot: string
+            mode: WidthMode
+            viewportWidth: number
+            viewportHeight: number
+            botViewWidth: number
+            botViewBottom: number
+            mainTop: number
+            mainBottom: number
+            listHeight: number
+            bodyScrollHeight: number
+            bodyClientHeight: number
+            composerTop: number | null
+            composerBottom: number | null
+            sendBottom: number | null
+            clearanceFromMainBottom: number | null
+            composerInsideViewport: boolean
+            sendInsideViewport: boolean
+          }
 
           async function theme(page: Page, name: "dark" | "light"): Promise<void> {
             await page.evaluate((wanted) => {
@@ -99,137 +109,248 @@ jobs:
             await expect(page.locator("body")).toHaveClass(new RegExp(`theme-${name}`))
           }
 
-          async function setStrippedButtonTheme(page: Page, enabled: boolean): Promise<void> {
-            await page.evaluate(
-              ({ id, css, on }) => {
-                document.getElementById(id)?.remove()
-                if (!on) return
-                const style = document.createElement("style")
-                style.id = id
-                style.textContent = css
-                document.head.appendChild(style)
+          async function openRightChatSidebar(page: Page): Promise<void> {
+            await page.evaluate(async () => {
+              const workspace = window.app.workspace as unknown as {
+                leftSplit: { collapse(): void }
+                rightSplit: { collapsed: boolean; expand(): void; setSize(width: number): void }
+                getRightLeaf(split: boolean): { setViewState(state: object): Promise<void> }
+                revealLeaf(leaf: object): Promise<void>
+              }
+              workspace.leftSplit.collapse()
+              if (workspace.rightSplit.collapsed) workspace.rightSplit.expand()
+              workspace.rightSplit.setSize(300)
+              // Asking for a leaf again would add a second chat beside the first.
+              if (document.querySelector(".mod-right-split .ai-chat")) return
+              const leaf = workspace.getRightLeaf(false)
+              await leaf.setViewState({ type: "taskchute-ai-chat", active: true })
+              await workspace.revealLeaf(leaf)
+            })
+          }
+
+          async function setScreenMode(page: Page, view: Locator, mode: WidthMode, height: number): Promise<void> {
+            if (mode === "580") {
+              await page.setViewportSize({ width: 940, height })
+              await openRightChatSidebar(page)
+              await expect(page.locator(".mod-right-split .ai-chat")).toBeVisible()
+              const sample = (await view.boundingBox())!
+              const chrome = Math.max(0, 940 - Math.round(sample.width))
+              await page.setViewportSize({ width: 580 + chrome, height })
+              return
+            }
+            await page.evaluate(() => {
+              const workspace = window.app.workspace as unknown as {
+                leftSplit: { collapse(): void }
+                rightSplit: { collapse(): void }
+              }
+              workspace.leftSplit.collapse()
+              workspace.rightSplit.collapse()
+            })
+            await page.setViewportSize({ width: mode === "420" ? 420 : 1440, height })
+          }
+
+          async function measureAndShoot(
+            page: Page,
+            testInfo: TestInfo,
+            records: ShotMeasurement[],
+            name: string,
+            mode: WidthMode,
+            chatSelector: string,
+          ): Promise<void> {
+            const view = botView(page)
+            // Reset outer body scroll so the base build captures its true initial clipped position rather than an auto-scrolled offset.
+            await view.locator(".bot-view__body").evaluate((el) => {
+              el.scrollTop = 0
+            })
+
+            for (const color of ["dark", "light"] as const) {
+              await theme(page, color)
+              await view.locator(".bot-view__body").evaluate((el) => {
+                el.scrollTop = 0
+              })
+              await page.screenshot({ path: testInfo.outputPath(`${name}-${color}.png`), animations: "disabled" })
+            }
+
+            const measured = await page.evaluate(
+              ({ selector, shot, widthMode }) => {
+                const round = (value: number) => Math.round(value * 100) / 100
+                const root = document.querySelector<HTMLElement>(".bot-view")!
+                const body = root.querySelector<HTMLElement>(".bot-view__body")!
+                const list = root.querySelector<HTMLElement>(".bot-view__list")!
+                const main = root.querySelector<HTMLElement>(".bot-view__main")!
+                const chat = root.querySelector<HTMLElement>(selector)
+                const composer = chat?.querySelector<HTMLElement>(".ai-chat__composer") ?? null
+                const send = composer?.querySelector<HTMLElement>(".ai-chat__send") ?? null
+                const rootRect = root.getBoundingClientRect()
+                const listRect = list.getBoundingClientRect()
+                const mainRect = main.getBoundingClientRect()
+                const composerRect = composer && composer.offsetWidth > 0 ? composer.getBoundingClientRect() : null
+                const sendRect = send && send.offsetWidth > 0 ? send.getBoundingClientRect() : null
+                const vh = window.innerHeight
+                const vw = window.innerWidth
+                return {
+                  shot,
+                  mode: widthMode,
+                  viewportWidth: vw,
+                  viewportHeight: vh,
+                  botViewWidth: round(rootRect.width),
+                  botViewBottom: round(rootRect.bottom),
+                  mainTop: round(mainRect.top),
+                  mainBottom: round(mainRect.bottom),
+                  listHeight: round(listRect.height),
+                  bodyScrollHeight: body.scrollHeight,
+                  bodyClientHeight: body.clientHeight,
+                  composerTop: composerRect ? round(composerRect.top) : null,
+                  composerBottom: composerRect ? round(composerRect.bottom) : null,
+                  sendBottom: sendRect ? round(sendRect.bottom) : null,
+                  clearanceFromMainBottom: composerRect ? round(mainRect.bottom - composerRect.bottom) : null,
+                  composerInsideViewport: composerRect !== null && composerRect.bottom <= vh + 0.5 && composerRect.bottom <= rootRect.bottom + 0.5,
+                  sendInsideViewport: sendRect !== null && sendRect.bottom <= vh + 0.5 && sendRect.bottom <= rootRect.bottom + 0.5,
+                } satisfies ShotMeasurement
               },
-              { id: STRIPPED_THEME_ID, css: STRIPPED_THEME_CSS, on: enabled },
+              { selector: chatSelector, shot: name, widthMode: mode },
+            )
+            records.push(measured)
+            console.log(
+              `[shots855] ${measured.shot}: viewport=${measured.viewportWidth}x${measured.viewportHeight} botWidth=${measured.botViewWidth} listH=${measured.listHeight} composerBottom=${String(measured.composerBottom)} sendBottom=${String(measured.sendBottom)} clearance=${String(measured.clearanceFromMainBottom)} inView=${String(measured.composerInsideViewport)}`,
             )
           }
 
-          async function assertRestartButtonVisibleAndClearOfBorder(page: Page): Promise<void> {
-            const button = restartButton(page)
-            const bar = tabsBar(page)
-            await expect(button).toBeVisible()
-            const [buttonBox, barBox] = await Promise.all([button.boundingBox(), bar.boundingBox()])
-            expect(buttonBox).not.toBeNull()
-            expect(barBox).not.toBeNull()
-            expect(buttonBox!.y).toBeGreaterThanOrEqual(barBox!.y + 1)
-            expect(buttonBox!.y + buttonBox!.height).toBeLessThanOrEqual(barBox!.y + barBox!.height - 2)
-
-            const computed = await button.evaluate((el: Element) => {
-              const style = el.ownerDocument.defaultView!.getComputedStyle(el)
-              return {
-                borderTopWidth: style.borderTopWidth,
-                borderTopStyle: style.borderTopStyle,
-                borderTopColor: style.borderTopColor,
-                backgroundColor: style.backgroundColor,
-              }
-            })
-            expect(computed.borderTopWidth).toBe("1px")
-            expect(computed.borderTopStyle).toBe("solid")
-            expect(computed.borderTopColor).not.toBe("rgba(0, 0, 0, 0)")
-            expect(computed.backgroundColor).not.toBe("rgba(0, 0, 0, 0)")
-          }
-
-          const shooter = (page: Page, testInfo: TestInfo) => async (name: string, checkButton = false): Promise<void> => {
-            for (const color of ["dark", "light"] as const) {
-              await theme(page, color)
-              if (checkButton && !BEFORE) await assertRestartButtonVisibleAndClearOfBorder(page)
-              await page.screenshot({ path: testInfo.outputPath(`${name}-${color}.png`), animations: "disabled" })
-            }
-          }
-
-          async function addExtraTabs(page: Page, count: number): Promise<void> {
-            for (let index = 0; index < count; index += 1) {
-              await botView(page).locator(".ai-chat__new").click()
-              await page.locator(".menu-item", { hasText: "Claude" }).first().click()
-            }
-            await chats(page).locator(".bot-view__home").click()
-            await expect(chats(page).locator(".bot-view__home")).toHaveAttribute("aria-current", "true")
-          }
-
-          test("Start fresh hidden when empty, visible with frame and unbroken bottom border across themes and widths, and resets cleanly", async ({ obsidian, home }, testInfo) => {
-            test.setTimeout(240_000)
-            const { page } = obsidian
-            const shot = shooter(page, testInfo)
-
-            const clock = new NoonClock()
-            await clock.set(page)
+          test("LEV-854 composer visibility and clearance across 420px, 580px, wide 3-column, light/dark, history, long chat, project, and threads", async ({
+            obsidian: { page },
+            home,
+          }, testInfo) => {
+            test.setTimeout(360_000)
+            const records: ShotMeasurement[] = []
             const agent = writeFakeAgent(home!, {
               readable: true,
-              turns: [[reply(FIRST_REPLY)]],
+              answersTo: {
+                [PAST_ONE]: "議事録を整理しました。",
+                [PAST_TWO]: "案内文を見直しました。",
+                [LONG_PROMPT]: LONG_REPLY,
+                [PROJECT_PROMPT]: LONG_REPLY,
+                [THREAD_PROMPT]: "草案を確認しました。",
+              },
             })
             await enableAiTasks(page, agent.cli)
             await makeBot(page)
+            await page.evaluate(async (id) => {
+              const plugin = window.app.plugins.plugins[id] as { bots: { runner: { stopHere(): Promise<void> } } }
+              await plugin.bots.runner.stopHere()
+            }, PLUGIN_ID)
 
-            const input: Locator = botView(page).locator(".ai-chat__input")
-            await expect(chats(page).locator(".bot-view__home")).toHaveAttribute("aria-current", "true")
-            await expect(input).toBeVisible()
+            await createNotes(page, {
+              "Projects/Newsletter.md": "---\nstatus: in-progress\n---\n",
+              "Projects/Workshop.md": "---\nstatus: in-progress\n---\n",
+              "Projects/Archive review.md": "---\nstatus: in-progress\n---\n",
+            })
 
-            // 1. 空のホーム（書きかけだけの時も含め、ボタンは出ない）
-            if (!BEFORE) await expect(restartButton(page)).toHaveCount(0)
-            await input.fill("まだ送っていない書きかけ")
-            if (!BEFORE) await expect(restartButton(page)).toHaveCount(0)
-            await input.fill("")
-            await shot("01-empty-home")
+            // Prepare all conversations at wide 1440x950 first so setup succeeds identically on the unfixed base too.
+            await setScreenMode(page, botView(page), "wide", 950)
+            const view = botView(page)
+            const botChatSelector = ".bot-view__columns > .workspace-leaf-content .ai-chat__chat"
+            const botChat = view.locator(botChatSelector)
 
-            // 2. 会話があるホーム（通常幅・明暗）
-            await input.fill(FIRST_PROMPT)
-            await input.press("Enter")
-            await expect(botView(page).locator(".ai-chat__chat")).toContainText(FIRST_REPLY, { timeout: 30_000 })
-            await expect(restartButton(page)).toHaveText("新しく始める")
-            await shot("02-conversation-wide", true)
-            if (BEFORE) return
+            for (const prompt of [PAST_ONE, PAST_TWO]) {
+              await view.locator(".ai-chat__new").click()
+              await page.locator(".menu-item", { hasText: "Claude" }).first().click()
+              await botChat.locator("textarea.ai-chat__input").fill(prompt)
+              await botChat.locator("textarea.ai-chat__input").press("Enter")
+              await expect(botChat.locator(".ai-chat__reply")).toHaveCount(1)
+              await view.locator(".bot-view__chat-line", { hasText: prompt }).locator(".bot-view__chat-close").click()
+            }
 
-            // 3. ボタンの枠と背景を消すテーマを真似た CSS を当てた時（通常幅・明暗）
-            await setStrippedButtonTheme(page, true)
-            await shot("03-conversation-wide-stripped-theme", true)
-            await setStrippedButtonTheme(page, false)
+            await view.locator(".ai-chat__new").click()
+            await page.locator(".menu-item", { hasText: "Claude" }).first().click()
+            await botChat.locator("textarea.ai-chat__input").fill(LONG_PROMPT)
+            await botChat.locator("textarea.ai-chat__input").press("Enter")
+            await expect(botChat.locator(".ai-chat__reply")).toContainText("確認項目 32")
 
-            // 4. Bot の画面の幅を狭くしてアイコン形（compact）にした時（通常テーマ＋枠・背景消しテーマ・明暗）
-            await addExtraTabs(page, 2)
-            await page.setViewportSize({ width: 980, height: 820 })
-            await botView(page).evaluate((el: Element) => (el as HTMLElement).style.setProperty("--bot-side-width", "420px"))
-            await expect(restartButton(page)).toHaveClass(/ai-chat__icon-button/)
-            await shot("04-bot-narrow-icon", true)
-            await setStrippedButtonTheme(page, true)
-            await shot("05-bot-narrow-icon-stripped-theme", true)
-            await setStrippedButtonTheme(page, false)
-            await botView(page).evaluate((el: Element) => (el as HTMLElement).style.setProperty("--bot-side-width", "400px"))
+            const projectRow = view.locator(`.bot-view__row[data-project="${PROJECT}"]`)
+            await projectRow.locator(".bot-view__open").click()
+            const projectChat = view.locator(".project-conversation")
+            await projectChat.getByRole("textbox").fill(PROJECT_PROMPT)
+            await projectChat.locator(".ai-chat__send").click()
+            await expect(projectChat.getByRole("log").locator(".ai-chat__reply")).toContainText("確認項目 32")
 
-            // 5. 幅 400px（通常テーマ＋枠・背景消しテーマ・明暗）
-            await page.evaluate(() => (window.app.workspace as unknown as { leftSplit: { collapse(): void } }).leftSplit.collapse())
-            await page.setViewportSize({ width: 400, height: 800 })
-            await expect(restartButton(page)).toHaveClass(/ai-chat__icon-button/)
-            await shot("06-narrow-400", true)
-            await setStrippedButtonTheme(page, true)
-            await shot("07-narrow-400-stripped-theme", true)
-            await setStrippedButtonTheme(page, false)
+            await page.evaluate(
+              async ({ id, project, prompt }) => {
+                const { aiTaskManager } = window.app.plugins.plugins[id] as {
+                  aiTaskManager: { startAgentSession(options: Record<string, string>): Promise<unknown> }
+                }
+                const cwd = (window.app.vault.adapter as unknown as { getBasePath(): string }).getBasePath()
+                await aiTaskManager.startAgentSession({ project, host: "claude", name: "FAQ review", cwd, prompt })
+              },
+              { id: PLUGIN_ID, project: PROJECT, prompt: THREAD_PROMPT },
+            )
+            await expect(view.locator(".tc-threads__list .tc-threads__resting .tc-threads__open")).toHaveCount(1)
 
-            // 6. 「新しく始める」を押した後（書きかけ引き継ぎ・入力欄フォーカス・履歴への移動・知らせの表示）
-            await page.setViewportSize({ width: 1440, height: 900 })
-            await input.fill(CARRIED_DRAFT)
-            await restartButton(page).click()
-            await expect(restartButton(page)).toHaveCount(0)
-            await expect(input).toHaveValue(CARRIED_DRAFT)
-            await expect(input).toBeFocused()
-            await expect(chats(page).locator(".bot-view__all-chats")).toContainText("1")
-            await expect(page.locator(".notice")).toBeVisible()
-            await shot("08-after-start-fresh")
+            // Return to Bot view before starting the screenshot pass.
+            await view.locator(".bot-view__row[data-bot] .bot-view__open").first().click()
+            const historyToggle = view.locator(".bot-view__all-chats")
+            const homeRow = view.locator(".bot-view__home")
+            const longRow = view.locator(".bot-view__chat-line", { hasText: LONG_PROMPT }).locator(".bot-view__chat")
+
+            // 1. Bot view at 420px (short, history open, long, and low height 600px)
+            await setScreenMode(page, view, "420", 950)
+            if ((await historyToggle.getAttribute("aria-expanded")) === "true") await historyToggle.click()
+            await homeRow.click()
+            await measureAndShoot(page, testInfo, records, "01-bot-420-short", "420", botChatSelector)
+
+            await historyToggle.click()
+            await expect(view.locator(".bot-view__history-chat")).toHaveCount(2)
+            await measureAndShoot(page, testInfo, records, "02-bot-420-history", "420", botChatSelector)
+
+            await longRow.click()
+            await measureAndShoot(page, testInfo, records, "03-bot-420-long", "420", botChatSelector)
+
+            await setScreenMode(page, view, "420", 600)
+            await measureAndShoot(page, testInfo, records, "04-bot-420x600-long", "420", botChatSelector)
+
+            // 2. Bot view at ~580px with right sidebar open (short, history open, long)
+            await setScreenMode(page, view, "580", 950)
+            if ((await historyToggle.getAttribute("aria-expanded")) === "true") await historyToggle.click()
+            await homeRow.click()
+            await measureAndShoot(page, testInfo, records, "05-bot-580-short", "580", botChatSelector)
+
+            await historyToggle.click()
+            await expect(view.locator(".bot-view__history-chat")).toHaveCount(2)
+            await measureAndShoot(page, testInfo, records, "06-bot-580-history", "580", botChatSelector)
+
+            await longRow.click()
+            await measureAndShoot(page, testInfo, records, "07-bot-580-long", "580", botChatSelector)
+
+            // 3. Bot view at wide 3-column (1440x950)
+            await setScreenMode(page, view, "wide", 950)
+            await measureAndShoot(page, testInfo, records, "08-bot-wide-3col", "wide", botChatSelector)
+
+            // 4. Project conversation & Right thread across 420px, 580px, and wide 3-column
+            await projectRow.locator(".bot-view__open").click()
+            await expect(projectChat.locator("strong")).toHaveText("Course site")
+
+            for (const [index, mode] of (["420", "580", "wide"] as const).entries()) {
+              await setScreenMode(page, view, mode, 950)
+              await measureAndShoot(page, testInfo, records, `0${9 + index * 2}-project-${mode}`.replace(/^0(\d\d)/, "$1"), mode, ".project-conversation")
+
+              if (mode !== "wide") await view.locator(".bot-view__threads-toggle").click()
+              const resting = view.locator(".tc-threads__list .tc-threads__resting")
+              if ((await view.locator(".tc-threads__detail").count()) === 0) {
+                if (!(await resting.evaluate((el) => el.hasAttribute("open")))) await resting.locator("summary").click()
+                await resting.locator(".tc-threads__open").click()
+              }
+              await expect(view.locator(".tc-threads__detail .ai-chat__reply")).toContainText("草案を確認しました。")
+              await measureAndShoot(page, testInfo, records, `${10 + index * 2}-thread-${mode}`, mode, ".tc-threads__detail")
+              if (mode !== "wide") await view.locator(".bot-view__close-side").click()
+            }
+
+            fs.writeFileSync(testInfo.outputPath("measurements.json"), JSON.stringify(records, null, 2) + "\n", "utf8")
           })
           SPEC
           true
           mkdir -p proof
           [[ "$SIDE" == after ]] || export TC_BEFORE=1
           code=0
-          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- tests/e2e/specs/bots/shots853.spec.ts --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
+          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- tests/e2e/specs/bots/shots855.spec.ts $([[ "$SIDE" == after ]] && echo tests/e2e/specs/bots/keep-composer-in-view.spec.ts) --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
           find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
             d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
           done || true

@@ -15368,51 +15368,20 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   display: none;
 }
 
-.bot-view__main .ai-chat__tab-row > button.bot-view__restart {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+.bot-view__main button.bot-view__restart {
   flex: none;
-  box-sizing: border-box;
-  width: 28px;
-  height: calc(100% - 6px);
-  min-height: 0;
   margin-inline-start: auto;
-  padding: 0;
-  border: 1px solid var(--background-modifier-border);
-  border-radius: var(--radius-s);
-  background: var(--background-primary);
-  box-shadow: none;
-  color: var(--text-normal);
   font-size: var(--font-ui-smaller);
-  line-height: 1;
   white-space: nowrap;
-  cursor: pointer;
 }
 
-.bot-view__main .ai-chat__tab-row > button.bot-view__restart:not(.ai-chat__icon-button) {
-  width: auto;
+.bot-view__main button.bot-view__restart:not(.ai-chat__icon-button) {
   padding-inline: var(--size-4-2);
 }
 
-.bot-view__main .ai-chat__tab-row > button.bot-view__restart:hover {
-  border-color: var(--background-modifier-border-hover);
-  background: var(--background-modifier-hover);
-  color: var(--text-normal);
-}
-
-.bot-view__main .ai-chat__tab-row > button.bot-view__restart:active {
-  border-color: var(--background-modifier-border-hover);
-  background: var(--background-modifier-active-hover);
-}
-
-.bot-view__main .ai-chat__tab-row > button.bot-view__restart:focus-visible {
-  border-color: var(--background-modifier-border-focus);
-  box-shadow: var(--tc-focus-ring);
-}
-
-body.is-mobile .bot-view__main .ai-chat__tab-row > button.bot-view__restart {
+body.is-mobile .bot-view__main button.bot-view__restart {
   min-width: 44px;
+  min-height: 44px;
 }
 
 .ai-chat__tabs .bot-view__bar > button.ai-chat__icon-button,
@@ -16508,34 +16477,30 @@ body:not(.is-mobile) .bot-view__side :is(.bot-row__reason, .bot-row__when, .bot-
   justify-content: flex-end;
 }
 
-/* Narrow: the list is over the rest, and all of it scrolls together. */
+/* Narrow: the list is over the rest; each scrolls in itself and the list shrinks first. */
 @container taskchute-bot (max-width: 600px) {
   .bot-view__body {
     flex-direction: column;
-    overflow-y: auto;
+    overflow: hidden;
   }
 
   .bot-view__list {
-    flex: 0 0 auto;
+    flex: 0 1 auto;
+    min-height: 0;
+    max-height: clamp(0px, calc(100% - 280px), 40%);
+    overflow: hidden;
     border-inline-end: none;
     border-bottom: 1px solid var(--background-modifier-border);
   }
 
   .bot-view__main {
-    flex: 1 0 auto;
-    overflow: visible;
+    flex: 1 1 0;
+    min-height: 0;
     padding: 16px;
   }
 
   .is-mobile .bot-view__rows {
     padding-bottom: 16px;
-  }
-
-  /* As high as the screen, so that its own button stays at the bottom of it. */
-  .bot-view__main.is-project,
-  .bot-view__main.has-threads,
-  .bot-view__main.is-bot {
-    flex: 0 0 100%;
   }
 
   .bot-view__body > .taskchute-resize-handle {
@@ -16995,7 +16960,7 @@ body:not(.is-mobile) .bot-view__side :is(.bot-row__reason, .bot-row__when, .bot-
 }
 
 body:not(.is-mobile, .is-phone, .is-tablet) :is(.ai-chat__bottom:not(:only-child), .project-conversation) {
-  padding-block-end: var(--ai-chat-clearance, 12px);
+  padding-block-end: var(--ai-chat-clearance, 17px);
 }
 
 .tc-threads__slot > .tc-threads__requests:not(:empty) {
