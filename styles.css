@@ -14901,6 +14901,11 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   min-height: 100%;
 }
 
+/* The composer already shows focus on its outer edge. */
+.project-conversation .ai-chat__composer > textarea.ai-chat__input:focus {
+  outline: none;
+}
+
 /* A project row also holds attachment checks and a cancel action. */
 .project-conversation .ai-chat__queue:not(:empty) {
   margin-block-start: var(--ai-chat-space);

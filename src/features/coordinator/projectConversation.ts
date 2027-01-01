@@ -319,7 +319,7 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
       if (applying) {
         const active = chat
         if (resend) el.createSpan({ cls: 'ai-chat__queued-label', text: t('projectConversation.applying') })
-        textButton(el, t('aiChat.cancel'), () => {
+        textButton(el, t('projectConversation.dontSend'), () => {
           if (pending !== row.id || active !== chat) return
           pending = undefined
           draw()
@@ -345,7 +345,9 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
       }
       if (readOnly) continue
       if (row.needsImage) imageButton(el, row.id)
-      textButton(el, resend ? t('aiChat.unsent.resend') : t('aiChat.sendNow'), () => start(row.id), 'ai-chat__queued-send')
+      if (resend || !applying) {
+        textButton(el, resend ? t('aiChat.unsent.resend') : t('aiChat.sendNow'), () => start(row.id), 'ai-chat__queued-send')
+      }
       textButton(el, t('aiChat.unsent.discardConfirm'), () => {
         const choice = view && store.discard(view, { rowId: row.id })
         if (choice?.status !== 'confirmDiscard') return fail()

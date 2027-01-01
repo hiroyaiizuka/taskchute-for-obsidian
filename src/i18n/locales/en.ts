@@ -2197,6 +2197,7 @@ export const en = {
     replaceImage: "Replace image",
     imageReplaced: "Only the last image is attached. You can send one image per message.",
     applying: "Applying settings",
+    dontSend: "Don't send",
     modelUnconfirmed: "The AI did not confirm the selected model. Choose a model again.",
     reload: "To check the settings before sending, reload Obsidian.",
   },

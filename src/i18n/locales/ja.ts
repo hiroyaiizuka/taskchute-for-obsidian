@@ -2190,6 +2190,7 @@ export const ja = {
     replaceImage: "画像を差し替える",
     imageReplaced: "最後の画像だけを添付しました。1件につき1枚まで送れます。",
     applying: "反映待ち",
+    dontSend: "送信をやめる",
     modelUnconfirmed: "選んだモデルの反映を確認できませんでした。モデルを選び直してください。",
     reload: "送信前に設定を確認するため、Obsidian を再読み込みしてください。",
   },
