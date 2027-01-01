@@ -4104,3 +4104,73 @@ describe('closing a returned message after changing its contents or destination'
     expect(sent()).toEqual([])
   })
 })
+
+test.each(['project', 'automatic', 'task'])('× after checking retains returned text once (%s)', async source => {
+  if (source === 'automatic') {
+    share()
+    await openRight()
+    const run = await w.manager!.startAgentSession({ host: 'claude', cwd: '/vault', name: 'Goal', prompt: 'automatic request' })
+    await w.pass(500)
+    w.pane!.view.openRun(run.id)
+    await answer()
+  } else await start(source === 'project' ? 'a past chat of a project' : 'a past chat of a task')
+  if (source === 'task') {
+    await type('/')
+    await press(button('Connect to check'), 'check')
+    jest.spyOn(w.pane!.view['host'], 'resumeTask').mockResolvedValueOnce(null)
+    await say('Return this')
+  } else {
+    await say('Working')
+    await say('Return this')
+    w.reload()
+    share()
+    await w.pass(1500)
+    await type('/')
+    await press(button('Connect to check'), 'check')
+  }
+  const before = sent()
+  expect(w.pane!.input!.value).toContain('Return this')
+  expect(before).not.toContain('Return this')
+  await close()
+  await restart()
+  expect(copies()).toHaveLength(1)
+  await openRow()
+  expect(w.pane!.input!.value.split('Return this')).toHaveLength(2)
+  expect(waiting().join()).not.toContain('Return this')
+  expect(sent()).toEqual(before)
+})
+
+test.each(['a new chat', 'a new chat of a task'])('the other pane closes %s during preparation', async kind => {
+  await start(kind)
+  if (kind === 'a new chat') {
+    await say('Initial')
+    ACTIONS.reply(w)
+    await w.pass(500)
+  }
+  const first = w.pane!
+  const run = live()!
+  const chat = first.view['conversation']!
+  chat['owesInstructions'] = true
+  chat['deps'].instructions = jest.fn(() => new Promise<undefined>(() => {}))
+  await openRight()
+  w.pane!.view.openRun(run.id)
+  await w.pass(500)
+  expect(w.pane!.view['conversation']).toBe(chat)
+  w.panes.reverse()
+  await say('PENDING')
+  expect(chat['deps'].instructions).toHaveBeenCalled()
+  w.panes.reverse()
+  await close()
+  expect(w.manager!.getRun(run.id)).toBeUndefined()
+  const original = World.leave
+  try {
+    World.leave = 'killed'
+    await restart()
+    if (copies().length) await openRow()
+    const kept = [w.pane!.input?.value, ...waiting(), ...all('.ai-chat__user-text').map(el => el.textContent)]
+    expect(kept.join('\n').split('PENDING')).toHaveLength(2)
+    expect(sent()).not.toContain('PENDING')
+  } finally {
+    World.leave = original
+  }
+})

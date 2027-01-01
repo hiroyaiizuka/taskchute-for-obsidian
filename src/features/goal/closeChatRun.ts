@@ -11,7 +11,7 @@ export function pendingChatStops(plugin: object): Iterable<Promise<void>> {
 }
 
 /** Stops the timer a chat was started with, and its AI, and closes the chat. */
-export async function closeChatRun(plugin: SessionTaskEndPlugin, runId: string): Promise<void> {
+export async function closeChatRun(plugin: SessionTaskEndPlugin, runId: string, cancelStart?: boolean): Promise<void> {
   const manager = plugin.aiTaskManager as AiTaskManager | undefined
   const record = manager?.getRun(runId)
   if (!manager || !record) return
@@ -19,7 +19,7 @@ export async function closeChatRun(plugin: SessionTaskEndPlugin, runId: string):
   if (record.taskPath && plugin.taskChuteViews && !record.origin?.bot) {
     const stops = pending.get(plugin) ?? new Set<Promise<void>>()
     pending.set(plugin, stops)
-    const stop = stopTaskOfRun(plugin, record, { closedAt: new Date() })
+    const stop = stopTaskOfRun(plugin, record, { closedAt: new Date(), cancelStart })
     stops.add(stop)
     try {
       await stop

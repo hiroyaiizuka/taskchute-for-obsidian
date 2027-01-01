@@ -902,3 +902,88 @@ test('only a Bot chat gets the question in the right sidebar', async () => {
   await world.pass(500)
   expect(pane.find('.ai-chat__start')?.textContent).toContain('Where shall we start?')
 })
+
+test('a failed slash check returns the first Bot message and restores the greeting', async () => {
+  const pane = await open()
+  await add(pane)
+  world.holding = 'new:codex'
+  write(pane, '/')
+  pane.find('.ai-chat__slash-check')!.click()
+  await world.pass(500)
+  expect(pane.el.textContent).toContain('Where shall we start?')
+  await send(pane, 'Ready')
+  expect(pane.el.textContent).not.toContain('Where shall we start?')
+  world.holding = null
+  world.waits.find(wait => wait.what === 'start')!.answer(false)
+  await world.pass(500)
+  expect(pane.el.textContent).toContain('Where shall we start?')
+  expect(pane.input!.value).toBe('Ready')
+  expect(world.processes.flatMap(agent => agent.messages)).toEqual([])
+})
+
+async function closeFirstBotMessages(stage: string, second: boolean) {
+  const pane = await open()
+  const startup = jest.spyOn(AgentProcess.prototype, 'newSession')
+  if (stage === 'opening') startup.mockImplementationOnce(() => new Promise(() => {}))
+  pane.find('.ai-chat__start-button')!.click()
+  await world.pass(500)
+  startup.mockRestore()
+  const chat = pane.view['conversation']!
+  chat['deps'].instructions = jest.fn(() => new Promise<undefined>(() => {}))
+  await send(pane, 'FIRST')
+  if (second) await send(pane, 'SECOND')
+  if (stage === 'queued') {
+    chat.stopReply()
+    await world.pass(500)
+    expect(chat.queue.map(d => d.text)).toEqual(second ? ['FIRST', 'SECOND'] : ['FIRST'])
+  }
+  if (stage === 'opening') expect(chat.phase.kind).toBe('opening')
+  else expect(chat['deps'].instructions).toHaveBeenCalled()
+  const id = pane.shown
+  pane.tabs.find(t => t.id === id)!.close!.click()
+  await world.pass(500)
+  Array.from(world.confirm!.querySelectorAll('button')).find(button => button.textContent === 'Stop and close')!.click()
+  await world.pass(500)
+  expect(pane.tabs.map(t => t.id)).not.toContain(id)
+  return pane
+}
+
+const firstMessages = ['preparing', 'opening', 'queued'].flatMap(stage =>
+  [false, true].flatMap(second => ['new', 'pane'].map(exit => ({ stage, second, exit }))))
+
+test.each(firstMessages)('first Bot messages after closing during $stage second=$second then $exit', async ({ stage, second, exit }) => {
+  let pane = await closeFirstBotMessages(stage, second)
+  if (exit === 'pane') {
+    world.closePane()
+    pane = await open()
+  }
+  await add(pane)
+  const sent = () => world.processes.flatMap(agent => agent.messages)
+  const text = second ? 'FIRST\nSECOND' : 'FIRST'
+  expect(sent()).toEqual([])
+  expect(pane.input!.value).toBe(text)
+  pane.input!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
+  await world.pass(500)
+  expect(sent()).toEqual([text])
+  expect(pane.input!.value).toBe('')
+  expect(world['storage'].get('taskchute-plus.ai-chat-drafts.v1')).toBeUndefined()
+})
+
+test('after a delivered first Bot message the next one belongs only to the original chat', async () => {
+  world.canRead = true
+  const pane = await open()
+  await add(pane)
+  await send(pane, 'Delivered')
+  await send(pane, 'Not delivered')
+  const id = pane.shown
+  pane.tabs.find(t => t.id === id)!.close!.click()
+  await world.pass(500)
+  Array.from(world.confirm!.querySelectorAll('button')).find(button => button.textContent === 'Stop and close')!.click()
+  await world.pass(500)
+  await add(pane)
+  expect(pane.input!.value).toBe('')
+  pane.view.openBotChat(id)
+  await world.pass(500)
+  expect(pane.input!.value).toBe('Not delivered')
+  expect(world.processes.flatMap(p => p.messages)).toEqual(['Delivered'])
+})
