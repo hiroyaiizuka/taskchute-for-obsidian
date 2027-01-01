@@ -15621,6 +15621,11 @@ details:not([open]) > summary.tc-section-heading > .tc-section-heading__arrow {
   overflow-wrap: anywhere;
 }
 
+/* Turned at the spaces beside each "·", and not within a word. */
+.bot-row.is-task > .bot-row__text > .bot-row__how {
+  word-break: keep-all;
+}
+
 .bot-row__how,
 .bot-run__head {
   color: var(--text-muted);

@@ -49,6 +49,11 @@ export function readJobChanges(value: unknown, jobs: readonly BotJob[]): JobChan
   return changes
 }
 
+/** Whether any of it is of a schedule that works with tools, which only the user changes. */
+export function isOfTask(value: unknown, jobs: readonly BotJob[]): boolean {
+  return isObject(value) && jobs.some(({ id, kind }) => kind === 'ai-task' && id in value)
+}
+
 function readNew(given: unknown): JobInput | null {
   if (!isObject(given) || isUserOnly(given)) return null
   const { name } = given

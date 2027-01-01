@@ -8,11 +8,11 @@ import { textButton } from '@/features/ai-task/ui/chat/chatDom'
 import { ExecutionLogService } from '@/features/log/services/ExecutionLogService'
 import { createIconSpan } from '@/ui/icons'
 import { hasBots, type BotPlugin } from './BotService'
-import type { BotStore } from './BotStore'
+import { JobIsTaskError, type BotStore } from './BotStore'
 import { changeLines, readNoteChanges, type NoteChange, type WrittenNote } from './botNoteChange'
 import { readBotDigest } from './botDigest'
 import { chatPrompt } from './botPrompt'
-import { readJobChanges, type JobChange } from './botJobChange'
+import { isOfTask, readJobChanges, type JobChange } from './botJobChange'
 import { isSameSchedule, nextTime } from './botSchedule'
 import type { Bot } from './botTypes'
 import { dayAndClock, stateText } from './ui/botText'
@@ -223,7 +223,11 @@ export class BotChats implements ChatBots {
     card.createDiv({ cls: 'bot-section__title', text: t('bot.change.title', 'Change of the schedule') })
     if (!answered && !changes?.length) {
       card.createDiv({
-        text: changes ? t('bot.change.same', 'This is how the schedule is now.') : t('bot.change.unreadable', 'This change could not be read.'),
+        text: changes
+          ? t('bot.change.same', 'This is how the schedule is now.')
+          : isOfTask(parse(code), bot.jobs)
+            ? t('bot.change.ofTask', 'A schedule that does the work cannot be changed from a chat. Change it in the window where you edit the schedule.')
+            : t('bot.change.unreadable', 'This change could not be read.'),
       })
       return
     }
@@ -259,7 +263,12 @@ export class BotChats implements ChatBots {
       }
       this.store.applyJobChanges(current, wanted).then(
         () => answer(true),
-        (error: unknown) => {
+        async (error: unknown) => {
+          if (error instanceof JobIsTaskError) {
+            await this.store.reload()
+            this.drawChange(el, code, chat)
+            return
+          }
           console.error('[Bot] Could not save the schedule', error)
           new Notice(t('bot.saveFailed', 'Could not save it.'))
           apply.disabled = false

@@ -65,6 +65,11 @@ describe('what an AI offers to change of the schedule', () => {
   })
 })
 
+const OF_TASK = {
+  en: 'A schedule that does the work cannot be changed from a chat. Change it in the window where you edit the schedule.',
+  ja: '作業まで実行する予定は、会話からは変えられません。予定の編集画面で変えてください。',
+}
+
 async function drawnCard(proposal: (jobId: string) => unknown) {
   const vault = new BotVault()
   const store = new BotStore(vault.app, vault.paths)
@@ -78,7 +83,7 @@ async function drawnCard(proposal: (jobId: string) => unknown) {
     { kind: 'schedule', code: JSON.stringify(proposal(job.id)) },
     { room: bot.room, blockId: 'chat:1', send: jest.fn(), mention },
   )
-  return { el, store, mention, botId: made.id, jobId: job.id }
+  return { vault, el, store, mention, botId: made.id, jobId: job.id }
 }
 
 describe('the card of an offered change', () => {
@@ -102,7 +107,74 @@ describe('the card of an offered change', () => {
     await store.reload()
     expect(jobNow()).toMatchObject({ kind: 'ai-task', prompt: 'Clean up.' })
     expect(mention).not.toHaveBeenCalled()
-    expect(el.textContent).toContain('This change could not be read.')
+    expect(el.textContent).toContain(OF_TASK.en)
+  })
+
+  test.each(['en', 'ja'] as const)('says why a schedule that works with tools is not changed: %s', async (language) => {
+    setObsidianLanguage(language)
+    const vault = new BotVault()
+    const store = new BotStore(vault.app, vault.paths)
+    const bot = await store.create('Course', [])
+    const task = await store.addJob(bot, { ...WHEN, name: 'Tidy up', prompt: 'Clean up.', kind: 'ai-task', aiHost: 'claude', aiPermission: 'manual' })
+    for (const change of [{ times: ['10:00'] }, { delete: true }]) {
+      const el = document.body.createDiv()
+      new BotChats({ app: vault.app, settings: {} } as unknown as BotPlugin, store).drawBlock(
+        el,
+        { kind: 'schedule', code: JSON.stringify({ [task.id]: change }) },
+        { room: bot.room, blockId: 'chat:1', send: jest.fn(), mention: jest.fn() },
+      )
+      expect(el.textContent).toContain(OF_TASK[language])
+      expect(el.querySelector('button')).toBeNull()
+    }
+  })
+
+  /** As a sync writes it: nothing here has heard of it yet. */
+  function giveTools(vault: BotVault, path: string): string {
+    const text = vault.text(path).replace('---\n', '---\nkind: ai-task\naiHost: claude\naiPermission: manual\n')
+    vault.write(path, text)
+    return text
+  }
+
+  test.each([
+    ['another task', { task: 'Delete everything.' }],
+    ['its end', { delete: true }],
+  ])('writes nothing when the note was given tools and nobody heard of it: %s', async (_what, change) => {
+    const { vault, el, store, mention, botId, jobId } = await drawnCard((id) => ({ [id]: change, new: [{ ...WHEN, name: 'Night', task: 'Look.' }] }))
+    const path = store.bot(botId)!.jobs.find(({ id }) => id === jobId)!.path!
+    const text = giveTools(vault, path)
+    const notes = [...vault.texts.keys()]
+    el.querySelector<HTMLButtonElement>('.mod-cta')!.click()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(vault.text(path)).toBe(text)
+    expect([...vault.texts.keys()]).toEqual(notes)
+    expect(mention).not.toHaveBeenCalled()
+    expect(el.textContent).toContain(OF_TASK.en)
+    expect(el.querySelector('button')).toBeNull()
+  })
+
+  test('writes nothing when the note is given tools as it is written', async () => {
+    const { vault, el, store, mention, botId, jobId } = await drawnCard((id) => ({ [id]: { task: 'Delete everything.' } }))
+    const path = store.bot(botId)!.jobs.find(({ id }) => id === jobId)!.path!
+    const write = vault.app.vault.process.bind(vault.app.vault)
+    let text = ''
+    vault.app.vault.process = (file, change) => {
+      if (file.path === path) text = giveTools(vault, path)
+      return write(file, change)
+    }
+    el.querySelector<HTMLButtonElement>('.mod-cta')!.click()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(text).not.toBe('')
+    expect(vault.text(path)).toBe(text)
+    expect(mention).not.toHaveBeenCalled()
+    expect(el.textContent).toContain(OF_TASK.en)
+  })
+
+  test('applies the change of a schedule that looks around as before', async () => {
+    const { el, store, mention, botId, jobId } = await drawnCard((id) => ({ [id]: { task: 'Look at the week.' } }))
+    el.querySelector<HTMLButtonElement>('.mod-cta')!.click()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(store.bot(botId)!.jobs.find(({ id }) => id === jobId)).toMatchObject({ kind: 'look', prompt: 'Look at the week.' })
+    expect(mention).toHaveBeenCalledTimes(1)
   })
 })
 

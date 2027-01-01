@@ -311,6 +311,104 @@ describe('BotJobModal AI schedule form', () => {
     expect(effectiveJobPermission(app, bot.id, saved)).toBe('skip-permissions')
   })
 
+  describe('a schedule whose note came to say skip permissions by another hand', () => {
+    async function openFound() {
+      const env = await createEnv()
+      setSkipPermissionsAllowedOnThisDevice(env.app, true)
+      const job = await env.store.addJob(env.bot, {
+        name: 'Found',
+        prompt: 'Close finished tasks.',
+        on: true,
+        days: [1],
+        times: ['09:00'],
+        kind: 'ai-task',
+        aiHost: 'claude',
+        aiPermission: 'skip-permissions',
+      })
+      const now = () => env.store.bot(env.bot.id)!.jobs.find(({ id }) => id === job.id)!
+      const permission = () => effectiveJobPermission(env.app, env.bot.id, now())
+      const { root } = openScheduleModal(env.app, env.store, env.bot, now())
+      const time = root.querySelector<HTMLInputElement>('.bot-job-modal__time input[type="time"]')!
+      time.value = '10:30'
+      time.dispatchEvent(new Event('input'))
+      const choose = (value: string) => {
+        const select = root.querySelector<HTMLSelectElement>('.ai-task-exec-mode')!
+        select.value = value
+        select.dispatchEvent(new Event('change'))
+      }
+      return { ...env, root, now, permission, choose }
+    }
+
+    test('is not saved with another time before the user allows it, though the computer allows it', async () => {
+      const { root, now, permission } = await openFound()
+      expect(permission()).toBe('auto')
+
+      confirmModal.mockResolvedValueOnce(false)
+      await submitForm(root)
+      expect(confirmModal).toHaveBeenCalledTimes(1)
+      expect(confirmModal.mock.calls[0][1]).toMatchObject({ title: 'Run "Found" with skip permissions?', destructive: true })
+      expect(root.isConnected).toBe(true)
+      expect(now().times).toEqual(['09:00'])
+      expect(permission()).toBe('auto')
+
+      confirmModal.mockResolvedValueOnce(true)
+      await submitForm(root)
+      expect(confirmModal).toHaveBeenCalledTimes(2)
+      expect(root.isConnected).toBe(false)
+      expect(now().times).toEqual(['10:30'])
+      expect(permission()).toBe('skip-permissions')
+    })
+
+    test('is saved without a question once the user chose it here', async () => {
+      const { root, now, permission, choose } = await openFound()
+      choose('manual')
+      choose('skip-permissions')
+      await submitForm(root)
+      expect(confirmModal).not.toHaveBeenCalled()
+      expect(now().times).toEqual(['10:30'])
+      expect(permission()).toBe('skip-permissions')
+    })
+
+    test('is saved without a question with a narrower permission', async () => {
+      const { root, now, choose } = await openFound()
+      choose('auto')
+      await submitForm(root)
+      expect(confirmModal).not.toHaveBeenCalled()
+      expect(now()).toMatchObject({ times: ['10:30'], aiPermission: 'auto' })
+    })
+
+    test('is saved without a question when it was allowed here before', async () => {
+      const first = await openFound()
+      confirmModal.mockResolvedValueOnce(true)
+      await submitForm(first.root)
+      confirmModal.mockClear()
+
+      const { root } = openScheduleModal(first.app, first.store, first.bot, first.now())
+      const time = root.querySelector<HTMLInputElement>('.bot-job-modal__time input[type="time"]')!
+      time.value = '11:00'
+      time.dispatchEvent(new Event('input'))
+      await submitForm(root)
+      expect(confirmModal).not.toHaveBeenCalled()
+      expect(first.now().times).toEqual(['11:00'])
+      expect(first.permission()).toBe('skip-permissions')
+    })
+  })
+
+  test('says in Japanese what Codex may do by hand', async () => {
+    setObsidianLanguage('ja')
+    const { app, store, bot } = await createEnv()
+    const { root } = openScheduleModal(app, store, bot)
+    wayButton(root, 'ai-task').click()
+    root.querySelector<HTMLButtonElement>('.ai-task-agent-card[data-ai-host="codex"]')!.click()
+    const select = root.querySelector<HTMLSelectElement>('.ai-task-exec-mode')!
+    select.value = 'manual'
+    select.dispatchEvent(new Event('change'))
+    expect(select.selectedOptions[0].text).toBe('マニュアル')
+    expect(root.querySelector('.bot-job-modal__mode-desc')?.textContent).toBe(
+      '作業フォルダ内は編集できます。外への書き込みや通信は確認します。',
+    )
+  })
+
   test('a Bot chat proposal cannot create a skip-permissions schedule or preserve skip-permissions after editing its prompt', async () => {
     const { app, store, bot } = await createEnv()
     setSkipPermissionsAllowedOnThisDevice(app, true)

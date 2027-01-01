@@ -29,7 +29,7 @@ import { ChangedElsewhereError, noticeChangedElsewhere } from '@/utils/changedEl
 import { safeNoteName } from '@/utils/safeNoteName'
 import { readJobHost, type JobInput } from '../botJobs'
 import { MAX_TIMES, readJobSchedule } from '../botSchedule'
-import { allowSkipPermissions } from '../botSkipConsent'
+import { allowSkipPermissions, effectiveJobPermission } from '../botSkipConsent'
 import {
   BOT_JOB_HOSTS,
   type BotJob,
@@ -125,6 +125,8 @@ export class BotJobModal extends Modal {
   private launchControls: AiLaunchControls | null = null
   private slash: ChatSlashMenu | null = null
   private isSaving = false
+  /** The user chose the permission here, and did not only find it in the note. */
+  private hasChosenPermission = false
 
   constructor(
     app: App,
@@ -216,9 +218,9 @@ export class BotJobModal extends Modal {
       },
     })
     this.launchControls = launchControls
-    launchControls.execModeField
-      .querySelector<HTMLSelectElement>('.ai-task-exec-mode')
-      ?.setAttribute('aria-describedby', modeDescId)
+    const execMode = launchControls.execModeField.querySelector<HTMLSelectElement>('.ai-task-exec-mode')
+    execMode?.setAttribute('aria-describedby', modeDescId)
+    execMode?.addEventListener('change', () => (this.hasChosenPermission = true))
     launchControls.execModeField.appendChild(modeDesc)
     aiSection.append(
       launchControls.agentField,
@@ -381,7 +383,7 @@ export class BotJobModal extends Modal {
     try {
       const wantsSkip =
         input.kind === 'ai-task' && input.aiPermission === 'skip-permissions'
-      if (wantsSkip && !isSkipPermissionsAllowedOnThisDevice(this.app)) {
+      if (wantsSkip && (!isSkipPermissionsAllowedOnThisDevice(this.app) || this.findsSkipUnallowed())) {
         const confirmed = await showConfirmModal(
           this.app,
           skipPermissionsConfirmOptions({
@@ -424,6 +426,17 @@ export class BotJobModal extends Modal {
       this.isSaving = false
       saveButton.disabled = false
     }
+  }
+
+  /** The note says so, by a sync or another hand, and nobody allowed it for this schedule on this computer. */
+  private findsSkipUnallowed(): boolean {
+    const { job, botId } = this.options
+    return (
+      !this.hasChosenPermission &&
+      job?.kind === 'ai-task' &&
+      job.aiPermission === 'skip-permissions' &&
+      effectiveJobPermission(this.app, botId, job) !== 'skip-permissions'
+    )
   }
 
   private read(

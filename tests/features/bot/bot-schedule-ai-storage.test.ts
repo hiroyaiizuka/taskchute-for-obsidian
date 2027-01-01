@@ -1,6 +1,3 @@
-import fs from 'node:fs'
-import { createRequire } from 'node:module'
-import path from 'node:path'
 import { setSkipPermissionsAllowedOnThisDevice, type DeviceLocalStorage } from '@/features/ai-task/services/AiSkipPermissionsConsent'
 import { BotStore } from '@/features/bot/BotStore'
 import { changeJobNote, newJobNote, readJobNote } from '@/features/bot/botJobs'
@@ -12,7 +9,6 @@ import {
 } from '@/features/bot/botSkipConsent'
 import { runText } from '@/features/bot/ui/botText'
 import { setObsidianLanguage } from '@tests/utils/locale'
-import type { Bot, BotJob } from '@/features/bot/botTypes'
 import { BotVault } from './botVault'
 
 jest.mock('obsidian', () => ({
@@ -279,80 +275,57 @@ test('skipped AI-task run texts use the new English and Japanese messages', () =
   }
 })
 
-test('beta.17 extracted code reads saved AI-task schedule as unreadable and does not run it', async () => {
-  const beta17Dir = path.resolve(__dirname, '../../../tmp/beta17-full/src/features/bot')
-  if (!fs.existsSync(path.join(beta17Dir, 'botJobs.ts'))) return
-
-  const localRequire = createRequire(__filename)
-  const { readJobNote: readBeta17, changeJobNote: changeBeta17 } = localRequire(path.join(beta17Dir, 'botJobs.ts')) as {
-    readJobNote(text: string, notePath: string): BotJob & { createdAt: string }
-    changeJobNote(text: string, change: Record<string, unknown>): string | null
-  }
-  const { BotRunner: RunnerBeta17 } = localRequire(path.join(beta17Dir, 'BotRunner.ts')) as {
-    BotRunner: new (plugin: unknown, store: unknown) => { machineId: string | null; runDue(bot: Bot): Promise<void> }
-  }
-
-  const saved = newJobNote(
-    'job-cleanup',
-    {
-      name: '終わったタスクの片付け',
-      prompt: '終わった AI タスクを閉じる。迷う物は閉じずに聞く。',
+describe('a schedule that was narrowed in its note and then set back', () => {
+  async function allowed() {
+    const vault = new BotVault()
+    const store = new BotStore(vault.app, vault.paths)
+    const bot = await store.create('Course', [])
+    setSkipPermissionsAllowedOnThisDevice(vault.app, true)
+    const input = {
+      name: 'Tidy up',
+      prompt: 'Close finished AI tasks.',
       on: true,
-      days: [1, 2, 3, 4, 5],
-      times: ['09:00', '15:00'],
-      kind: 'ai-task',
-      aiHost: 'claude',
-      aiModel: 'opus',
-      aiEffort: 'high',
-      aiPermission: 'auto',
-    },
-    '2027-01-02T00:00:00.000Z',
-  )
-  const notePath = 'TaskChute/AI/Bots/Course/schedules/終わったタスクの片付け.md'
-  const seenByBeta17 = readBeta17(saved, notePath)
-  expect(seenByBeta17).toMatchObject({ kind: 'look', on: false, days: [], times: [], problem: 'times' })
+      days: [1],
+      times: ['09:00'],
+      kind: 'ai-task' as const,
+      aiHost: 'claude' as const,
+      aiPermission: 'skip-permissions' as const,
+    }
+    const job = await store.addJob(bot, input)
+    allowSkipPermissions(vault.app, bot.id, job)
+    const now = () => store.bot(bot.id)!.jobs.find(({ id }) => id === job.id)!
+    const permission = () => effectiveJobPermission(vault.app, bot.id, now())
+    /** As a sync writes it, and read here. */
+    const write = async (change: (text: string) => string) => {
+      vault.write(job.path!, change(vault.text(job.path!)))
+      await store.reload()
+    }
+    return { vault, store, bot, job, permission, write }
+  }
 
-  const ask = jest.fn()
-  const addRun = jest.fn()
-  const storage = new Map<string, unknown>()
-  const runner17 = new RunnerBeta17(
-    {
-      app: {
-        loadLocalStorage: (k: string) => storage.get(k) ?? null,
-        saveLocalStorage: (k: string, v: unknown) => storage.set(k, v),
-      },
-      settings: { aiTaskEnabled: true, activeRunnerMachineId: 'here', aiTaskDefaultHost: 'claude' },
-      licenseManager: { isActive: () => true },
-      bots: {},
-      aiTaskManager: { ask },
-    },
-    { addRun, items: () => [] },
-  )
-  runner17.machineId = 'here'
-  await runner17.runDue({
-    id: 'bot-1',
-    name: 'Course',
-    room: 'TaskChute/AI/Bots/Course',
-    createdAt: '2027-01-02T00:00:00.000Z',
-    projects: 'all',
-    host: 'claude',
-    jobs: [seenByBeta17],
-    hasJobNotes: true,
-    archived: false,
+  test.each(['manual', 'auto'])('has to be allowed again: %s', async (narrowed) => {
+    const { permission, write } = await allowed()
+    await write((text) => text)
+    expect(permission()).toBe('skip-permissions')
+    await write((text) => text.replace('aiPermission: skip-permissions', `aiPermission: ${narrowed}`))
+    expect(permission()).toBe(narrowed)
+    await write((text) => text.replace(`aiPermission: ${narrowed}`, 'aiPermission: skip-permissions'))
+    expect(permission()).toBe('auto')
   })
-  expect(ask).not.toHaveBeenCalled()
-  expect(addRun).not.toHaveBeenCalled()
 
-  const edited = changeBeta17(saved, { on: true, days: [1, 3], times: ['10:30'] })!
-  expect(readJobNote(edited, notePath)).toMatchObject({
-    kind: 'ai-task',
-    on: true,
-    days: [1, 3],
-    times: ['10:30'],
-    aiHost: 'claude',
-    aiModel: 'opus',
-    aiEffort: 'high',
-    aiPermission: 'auto',
-    problem: null,
+  test('has to be allowed again after it only looked and asked', async () => {
+    const { permission, write } = await allowed()
+    await write((text) => text.replace('kind: ai-task\n', ''))
+    await write((text) => text.replace('---\n', '---\nkind: ai-task\n'))
+    expect(permission()).toBe('auto')
+  })
+
+  test('keeps what another schedule, or a copy of it, was not about', async () => {
+    const { vault, store, bot, job, permission } = await allowed()
+    await store.addJob(store.bot(bot.id)!, { name: 'Other', prompt: 'Look.', on: true, days: [1], times: ['09:00'], kind: 'ai-task', aiHost: 'claude', aiPermission: 'manual' })
+    vault.add(job.path!.replace('Tidy up', 'Tidy up copy'), vault.text(job.path!).replace('aiPermission: skip-permissions', 'aiPermission: manual'))
+    await store.reload()
+    expect(store.bot(bot.id)!.jobs.filter(({ problem }) => problem === 'sameId')).toHaveLength(1)
+    expect(permission()).toBe('skip-permissions')
   })
 })

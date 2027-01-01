@@ -10,6 +10,7 @@ import type { BotNotes } from './botPrompt'
 import { AGENTS_NOTE, MEMORY_NOTE, SKILLS_FOLDER, SOUL_NOTE } from './botNoteNames'
 import { countField, readItemExchanges, readNoteParts, textField, viaField, writeNoteParts, type NoteParts } from './botNote'
 import type { JobChange } from './botJobChange'
+import { forgetNarrowedJob } from './botSkipConsent'
 import { changeJobNote, giveJobId, inJobOrder, newBotJobs, newJobNote, normalizeJobChange, originalJobs, readJobNote, type JobInput } from './botJobs'
 import {
   targetOf,
@@ -37,6 +38,14 @@ const RELOAD_MS = 150
 const ITEM_STATUSES: readonly BotItemStatus[] = ['needs_you', 'in_progress', 'done', 'canceled']
 const SUGGESTION_STATUSES: readonly BotSuggestionStatus[] = ['open', 'accepted', 'dismissed']
 const RUN_STATUSES: readonly BotRunStatus[] = ['running', 'done', 'failed', 'skipped']
+
+/** What was agreed on in a chat is of a schedule that works with tools by now, which only the user changes. */
+export class JobIsTaskError extends Error {
+  constructor() {
+    super('The schedule works with tools')
+    this.name = 'JobIsTaskError'
+  }
+}
 
 export class JobNameTakenError extends Error {
   constructor(name: string) {
@@ -155,6 +164,10 @@ export class BotStore {
 
   private async readAll(): Promise<void> {
     const bots = await this.readBots()
+    for (const bot of bots) {
+      // A copy says nothing of the schedule whose ID it has.
+      for (const job of bot.jobs) if (job.problem !== 'sameId') forgetNarrowedJob(this.app, bot.id, job)
+    }
     const items = await this.readItems()
     const suggestions = await Promise.all(bots.map((bot) => this.readSuggestions(bot)))
     const runs = await Promise.all(bots.map((bot) => this.readRuns(bot)))
@@ -233,7 +246,7 @@ export class BotStore {
    * is what a dialog showed: what changed in the note since then stays, and
    * ChangedElsewhereError is thrown when that was edited in the dialog too.
    */
-  async changeJob(bot: Bot, job: BotJob, change: Partial<JobInput>, asShown = false): Promise<void> {
+  async changeJob(bot: Bot, job: BotJob, change: Partial<JobInput>, asShown = false, isFromChat = false): Promise<void> {
     const current = await this.withJobNotes(bot)
     const file = this.jobFile(current, job)
     const { name = job.name, ...rest } = change
@@ -242,6 +255,7 @@ export class BotStore {
     if (name !== job.name && this.isTaken(path, file)) throw new JobNameTakenError(name)
     this.read.delete(file.path)
     await this.app.vault.process(file, (text) => {
+      if (isFromChat) refuseTask(text, file.path)
       const changed = changeJobNote(text, asShown ? mergeEdit<Partial<JobInput>>(job, normalized, readJobNote(text, file.path)) : normalized)
       if (changed === null) throw new Error(`The properties of ${file.path} cannot be read`)
       return changed
@@ -255,19 +269,32 @@ export class BotStore {
     await this.reload()
   }
 
-  /** What was agreed on in a chat. A new one whose name is taken gets a number. */
+  /**
+   * What was agreed on in a chat. A new one whose name is taken gets a number.
+   * Throws JobIsTaskError, and changes none of them, when a note says by now
+   * that its schedule works with tools.
+   */
   async applyJobChanges(bot: Bot, changes: readonly JobChange[]): Promise<void> {
     const current = await this.withJobNotes(bot)
-    for (const { id, after } of changes) {
-      const job = current.jobs.find((known) => known.id === id)
-      if (job && after) await this.changeJob(current, job, { ...after, name: job.name })
-      else if (job) await this.removeJob(current, job)
-      else if (after) {
+    const known = changes.map(({ id, after }) => ({ after, job: current.jobs.find((each) => each.id === id) }))
+    for (const { job } of known) if (job) await this.refuseTaskNote(current, job)
+    for (const { job, after } of known) {
+      if (job && after) await this.changeJob(current, job, { ...after, name: job.name }, false, true)
+      else if (job) {
+        await this.refuseTaskNote(current, job)
+        await this.removeJob(current, job)
+      } else if (after) {
         const name = safeNoteName(after.name) || t('bot.schedule.title', 'Schedule')
         await this.makeJob(current, { ...after, name: this.freeJobName(current.room, name) })
       }
     }
     await this.reload()
+  }
+
+  /** The note itself is read: what it says may not have been taken up here yet. */
+  private async refuseTaskNote(bot: Bot, job: BotJob): Promise<void> {
+    const file = this.jobFile(bot, job)
+    refuseTask(await this.app.vault.read(file), file.path)
   }
 
   /**
@@ -887,4 +914,8 @@ function readRun({ fields, body }: NoteParts, file: TFile): BotRun | null {
     ...(fields['aiTask'] === true ? { aiTask: true } : {}),
     ...(chatRunId ? { chatRunId } : {}),
   }
+}
+
+function refuseTask(text: string, path: string): void {
+  if (readJobNote(text, path).kind === 'ai-task') throw new JobIsTaskError()
 }

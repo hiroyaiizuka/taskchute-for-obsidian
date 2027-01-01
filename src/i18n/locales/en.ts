@@ -134,7 +134,7 @@ export const en = {
       pathShimUnsupported:
         "Windows .cmd/.bat/.ps1 shims cannot be used as manual CLI paths. Leave this empty for auto-detection or select the actual executable/package entrypoint.",
       botsHereName: "Bots work on this computer",
-      botsHereDesc: "Bots work on one computer, at the times of their schedule, while Obsidian is open there. Switching takes effect once the sync is done.",
+      botsHereDesc: "Bots work on one computer, at the times of their schedule, while Obsidian is open there. After you switch, the computer before it can still run them until the sync is done.",
       botsElsewhere: "Now: {name}",
       defaultHostName: "Default AI",
       defaultHostDesc:
@@ -2256,6 +2256,7 @@ export const en = {
       next: "{job}: next {time}",
       same: "This is how the schedule is now.",
       title: "Change of the schedule",
+      ofTask: "A schedule that does the work cannot be changed from a chat. Change it in the window where you edit the schedule.",
       unreadable: "This change could not be read.",
     },
     closeList: "Close the list",

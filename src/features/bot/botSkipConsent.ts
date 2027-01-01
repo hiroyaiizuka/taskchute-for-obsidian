@@ -43,6 +43,16 @@ export function allowSkipPermissions(app: DeviceLocalStorage, botId: string, job
   }
 }
 
+/** A schedule that no longer asks for it has to be allowed anew before it skips permissions again. */
+export function forgetNarrowedJob(app: DeviceLocalStorage, botId: string, job: BotSkipConsentTarget): void {
+  if (job.kind === 'ai-task' && job.aiPermission === 'skip-permissions') return
+  try {
+    if (`${botId}:${job.id}` in readSavedConsents(app)) allowSkipPermissions(app, botId, job)
+  } catch {
+    // Nothing is allowed while it cannot be read.
+  }
+}
+
 /** Whether this device recorded skip-permissions consent for this exact schedule content. */
 export function maySkipPermissions(app: DeviceLocalStorage, botId: string, job: BotSkipConsentTarget): boolean {
   if (!botId || !job.id) return false
