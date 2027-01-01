@@ -484,18 +484,19 @@ test.each(['stopped', 'timer', 'unknown end', 'pending', 'interrupted', 'reply o
     expect(marks).toEqual(state === 'stopped' ? { closedAt: expect.any(Number) } : {})
   })
 
-test.each(['released', 'retained', 'foreign'] as const)('a resumed task has its own timer and keeps only its chat: %s', async state => {
+test.each(['released', 'retained', 'foreign', 'replacement'] as const)('a resumed task has its own timer and keeps only its chat: %s', async state => {
   const manager = world.manager!
   manager.getChatThreads()!.keep({ ...chat, task, sessionId })
   const run = await manager.resumeAgentSession({ host, sessionId, name: 'Resumed', cwd: '/vault' })
   Object.assign(run, { taskPath: task, taskId, instanceId: 'new row', origin: { project: state === 'foreign' ? other : project, task } })
+  if (state === 'replacement') jest.spyOn(manager.getChatThreads()!, 'find').mockReturnValue({ ...chat, task, sessionId })
   if (state === 'retained') jest.spyOn(manager, 'getRuns').mockReturnValue([{ ...original, events: [] }, run])
   files.add(chats + '/marks/' + id + '.json', JSON.stringify({ version: 1, chatId: id, completedAt: 30, reopenedAt: 31 }))
   watch()
   await world.pass(300)
   const row = latest().groups.resting[0]
   const items = await readThreadItems(plugin, project, row)
-  if (state === 'foreign') return expect(items).toBeUndefined()
+  if (state === 'foreign' || state === 'replacement') return expect(items).toBeUndefined()
   expect(items?.[0]).toMatchObject({ text: 'Question of past-a' })
   expect(await applyThreadAction(plugin, project, row, { kind: 'pin', pinned: true })).toBe('saved')
   await world.pass(100)
@@ -503,9 +504,20 @@ test.each(['released', 'retained', 'foreign'] as const)('a resumed task has its 
   expect(await applyThreadAction(plugin, project, latest().groups.pinned[0], { kind: 'resolve' })).toBe('unverified')
   expect(halt).not.toHaveBeenCalled()
   expect(JSON.parse(files.text(files.only(chats + '/marks')))).not.toHaveProperty('closedAt')
+  manager.getConversation(run.id)!.send({ text: 'Next', attachments: [] }, 'user')
+  await world.pass(200)
+  const abort = new AbortController()
+  const answer = world.processes[0].events.onPermission({ sessionId, toolCall: { toolCallId: 'one', title: 'Publish' },
+    options: [{ optionId: 'no', kind: 'reject_once', name: 'Reject' }] }, abort.signal)
+  await world.pass(100)
+  const waiting = latest().groups.waiting[0]
+  const item = (await readThreadItems(plugin, project, waiting))!.find(i => i.kind === 'permission')!
+  expect(await applyThreadAction(plugin, project, waiting, { kind: 'permission', item, optionId: 'no' })).toBe('saved')
+  abort.abort()
+  expect((await answer).outcome).toBe('selected')
 })
 
-test.each(['exact', 'sibling', 'later', 'changed', 'not stopped', 'no evidence', 'draft', 'uncaptured', 'old completion'] as const)(
+test.each(['exact', 'sibling', 'later', 'changed', 'not stopped', 'no evidence', 'draft', 'uncaptured', 'old completion', 'unknown start'] as const)(
   'resolves only the timer of the shown run: %s', async state => {
     const manager = world.manager!
     const run = await manager.startAgentSession({ host, name: 'Chat', project, cwd: '/vault', prompt: 'Hello' })
@@ -515,6 +527,7 @@ test.each(['exact', 'sibling', 'later', 'changed', 'not stopped', 'no evidence',
     const thread = manager.getChatThreads()!.find(host, run.sessionId)!
     const instanceId = 'instance'
     thread.task = task
+    if (state === 'unknown start') delete thread.startedAt
     Object.assign(run, { taskPath: task, taskId, instanceId, origin: { project, task } })
     const file = files.add(task, '')
     const timer = { taskPath: task, taskId, taskTitle: 'Task', date: '2026-12-31',
@@ -545,7 +558,7 @@ test.each(['exact', 'sibling', 'later', 'changed', 'not stopped', 'no evidence',
     await world.pass(100)
     const result = await applyThreadAction(plugin, project, latest().groups.resting[0], { kind: 'resolve' })
     expect(fallback).not.toHaveBeenCalled()
-    expect(stopTimer).toHaveBeenCalledTimes(['sibling', 'later', 'draft', 'uncaptured', 'old completion'].includes(state) ? 0 : 1)
+    expect(stopTimer).toHaveBeenCalledTimes(['sibling', 'later', 'draft', 'uncaptured', 'old completion', 'unknown start'].includes(state) ? 0 : 1)
     if (stopTimer.mock.calls.length) expect(stopTimer.mock.calls[0][2].timer).toEqual(timer)
     expect(result).toBe(state === 'exact' ? 'saved' : state === 'changed' ? 'stale' : 'unverified')
     expect(halt).toHaveBeenCalledTimes(state === 'exact' ? 1 : 0)
