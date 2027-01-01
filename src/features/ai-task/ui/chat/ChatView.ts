@@ -2446,6 +2446,10 @@ export class ChatView extends ItemView {
         const thread = manager.getChatThreads()?.find(conversation.host, conversation.sessionId)
         if (thread && recovered.some(item => item.runId === thread.id && item.sessionId === thread.sessionId) && manager.liveRunOf(thread.id, thread.sessionId) === record) return []
         const chat = shared.get(thread?.id ?? record.id)
+        // A task can be listed before the agent assigns its first session.
+        const starting = !thread && !record.sessionId && !conversation.sessionId && conversation.phase.kind === 'opening' &&
+          record.taskPath && record.taskPath === origin.task
+          ? { ...origin, host: record.host, taskId: record.taskId } : undefined
         return [
           {
             ...this.placeOf(origin),
@@ -2460,8 +2464,15 @@ export class ChatView extends ItemView {
             state: stateOf(record, conversation),
             select: () => {
               if (manager !== this.manager || manager !== this.host.manager() ||
-                  manager.getRun(record.id) !== record || manager.getConversation(record.id) !== conversation ||
-                  thread !== manager.getChatThreads()?.find(conversation.host, conversation.sessionId)) return
+                  manager.getRun(record.id) !== record || manager.getConversation(record.id) !== conversation) return
+              const current = manager.getChatThreads()?.find(conversation.host, conversation.sessionId)
+              if (current !== thread && !(starting && current && record.status === 'running' &&
+                  current.id === record.id && current.startedAt === record.startedAt &&
+                  current.host === starting.host && current.host === record.host && current.host === conversation.host &&
+                  current.sessionId === record.sessionId && current.sessionId === conversation.sessionId &&
+                  current.task === starting.task && current.task === record.taskPath && record.taskId === starting.taskId &&
+                  current.project === starting.project && current.goal === starting.goal &&
+                  current.bot === starting.bot && current.role === starting.role)) return
               this.openRun(record.id)
               const tab = this.currentDraftTab()
               if (tab && tab.record === record && tab.origin === origin && !tab.recovery &&
