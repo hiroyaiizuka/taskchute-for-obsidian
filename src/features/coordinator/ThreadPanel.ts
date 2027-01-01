@@ -71,23 +71,31 @@ export function showQuestion(parent: HTMLElement, question: Question, choose?: (
   }
 }
 
+const icons: Record<Group, string> = {
+  waiting: 'circle-help', pinned: 'pin', working: 'clock', resting: 'circle', closed: 'circle-check',
+}
+
+function statusLabel(group: Group, thread: PanelThread): string {
+  return group === 'pinned' && thread.activity === 'working'
+    ? `${label(group)} · ${label('working')}` : label(group)
+}
+
 function drawRow<T extends PanelThread>(
   parent: HTMLElement, group: Group, thread: T, now: number, actions: ThreadActions<T>,
 ): HTMLButtonElement {
   const row = parent.createDiv('tc-threads__row')
   const { name, updatedAt } = thread.chat
   const open = button(row, 'open', '')
-  open.title = name
+  const working = group === 'pinned' && thread.activity === 'working'
+  const state = working ? 'working' : group
+  setIcon(open.createSpan({ cls: `tc-threads__icon is-${state}`, attr: { 'aria-hidden': 'true' } }), icons[state])
   open.createSpan({ cls: 'tc-threads__name', text: name })
   open.createSpan({ cls: 'tc-threads__time', text: lastActive(updatedAt, now) })
-  if (group === 'pinned' && thread.activity === 'working') {
-    open.createSpan({ cls: 'tc-threads__activity', text: label('working') })
-  }
   const questions = group === 'waiting' ? thread.pendingQuestions : []
-  if (thread.summary || !questions.length) {
-    const summary = thread.summary || t('threadPanel.unavailable')
-    open.createSpan({ cls: 'tc-threads__summary', text: summary, attr: { title: summary } })
-  }
+  const summary = thread.summary || (questions.length ? '' : t('threadPanel.unavailable'))
+  open.title = [name, statusLabel(group, thread), summary].filter(Boolean).join('\n')
+  const description = [working && label('working'), summary].filter(Boolean).join(' · ')
+  if (description) open.createSpan({ cls: 'tc-threads__sr-only', text: description })
   const { answer, resolve: onResolve } = actions
   for (const question of questions) {
     showQuestion(row, question, answer && (option => answer(thread, question, option)))
@@ -115,7 +123,7 @@ export function mountThreadPanel<T extends PanelThread>(
   const rows = new Map<string, { open: HTMLButtonElement; group: Group; thread: T }>()
   let selected: {
     key: string; detail: HTMLElement; bar: HTMLElement; back: HTMLButtonElement
-    title: HTMLElement; status: HTMLElement; slot: HTMLElement
+    title: HTMLElement; status: HTMLElement; summary: HTMLElement; slot: HTMLElement
   } | undefined
   let unmount: (() => void) | undefined
   let busy = false
@@ -179,8 +187,9 @@ export function mountThreadPanel<T extends PanelThread>(
     }
     if (restore) (focusedPin && pin && !busy ? pin : back).focus({ preventScroll: true })
     selected.title.textContent = thread.chat.name
-    selected.status.textContent = group === 'pinned' && thread.activity === 'working'
-      ? `${label(group)} · ${label('working')}` : label(group)
+    selected.status.textContent = statusLabel(group, thread)
+    const summary = thread.summary ?? ''
+    if (selected.summary.textContent !== summary) selected.summary.textContent = summary
     unmount?.()
     unmount = actions.mountConversation(selected.slot, thread)
     if (busy) syncButtons()
@@ -203,7 +212,8 @@ export function mountThreadPanel<T extends PanelThread>(
       }
       selected = {
         key, detail, bar, back, title: detail.createDiv('tc-threads__title'),
-        status: detail.createDiv('tc-threads__status'), slot: detail.createDiv('tc-threads__slot'),
+        status: detail.createDiv('tc-threads__status'), summary: detail.createDiv('tc-threads__summary'),
+        slot: detail.createDiv('tc-threads__slot'),
       }
       back.focus()
       refreshDetail()
@@ -226,14 +236,22 @@ export function mountThreadPanel<T extends PanelThread>(
         sections.delete(group)
         continue
       }
+      if (group === 'closed' && !rows.size) {
+        list.createDiv({
+          cls: 'tc-threads__empty',
+          text: t('threadPanel.noActive', 'There are no threads in progress.'),
+        })
+      }
       const section = list.createEl('details', { cls: `tc-threads__${group}` })
       section.open = sections.get(group)?.open ?? group !== 'closed'
       sections.set(group, section)
       const count = group === 'waiting' ? threads.waiting : items.length
-      const summary = section.createEl('summary', { text: `${label(group)} · ${count}` })
+      const summary = section.createEl('summary')
+      const heading = summary.createSpan({ cls: 'tc-threads__heading', text: label(group) })
+      heading.createSpan({ cls: 'tc-threads__sr-only', text: ' · ' })
+      heading.createSpan({ cls: 'tc-threads__count', text: String(count) })
       if (group === 'closed') {
-        summary.createSpan({ cls: 'tc-threads__expand', text: t('common.expand') })
-        summary.createSpan({ cls: 'tc-threads__collapse', text: t('common.collapse') })
+        setIcon(summary.createSpan({ cls: 'tc-threads__arrow', attr: { 'aria-hidden': 'true' } }), 'chevron-right')
       }
       for (const thread of items) addThread(section, group, thread, now)
     }
