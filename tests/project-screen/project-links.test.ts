@@ -35,6 +35,66 @@ const renames = [
   ['A', 'B', '/nested/Project.md'],
 ]
 
+test.each(['folder', 'note', 'folder then note', 'note then folder'])('rename notifications: %s', order => {
+  const a = link('a', 'A/nested/Project.md')
+  const b = link('b', 'B/nested/Project.md')
+  const { app, saved } = device(a, b)
+  const other = Object.assign({}, app)
+  for (const event of order.split(' then ')) {
+    if (event === 'folder') moveConversation(app, 'A', 'B')
+    else moveConversation(other, a.path, b.path)
+  }
+  expect(saved()).toEqual([{ ...b, deleted: true }, { ...a, path: b.path }])
+  expect(projectLinks(other, b.path).lookup()?.id).toBe(a.id)
+  expect(projectLinks(app, a.path).initial).toBeUndefined()
+})
+
+test('a parent notification still moves siblings and retires unrelated links after a note rename', () => {
+  const a = link('a', 'A/one.md')
+  const sibling = link('sibling', 'A/two.md')
+  const old = link('old', 'B/other.md')
+  const { app } = device(a, sibling, old)
+  moveConversation(app, a.path, 'B/one.md')
+  moveConversation(app, 'A', 'B')
+  expect(projectLinks(app, 'B/one.md').lookup()?.id).toBe(a.id)
+  expect(projectLinks(app, 'B/two.md').lookup()?.id).toBe(sibling.id)
+  expect(projectLinks(app, old.path).previous()).toEqual([{ ...old, deleted: true }])
+  moveConversation(app, 'B', 'C')
+  moveConversation(app, 'B/one.md', 'C/one.md')
+  expect(projectLinks(app, 'C/one.md').lookup()?.id).toBe(a.id)
+  moveConversation(app, 'D', 'C')
+  expect(projectLinks(app, 'C/one.md').lookup()).toBeUndefined()
+})
+
+test('a new source at the same path displaces the earlier conversation', () => {
+  const first = link('first', 'A/one.md')
+  const next = link('next', first.path)
+  const { app } = device(first)
+  moveConversation(app, 'A', 'B')
+  expect(projectLinks(app, next.path).save(next)).toBe(true)
+  moveConversation(app, next.path, 'B/one.md')
+  const destination = projectLinks(app, 'B/one.md')
+  expect(destination.lookup()?.id).toBe(next.id)
+  expect(destination.previous()).toEqual([{ ...first, path: 'B/one.md', deleted: true }])
+})
+
+test('a failed move and its duplicate keep the new path in this vault only', () => {
+  const a = link('a', 'A/one.md')
+  const moved = { ...a, path: 'B/one.md' }
+  const { app, state, saved } = device(a)
+  state.fault = 'throw'
+  expect(() => moveConversation(app, 'A', 'B')).toThrow('index full')
+  state.fault = 'none'
+  moveConversation(Object.assign({}, app), a.path, moved.path)
+  expect(projectLinks(app, moved.path).lookup()).toEqual(moved)
+  const fresh = link('new', a.path)
+  expect(projectLinks(app, a.path).save(fresh)).toBe(true)
+  expect(saved()).toEqual([moved, fresh])
+  const another = device(moved)
+  moveConversation(another.app, a.path, moved.path)
+  expect(another.saved()).toEqual([{ ...moved, deleted: true }])
+})
+
 test.each(renames)('moving %s onto %s archives a live destination whose deletion went unnoticed', (from, to, suffix) => {
   const a = link('a', from + suffix)
   const b = { ...link('b', to + suffix), sessionId: 'old' }
