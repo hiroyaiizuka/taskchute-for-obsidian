@@ -228,8 +228,8 @@ export function mountThreadPanel<T extends PanelThread>(
     const active = panel.ownerDocument.activeElement
     const focused = Array.from(rows).find(([, row]) => row.open.parentElement?.contains(active))?.[0]
     const heading = Array.from(sections).find(([, section]) => section.firstElementChild === active)?.[0]
+    const openHeading = heading && sections.get(heading)?.open ? heading : undefined
     const scroll = list.scrollTop
-    for (const [group, section] of sections) expanded.set(group, section.open)
     sections.clear()
     list.replaceChildren()
     rows.clear()
@@ -244,15 +244,17 @@ export function mountThreadPanel<T extends PanelThread>(
         })
       }
       const section = list.createEl('details', { cls: `tc-threads__${group}` })
-      section.open = expanded.get(group) ?? (group !== 'resting' && group !== 'closed')
+      section.open = group === openHeading || (expanded.get(group) ?? (group !== 'resting' && group !== 'closed'))
       sections.set(group, section)
       const count = group === 'waiting' ? threads.waiting : items.length
-      drawSectionHeading(section.createEl('summary'), { title: label(group), count, waiting: group === 'waiting' })
+      const summary = section.createEl('summary')
+      drawSectionHeading(summary, { title: label(group), count, waiting: group === 'waiting' })
+      summary.onclick = () => { expanded.set(group, !section.open) }
       for (const thread of items) addThread(section, group, thread, now)
     }
     if (!rows.size) list.createDiv({ cls: 'tc-threads__empty', text: t('threadPanel.empty') })
-    list.scrollTop = scroll
     if (focused) focusRow(focused, { preventScroll: true })
+    list.scrollTop = scroll
     if (heading) (sections.get(heading)?.querySelector('summary') ?? list).focus({ preventScroll: true })
     refreshDetail()
     if (busy) syncButtons()

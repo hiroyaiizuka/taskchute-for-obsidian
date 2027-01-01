@@ -250,3 +250,25 @@ test('opens the folded review group when the focused working thread moves there'
   expect(review().open).toBe(true)
   expect(document.activeElement).toBe(button('Video'))
 })
+
+test('restores the chosen fold after focus leaves an automatically opened review group', () => {
+  const { dispose } = render()
+  const review = () => document.querySelector<HTMLDetailsElement>('.tc-threads__resting')!
+  const moved = { groups: { ...groups, working: [], resting: [resting, ...groups.working] }, waiting: 2 }
+  const heading = review().querySelector('summary')!
+  heading.click()
+  heading.click()
+  expect(review().open).toBe(false)
+
+  button('Video').click()
+  dispose.update(moved)
+  button('Back to list').click()
+  expect(review().open).toBe(true)
+  dispose.update(moved)
+  expect(review().open).toBe(true)
+  expect(document.activeElement).toBe(button('Video'))
+
+  button('Beta').focus()
+  dispose.update(moved)
+  expect(review().open).toBe(false)
+})
