@@ -3,7 +3,7 @@ import { stringify } from 'yaml'
 import { SharedChatStore } from '@/features/ai-task/chat/SharedChatStore'
 import type { OnlyTimer } from '@/features/ai-task/uri/AiRequestHandler'
 import { RunningTasksService } from '@/features/core/services/RunningTasksService'
-import { applyThreadAction, readThreadItems, watchProjectThreads } from '@/features/coordinator/threadFeed'
+import { applyThreadAction, readThreadItems, sameThreadAction, watchProjectThreads } from '@/features/coordinator/threadFeed'
 import type { ThreadList } from '@/features/coordinator/threadList'
 import { ThreadMarkStore } from '@/features/coordinator/threadMarks'
 import type { TaskChutePluginLike } from '@/types'
@@ -286,7 +286,7 @@ test.each(['saved', 'changed', 'disposed', 'copied'] as const)('answers only the
   expect(files.app.vault.process).toHaveBeenCalledTimes(1)
 })
 
-test.each(['allow_once', 'reject_once', 'allow_always', 'changed', 'duplicate', 'old turn'] as const)(
+test.each(['allow_once', 'reject_once', 'allow_always', 'changed', 'duplicate', 'old turn', 'empty', 'blank'] as const)(
   'selects only a unique one-time option in the same live permission: %s', async choice => {
     watch()
     const manager = world.manager!
@@ -295,7 +295,10 @@ test.each(['allow_once', 'reject_once', 'allow_always', 'changed', 'duplicate', 
     const agent = world.processes[0]
     const abort = new AbortController()
     const option = { optionId: 'ok', name: 'Choice', kind: choice === 'reject_once' || choice === 'allow_always' ? choice : 'allow_once' as const }
-    const pending = agent.events.onPermission({ sessionId: record.sessionId!, toolCall: { toolCallId: 'one', title: 'Publish' },
+    const content = choice === 'empty' || choice === 'reject_once' ? [] : [
+      { type: 'content', content: { type: 'text', text: choice === 'blank' ? '  ' : 'Publish report' } } as const,
+    ]
+    const pending = agent.events.onPermission({ sessionId: record.sessionId!, toolCall: { toolCallId: 'one', title: 'Publish', content },
       options: choice === 'duplicate' ? [option, option] : [option] }, abort.signal)
     await world.pass(100)
     const row = latest().groups.waiting[0]
@@ -313,6 +316,56 @@ test.each(['allow_once', 'reject_once', 'allow_always', 'changed', 'duplicate', 
     expect(await applyThreadAction(plugin, project, row, action)).toBe('stale')
     expect(answer).toHaveBeenCalledTimes(saved ? 1 : 0)
   })
+
+test.each(['other project', 'turn', 'option', 'mark', 'subscription'] as const)(
+  'rechecks a confirmation against the new publication: %s', async change => {
+    watch()
+    const manager = world.manager!
+    const run = await manager.startAgentSession({ host, name: 'Chat', project, cwd: '/vault', prompt: 'Hello' })
+    await world.pass(300)
+    const abort = new AbortController()
+    const option = { optionId: 'yes', name: 'Approve', kind: 'allow_once' as const }
+    const pending = world.processes[0].events.onPermission({ sessionId: run.sessionId!, options: [option],
+      toolCall: { toolCallId: 'tool', title: 'Publish', content: [{ type: 'content', content: { type: 'text', text: 'Publish report' } }] },
+    }, abort.signal)
+    await world.pass(100)
+    const before = latest().groups.waiting[0]
+    const item = (await readThreadItems(plugin, project, before))!.find(i => i.kind === 'permission')!
+    if (change === 'subscription') { stop(); watch() }
+    if (change === 'turn') run.turns = { runId: 'ai-run-9-9', earlierRunIds: [run.id], startedAt: Date.now() }
+    if (change === 'option') option.name = 'Different'
+    if (change === 'mark') await new ThreadMarkStore(files.app.vault, () => chats, files.paths.ensureFolderExists).setPinned(run.id, 1)
+    await shared.change(id, () => ({ ...chat, project: other }))
+    await world.pass(100)
+    const after = latest().groups.waiting[0]
+    expect(before).not.toBe(after)
+    expect(sameThreadAction(plugin, project, before, after)).toBe(change === 'other project')
+    if (change === 'other project') {
+      const action = { kind: 'permission', item, optionId: 'yes' } as const
+      expect(await applyThreadAction(plugin, project, after, action)).toBe('saved')
+      expect(await applyThreadAction(plugin, project, before, action)).toBe('stale')
+    }
+    abort.abort()
+    expect((await pending).outcome).toBe(change === 'other project' ? 'selected' : 'cancelled')
+  })
+
+test('a concurrent refusal refreshes the other subscription even when the first write fails', async () => {
+  await shared.change(id, () => chat)
+  watch()
+  const second: ThreadList[] = []
+  const off = watchProjectThreads(plugin, project, list => second.push(list), error)
+  try {
+    await world.pass(100)
+    jest.spyOn(files.app.vault, 'create').mockRejectedValueOnce(new Error('Disk full'))
+    const pin = { kind: 'pin', pinned: true } as const
+    const first = applyThreadAction(plugin, project, latest().groups.resting[0], pin)
+    const row = second[0].groups.resting[0]
+    expect(await applyThreadAction(plugin, project, row, pin)).toBe('stale')
+    expect(await first).toBe('failed')
+    await world.settle()
+    expect(second[second.length - 1].groups.resting[0]).not.toBe(row)
+  } finally { off() }
+})
 
 test.each(['stopped', 'no-op', 'exception'] as const)('requires a confirmed stop before closing a live chat: %s', async state => {
   watch()
