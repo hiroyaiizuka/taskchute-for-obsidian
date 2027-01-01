@@ -956,15 +956,15 @@ export class ChatView extends ItemView {
         record.events.every(({ kind }) => kind === 'init' || kind === 'stderr') ? manager.getConversation(record.id) : undefined
       const fresh = interrupted && !interrupted.undelivered && !interrupted.queue.length &&
         interrupted.items.every(({ kind }) => kind === 'notice')
-      // Its run ended before it had a number, and what was written in it could not be put in a copy.
-      const isLeft = id.startsWith('run:') && !record && !!readDraft(this.host.app, id).text
+      const stoppedBlank = blank && !blank.bot && missing.has(id)
+      const isLeft = !record && (id.startsWith('run:') || stoppedBlank) && !!readDraft(this.host.app, id).text
       if (id.startsWith('new:') || fresh || isLeft) {
         let tab = this.paneTabs.find((each): each is PaneChat => each.kind === 'chat' && each.id === id)
         if (!tab) {
           const previous = fresh && record ? [...this.closed].find((each) =>
             each.runId === record.id && each.draft && !each.resuming && !each.conversation?.queue.length) : undefined
           const settings = this.host.settings()
-          const savedHost = record?.host ?? id.split(':')[1]
+          const savedHost = record?.host ?? id.split(':')[stoppedBlank ? 0 : 1]
           const host = previous?.host ?? getEnabledAiHosts(settings).find((agent) => agent === savedHost) ?? resolveDefaultAiHost(settings)
           const { project, bot, selection } = blank ?? {}
           const localId = fresh || isLeft ? 'new:' + host + ':' + String(++this.nextLocal) : id
@@ -1033,7 +1033,8 @@ export class ChatView extends ItemView {
       this.openRun(tab.runId)
       return
     }
-    if (tab.record?.taskPath && tab.conversation?.phase.kind === 'ended' && tab.conversation.sessionId === undefined) {
+    if (tab.record && tab.conversation?.phase.kind === 'ended' && tab.conversation.sessionId === undefined &&
+        this.keepsQueue(tab.conversation, tab.record)) {
       this.show({ kind: 'run', runId: tab.record.id, record: tab.record }, tab.conversation)
       return
     }
@@ -3428,6 +3429,12 @@ export class ChatView extends ItemView {
     return ids.length > 0 && ids.every((id) => this.manager?.wasCopied?.(conversation, id) || (runId !== undefined && this.hasCopyOf(id, runId)))
   }
 
+  private keepsQueue(chat: ChatConversation, record?: AiRunRecord): boolean {
+    return chat.sessionId !== undefined || !!record?.taskPath ||
+      (!this.onlyBot && record?.status === 'stopped' && !record.origin?.bot && !record.origin?.project &&
+        !record.sessionId && !chat['automatic'] && chat.queue.length > 0)
+  }
+
   private takeDraft(conversation: ChatConversation, keepQueue: boolean, runId?: string): ChatDraft | undefined {
     // In the box as well, it could be sent from both. When AI is turned off, the tab is what is left on screen.
     const isInCopy = runId !== undefined && (conversation.isBlank || this.manager === this.host.manager()) && this.isCopied(conversation, keepQueue, runId)
@@ -3457,7 +3464,7 @@ export class ChatView extends ItemView {
     const goneRun = this.shown?.kind === 'run' && !this.manager?.getRun(this.shown.runId) ? this.shown.runId : undefined
     const isGone = goneRun !== undefined
     const closed = this.shown?.kind === 'run' && this.closedRun === this.shown.runId
-    const keepQueue = !closed && (this.conversation?.sessionId !== undefined || !!this.chatTab?.record?.taskPath)
+    const keepQueue = !closed && !!this.conversation && this.keepsQueue(this.conversation, this.chatTab?.record)
     const { unsentId } = this.conversation ?? {}
     // Another stop can replace the tab's queue while the first unsent message is still on screen.
     const returned = isGone && this.chatTab?.conversation && this.conversation ? this.takeDraft(this.conversation, keepQueue, goneRun) : null
@@ -4005,7 +4012,7 @@ export class ChatView extends ItemView {
       return
     }
     if (!conversation) return
-    const keepQueue = !views.some((view) => view.closedRun === record.id) && (conversation.sessionId !== undefined || !!record.taskPath)
+    const keepQueue = !views.some((view) => view.closedRun === record.id) && this.keepsQueue(conversation, record)
     const isUnsent = !!conversation.undelivered
     const draft = this.takeDraft(conversation, keepQueue, record.id)
     if (!draft && !conversation.queue.length) {
@@ -4094,6 +4101,11 @@ export class ChatView extends ItemView {
     this.unwatchManager =
       this.manager?.onChange((record, change) => {
         const tab = this.chatTabOf(record.id)
+        if (record.status === 'stopped' && !this.onlyBot && !record.origin?.bot && tab?.conversation?.isBlank && !tab.origin?.bot &&
+            !hasMessages(tab.conversation) && !tab.conversation.undelivered) {
+          tab.blank ??= { project: tab.origin?.project }
+          this.rememberRightTabs()
+        }
         if (tab?.recovery && !tab.beforeFirst) this.refreshCopy(tab)
         // The chats from before a restart are read after the screen is there.
         this.followRuns()
