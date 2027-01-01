@@ -6,8 +6,8 @@ on:
 permissions:
   contents: read
 env:
-  PRODUCT: fca6fa59de38a7d1dc8d8ed917e8c70d7413b74c
-  BASE: b89e3faa7c6335c3a70c8c13752f6577b5c8f812
+  PRODUCT: b2ace66613e19a2c5c018f05954683cf8b7abf9e
+  BASE: d1fbb2f0cf414b7a0015668906ad793115055ebc
 jobs:
   desktop:
     runs-on: ubuntu-24.04
@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scene: [after]
+        scene: [after, regression, board]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -62,7 +62,13 @@ jobs:
           npm run build
           export TASKCHUTE_E2E_SKIP_BUILD=1 TASKCHUTE_E2E_CACHE="$HOME/cache"
           xvfb-run -a npm run test:e2e -- "${specs[@]}" "${flags[@]}" --list --reporter=list | tee "$evidence/selected.txt"
-          grep -Eq 'Total: 3 tests' "$evidence/selected.txt" || exit 1
+          case "$SCENE" in
+            after) expected=4 ;;
+            regression) expected=25 ;;
+            board) expected=9 ;;
+            *) exit 1 ;;
+          esac
+          grep -Eq "^Total: ${expected} tests in " "$evidence/selected.txt" || exit 1
           set +e
           xvfb-run -a -s "-screen 0 3200x1080x24" npm run test:e2e -- "${specs[@]}" "${flags[@]}" --workers=1 --retries=0 --reporter=list 2>&1 | tee "$evidence/run.txt"
           code="${PIPESTATUS[0]}"
@@ -71,7 +77,7 @@ jobs:
             find e2e-results/output -name '*.png' -exec cp '{}' "$evidence/" \;
             find e2e-results/output -name 'error-context.md' -exec cat '{}' \; > "$evidence/errors.txt"
           fi
-          grep -Eq '3 passed' "$evidence/run.txt" || exit 1
+          grep -Eq "^[[:space:]]*${expected} passed" "$evidence/run.txt" || exit 1
           exit "$code"
           CHECK
       - uses: actions/upload-artifact@v7
