@@ -1,5 +1,5 @@
-name: Before and after shots of the chats
-# Draws made-up chats in the commit named below and in the one before it. Lives on verify/320-full only.
+name: Full desktop suite on Linux Obsidian
+# Runs every spec of tests/e2e once against the commit named below. Lives on verify/320-full only.
 on:
   push:
     branches: [verify/320-full]
@@ -10,19 +10,18 @@ concurrency:
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: f950e34d1f44c2eb1b499fc2a7d8d68b2bb4f7ee
+  PRODUCT_SHA: cfff4d04fdb2f95ef3aa9748510f86fce0cd3e3e
 jobs:
   full:
-    name: shots-${{ matrix.side }}
+    name: full-${{ matrix.part }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        side: [before, after]
+        part: [1, 2, 3, 4, 5, 6]
     env:
-      SIDE: ${{ matrix.side }}
-      BEFORE_SHA: d6abe3dd0ecd0dbad6584faa68b01776b6c56f53
+      PART: ${{ matrix.part }}
       TZ: Asia/Tokyo
     steps:
       - uses: actions/checkout@v7
@@ -49,222 +48,41 @@ jobs:
           unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
           node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
           npm ci --no-fund --no-audit --ignore-scripts
-          [[ "$SIDE" == after ]] || git checkout "$BEFORE_SHA" -- src styles.css tests package.json package-lock.json
           npm run build
           export TASKCHUTE_E2E_SKIP_BUILD=1
           sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
-          cat > tests/e2e/specs/bots/shots846.spec.ts <<'SPEC'
-          // Copy this file to tests/e2e/specs/bots/ in the temporary screenshots job only.
-          // SHOTS846_STAGE=1 takes the list, history, and upgrade. 2 adds close dialogs. 3 adds restart.
-          import fs from "node:fs"
-          import path from "node:path"
-          import { expect, test } from "../../fixtures"
-          import { enableAiTasks } from "../../helpers/aiTask"
-          import { botView, makeBot } from "../../helpers/bots"
-          import { writeFakeAgent, reply } from "../../helpers/fakeAgent"
-
-          test.use({ isolatedHome: true, language: "ja" })
-
-          test("Bot のホームと履歴", async ({ obsidian: { page }, home }) => {
-            test.setTimeout(180_000)
-            const stage = Number(process.env.SHOTS846_STAGE ?? 1)
-            const archive = "初回の案内を見直して"
-            const open = "第2回の教材を整理して"
-            const check = "受講者の質問をまとめて"
-            const welcome = "今週の進み具合を教えて"
-            const answersTo: Record<string, string> = {
-              [archive]: "日程と参加方法を冒頭にまとめました。",
-              [open]: "講義資料と演習用のシートに分けました。",
-              [welcome]: "教材の整理が終わり、質問を集めているところです。",
-            }
-            const extra = ["申込フォームを確認して", "日程の候補を出して", "案内の文を短くして", "参加者の声を分類して", "資料の目次を作って", "演習の時間を見直して", "講師の紹介文を整えて", "配布物を確認して", "次回の質問を整理して", "復習の課題を考えて"]
-            for (const text of extra) answersTo[text] = "整理しました。"
-            const agent = writeFakeAgent(home!, {
-              readable: true, answersTo, turns: [[reply("質問をテーマごとに整理しています。"), "until-stopped"]],
-            })
-            await enableAiTasks(page, agent.cli)
-            await makeBot(page)
-            const view = botView(page)
-            const pane = view.locator(".ai-chat")
-            const input = pane.locator(".ai-chat__input")
-            const history = view.locator(".bot-view__all-chats")
-            const pinned = view.locator(".bot-view__home")
-            const active = pane.locator(".ai-chat__tab.is-active")
-            const dialog = page.locator(".taskchute-confirm-modal")
-            const wide = { width: 1440, height: 900 }
-            const theme = async (dark: boolean) => {
-              await page.evaluate(value => (window.app as unknown as { changeTheme(theme: string): void }).changeTheme(value), dark ? "obsidian" : "moonstone")
-              await expect(page.locator(dark ? "body.theme-dark" : "body.theme-light")).toBeVisible()
-            }
-            const capture = async (name: string) => {
-              await page.mouse.move(2, 2)
-              await page.evaluate(() => document.fonts.ready.then(() => true))
-              await page.screenshot({ animations: "disabled", path: test.info().outputPath(name + ".png") })
-            }
-            const add = async () => {
-              await pane.locator(".ai-chat__new").click()
-              await page.locator(".menu .menu-item-title").filter({ hasText: /^Claude$/ }).first().click()
-              await expect(input).toHaveValue("")
-            }
-            const send = async (text: string) => {
-              await input.fill(text)
-              await input.press("Enter")
-              if (text === check) {
-                await expect(pane.locator(".ai-chat__reply").last()).toContainText("テーマごと")
-                await expect(active.locator(".ai-chat__state")).toHaveClass(/is-working/)
-              } else {
-                await expect(pane.locator(".ai-chat__reply").last()).toHaveText(answersTo[text])
-                await expect(pane.locator(".ai-chat__working")).toHaveCount(0)
-              }
-            }
-            const close = async () => {
-              await active.hover()
-              await active.locator(".ai-chat__tab-close").click()
-            }
-            await add()
-            await send(archive)
-            await close()
-            await expect(pane.locator(".ai-chat__tab")).toHaveCount(1)
-            await add()
-            await send(open)
-            await expect(view.locator(".bot-view__chat", { hasText: open })).toBeVisible()
-            const after = await pinned.count() === 1
-            // Simulate a device that has only the old tab list. Do not touch the conversation records.
-            await page.evaluate(async () => {
-              await (window.app.workspace as unknown as { saveLayout(): Promise<void> }).saveLayout()
-              const app = window.app as unknown as {
-                loadLocalStorage(key: string): Record<string, { ids: string[]; active: string }>
-                saveLocalStorage(key: string, value: unknown): void
-              }
-              const key = "taskchute-plus.bot-chat-tabs.v1"
-              const tabs = app.loadLocalStorage(key)
-              for (const t of Object.values(tabs)) {
-                t.ids = t.ids.filter(id => id && !id.startsWith("new:"))
-                if (!t.ids.includes(t.active) || t.ids.length !== 1) throw Error("Expected one open chat")
-              }
-              app.saveLocalStorage(key, tabs)
-              app.saveLocalStorage("taskchute-plus.bot-home-chat.v1", null)
-            })
-            await page.reload()
-            await page.waitForFunction(() => window.app?.workspace?.layoutReady === true, undefined, { timeout: 60_000 })
-            await enableAiTasks(page, agent.cli)
-            await page.setViewportSize(wide)
-            await theme(true)
-            await expect(view.locator(".bot-view__chat", { hasText: open })).toBeVisible()
-            await expect(pane.locator(".ai-chat__reply").last()).toHaveText(answersTo[open])
-            if (after) {
-              await expect(pinned).toContainText("ホームチャット")
-              await expect(history).toContainText("履歴 1件")
-            }
-            await capture("06-upgrade")
-            await add()
-            await send(check)
-            if (after) await expect(view.locator(".bot-view__chat", { hasText: check })).toContainText("作業中")
-            await capture("01-chats-dark")
-            await theme(false)
-            await capture("01-chats-light")
-            await theme(true)
-            const left = page.locator(".sidebar-toggle-button.mod-left").first()
-            const expanded = await page.locator(".mod-left-split").first().isVisible()
-            if (expanded) await left.click()
-            await page.setViewportSize({ width: 400, height: 900 })
-            const reveal = view.locator(".bot-view__open-list")
-            if (await reveal.isVisible()) await reveal.click()
-            await expect(view.locator(".bot-view__chat", { hasText: check })).toBeVisible()
-            await capture("01-chats-narrow")
-            if (!after) return
-            await page.setViewportSize(wide)
-            if (expanded) await left.click()
-            if (stage >= 2) {
-              await close()
-              await expect(dialog).toContainText("AI が作業中です")
-              await capture("03-stop")
-              await dialog.getByRole("button", { name: "やめる" }).click()
-              await add()
-              await input.fill("来週の演習の候補を考えたい")
-              await close()
-              await expect(dialog).toContainText("まだ送っていない文が 1 件")
-              await capture("04-unsent")
-              await dialog.getByRole("button", { name: "やめる" }).click()
-            }
-            if (stage >= 3) {
-              await pinned.click()
-              await send(welcome)
-              await expect(history).toContainText("履歴 1件")
-              await page.setViewportSize({ width: 1800, height: 900 })
-              await expect(view.locator(".bot-view__restart")).toContainText("新しく始める")
-              await capture("05-restart-label")
-              await page.setViewportSize(wide)
-              await view.locator(".bot-view__restart").click()
-              await expect(history).toContainText("履歴 2件")
-              await expect(input).toHaveValue("")
-              await capture("05-restart")
-            }
-            let count = stage >= 3 ? 2 : 1
-            const rows = view.locator(".bot-view__history-chat")
-            for (const title of extra) {
-              await add()
-              await send(title)
-              await close()
-              count++
-              await expect(history).toContainText("履歴 " + count + "件")
-              if (count === 3) {
-                await history.click()
-                await expect(rows).toHaveCount(3)
-                await capture("02-history")
-              }
-              if (count === 11) break
-            }
-            await expect(rows).toHaveCount(10)
-            await view.locator(".bot-view__history-more").scrollIntoViewIfNeeded()
-            await capture("02-history-many")
-          })
-
-          test("返事が終わった後に届いた返事", async ({ obsidian: { page }, home }) => {
-            const ask = "裏でテストとビルドを流して"
-            const first = "テストは失敗しました。"
-            const agent = writeFakeAgent(home!, { answersTo: { [ask]: first } })
-            // The fake only speaks inside a turn. Let it speak twice more once the turn is over.
-            const script = path.join(home!, ".local", "bin", "claude-agent-acp.js")
-            const source = fs.readFileSync(script, "utf8")
-            const end = '    return "end_turn"\n'
-            if (source.split(end).length !== 2) throw Error("The fake agent has changed")
-            fs.writeFileSync(script, source.replace(end, `    if (asked.includes(${JSON.stringify(ask)})) {
-                const say = (sessionUpdate, text) => update(sessionId, { sessionUpdate, content: { type: "text", text } })
-                setTimeout(() => { say("agent_thought_chunk", "ビルドの結果を読む"); say("agent_message_chunk", "ビルドは成功です。") }, 1500)
-                setTimeout(() => { say("agent_thought_chunk", "失敗した試験を読む"); say("agent_message_chunk", "失敗したのは日付の試験だけです。") }, 2500)
-              }
-          ${end}`))
-            await enableAiTasks(page, agent.cli)
-            await makeBot(page)
-            await page.setViewportSize({ width: 1440, height: 900 })
-            const pane = botView(page).locator(".ai-chat")
-            await pane.locator(".ai-chat__new").click()
-            await page.locator(".menu .menu-item-title").filter({ hasText: /^Claude$/ }).first().click()
-            const input = pane.locator(".ai-chat__input")
-            await expect(input).toHaveValue("")
-            await input.fill(ask)
-            await input.press("Enter")
-            for (const text of [first, "ビルドは成功です。", "失敗したのは日付の試験だけです。"]) {
-              await expect(pane.locator(".ai-chat__reply", { hasText: text })).toBeVisible()
-            }
-            await page.mouse.move(2, 2)
-            await page.screenshot({ animations: "disabled", path: test.info().outputPath("07-later-replies.png") })
-          })
-          SPEC
-          export SHOTS846_STAGE=3
+          grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
           mkdir -p proof
-          [[ "$SIDE" == after ]] || export TC_BEFORE=1
+          npm run test:e2e -- --list > proof/all.txt
+          npm run test:e2e -- --list --shard="$PART/6" > proof/list.txt
+          tail -n 1 proof/all.txt
+          tail -n 1 proof/list.txt
+          grep -Eq '^Total: [1-9][0-9]* tests? in ' proof/list.txt
+          export PLAYWRIGHT_JSON_OUTPUT_NAME="$PWD/proof/results.json"
           code=0
-          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- tests/e2e/specs/bots/shots846.spec.ts --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
-          find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
-            d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
-          done || true
+          xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:e2e -- --shard="$PART/6" --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
+          mkdir -p proof/screens
+          find e2e-results/output -type f -name '*markdown.png' -exec cp {} proof/screens/ \; || true
+          if [ "$code" != 0 ]; then
+            mkdir -p proof/failed
+            cp -R e2e-results/output proof/failed/ || true
+            # What Obsidian had on disk once it had closed: whether a switch made in the failed test was saved.
+            (cd e2e-results/output && find . -type f \( -path '*/.obsidian/plugins/taskchute-plus/data.json' -o -path '*/.obsidian/community-plugins.json' \) -print0) |
+              while IFS= read -r -d '' file; do
+                root=${file#./}
+                root=${root%%/*}
+                [ -e "e2e-results/output/$root/error-context.md" ] || continue
+                mkdir -p "proof/saved-settings/$(dirname "$file")"
+                cp "e2e-results/output/$file" "proof/saved-settings/$file"
+                echo "SAVED $file $(tr -d '\n' < "e2e-results/output/$file" | cut -c1-2000)"
+              done || true
+            find proof/failed -type d \( -name run -o -name home \) -prune -exec rm -rf {} +
+          fi
           exit "$code"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: shots-${{ matrix.side }}
+          name: full-${{ matrix.part }}
           path: proof/
           retention-days: 14
           if-no-files-found: error

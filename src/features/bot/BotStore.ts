@@ -10,7 +10,8 @@ import type { BotNotes } from './botPrompt'
 import { AGENTS_NOTE, MEMORY_NOTE, SKILLS_FOLDER, SOUL_NOTE } from './botNoteNames'
 import { countField, readItemExchanges, readNoteParts, textField, viaField, writeNoteParts, type NoteParts } from './botNote'
 import type { JobChange } from './botJobChange'
-import { changeJobNote, giveJobId, inJobOrder, newBotJobs, newJobNote, originalJobs, readJobNote, type JobInput } from './botJobs'
+import { forgetNarrowedJob } from './botSkipConsent'
+import { changeJobNote, giveJobId, inJobOrder, newBotJobs, newJobNote, normalizeJobChange, originalJobs, readJobNote, type JobInput } from './botJobs'
 import {
   targetOf,
   type Bot,
@@ -37,6 +38,14 @@ const RELOAD_MS = 150
 const ITEM_STATUSES: readonly BotItemStatus[] = ['needs_you', 'in_progress', 'done', 'canceled']
 const SUGGESTION_STATUSES: readonly BotSuggestionStatus[] = ['open', 'accepted', 'dismissed']
 const RUN_STATUSES: readonly BotRunStatus[] = ['running', 'done', 'failed', 'skipped']
+
+/** What was agreed on in a chat is of a schedule that works with tools by now, which only the user changes. */
+export class JobIsTaskError extends Error {
+  constructor() {
+    super('The schedule works with tools')
+    this.name = 'JobIsTaskError'
+  }
+}
 
 export class JobNameTakenError extends Error {
   constructor(name: string) {
@@ -155,6 +164,10 @@ export class BotStore {
 
   private async readAll(): Promise<void> {
     const bots = await this.readBots()
+    for (const bot of bots) {
+      // A copy says nothing of the schedule whose ID it has.
+      for (const job of bot.jobs) if (job.problem !== 'sameId') forgetNarrowedJob(this.app, bot.id, job)
+    }
     const items = await this.readItems()
     const suggestions = await Promise.all(bots.map((bot) => this.readSuggestions(bot)))
     const runs = await Promise.all(bots.map((bot) => this.readRuns(bot)))
@@ -220,9 +233,12 @@ export class BotStore {
   // --- its schedules ---
 
   /** Throws when another schedule of the Bot has the name. */
-  async addJob(bot: Bot, job: JobInput): Promise<void> {
-    await this.makeJob(await this.withJobNotes(bot), job)
+  async addJob(bot: Bot, job: JobInput): Promise<BotJob> {
+    const id = await this.makeJob(await this.withJobNotes(bot), job)
     await this.reload()
+    const created = this.bot(bot.id)?.jobs.find((entry) => entry.id === id)
+    if (!created) throw new Error('The new schedule could not be read')
+    return created
   }
 
   /**
@@ -230,15 +246,17 @@ export class BotStore {
    * is what a dialog showed: what changed in the note since then stays, and
    * ChangedElsewhereError is thrown when that was edited in the dialog too.
    */
-  async changeJob(bot: Bot, job: BotJob, change: Partial<JobInput>, asShown = false): Promise<void> {
+  async changeJob(bot: Bot, job: BotJob, change: Partial<JobInput>, asShown = false, isFromChat = false): Promise<void> {
     const current = await this.withJobNotes(bot)
     const file = this.jobFile(current, job)
     const { name = job.name, ...rest } = change
+    const normalized = normalizeJobChange(rest)
     const path = `${current.room}/${JOBS_FOLDER}/${name}.md`
     if (name !== job.name && this.isTaken(path, file)) throw new JobNameTakenError(name)
     this.read.delete(file.path)
     await this.app.vault.process(file, (text) => {
-      const changed = changeJobNote(text, asShown ? mergeEdit<Partial<JobInput>>(job, rest, readJobNote(text, file.path)) : rest)
+      if (isFromChat) refuseTask(text, file.path)
+      const changed = changeJobNote(text, asShown ? mergeEdit<Partial<JobInput>>(job, normalized, readJobNote(text, file.path)) : normalized)
       if (changed === null) throw new Error(`The properties of ${file.path} cannot be read`)
       return changed
     })
@@ -251,19 +269,32 @@ export class BotStore {
     await this.reload()
   }
 
-  /** What was agreed on in a chat. A new one whose name is taken gets a number. */
+  /**
+   * What was agreed on in a chat. A new one whose name is taken gets a number.
+   * Throws JobIsTaskError, and changes none of them, when a note says by now
+   * that its schedule works with tools.
+   */
   async applyJobChanges(bot: Bot, changes: readonly JobChange[]): Promise<void> {
     const current = await this.withJobNotes(bot)
-    for (const { id, after } of changes) {
-      const job = current.jobs.find((known) => known.id === id)
-      if (job && after) await this.changeJob(current, job, { ...after, name: job.name })
-      else if (job) await this.removeJob(current, job)
-      else if (after) {
+    const known = changes.map(({ id, after }) => ({ after, job: current.jobs.find((each) => each.id === id) }))
+    for (const { job } of known) if (job) await this.refuseTaskNote(current, job)
+    for (const { job, after } of known) {
+      if (job && after) await this.changeJob(current, job, { ...after, name: job.name }, false, true)
+      else if (job) {
+        await this.refuseTaskNote(current, job)
+        await this.removeJob(current, job)
+      } else if (after) {
         const name = safeNoteName(after.name) || t('bot.schedule.title', 'Schedule')
         await this.makeJob(current, { ...after, name: this.freeJobName(current.room, name) })
       }
     }
     await this.reload()
+  }
+
+  /** The note itself is read: what it says may not have been taken up here yet. */
+  private async refuseTaskNote(bot: Bot, job: BotJob): Promise<void> {
+    const file = this.jobFile(bot, job)
+    refuseTask(await this.app.vault.read(file), file.path)
   }
 
   /**
@@ -310,11 +341,13 @@ export class BotStore {
     }
   }
 
-  private async makeJob({ room }: Bot, job: JobInput): Promise<void> {
+  private async makeJob({ room }: Bot, job: JobInput): Promise<string> {
     const path = `${room}/${JOBS_FOLDER}/${job.name}.md`
     if (this.isTaken(path)) throw new JobNameTakenError(job.name)
+    const id = newId('job')
     await this.ensureFolder(`${room}/${JOBS_FOLDER}`)
-    await this.app.vault.create(path, newJobNote(newId('job'), job, new Date().toISOString()))
+    await this.app.vault.create(path, newJobNote(id, job, new Date().toISOString()))
+    return id
   }
 
   private freeJobName(room: string, name: string): string {
@@ -478,26 +511,58 @@ export class BotStore {
 
   // --- the runs ---
 
-  async addRun(bot: Bot, run: Pick<BotRun, 'kind' | 'status' | 'skipped'> & Partial<Pick<BotRun, 'name'>>, at = new Date()): Promise<string> {
+  async addRun(
+    bot: Bot,
+    run: Pick<BotRun, 'kind' | 'status' | 'skipped'> & Partial<Pick<BotRun, 'name' | 'aiTask' | 'chatRunId' | 'text'>>,
+    at = new Date(),
+  ): Promise<string> {
+    const { text = '', aiTask, chatRunId, ...rest } = run
     const runId = `${formatDate(at)}-${formatTime(at).replace(':', '')}-${newId('run')}`
     await this.ensureFolder(`${bot.room}/runs`)
     await this.app.vault.create(
       `${bot.room}/runs/${runId}.md`,
       writeNoteParts({
-        fields: { schemaVersion: SCHEMA_VERSION, runId, ...run, startedAt: at.toISOString(), endedAt: null, cards: 0, suggestions: 0 },
-        body: '',
+        fields: {
+          schemaVersion: SCHEMA_VERSION,
+          runId,
+          ...rest,
+          ...(aiTask ? { aiTask: true } : {}),
+          ...(chatRunId ? { chatRunId } : {}),
+          startedAt: at.toISOString(),
+          endedAt: run.status === 'skipped' ? at.toISOString() : null,
+          cards: 0,
+          suggestions: 0,
+        },
+        body: text,
       }),
     )
     await this.reload()
     return runId
   }
 
-  async endRun(bot: Bot, runId: string, end: Pick<BotRun, 'status' | 'text'> & Partial<Pick<BotRun, 'cards' | 'suggestions'>>): Promise<void> {
-    const { text, ...fields } = end
+  async setRunChat(bot: Bot, runId: string, chatRunId: string): Promise<void> {
     await this.changeNote(`${this.roomNow(bot) ?? bot.room}/runs/${runId}.md`, (note) => ({
-      fields: { ...note.fields, ...fields, endedAt: new Date().toISOString() },
-      body: text,
+      fields: { ...note.fields, chatRunId },
+      body: note.body,
     }))
+    await this.reload()
+  }
+
+  /** `chatRunId` null: its chat leads nowhere, as no agent was asked in it. */
+  async endRun(
+    bot: Bot,
+    runId: string,
+    end: Pick<BotRun, 'status' | 'text'> & Partial<Pick<BotRun, 'cards' | 'suggestions' | 'chatRunId'>>,
+  ): Promise<void> {
+    const { text, chatRunId, ...fields } = end
+    await this.changeNote(`${this.roomNow(bot) ?? bot.room}/runs/${runId}.md`, (note) => {
+      const { chatRunId: known, ...kept } = note.fields
+      const chat = chatRunId === undefined ? known : chatRunId
+      return {
+        fields: { ...kept, ...fields, ...(chat ? { chatRunId: chat } : {}), endedAt: new Date().toISOString() },
+        body: text,
+      }
+    })
     await this.reload()
   }
 
@@ -834,6 +899,7 @@ function readRun({ fields, body }: NoteParts, file: TFile): BotRun | null {
   const startedAt = textField(fields, 'startedAt')
   if (!kind || !status || !startedAt) return null
   const { skipped } = fields
+  const chatRunId = textField(fields, 'chatRunId')
   return {
     runId: file.basename,
     kind,
@@ -843,7 +909,13 @@ function readRun({ fields, body }: NoteParts, file: TFile): BotRun | null {
     endedAt: textField(fields, 'endedAt'),
     cards: countField(fields, 'cards'),
     suggestions: countField(fields, 'suggestions'),
-    skipped: skipped === 'closed' || skipped === 'limit' || skipped === 'quota' ? skipped : null,
+    skipped: skipped === 'closed' || skipped === 'limit' || skipped === 'quota' || skipped === 'busy' ? skipped : null,
     text: body,
+    ...(fields['aiTask'] === true ? { aiTask: true } : {}),
+    ...(chatRunId ? { chatRunId } : {}),
   }
+}
+
+function refuseTask(text: string, path: string): void {
+  if (readJobNote(text, path).kind === 'ai-task') throw new JobIsTaskError()
 }

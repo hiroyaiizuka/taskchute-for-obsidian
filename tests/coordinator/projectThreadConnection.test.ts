@@ -73,6 +73,7 @@ async function openCenter() {
   } as unknown as TaskChutePluginLike
   const service = {
     store: { loaded: true, bots: [], waiting: () => 0, onChange: () => () => undefined },
+    runner: { waitingCount: () => 0 },
     chats: { canOpen: true },
   }
   const view = new BotView({ app } as never, plugin, service as never, jest.fn(),
