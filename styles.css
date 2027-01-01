@@ -4782,11 +4782,21 @@ body.is-phone .taskchute-modal .modal-button-container {
    tightening the gap -- there is no column template to restate, so each step
    below only says what changes. The container is `.task-list`, so a row
    responds to the pane it is in rather than to the window. */
-@container taskchute-list (max-width: 900px) {
+@container taskchute-list (max-width: 799.98px) {
   .task-item .taskchute-project-name,
   /* Not offered at this width, not even on hover: unseen, a finger would still press it. */
   .task-item .taskchute-project-placeholder {
     display: none;
+  }
+}
+
+/* Keep the original flex layout on hosts without shared grid tracks. */
+@supports not (grid-template-columns: subgrid) {
+  @container taskchute-list (800px <= width <= 900px) {
+    .task-item .taskchute-project-name,
+    .task-item .taskchute-project-placeholder {
+      display: none;
+    }
   }
 }
 
@@ -4943,14 +4953,115 @@ body.is-phone .taskchute-modal .modal-button-container {
     }
   }
 
-  @container taskchute-list (width > 900px) {
+  /* Wide lists pin the controls to the right. Each offset counts from that
+     edge to the start of the cell, allowing for the larger touch controls. */
+  @container taskchute-list (min-width: 800px) {
+    .task-list__rows {
+      --tc-name-limit: 44.1cqw;
+      --tc-project-width: 235px;
+      --tc-project-left: calc(100cqw - 585px);
+      --tc-clock-track: 102px;
+      --tc-measured-offset: 212px;
+      --tc-comment-offset: 138px;
+      --tc-comment-width: 48px;
+      --tc-actions-offset: 82px;
+      --tc-actions-min: 80px;
+      --tc-actions-right: max(var(--tc-actions-offset), var(--tc-actions-min));
+      --tc-comment-right: max(var(--tc-comment-offset), var(--tc-actions-right) + 8px + var(--tc-comment-width));
+      --tc-measured-right: max(var(--tc-measured-offset), var(--tc-comment-right) + 8px + 58px);
+
+      grid-template-columns:
+        [grip] auto [play] auto [name] minmax(0, 1fr)
+        [time] var(--tc-clock-track) [estimate] auto
+        [measured] calc(var(--tc-measured-right) - var(--tc-comment-right))
+        [comment] calc(var(--tc-comment-right) - var(--tc-actions-right))
+        [routine] auto [settings] auto;
+    }
+
+    @media (pointer: coarse) {
+      .task-list__rows {
+        --tc-actions-min: 96px;
+      }
+    }
+
+    .task-list__rows > .task-item {
+      --tc-row-comment-width: var(--tc-comment-width);
+    }
+
+    .task-list__rows .settings-task-button {
+      margin-right: calc(var(--tc-actions-right) - var(--tc-actions-min));
+    }
+
+    /* The name and project share the space left before the clock's 8px
+       margin. Keep 150px for the name and shrink the project only then. */
+    .task-list__rows .task-item__main {
+      --tc-name-left: calc(24px + var(--tc-row-grip-width) + var(--tc-row-control-size));
+      --tc-project-start: clamp(158px, var(--tc-project-left) - var(--tc-name-left), 100% - var(--tc-project-width));
+    }
+
+    .task-list__rows .task-name-container {
+      grid-column: name / time;
+      grid-row: 1;
+      box-sizing: content-box;
+      width: min(var(--tc-name-limit), var(--tc-project-start) - 8px);
+    }
+
     .task-list__rows .taskchute-project-display {
-      /* 136px in a 901px list: a short name fits before it, and "Set project" in it. */
-      width: min(100cqw - 765px, 190px);
+      grid-column: name / time;
+      grid-row: 1;
+      margin-left: var(--tc-project-start);
+      max-width: var(--tc-project-width);
     }
 
     .task-list__rows .taskchute-project-button {
       flex: 1;
+    }
+
+    .task-list__rows .task-time-range {
+      width: 94px;
+    }
+
+    .task-list__rows .task-time-range .editable {
+      padding-inline: 2px;
+    }
+
+    /* The estimate adds just enough to put the clock 160px before the
+       measured time, including the extra 2px in the widest clock track. */
+    .task-list__rows .tc-estimate {
+      width: 50px;
+      padding-inline: 3px;
+      margin-left: calc(110px - var(--tc-clock-track));
+    }
+
+    .task-list__rows :is(.task-duration, .tc-estimate-actual) {
+      width: 58px;
+    }
+
+    .task-list__rows .task-timer-display {
+      /* Leave room for a third hour digit without moving the clock. */
+      width: 58px;
+      letter-spacing: -0.8px;
+    }
+  }
+
+  @container taskchute-list (1360px <= width < 1560px) {
+    .task-list__rows {
+      --tc-name-limit: 46.4cqw;
+      --tc-project-width: 249px;
+      --tc-project-left: calc(100cqw - 617px);
+    }
+  }
+
+  @container taskchute-list (min-width: 1560px) {
+    .task-list__rows {
+      --tc-name-limit: 41.5cqw;
+      --tc-project-width: 20.1cqw;
+      --tc-project-left: 876px;
+      --tc-clock-track: 104px;
+      --tc-measured-offset: 262px;
+      --tc-comment-offset: 162px;
+      --tc-comment-width: 64px;
+      --tc-actions-offset: 80px;
     }
   }
 
