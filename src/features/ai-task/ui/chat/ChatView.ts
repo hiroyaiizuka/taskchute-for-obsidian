@@ -3827,6 +3827,9 @@ export class ChatView extends ItemView {
       }
       const id = await this.host.resumeTask(task)
       if (id === undefined && current() && preview.phase.kind === 'idle') {
+        const { app } = this.host
+        const file = app.vault.getFileByPath(task.taskPath)
+        if (file && readAiTaskConfig(app.metadataCache.getFileCache(file)?.frontmatter)) return
         checkedTasks.delete(preview)
         tab.resuming = undefined
         const pane = this.paneOf(tab)
