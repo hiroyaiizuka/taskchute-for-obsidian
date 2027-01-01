@@ -72,7 +72,7 @@ async function asked(kind: Kind) {
     const { agents } = window
     const push = agents.push.bind(agents)
     agents.push = (agent) => {
-      Object.defineProperty(agent, 'currentSessionId', { get: () => (agent.sessions.length > 0 ? 'session-1' : null) })
+      Object.defineProperty(agent, 'currentSessionId', { get: () => (agent.sessions.length > 0 ? (agent.sessions.includes('anew') ? 'session-2' : 'session-1') : null) })
       return push(agent)
     }
     windows.push(window)
@@ -112,6 +112,8 @@ async function signIn(chat: ChatConversation): Promise<void> {
   await flush()
 }
 
+/** The sessions the history has of a chat. */
+const kept = (device: Device, id: string): string[] => new ChatThreadStore(device.storage()).list().flatMap((thread) => (thread.id === id ? [thread.sessionId] : []))
 const onScreen = (chat: ChatConversation): number => chat.items.filter((item) => item.kind === 'user' && item.text.includes(ASKED)).length
 
 afterEach(() => jest.restoreAllMocks())
@@ -153,14 +155,21 @@ describe.each(KINDS)('%s', (kind) => {
     if (kind === 'the chat of a project') return
 
     test('goes on in a new conversation when the agent did not keep this one, and loses nothing', async () => {
-      const { agents, chat, given } = await halfway()
+      const { agents, chat, given, device, id } = await halfway()
       chat.send({ text: NEXT, attachments: [] }, 'user')
       await signOut(agents[0], chat)
+      expect(kept(device, id)).toEqual(['session-1'])
       jest.spyOn(FakeAcpClient.prototype, 'resumeSession').mockRejectedValue(new AcpRequestError(-32602, 'No such session'))
+      jest.spyOn(FakeAcpClient.prototype, 'newSession').mockImplementation(async function (this: FakeAcpClient) {
+        this.sessions.push('anew')
+        return 'session-2'
+      })
       await signIn(chat)
       expect(given()).toEqual([ASKED])
       expect(chat.phase.kind).toBe('idle')
-      expect(agents.at(-1)!.sessions).toEqual(['new'])
+      expect(chat.items.some((item) => item.kind === 'notice' && item.text.includes('No such session'))).toBe(true)
+      // One chat in the history, and it is the one that can be opened.
+      expect(kept(device, id)).toEqual(['session-2'])
       expect(onScreen(chat)).toBe(1)
       expect(chat.queue.map(({ isHeld, deliveryWarning }) => [isHeld, !!deliveryWarning])).toEqual([[true, true], [true, false]])
       await chat.prepareResend(chat.deliveries[0], chat, () => true)!.confirmDuplicate!()
@@ -220,6 +229,20 @@ describe.each(KINDS)('%s', (kind) => {
       await signIn(chat)
       expect(given()).toEqual(kind === 'the chat of a project' ? [ASKED] : [ASKED, ASKED])
       expect(onScreen(chat)).toBe(1)
+      expect(chat.queue).toEqual([])
+    })
+
+    if (kind === 'the chat of a project') return
+
+    test('what the user wrote meanwhile goes out after it, each once', async () => {
+      const { agents, chat, given } = await asked(kind)
+      TURNED_DOWN[when](agents[0])
+      chat.send({ text: NEXT, attachments: [] }, 'user')
+      await signOut(agents[0], chat)
+      await signIn(chat)
+      agents[1].finish()
+      await flush()
+      expect(given()).toEqual([ASKED, ASKED, NEXT])
       expect(chat.queue).toEqual([])
     })
   })

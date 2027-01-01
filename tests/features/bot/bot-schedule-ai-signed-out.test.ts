@@ -5,8 +5,10 @@
  */
 import type { SessionUpdate } from '@agentclientprotocol/sdk'
 import { AcpAuthRequiredError } from '@/features/ai-task/acp/AcpClient'
+import { AcpRequestError } from '@/features/ai-task/acp/AcpConnection'
+import { chatThreadStoreOf } from '@/features/ai-task/chat/ChatThreadStore'
 import { BotRunner } from '@/features/bot/BotRunner'
-import { World, type AgentProcess, type Pane } from '@tests/features/ai-task/chatTabs/chatTabsWorld'
+import { AgentProcess as Agent, World, type AgentProcess, type Pane } from '@tests/features/ai-task/chatTabs/chatTabsWorld'
 import { FakeLocks, TASK, createHarness, leaveWorld } from './scheduleHarness'
 
 jest.mock('obsidian', () =>
@@ -107,6 +109,10 @@ const open = async (world: World, chatRunId: string): Promise<Pane> => {
   return world.pane!
 }
 
+/** The sessions the history has of a chat. */
+const sessions = (world: World, id: string): string[] =>
+  chatThreadStoreOf(world['app']).list().flatMap((thread) => (thread.id === id ? [thread.sessionId] : []))
+
 describe.each(Object.keys(BEGUN))('the AI of a schedule is signed out %s', (when) => {
   test('the run ends and says so, and the next one is not held up', async () => {
     const { world, runs, runner, chatRunId, again, heard } = await cutOff(when)
@@ -191,4 +197,97 @@ test('an AI that only replies that nobody is signed in ends the run too, and is 
   expect(said(pane)).toEqual([TASK.prompt])
   expect(waiting(pane)).toEqual([`Delivery unconfirmed: ${TASK.prompt}`])
   expect(heard()).toEqual([TASK.prompt])
+})
+
+describe('a schedule whose AI did not keep its conversation', () => {
+  test.each(['Send now', 'Resend'])('is in the history once, and the user can choose what goes out (%s)', async (pressed) => {
+    const begun = await begin()
+    const { world, conversation, chatRunId, heard } = begun
+    BEGUN['after a tool'](world.processes[0])
+    conversation.send({ text: MINE, attachments: [] }, 'user')
+    world.processes[0].fail(new AcpAuthRequiredError('', []))
+    await world.pass(500)
+    const refused = jest.spyOn(Agent.prototype, 'resumeSession').mockRejectedValue(new AcpRequestError(-32602, 'No such session'))
+    await conversation.recheckSignIn()
+    await world.pass(60_000)
+    refused.mockRestore()
+    expect(heard()).toEqual([TASK.prompt])
+    expect(sessions(world, chatRunId)).toEqual([conversation.sessionId])
+    const pane = await open(world, chatRunId)
+    expect(pane.el.textContent).toContain('No such session')
+    expect(waiting(pane)).toEqual([`Delivery unconfirmed: ${TASK.prompt}`, `Not sent: ${MINE}`])
+    button(pane, pressed)!.click()
+    await world.pass(300)
+    world.confirm?.querySelectorAll('button').forEach((each) => each.textContent === 'Resend' && each.click())
+    await world.pass(500)
+    world.processes.at(-1)!.reply()
+    await world.pass(60_000)
+    const chosen = pressed === 'Resend' ? TASK.prompt : MINE
+    const left = pressed === 'Resend' ? `Not sent: ${MINE}` : `Delivery unconfirmed: ${TASK.prompt}`
+    expect(heard()).toEqual([TASK.prompt, chosen])
+    expect(waiting(pane)).toEqual([left])
+    expect(sessions(world, chatRunId)).toEqual([conversation.sessionId])
+
+    await begun.restart()
+    const again = await open(world, chatRunId)
+    expect(waiting(again)).toEqual([left])
+    expect(said(again).filter((text) => text.includes(chosen))).toHaveLength(1)
+    expect(heard()).toEqual([TASK.prompt, chosen])
+    expect(sessions(world, chatRunId)).toEqual([conversation.sessionId])
+  })
+})
+
+describe('the chat of a schedule stays in the history', () => {
+  test.each(['at once', 'after signing in'])('after the user took the message back that may have arrived, %s', async (how) => {
+    const begun = await begin()
+    const { world, conversation, chatRunId } = begun
+    BEGUN['after a tool'](world.processes[0])
+    if (how !== 'at once') conversation.send({ text: MINE, attachments: [] }, 'user')
+    world.processes[0].fail(new AcpAuthRequiredError('', []))
+    await world.pass(500)
+    if (how !== 'at once') await conversation.recheckSignIn()
+    const pane = await open(world, chatRunId)
+    for (let rows = waiting(pane).length; rows > 0; rows--) {
+      pane.el.querySelector<HTMLElement>('.ai-chat__queued [aria-label="Remove"]')!.click()
+      await world.pass(500)
+    }
+    expect(waiting(pane)).toEqual([])
+    expect(sessions(world, chatRunId)).toHaveLength(1)
+  })
+
+  test('when the AI is signed out without a word after an answer', async () => {
+    const { world, conversation, chatRunId } = await begin()
+    world.processes[0].reply()
+    await world.pass(1000)
+    conversation.send({ text: MINE, attachments: [] }, 'user')
+    await world.pass(500)
+    world.processes.at(-1)!.fail(new AcpAuthRequiredError('', []))
+    await world.pass(500)
+    expect(sessions(world, chatRunId)).toHaveLength(1)
+  })
+
+  test('when the AI turns its message down while words of the user wait', async () => {
+    const { world, conversation, chatRunId, heard } = await begin()
+    conversation.send({ text: MINE, attachments: [] }, 'user')
+    world.processes[0].fail(new AcpAuthRequiredError('', []))
+    await world.pass(500)
+    expect(sessions(world, chatRunId)).toHaveLength(1)
+    await conversation.recheckSignIn()
+    await world.pass(500)
+    world.processes.at(-1)!.reply()
+    await world.pass(1000)
+    world.processes.at(-1)!.reply()
+    await world.pass(1000)
+    expect(heard()).toEqual([TASK.prompt, TASK.prompt, MINE])
+    expect(sessions(world, chatRunId)).toEqual([conversation.sessionId])
+  })
+
+  test('when another window wrote to the history first', async () => {
+    const { world, chatRunId } = await begin()
+    const other = chatThreadStoreOf(world['app'])
+    other.keep({ id: 'of-the-other', host: 'claude', sessionId: 'other-1', name: 'Of the other window', startedAt: Date.now() })
+    world.processes[0].fail(new AcpAuthRequiredError('', []))
+    await world.pass(500)
+    expect(chatThreadStoreOf(world['app']).list().map(({ id }) => id)).toEqual(expect.arrayContaining(['of-the-other', chatRunId]))
+  })
 })

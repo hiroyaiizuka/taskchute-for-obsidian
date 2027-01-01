@@ -1994,11 +1994,14 @@ export class AiTaskManager {
     // A schedule can still be held back while its message is prepared, and then leaves no chat. What the user wrote meanwhile is not to be lost with it.
     if (this.scheduledRuns.has(record) && conversation.queue.length === 0 &&
         !conversation.deliveries.some(({ handed, evidence }) => handed && evidence !== 'authRefused')) {
-      // It was written when the message was given, which the AI turned down.
-      if (known?.id === record.id) chatThreads.forget(known)
+      // It was written when the message was given, which the AI turned down without a word.
+      if (conversation.isBlank && known?.id === record.id) chatThreads.forget(known)
       return
     }
     if (known || !items.some(({ kind }) => kind === 'user')) return
+    // Its agent knows nothing of the conversation this chat began with: what goes on now takes its place.
+    const first = record.origin?.role === 'coordinator' ? undefined : chatThreads.list().find(({ id }) => id === record.id)
+    if (first) chatThreads.forget(first)
     const thread: ChatThread = {
       ...record.origin,
       id: record.id,
