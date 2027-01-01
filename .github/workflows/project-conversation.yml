@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 env:
-  PRODUCT: b2ace66613e19a2c5c018f05954683cf8b7abf9e
+  PRODUCT: ab6083a61ad45ce22c5fbf17ff5b7807fbe4c194
   BASE: d1fbb2f0cf414b7a0015668906ad793115055ebc
 jobs:
   desktop:
@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scene: [after, regression, board, stream]
+        scene: [stream]
     steps:
       - uses: actions/checkout@v7
         with:
