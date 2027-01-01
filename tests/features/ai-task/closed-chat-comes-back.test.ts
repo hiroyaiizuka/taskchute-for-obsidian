@@ -3762,3 +3762,29 @@ describe.each(Object.keys(chats).filter((chat) => !chats[chat].ofBot && !chat.en
     expect(sent()).toEqual(before)
   })
 })
+
+describe.each(['handled', 'quit', 'killed'] as const)('after %s', leave => {
+  test.each(['no task', 'task', 'task without id'])('a stopped chat with only a draft (%s) keeps it separate', async kind => {
+    if (kind === 'task without id') delete meta!.taskId
+    share()
+    await openRight()
+    await pastRow('past-a')
+    await type('other text')
+    const run = kind === 'no task'
+      ? await w.manager!.startAgentSession({ host: 'claude', cwd: '/vault', name: '', prompt: '' })
+      : await w.manager!.startRun(note, { mode: 'chat' })
+    await w.pass(500)
+    w.pane!.view.openRun(run.id)
+    await w.pass(500)
+    await type('only a draft')
+    w.manager!.stopRun(run.id)
+    await w.settle()
+    const prior = World.leave
+    World.leave = leave
+    try { await restart() } finally { World.leave = prior }
+    expect(w.pane!.input?.value).toBe('only a draft')
+    await pastRow('past-a')
+    expect(w.pane!.input?.value).toBe('other text')
+    expect(sent()).toEqual([])
+  })
+})

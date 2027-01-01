@@ -956,15 +956,15 @@ export class ChatView extends ItemView {
         record.events.every(({ kind }) => kind === 'init' || kind === 'stderr') ? manager.getConversation(record.id) : undefined
       const fresh = interrupted && !interrupted.undelivered && !interrupted.queue.length &&
         interrupted.items.every(({ kind }) => kind === 'notice')
-      // Its run ended before it had a number, and what was written in it could not be put in a copy.
-      const isLeft = id.startsWith('run:') && !record && !!readDraft(this.host.app, id).text
+      const stoppedBlank = blank && !blank.bot && missing.has(id)
+      const isLeft = !record && (id.startsWith('run:') || stoppedBlank) && !!readDraft(this.host.app, id).text
       if (id.startsWith('new:') || fresh || isLeft) {
         let tab = this.paneTabs.find((each): each is PaneChat => each.kind === 'chat' && each.id === id)
         if (!tab) {
           const previous = fresh && record ? [...this.closed].find((each) =>
             each.runId === record.id && each.draft && !each.resuming && !each.conversation?.queue.length) : undefined
           const settings = this.host.settings()
-          const savedHost = record?.host ?? id.split(':')[1]
+          const savedHost = record?.host ?? id.split(':')[stoppedBlank ? 0 : 1]
           const host = previous?.host ?? getEnabledAiHosts(settings).find((agent) => agent === savedHost) ?? resolveDefaultAiHost(settings)
           const { project, bot, selection } = blank ?? {}
           const localId = fresh || isLeft ? 'new:' + host + ':' + String(++this.nextLocal) : id
@@ -4094,6 +4094,11 @@ export class ChatView extends ItemView {
     this.unwatchManager =
       this.manager?.onChange((record, change) => {
         const tab = this.chatTabOf(record.id)
+        if (record.status === 'stopped' && !this.onlyBot && !record.origin?.bot && tab?.conversation?.isBlank && !tab.origin?.bot &&
+            !hasMessages(tab.conversation) && !tab.conversation.undelivered) {
+          tab.blank ??= { project: tab.origin?.project }
+          this.rememberRightTabs()
+        }
         if (tab?.recovery && !tab.beforeFirst) this.refreshCopy(tab)
         // The chats from before a restart are read after the screen is there.
         this.followRuns()
