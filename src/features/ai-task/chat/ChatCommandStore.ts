@@ -3,6 +3,7 @@ import type { App } from 'obsidian'
 import type { AiTaskHost } from '../types'
 
 export type ChatConnectionState =
+  | { kind: 'disconnected'; reason: 'aiOff' | 'startsTask' | 'noSession' }
   | { kind: 'disconnected' | 'failed'; connect: () => void }
   | { kind: 'connecting' | 'signIn' | 'connected' }
 

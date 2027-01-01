@@ -127,3 +127,49 @@ describe.each(AI_TASK_HOSTS)('%s command and attachment order', host => {
     }
   })
 })
+
+test.each(['/tmp を見て', '/知らない 引数', '/unknown'])('after receiving commands, %s gets instructions on the first message', async text => {
+  const { chat, clients } = fakeConversation({ instructions: async () => 'Initial rules' })
+  chat.start()
+  await flush()
+  const [client] = clients
+  client.events.onUpdate({ sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'review', description: '' }] })
+  chat.send({ text, attachments: [] })
+  await flush()
+  expect(JSON.stringify(client.prompts[0])).toContain('Initial rules')
+  client.finish()
+  await flush()
+  chat.send({ text: 'Next', attachments: [] })
+  await flush()
+  expect(client.prompts[1]).toEqual([{ type: 'text', text: 'Next' }])
+})
+
+test('a replacement empty list retires a command and the next regular message gets the instructions', async () => {
+  const { chat, clients } = fakeConversation({ instructions: async () => 'Initial rules' })
+  chat.start()
+  await flush()
+  const [client] = clients
+  client.events.onUpdate({ sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'review', description: '' }] })
+  chat.send(command)
+  await flush()
+  expect(client.prompts[0]).toEqual([block])
+  client.finish()
+  await flush()
+  client.events.onUpdate({ sessionUpdate: 'available_commands_update', availableCommands: [] })
+  chat.send(command)
+  await flush()
+  expect(JSON.stringify(client.prompts[1])).toContain('Initial rules')
+})
+
+test('retrying a connection keeps a message queued during the interruption on hold', async () => {
+  const { chat, clients } = fakeConversation({ sessionId: 'past' })
+  chat.start()
+  await flush()
+  clients[0].die()
+  chat.send(command)
+  chat.retryConnection()
+  await flush()
+  expect(clients.flatMap(client => client.prompts)).toEqual([])
+  expect(chat.phase.kind).toBe('idle')
+  expect(chat.queue).toMatchObject([{ text: command.text, isHeld: true }])
+})

@@ -4,6 +4,7 @@
  * of its chat with the manager, as a chat's tab has either; nothing else of
  * the plugin's inside is read.
  */
+import { visitChatRow } from './selectChatKind'
 import { act, nameOf, type ActionName, type Done, type Step, type Wanted } from './chatTabsActions'
 import { World, type AgentProcess, type Pane } from './chatTabsWorld'
 import { BOT, COURSE } from './chatTabsWorld'
@@ -162,10 +163,11 @@ class Run {
     }
     const right = at(false)
     if (!right || !isMissing(false)) return
-    const rows = Array.from(right.el.querySelectorAll<HTMLElement>('[data-run], [data-session]')).filter((row) => !row.closest('.ai-chat__list .is-hidden')).map(({ dataset: { run, session } }) => (run ? `[data-run="${run}"]` : `[data-session="${session ?? ''}"]`))
+    const rows = Array.from(right.el.querySelectorAll<HTMLElement>('[data-run], [data-session]')).filter(visitChatRow).map(({ dataset: { run, session } }) => (run ? `[data-run="${run}"]` : `[data-session="${session ?? ''}"]`))
     for (const row of rows) {
       await open(right, async () => {
-        right.find(`${row} .ai-chat__row-self`)?.click()
+        const target = right.find(`${row} .ai-chat__row-self`)
+        if (visitChatRow(target)) target?.click()
         await world.pass(SETTLE_MS)
       })
     }

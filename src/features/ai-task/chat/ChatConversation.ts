@@ -574,6 +574,43 @@ export class ChatConversation {
     if (this.modeUnconfirmed) return { kind: 'unconfirmed' } as const
   }
 
+  async whenOpened(): Promise<void> {
+    if (this.phase.kind !== 'opening') return
+    await new Promise<void>(resolve => {
+      const off = this.onChange(() => {
+        if (this.phase.kind === 'opening') return
+        off()
+        resolve()
+      })
+    })
+  }
+
+  private get settled(): boolean {
+    return this.phase.kind === 'idle' && !!this.client?.isRunning && !this.modeUnconfirmed &&
+      !this.changingMode && !this.changingModel && !this.modelPending && !this.settingReports.size &&
+      this.recoveryModel === undefined && !this.deps.allowsEverything
+  }
+
+  /** The timer belongs to a fresh run. Confirm its settings before handing over the first message. */
+  async matchCheckedSettings(checked: ChatConversation): Promise<boolean> {
+    await this.whenOpened()
+    if (!this.settled || !checked.settled) return false
+    const valueOf = (chat: ChatConversation, category: ChatSettingCategory) =>
+      chat.options_.find(option => option.category === category && option.type === 'select')
+    const categories = ['model', 'thought_level', 'mode'] as const
+    const wanted = categories.map(category => ({ category, value: valueOf(checked, category)?.currentValue }))
+    for (const { category, value } of wanted) {
+      const option = valueOf(this, category)
+      if (value === option?.currentValue) continue
+      if (!option || typeof value !== 'string' || !choicesOf(option).some(choice => choice.value === value)) return false
+      if (category === 'mode' && !this.canRetryMode(value)) return false
+      await this.setOption(option.id, value)
+      if (!this.settled || !checked.settled) return false
+    }
+    return wanted.every(({ category, value }) =>
+      valueOf(this, category)?.currentValue === value && valueOf(checked, category)?.currentValue === value)
+  }
+
   /** What the user can choose: not the mode, where it may only answer. */
   get options(): readonly SessionConfigOption[] {
     if (this.deps.isReplyOnly || this.phase.kind === 'ended') return this.options_.filter(({ category }) => category !== 'mode')
@@ -1876,7 +1913,8 @@ export class ChatConversation {
   // --- a turn ---
 
   private isCommand({ text }: ChatDraft): boolean {
-    return /^\/[^\s/／@＠]+(?:\s|$)/u.test(text)
+    const name = /^\/([^\s/／@＠]+)(?:\s|$)/u.exec(text)?.[1]
+    return !!name && (this.commands_ === null || this.commands_.some(command => command.name === name))
   }
 
   /** An opening message may already be on screen. */

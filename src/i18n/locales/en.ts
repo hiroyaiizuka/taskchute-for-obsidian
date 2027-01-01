@@ -1939,6 +1939,7 @@ export const en = {
     createProject: "Create a new project",
     emptyScreen: "“{name}” has no chats yet.",
     waiting: "Needs you",
+    stateCount: "{state}: {count}",
     passed: "Given to the AI",
     noInstructions: "No instructions yet",
     writeInstructions: "Write",
@@ -1984,6 +1985,7 @@ export const en = {
     readTool: "Read {name}",
     message: "Message {agent}",
     messageBot: "Talk to the bot",
+    botGreeting: "Where shall we start?",
     messageLater: "Sent when {agent} is done",
     send: "Send",
     stop: "Stop",
@@ -2103,6 +2105,7 @@ export const en = {
     emptyCommands: "No commands from this AI.",
     savedCommands: "Previous commands. They may change when connected.",
     connectToCheck: "Connect to check",
+    commandsAfterTaskRestart: "Commands can't be listed before you send in this chat. Sending a message starts the task again.",
     checkCommands: "No commands received yet. Connect to see suggestions. No message will be sent.",
     commandsConnecting: "Connecting to the AI…",
     commandsSignIn: "Waiting for sign-in. Close this list with × and follow the instructions at the end of the chat.",
@@ -2189,7 +2192,11 @@ export const en = {
     copy: "Copy",
     copied: "Copied",
   },
+  projectConversation: {
+    greeting: "What would you like to work on?",
+  },
   threadPanel: {
+    noActive: "There are no threads in progress.",
     title: "Threads",
     working: "Working",
     resting: "Ready to review",
@@ -2317,6 +2324,7 @@ export const en = {
     runs: "Last run",
     saveFailed: "Could not save it.",
     schedule: {
+      heading: "Schedule",
       add: "Add a schedule",
       addTime: "Add a time",
       days: "Days",

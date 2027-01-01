@@ -825,3 +825,18 @@ describe('AiTaskRuntimeLease', () => {
     expect(win.pageHideListeners.size).toBe(0)
   })
 })
+
+test.each([
+  { version: 12, compatible: false },
+  { version: 13, compatible: true },
+])('chat connection checks require a retained manager with the new API ($version)', ({ version, compatible }) => {
+  const win = new FakeRuntimeWindow()
+  const app = {}
+  const current = makeManager()
+  current.runtimeApiVersion = version
+  retainAiTaskManager(app, manager(current), runtimeWindow(win))
+
+  expect(retireLegacyRetainedAiTaskManager(app, runtimeWindow(win), undefined)).toBe(!compatible)
+  expect(current.prepareForRendererReload).toHaveBeenCalledTimes(compatible ? 0 : 1)
+  expect(acquireRetainedAiTaskManager(app, deps(), runtimeWindow(win))).toBe(compatible ? current : undefined)
+})
