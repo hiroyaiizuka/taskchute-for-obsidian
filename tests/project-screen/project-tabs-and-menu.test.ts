@@ -2760,6 +2760,39 @@ test('an idle run bound to the former file can continue after an unobserved same
   first.manager.dispose()
 })
 
+test.each(['rename', 'delete'])('a draft saved without its first index follows %s before reopening', async action => {
+  const { app, view, write, mount, open, renameFileInVault } = await center('claude')
+  const save = app.saveLocalStorage.getMockImplementation()!
+  app.saveLocalStorage.mockImplementation((key, value) => {
+    if (key === projectIndex) throw new Error('index full')
+    save(key, value)
+  })
+  write('original draft')
+  app.saveLocalStorage.mockImplementation(save)
+  expect(app.loadLocalStorage(projectIndex)).toBeNull()
+  expect(Object.keys(app.loadLocalStorage(records) as object)).toHaveLength(1)
+  await view.onClose()
+  if (action === 'rename') renameFileInVault(alpha, zeta)
+  else await app.fileManager.trashFile(app.vault.getFileByPath(alpha)!)
+  await app.vault.create(alpha, '')
+  const replacement = await mount(alpha)
+  expect(replacement.input().value).toBe('')
+  if (action === 'rename') {
+    expect(replacement.input().readOnly).toBe(false)
+    expect(replacement.root.textContent).not.toContain('original draft')
+    const moved = await mount(zeta)
+    expect(moved.input().value).toBe('original draft')
+    expect(moved.input().readOnly).toBe(false)
+    await moved.view.onClose()
+  } else {
+    expect(replacement.input().readOnly).toBe(true)
+    replacement.click('Continue the previous conversation')
+    expect(replacement.input().value).toBe('original draft')
+  }
+  expect(open).not.toHaveBeenCalled()
+  await replacement.view.onClose()
+})
+
 test('two empty windows cannot reserve separate records when the first index write fails', async () => {
   const { app, write, mount, view, open } = await center('claude')
   const other = await mount()
