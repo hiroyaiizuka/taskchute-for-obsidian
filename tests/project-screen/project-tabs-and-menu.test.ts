@@ -2355,7 +2355,9 @@ test('a streaming project reply keeps rendered Markdown until the newest render 
     phase({ kind: 'working' })
     return finish
   }
-  stream('first')()
+  const first = stream('first')
+  expect(messages.textContent).not.toContain('##')
+  first()
   await flushAsync()
   const slow = stream('older')
   const latest = stream('latest')
@@ -2373,12 +2375,25 @@ test('a streaming project reply keeps rendered Markdown until the newest render 
   expect(heading()).toBe('latest')
   expect(messages.scrollTop).toBe(50)
   expect(selection.toString()).toBe('question')
+  selection.selectAllChildren(messages.querySelector('h2')!)
   const afterClose = stream('closed')
-  const last = messages.querySelector('h2')!.parentElement!.parentElement!
+  expect(selection.toString()).toBe('latest')
+  const last = messages.querySelector('[data-kind="reply"]')!
   await view.onClose()
   afterClose()
   await flushAsync()
   expect(last.textContent).toBe('latest')
+})
+
+test('a failed project Markdown render still shows the reply as plain text', async () => {
+  const { root, submit, items, phase, view } = await center('claude')
+  submit('question')
+  jest.mocked(MarkdownRenderer.render).mockRejectedValueOnce(new Error('render failed'))
+  items.push({ id: 1, kind: 'reply', text: '<b>answer</b>' })
+  phase({ kind: 'working' })
+  await flushAsync()
+  expect(root.querySelector('.ai-chat__reply')?.textContent).toBe('<b>answer</b>')
+  await view.onClose()
 })
 
 test.each(['ja', 'en'] as const)('an interrupted project reply reports uncertain delivery in %s', async locale => {
