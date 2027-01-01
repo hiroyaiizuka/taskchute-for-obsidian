@@ -650,7 +650,6 @@ export const en = {
       routineScheduled: 'Routine task (starts at {time})',
       startTime: "Start time",
       stopTime: "End time",
-      scheduledTime: "Scheduled start time",
       duration: "Duration",
       elapsedTime: "Elapsed time",
       crossDayTask: "Cross-day task",

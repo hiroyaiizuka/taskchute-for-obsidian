@@ -49,4 +49,4 @@ Preconditions: each spec makes its own notes and sets the project folder, goals 
 - Enter in the name box of the add-task dialog does not save. Press `Save`.
 - `Open calendar` in `Register to Google Calendar`, and `Save` with `Register to calendar:` ticked, leave Obsidian for the browser. In a test, put a stand-in for `window.open` in the page first and read the address from it. The 🗓️ and the date over the list have the same name but only pick a day, so look for the button inside the dialog.
 - A narrow pane hides the project's name, then the whole project. Widen the window to 1440 before you look for a project on a row.
-- The start time on a row not started yet starts the task when you save it. On a computer its box has no save button: press Enter or click outside it. Only `🕐 Set start time` plans the task.
+- Hover over a task that has not started and click `--:--` to enter its actual start time. Saving it starts the task. Only `🕐 Set start time` plans the task. The row keeps the planned time hidden even when estimates are on.

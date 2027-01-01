@@ -11928,10 +11928,6 @@ button.goals-view__to-tree:hover {
   border-color: var(--interactive-accent);
 }
 
-.task-time-start.is-scheduled {
-  color: var(--text-faint);
-}
-
 .tc-estimate-editor {
   position: fixed;
   left: var(--tc-estimate-left);

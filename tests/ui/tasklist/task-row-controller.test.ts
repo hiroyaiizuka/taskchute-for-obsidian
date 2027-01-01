@@ -204,12 +204,11 @@ describe('TaskRowController', () => {
 
         const start = main.querySelector<HTMLElement>('.task-time-start')!
         const stop = main.querySelector<HTMLElement>('.task-time-stop')!
-        const scheduled = state === 'idle' && enabled && !!scheduledTime
-        const placeholder = state === 'idle' && !scheduled
-        expect(start.textContent).toBe(state !== 'idle' ? '08:15' : scheduled ? '13:00' : '--:--')
-        expect(start.classList.contains('is-scheduled')).toBe(scheduled)
+        const placeholder = state === 'idle'
+        expect(start.textContent).toBe(placeholder ? '--:--' : '08:15')
+        expect(start.classList.contains('is-scheduled')).toBe(false)
         expect(start.classList.contains('idle-placeholder')).toBe(placeholder)
-        expect(start.title).toBe(scheduled ? 'Scheduled start time' : 'Start time')
+        expect(start.title).toBe('Start time')
         expect(main.querySelector('.time-hidden') !== null).toBe(placeholder)
         expect(stop.classList.contains('is-hidden')).toBe(state === 'idle')
         expect(stop.textContent).toBe(state === 'done' ? '09:30' : state === 'running' ? '--:--' : '')

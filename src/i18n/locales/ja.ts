@@ -641,7 +641,6 @@ export const ja = {
       routineScheduled: "ルーチンタスク（{time}開始予定）",
       startTime: "開始時刻",
       stopTime: "終了時刻",
-      scheduledTime: "開始予定時刻",
       duration: "所要時間",
       elapsedTime: "経過時間",
       crossDayTask: "日を跨いだタスク",
