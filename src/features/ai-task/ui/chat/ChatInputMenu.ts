@@ -5,6 +5,8 @@ export interface ChatMenuRow {
   title: string
   /** What the row is about, for its tooltip. */
   note?: string
+  description?: string
+  hint?: string
   /** Where a file is, beside its name. */
   detail?: string
   icon?: string
@@ -17,6 +19,10 @@ export interface ChatMenuRow {
 
 export interface ChatMenuSection {
   title: string
+  message?: string
+  keys?: string
+  dismissible?: boolean
+  action?: { label: string; run(): void }
   rows: ChatMenuRow[]
 }
 
@@ -85,18 +91,42 @@ export abstract class ChatInputMenu {
       this.el.createDiv({ cls: 'ai-chat__slash-heading', text: t('aiChat.noCommands', 'Nothing matches') })
       return
     }
-    for (const { title, rows } of sections) {
-      this.el.createDiv({ cls: 'ai-chat__slash-heading', text: title })
-      for (const row of rows) this.addRow(row)
+    const { keys, action } = sections[0]
+    const list = keys || action ? this.el.createDiv({ cls: 'ai-chat__slash-list' }) : this.el
+    for (const { title, rows, message, dismissible } of sections) {
+      const heading = list.createDiv({ cls: 'ai-chat__slash-heading', text: title })
+      if (dismissible) {
+        const close = heading.createEl('button', {
+          cls: 'clickable-icon ai-chat__slash-close', text: '×', attr: { type: 'button', 'aria-label': t('common.close', 'Close') },
+        })
+        close.addEventListener('mousedown', event => event.preventDefault())
+        close.addEventListener('click', () => this.dismiss())
+      }
+      if (message) list.createDiv({ cls: 'ai-chat__slash-message', text: message })
+      for (const row of rows) this.addRow(list, row)
     }
+    if (action) {
+      const button = this.el.createEl('button', { cls: 'mod-cta ai-chat__slash-check', text: action.label, attr: { type: 'button' } })
+      button.addEventListener('mousedown', event => event.preventDefault())
+      button.addEventListener('click', () => {
+        if (this.isOpen && this.el.contains(button)) action.run()
+      })
+    }
+    if (!this.rows.length) return
+    if (keys) this.el.createDiv({ cls: 'ai-chat__slash-message ai-chat__slash-keys', text: keys })
     this.select(Math.min(this.selected, this.rows.length - 1))
   }
 
-  private addRow(row: ChatMenuRow): void {
+  private addRow(list: HTMLElement, row: ChatMenuRow): void {
     const index = this.rows.length
-    const el = this.el.createDiv({ cls: 'ai-chat__slash-row', attr: { role: 'option' } })
+    const el = list.createDiv({ cls: 'ai-chat__slash-row', attr: { role: 'option' } })
     if (row.icon) createIconSpan(el, row.icon)
     el.createSpan({ cls: 'ai-chat__slash-title', text: row.title })
+    if (row.description !== undefined) {
+      el.addClass('ai-chat__command')
+      if (row.hint) el.createSpan({ cls: 'ai-chat__command-hint', text: row.hint })
+      if (row.description) el.createSpan({ cls: 'ai-chat__command-description', text: row.description })
+    }
     if (row.detail) el.createSpan({ cls: 'ai-chat__slash-detail', text: row.detail })
     if (row.note) el.setAttr('aria-label', row.note)
     if (row.checked) createIconSpan(el, 'check')
@@ -105,6 +135,7 @@ export abstract class ChatInputMenu {
     // Before the input loses the focus, which closes the menu.
     el.addEventListener('mousedown', (event) => {
       event.preventDefault()
+      if (!this.isOpen || !this.el.contains(el)) return
       if (row.open && opener?.contains(event.target as Node)) row.open()
       else choose(row)
     })
@@ -117,7 +148,10 @@ export abstract class ChatInputMenu {
       el.toggleClass('is-selected', at === index)
       el.setAttr('aria-selected', String(at === index))
     })
-    if (scroll) this.rows[index]?.el.scrollIntoView({ block: 'nearest' })
+    if (!scroll) return
+    const row = this.rows[index]?.el
+    if (index === 0 && row?.parentElement) row.parentElement.scrollTop = 0
+    else row?.scrollIntoView({ block: 'nearest' })
   }
 }
 
