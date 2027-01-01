@@ -33,7 +33,7 @@ import { localChat, type LocalChat } from './LocalChat'
 import { ChatComposer } from './ChatComposer'
 import { chatModelDefaults, type ChatModelSelection } from './ChatModelPicker'
 import { ChatList, type ActiveChat, type ChatListTab, type ChatPlace, type ElsewhereChat, type KnownChats } from './ChatList'
-import { ChatMessages, workingRow } from './ChatMessages'
+import { ChatMessages, drawChatGreeting, workingRow } from './ChatMessages'
 import { PaneTabs, type PaneTab } from './PaneTabs'
 import { TerminalPane } from './TerminalPane'
 import type { ChatBots } from './chatBots'
@@ -241,6 +241,7 @@ interface PaneChat {
   item?: AgentSessionListItem
   /** What was being written when another tab was opened. */
   draft?: ChatDraft
+  returnedFrom?: Pick<AiRunRecord, 'id' | 'cwd'>
   /** Its text as this tab last read or wrote it on the device; absent until then. */
   saved?: SavedDraft
   /** The message a past chat is being started again with, and by whom. */
@@ -1066,6 +1067,20 @@ export class ChatView extends ItemView {
       // One that nothing was sent in is there again, with what is being written, for the next new chat.
       const isUnsent = this.unsentRuns().some((record) => record.id === tab.runId) && !tab.conversation?.undelivered
       const isDiscarded = isUnsent || (tab.local && !tab.local.submitted.length)
+      const failedStart = tab.local?.attempted && !tab.local.starting
+      if (isDiscarded && !failedStart && tab.returnedFrom && !this.onlyBot && !tab.origin?.bot) {
+        const draft = this.boxOf(tab)
+        if (draft && (draft.text.trim() || attachedTo(draft, 'note'))) {
+          const { id: runId, cwd } = tab.returnedFrom
+          const kept = this.manager?.keepWithoutNumber?.({ runId, cwd, host: tab.host, project: tab.origin?.project, isStopped: true }, draft)
+          if (kept === 'saved') notifyNotSent(tab)
+          else if (!await this.confirmLoss([draft.text])) return
+          if (attachedTo(draft, 'image')) new Notice(t('aiChat.unsent.imagesLost', 'Images were not saved. Attach them again before sending.'))
+          if (this.chatTab === tab) this.leaveChat()
+          tab.draft = undefined
+          tab.returnedFrom = undefined
+        }
+      }
       if (isUnsent) this.dropTab(tab)
       else await this.closeChat(tab.title, tab.runId, tab)
       if (isDiscarded && !this.paneTabs.includes(tab)) this.forgetDraft(tab)
@@ -1807,6 +1822,7 @@ export class ChatView extends ItemView {
     if (!existing && tab === this.currentDraftTab()) tab.initialTab = this.surface?.begin?.(tab)
     const draft = !occupied && ((transfer && previous.draft) || options?.draft)
     if (transfer) {
+      if (draft && previous.returnedFrom) tab.returnedFrom = from ? previous.returnedFrom : { id: tab.id }
       if (pick && previous.runId) tab.replaces = previous
       previous.draft = undefined
       this.dropTab(previous)
@@ -3470,6 +3486,7 @@ export class ChatView extends ItemView {
     const { unsentId } = this.conversation ?? {}
     // Another stop can replace the tab's queue while the first unsent message is still on screen.
     const returned = isGone && this.chatTab?.conversation && this.conversation ? this.takeDraft(this.conversation, keepQueue, goneRun) : null
+    if (returned && !keepQueue && this.chatTab?.record?.status === 'stopped') this.chatTab.returnedFrom = this.chatTab.record
     const draft = joinDrafts([returned, this.screen?.composer.draft])
     this.keepDraft(draft)
     if (this.chatTab && draft && (draft.text.trim() !== '' || draft.attachments.length > 0)) this.chatTab.draft = draft
@@ -3550,16 +3567,13 @@ export class ChatView extends ItemView {
   }, 300)
 
   /** Over the messages: when a past chat was started, and what the AI was given of the project. */
-  private drawStart(el: HTMLElement, conversation: ChatConversation): void {
+  private drawStart(el: HTMLElement, conversation: ChatConversation, botName?: string): void {
     const record = this.shownRecord()
     const { passed = [] } = this.originOf(record, conversation)
     const project = this.projectToInstruct(conversation)
     el.empty()
     const startedAt = record ? undefined : this.manager?.getChatThreads()?.find(conversation.host, conversation.sessionId)?.startedAt
     if (startedAt !== undefined) el.createDiv({ cls: 'ai-chat__started', text: dayAndTime(startedAt) })
-    const bot = record ? this.shownBot() : undefined
-    const lastRun = bot && this.host.bots?.()?.lastRun(bot.room)
-    if (lastRun) el.createDiv({ cls: 'ai-chat__started', text: lastRun })
     if (passed.length > 0) {
       const row = el.createDiv({ cls: 'ai-chat__passed' })
       row.createSpan({ text: t('aiChat.passed', 'Given to the AI') })
@@ -3576,6 +3590,7 @@ export class ChatView extends ItemView {
       row.createSpan({ text: t('aiChat.noInstructions', 'No instructions yet') })
       textButton(row, t('aiChat.writeInstructions', 'Write'), () => this.host.editProject(project))
     }
+    if (botName !== undefined) drawChatGreeting(el, botName, t('aiChat.botGreeting', 'Where shall we start?'))
   }
 
   /** A chat about a project has no name until something is sent. */
@@ -3605,7 +3620,10 @@ export class ChatView extends ItemView {
         if (this.chatTab?.local === conversation) this.startInput(this.chatTab)
       } : undefined,
       onDraft: () => {
-        if (this.chatTab && this.screen) this.saveDraft(this.chatTab)
+        if (!this.chatTab || !this.screen) return
+        const draft = this.screen.composer.draft
+        if (!isWritten(draft)) this.chatTab.returnedFrom = undefined
+        this.saveDraft(this.chatTab, draft)
       },
       onSend: (draft) => {
         if (conversation === this.conversation) void this.send(draft, 'user')
@@ -3649,17 +3667,31 @@ export class ChatView extends ItemView {
       chatTab.title = this.shown?.kind === 'past' ? (this.shownBot()?.name ?? this.shown.chat.title) : this.nameOf(conversation, chatTab.title)
       this.drawTabs()
     }
-    const start = JSON.stringify([this.originOf(this.shownRecord(), conversation).passed, this.projectToInstruct(conversation)])
+    const origin = this.shownOrigin()
+    const botName = origin.bot !== undefined && this.shown?.kind !== 'past' && !chatTab?.local?.submitted.length &&
+      (conversation.sessionId === undefined || conversation.isBlank) && !hasMessages(conversation)
+      ? this.botOf(origin)?.name : undefined
+    const start = JSON.stringify([origin.passed, this.projectToInstruct(conversation), botName])
     if (screen.drawnStart !== start) {
       screen.drawnStart = start
-      this.drawStart(screen.messages.startEl, conversation)
+      screen.messages.el.toggleClass('ai-chat__start-screen', botName !== undefined)
+      this.drawStart(screen.messages.startEl, conversation, botName)
     }
     screen.messages.render()
     if (chatTab?.conversation) this.drawQueue(chatTab.conversation, screen.queueEl)
     else screen.queueEl.empty()
     this.drawEnd(conversation)
     this.containerEl.toggleClass('has-quota', screen.quota.draw(conversation))
-    screen.composer.setOptions(this.composerOptions(conversation))
+    const options = this.composerOptions(conversation)
+    if (botName !== undefined && chatTab?.local) {
+      // Local submissions wait for startup without a conversation change event.
+      const onSend = options.onSend.bind(options)
+      options.onSend = draft => {
+        onSend(draft)
+        this.scheduleDraw()
+      }
+    }
+    screen.composer.setOptions(options)
     screen.messages.follow()
   }
 
@@ -4027,6 +4059,7 @@ export class ChatView extends ItemView {
     }
     if (!draft && this.isKeptApart(conversation)) return
     const tab = this.tabOf({ kind: 'run', runId: record.id, record }, conversation)
+    if (draft && !keepQueue && record.status === 'stopped') tab.returnedFrom = record
     tab.title ||= this.botOf(tab.origin ?? {})?.name ?? titleOf(record.taskName, conversation)
     if (keepQueue) {
       if (tab.conversation?.phase.kind === 'ended') conversation.takeQueue(tab.conversation)
