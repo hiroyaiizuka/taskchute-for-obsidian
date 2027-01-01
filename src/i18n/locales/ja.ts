@@ -2138,7 +2138,7 @@ export const ja = {
     copied: "コピーしました",
   },
   projectConversation: {
-    empty: "このプロジェクトの進め方を相談できます。",
+    greeting: "何を進めますか？",
   },
   threadPanel: {
     noActive: "進行中のスレッドはありません。",

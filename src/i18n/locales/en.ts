@@ -2145,7 +2145,7 @@ export const en = {
     copied: "Copied",
   },
   projectConversation: {
-    empty: "You can discuss how to move this project forward.",
+    greeting: "What would you like to work on?",
   },
   threadPanel: {
     noActive: "There are no threads in progress.",

@@ -14674,10 +14674,7 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
 
 .project-conversation__empty {
   align-content: center;
-  height: 100%;
-  color: var(--text-muted);
-  font-size: var(--font-ui-small);
-  text-align: center;
+  min-height: 100%;
 }
 
 .bot-view__main.has-threads .bot-view__side {
