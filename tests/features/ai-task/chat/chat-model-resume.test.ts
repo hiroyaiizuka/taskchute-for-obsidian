@@ -276,6 +276,79 @@ test.each(['history', 'stopped'])('the pick stays on its own tab across a visit 
   expect(calls).toEqual(expected)
 })
 
+test.each(['claude', 'codex'] as const)('a stop during startup keeps the pick on its own tab while viewing another %s chat', async host => {
+  world.sessions.get('past-b')!.host = host
+  const pane = await open()
+  await history(pane, 'row:a')
+  await pick(pane)
+  jest.spyOn(FakeAcpClient.prototype, 'start').mockImplementationOnce(() => new Promise(() => undefined))
+  await send(pane, 'Stopped')
+  const tab = pane.shown
+  expect(pane.view['conversation']?.phase.kind).toBe('opening')
+  await history(pane, 'row:b')
+  world.manager!.stopRun(world.manager!.getRuns()[0].id)
+  await pass()
+  expect(pane.view['conversation']?.host).toBe(host)
+  expect(trigger(pane).textContent).not.toMatch(/Opus|High/)
+  pane.tabs.find(each => each.id === tab)!.button!.click()
+  await pass()
+  const display = trigger(pane).textContent
+  expect(pane.input!.value).toBe('Stopped')
+  expect(calls).toEqual([])
+  await send(pane, 'Again')
+  expect({ display, calls }).toEqual({ display: expect.stringContaining('Opus · High'), calls: expected })
+  expect(world.processes.flatMap(agent => agent.messages)).toEqual(['Again'])
+})
+
+test('a stop on a background tab keeps its pending pick and leaves the waiting message held', async () => {
+  const pane = await open()
+  await history(pane, 'row:a')
+  await send(pane, 'First')
+  const tab = pane.shown
+  await send(pane, 'Waits')
+  jest.spyOn(FakeAcpClient.prototype, 'setConfigOption').mockImplementationOnce(() => new Promise(() => undefined))
+  await pick(pane)
+  await history(pane, 'row:b')
+  world.manager!.stopRun(world.manager!.getRuns()[0].id)
+  await pass()
+  calls.length = 0
+  pane.tabs.find(each => each.id === tab)!.button!.click()
+  await pass()
+  const display = trigger(pane).textContent
+  expect(pane.find('.ai-chat__queued')?.textContent).toContain('Waits')
+  await send(pane, 'Again')
+  ACTIONS.reply(world)
+  await pass()
+  expect(world.processes.flatMap(agent => agent.messages)).toEqual(['First', 'Again'])
+  expect(pane.view['conversation']?.queue).toMatchObject([{ text: 'Waits', isHeld: true }])
+  expect({ display, calls }).toEqual({ display: expect.stringContaining('Opus · High'), calls: expected })
+})
+
+test.each([false, true])('keeping the conversation model retains only the effort picked in the same window (applied before=%s)', async applied => {
+  const pane = await open()
+  await history(pane, 'row:a')
+  trigger(pane).click()
+  document.querySelector<HTMLButtonElement>('[data-model-id="opus"]')!.click()
+  await pass()
+  trigger(pane).click()
+  document.querySelector<HTMLButtonElement>('[data-effort="high"]')!.click()
+  if (applied) {
+    document.querySelector<HTMLButtonElement>('.ai-chat-model-picker .mod-cta')!.click()
+    await pass()
+    expect(trigger(pane).textContent).toContain('Opus · High')
+    trigger(pane).click()
+  }
+  document.querySelector<HTMLButtonElement>('[data-model-id=""]')!.click()
+  await pass()
+  const display = trigger(pane).textContent
+  await send(pane, 'Go on.')
+  expect({ display, calls }).toEqual(applied
+    ? { display: 'Claude', calls: ['prompt sonnet/low'] }
+    : { display: 'Claude · High', calls: ['thought_level=high', 'prompt sonnet/high'] })
+  expect(trigger(pane).textContent).toContain(applied ? 'Sonnet · Low' : 'Sonnet · High')
+  expect(world.processes.flatMap(agent => agent.messages)).toEqual(['Go on.'])
+})
+
 function writeCommand(pane: Pane, value: string) {
   const input = pane.input!
   input.focus()

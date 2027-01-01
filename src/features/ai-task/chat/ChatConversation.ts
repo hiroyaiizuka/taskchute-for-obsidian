@@ -1066,7 +1066,9 @@ export class ChatConversation {
       fromDefaults,
     }
     if (this.phase.kind === 'ended') {
-      if (model === '') this.modelPending = undefined
+      if (model === '') {
+        this.modelPending = thought_level ? { thought_level, effortSource: this.modelPending.effortSource } : undefined
+      }
       this.changed()
       return
     }
