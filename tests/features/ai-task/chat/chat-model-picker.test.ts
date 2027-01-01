@@ -394,6 +394,48 @@ describe('ChatModelPicker (LEV-818)', () => {
     expect(runs.size).toBe(0)
   })
 
+  test('does not claim or offer a default for an unknown conversation model', async () => {
+    const { pane, local } = await openHistory()
+    const dialog = pickerDialog()!
+    const placeholder = dialog.querySelector<HTMLButtonElement>('[data-model-id=""]')!
+    expect(placeholder.getAttribute('aria-pressed')).toBe('false')
+    expect(placeholder.disabled).toBe(true)
+    placeholder.click()
+    expect(local.pendingSettings).toBeUndefined()
+    dialog.querySelector('input')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+    expect(document.activeElement).toBe(dialog.querySelector('[data-model-id]:enabled'))
+    press('[data-model-id="opus"]')
+    await settle()
+    pane.contentEl.querySelector<HTMLButtonElement>('.ai-chat-model-picker__trigger')!.click()
+    expect(modelTitles()[0]).toBe('Keep this conversation’s model')
+    press('[data-model-id=""]')
+    expect(local.pendingSettings?.model).toBe('')
+  })
+
+  test('keeps focus and the scrolled model list when resizing the window', async () => {
+    const { trigger } = await startChat()
+    trigger.click()
+    const dialog = pickerDialog()!
+    const list = dialog.querySelector<HTMLElement>('.ai-chat-model-picker__models')!
+    press('[data-effort="high"]')
+    list.scrollTop = 80
+    const last = list.querySelector<HTMLButtonElement>('[data-model-id="haiku"]')!
+    last.focus()
+    window.dispatchEvent(new Event('resize'))
+    expect(document.activeElement).toBe(last)
+    expect(dialog.querySelector('.ai-chat-model-picker__models')?.scrollTop).toBe(80)
+    const high = dialog.querySelector<HTMLButtonElement>('[data-effort="high"]')!
+    high.focus()
+    const width = jest.spyOn(Element.prototype, 'scrollWidth', 'get').mockReturnValue(1100)
+    window.dispatchEvent(new Event('resize'))
+    const compact = dialog.querySelector('select')!
+    expect(document.activeElement).toBe(compact)
+    expect(compact.value).toBe('high')
+    width.mockRestore()
+    window.dispatchEvent(new Event('resize'))
+    expect(document.activeElement?.getAttribute('data-effort')).toBe('high')
+  })
+
   test('prefers saved models to built-ins when a past chat has no settings', async () => {
     stored.set(AI_MODEL_CATALOG_STORAGE_KEY, {
       version: 1, hosts: { claude: { models: [{ id: 'saved', label: 'Saved model' }], fetchedAt: 1 } },

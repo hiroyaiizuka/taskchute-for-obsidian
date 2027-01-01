@@ -15672,7 +15672,11 @@ body:not(.is-mobile) .bot-view__side .bot-section__fold {
   color: var(--text-normal);
 }
 
-.ai-chat-model-picker button:not(.mod-cta):hover {
+.ai-chat-model-picker button:disabled {
+  opacity: 0.5;
+}
+
+.ai-chat-model-picker button:not(.mod-cta):enabled:hover {
   background: var(--background-modifier-hover);
 }
 

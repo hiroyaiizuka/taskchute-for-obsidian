@@ -1,4 +1,4 @@
-import { t } from '@/i18n'
+import { t, type TranslationKey } from '@/i18n'
 import type { TaskChuteSettings } from '@/types'
 import { createIconSpan } from '@/ui/icons'
 import { MANUAL_MODE_OPTION } from '@/features/ai-task/acp/acpAgents'
@@ -88,7 +88,14 @@ function showCatalogStatus(list: HTMLElement, state: AiModelCatalogState, refres
 export class ChatModelPicker {
   private readonly trigger: HTMLButtonElement
   private unsubscribe?: () => void
-  private popup?: { el: HTMLElement; search: HTMLInputElement; body: HTMLElement; host: AiTaskHost; effort?: string }
+  private popup?: {
+    el: HTMLElement
+    search: HTMLInputElement
+    body: HTMLElement
+    host: AiTaskHost
+    effort?: string
+    resizeEfforts?: () => void
+  }
   private drawn = ''
 
   constructor(parent: HTMLElement, private options: ChatModelPickerOptions) {
@@ -134,7 +141,13 @@ export class ChatModelPicker {
     if (this.popup && !path.includes(this.popup.el) && !path.includes(this.trigger)) this.close()
   }
 
-  private readonly resize = (): void => this.draw()
+  private readonly resize = (): void => {
+    if (!this.popup) return
+    const rect = this.trigger.getBoundingClientRect()
+    this.popup.el.style.setProperty('--picker-left', `${rect.left}px`)
+    this.popup.el.style.setProperty('--picker-top', `${rect.top}px`)
+    this.popup.resizeEfforts?.()
+  }
 
   private open(): void {
     const doc = this.trigger.ownerDocument
@@ -148,9 +161,7 @@ export class ChatModelPicker {
     this.unsubscribe = this.options.catalog?.subscribe((host) => {
       if (this.popup?.host === host) this.draw()
     })
-    const rect = this.trigger.getBoundingClientRect()
-    el.style.setProperty('--picker-left', `${rect.left}px`)
-    el.style.setProperty('--picker-top', `${rect.top}px`)
+    this.resize()
     search.addEventListener('input', () => this.draw())
     el.addEventListener('keydown', (event) => this.handleKey(event))
     doc.addEventListener('pointerdown', this.outside, true)
@@ -210,14 +221,19 @@ export class ChatModelPicker {
     if (provisional) showCatalogStatus(list, provisional, () => void catalog.refresh(host))
     let matches = 0
     for (const { value, name } of models) {
-      const title = agentText(name)
+      const pastDefault = provisional !== undefined && host === conversation.host && conversation.phase.kind === 'ended' && value === ''
+      const title = pastDefault && pending?.model
+        ? t('aiChat.keepConversationModel' as TranslationKey, 'Keep this conversation’s model')
+        : agentText(name)
       if (![value, title].some((part) => part.toLowerCase().includes(query))) continue
       matches++
       const button = textButton(list, '', () => choose(value), 'ai-chat-model-picker__model')
       button.dataset['modelId'] = value
-      button.setAttr('aria-pressed', String(selected === value))
+      button.disabled = pastDefault && !pending?.model
+      const checked = !pastDefault && selected === value
+      button.setAttr('aria-pressed', String(checked))
       button.createSpan({ cls: 'ai-chat-model-picker__model-title', text: title })
-      if (selected === value) createIconSpan(button, 'check')
+      if (checked) createIconSpan(button, 'check')
     }
     if (!models.length) {
       list.createSpan({ text: t('aiChat.modelsUnavailable', 'This AI did not offer any models. Try another AI.') })
@@ -229,10 +245,23 @@ export class ChatModelPicker {
     if (efforts.length) footer.createSpan({ text: label })
     const row = footer.createDiv({ cls: 'ai-chat-model-picker__efforts' })
     textButton(footer, t('aiChat.applyModel', 'Apply'), () => choose(), 'mod-cta')
-    if (efforts.length) drawEfforts(row, label, efforts, popup.effort ?? level, value => {
-      popup.effort = value
-      warning?.remove()
-    })
+    popup.resizeEfforts = () => {
+      if (!efforts.length) return
+      const active = row.ownerDocument.activeElement
+      const focusedEffort = active?.getAttribute('data-effort')
+      const restore = row.contains(active)
+      row.empty()
+      drawEfforts(row, label, efforts, popup.effort ?? level, value => {
+        popup.effort = value
+        warning?.remove()
+      })
+      if (restore) {
+        const previous = Array.from(row.querySelectorAll('button')).find(button => button.dataset['effort'] === focusedEffort)
+        const current = row.querySelector<HTMLElement>('select, [aria-pressed="true"]')
+        ;(previous ?? current ?? row.querySelector('button'))?.focus({ preventScroll: true })
+      }
+    }
+    popup.resizeEfforts()
     if (focused) search.focus()
   }
 
@@ -240,7 +269,7 @@ export class ChatModelPicker {
     if (!this.popup || event.isComposing) return
     const { el, search } = this.popup
     const buttons = Array.from(el.querySelectorAll('button'))
-    const models = buttons.filter((button) => button.hasAttribute('data-model-id'))
+    const models = buttons.filter((button) => !button.disabled && button.hasAttribute('data-model-id'))
     const active = el.ownerDocument.activeElement
     const index = models.findIndex((button) => button === active)
     const key = event.key
@@ -260,7 +289,7 @@ export class ChatModelPicker {
     } else if (key === 'ArrowLeft' && index >= 0) el.querySelector<HTMLButtonElement>('[data-host][aria-pressed="true"]')?.focus()
     else if (key === 'ArrowRight' && active?.hasAttribute('data-host')) {
       if (active.getAttribute('aria-pressed') !== 'true') (active as HTMLButtonElement).click()
-      el.querySelector<HTMLButtonElement>('[data-model-id]')?.focus()
+      el.querySelector<HTMLButtonElement>('[data-model-id]:enabled')?.focus()
     } else if (key === 'Tab' && event.shiftKey && active === search) buttons.at(-1)?.focus()
     else if (key === 'Tab' && !event.shiftKey && active === buttons.at(-1)) search.focus()
     else return
