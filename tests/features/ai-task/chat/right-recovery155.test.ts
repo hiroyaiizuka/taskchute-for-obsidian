@@ -384,3 +384,139 @@ test.each(['reread', 'conflict', 'failed reservation', 'other draft', 'other inp
   }
   expect(x.wire.map(r => r.text)).toEqual(['first'])
 })
+
+test('a recovery after restart is interrupted in the list and nothing is sent', async () => {
+  const x = await setup()
+  const id = await x.start('B')
+  await say('before')
+  await stop()
+  await say('after')
+  await again()
+  const row = single(rows(el(), id))
+  expect(row.querySelector('button')).toBeNull()
+  expect(row.querySelector('.ai-chat__state.is-interrupted')).not.toBeNull()
+  expect(row.getAttribute('aria-label')).toContain('Interrupted')
+  expect(w.manager!.chatRecoveries()[0].rows.map(item => item.text)).toEqual(['first', 'before', 'after'])
+  expect(x.wire).toEqual([])
+})
+
+function recoveryMarks(id: string) {
+  const row = single(rows(el(), id))
+  const kind = row.closest<HTMLElement>('[data-section]')!.dataset.section
+  const button = el().querySelector(`[data-kind="${kind}"]`)!
+  return {
+    dot: !!row.querySelector('.ai-chat__state.is-interrupted'),
+    mark: button.querySelector('.ai-chat__kind-mark')?.textContent,
+    label: button.getAttribute('aria-label'),
+    title: button.getAttribute('title'),
+  }
+}
+
+const interrupted = { dot: true, mark: '!', label: 'Sessions · Interrupted: 1', title: 'Sessions · Interrupted: 1' }
+const quiet = { dot: false, mark: '', label: 'Sessions', title: 'Sessions' }
+
+test.each(['draft only', 'delivery unconfirmed', 'waiting'])('recovery marks after close and restart: %s', async scenario => {
+  const x = await setup()
+  const id = await x.start(scenario === 'waiting' ? 'B' : 'C')
+  if (scenario === 'draft only') {
+    await x.finish()
+    await box('half')
+  } else if (scenario === 'delivery unconfirmed') await x.part()
+  else await stop()
+  await close(id)
+  const sent = x.wire.length
+  const calls = x.methods.length
+  await again()
+  const copy = w.manager!.chatRecovery(id)!
+  if (scenario === 'draft only') expect(copy).toMatchObject({ draft: 'half', rows: [] })
+  else if (scenario === 'delivery unconfirmed') expect(copy.rows.map(r => r.evidence)).toEqual(['unknown'])
+  else expect(copy.rows.map(r => r.text)).toEqual(['first'])
+  expect(x.wire).toHaveLength(sent)
+  expect(x.methods.slice(calls)).toEqual([])
+  expect(recoveryMarks(id)).toEqual(scenario === 'draft only' ? quiet : interrupted)
+})
+
+test.each([
+  ['finished', false],
+  ['cut off', false],
+  ['finished', true],
+  ['cut off', true],
+] as const)('an open chat restored after restart: %s, draft copy: %s', async (result, draft) => {
+  const x = await setup()
+  const id = await x.start('C')
+  await x.part()
+  if (result === 'finished') await x.finish()
+  const calls = x.methods.length
+  await again()
+  const run = w.manager!.getRun(id)!
+  expect(run.status).toBe('interrupted')
+  if (draft) {
+    w['storage'].set(key, [{
+      owner: { runId: id, tabId: id, host: run.host, surface: 'right', sessionId: run.sessionId },
+      revision: 1, draft: 'half', rows: [],
+    }])
+    pane().view.showList()
+    await wait()
+    expect(single(rows(el(), id)).textContent).toContain('Draft')
+  }
+  expect(x.methods.slice(calls)).toEqual([])
+  expect(x.wire).toHaveLength(1)
+  expect(recoveryMarks(id)).toEqual(result === 'finished' ? quiet : interrupted)
+})
+
+test.each(['working', 'waiting'])('Continue takes priority over the saved copy while %s', async state => {
+  const x = await setup()
+  const id = await x.start('C')
+  await x.part()
+  await say('before')
+  await close(id)
+  await again()
+  expect(await open(id)).toBe(1)
+  expect(x.wire.map(r => r.text)).toEqual(['first'])
+  await click('Continue')
+  expect(x.wire.map(r => r.text)).toEqual(['first', 'Continue'])
+  const sent = x.wire[1]
+  if (state === 'waiting') {
+    sent.input({ id: 500, method: 'session/request_permission', params: {
+      sessionId: sent.session, toolCall: { toolCallId: 'edit', title: 'Edit notes' },
+      options: [{ optionId: 'allow', name: 'Yes', kind: 'allow_once' }, { optionId: 'reject', name: 'No', kind: 'reject_once' }],
+    } })
+    await wait()
+  }
+  const live = w.manager!.liveRunOf(id, sent.session)!
+  const chat = w.manager!.getConversation(live.id)!
+  expect(chat.phase.kind).toBe('working')
+  expect(chat.needsUser).toBe(state === 'waiting')
+  expect(w.manager!.chatRecovery(id)?.rows.map(r => r.text)).toEqual(['first', 'before'])
+  const label = state === 'waiting' ? 'Sessions · Needs you: 1' : 'Sessions · Working: 1'
+  expect(recoveryMarks(id)).toEqual({ dot: false, mark: state === 'waiting' ? '?' : '…', label, title: label })
+  const row = single(rows(el(), id))
+  expect(row.querySelector(state === 'waiting' ? '.ai-chat__waiting-tag' : '.ai-chat__state.is-working')).not.toBeNull()
+  if (state === 'working') {
+    await x.finish()
+    expect(recoveryMarks(id)).toEqual(interrupted)
+    expect(x.wire.map(r => r.text)).toEqual(['first', 'Continue'])
+  }
+})
+
+test.each(['draft only', 'waiting', 'unconfirmed'])('a failed write only marks a message left to send: %s', async scenario => {
+  const x = await setup()
+  const id = await x.start(scenario === 'waiting' ? 'B' : 'C')
+  if (scenario === 'draft only') {
+    await x.finish()
+    await box('half')
+  } else if (scenario === 'unconfirmed') {
+    await x.finish()
+    await say('personal')
+    await x.part()
+  } else await say('before')
+  const store = w.manager!['deps'].sessionState!
+  const write = jest.spyOn(store, 'writeClosed').mockReturnValue('unsaved')
+  const sent = x.wire.length
+  await close(id)
+  expect(write).toHaveBeenCalled()
+  expect(x.wire).toHaveLength(sent)
+  const row = single(rows(el(), 'unsaved:' + id))
+  expect(row.textContent).toContain('Not saved')
+  expect(recoveryMarks('unsaved:' + id)).toEqual(scenario === 'draft only' ? quiet : interrupted)
+})

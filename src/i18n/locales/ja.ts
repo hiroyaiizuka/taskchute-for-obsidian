@@ -1932,6 +1932,7 @@ export const ja = {
     createProject: "新しいプロジェクトを作る",
     emptyScreen: "「{name}」の会話はまだありません。",
     waiting: "返事待ち",
+    stateCount: "{state} {count}件",
     passed: "渡したもの",
     noInstructions: "まだ指示がありません",
     writeInstructions: "作る",

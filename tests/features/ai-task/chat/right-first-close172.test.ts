@@ -288,3 +288,39 @@ test.each(['stop','reserved','handed','immediate'])('first delivery boundary: %s
     expect(!otherButton && !offered).toBe(true)
   }
 })
+
+test('an unsent first message awaiting recovery is marked interrupted without resending', async () => {
+  const peer = await setup(false)
+  ACTIONS.new(w, pane())
+  await wait()
+  await say(original)
+  const id = pane().shown
+  await close(id)
+  await again()
+  const row = single(rows(el(), id))
+  expect(row.querySelector('button')).toBeNull()
+  expect(row.querySelector('.ai-chat__state.is-interrupted')).not.toBeNull()
+  expect(peer.wire).toEqual([])
+  expect(single(initial()).rows.map(item => item.text)).toEqual([original])
+})
+
+test('a pending first message contributes one interruption to its kind after restart', async () => {
+  const peer = await setup(false)
+  ACTIONS.new(w, pane())
+  await wait()
+  await say(original)
+  const id = pane().shown
+  await say(queued)
+  await close(id)
+  const calls = peer.methods.length
+  await again()
+  expect(single(initial()).rows.map(item => item.text)).toEqual([original, queued])
+  expect(peer.methods.slice(calls)).toEqual([])
+  expect(peer.wire).toEqual([])
+  const row = single(rows(el(), id))
+  const kind = el().querySelector('[data-kind="sessions"]')!
+  expect(row.querySelector('.ai-chat__state.is-interrupted')).not.toBeNull()
+  expect(kind.querySelector('.ai-chat__kind-mark')?.textContent).toBe('!')
+  expect(kind.getAttribute('aria-label')).toBe('Sessions · Interrupted: 1')
+  expect(kind.getAttribute('title')).toBe('Sessions · Interrupted: 1')
+})
