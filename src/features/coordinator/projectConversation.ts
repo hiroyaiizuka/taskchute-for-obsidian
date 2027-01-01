@@ -6,7 +6,7 @@ import { projectDisplayName } from '@/features/project/instructions/openProjectI
 import { isAiTaskFeatureAvailable } from '@/features/ai-task/availability'
 import { replyOnlyHost, replyOnlyHosts } from '@/features/ai-task/acp/replyOnlyHost'
 import { choicesOf } from '@/features/ai-task/chat/chatLaunchSettings'
-import { agentText, chatAgentName, permissionText, toolTitle } from '@/features/ai-task/chat/chatWording'
+import { agentText, permissionText, toolTitle } from '@/features/ai-task/chat/chatWording'
 import { deliveryWarning, type ChatConversation } from '@/features/ai-task/chat/ChatConversation'
 import { threadKey } from '@/features/ai-task/chat/ChatThreadStore'
 import type { ChatAttachment, ChatItem } from '@/features/ai-task/chat/ChatTranscript'
@@ -15,8 +15,10 @@ import type { ConversationRecord, ConversationTarget } from '@/features/ai-task/
 import { ChatCommandStore, type ChatConnectionState } from '@/features/ai-task/chat/ChatCommandStore'
 import { ChatComposer, type ChatComposerOptions } from '@/features/ai-task/ui/chat/ChatComposer'
 import { localChat } from '@/features/ai-task/ui/chat/LocalChat'
-import { drawChatGreeting } from '@/features/ai-task/ui/chat/ChatMessages'
-import { textButton } from '@/features/ai-task/ui/chat/chatDom'
+import { withoutPlans, workGroups, type Work } from '@/features/ai-task/chat/workGroups'
+import { arrange, image, readingPosition, WorkReading, WorkRows } from '@/features/ai-task/ui/chat/WorkRows'
+import { drawChatGreeting, workingRow } from '@/features/ai-task/ui/chat/ChatMessages'
+import { copyButton, textButton } from '@/features/ai-task/ui/chat/chatDom'
 import { removeMarks, safeMarkdown } from '@/features/ai-task/ui/chat/safeMarkdown'
 import { signInCard, setupCard } from '@/features/ai-task/ui/chat/ChatCards'
 import { links, projectLinks, type Link } from './projectLinks'
@@ -129,6 +131,11 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
   const name = projectDisplayName(plugin, file)
   header.createEl('strong', { text: name, attr: { title: name } })
   const messages = containerEl.createDiv({ cls: 'ai-chat__messages' })
+  const reading = new WorkReading(messages)
+  const atBottom = () => messages.scrollHeight - messages.clientHeight - messages.scrollTop < 48
+  const nearEnd = () => atBottom() && !reading.paused()
+  let atEnd = true
+  messages.addEventListener('scroll', () => { atEnd = atBottom() })
   const archive = messages.createDiv()
   const hint = messages.createDiv('project-conversation__empty')
   drawChatGreeting(hint, name, t('projectConversation.greeting', 'What would you like to work on?'))
@@ -143,6 +150,7 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
   let pending: string | undefined
   let discarding: string | undefined
   let shownApplying: string | undefined
+  let visibleSend: { phase: ChatConversation['phase']; bubble: HTMLElement; id: string; attempt: number } | undefined
   let off: (() => void) | undefined
   let readOnly = false
   let unsaved = false
@@ -191,7 +199,9 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
       beforeStop: () => { pending = undefined; updateApplying() },
     }
   }
-  const composer = new ChatComposer(containerEl, options())
+  const composer = new ChatComposer(containerEl, options(), () => {
+    if (atEnd && !reading.paused()) messages.scrollTop = messages.scrollHeight
+  })
   function canStopHere() {
     if (disposed || !attached()) return false
     if (!chat?.canStop && (!shownApplying || shownApplying !== applyingRow())) return false
@@ -240,6 +250,7 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     stopAfterFailure = allowStop
     showWarning(message)
     readOnly = true
+    if (visibleSend) renderRows()
     updateApplying()
     renderComposer()
   }
@@ -260,7 +271,17 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
         const session = old.sessionId ?? (thread?.role === 'coordinator' && thread.project === old.path &&
           thread.host === old.host && !thread.bot && !thread.task && !thread.goal ? thread.sessionId : undefined)
         void (items?.length ? Promise.resolve(items) : historyFor(session, old.host)).then(history => {
-          for (const item of history) if (item.kind === 'user' || item.kind === 'reply') transcript.createEl('pre', { text: item.text })
+          const { rows, lastReplies } = workGroups(withoutPlans(history), false)
+          const folds = new WorkRows().render(rows.filter((item): item is Work => item.kind === 'work'))
+          for (const item of rows) {
+            if (item.kind === 'work') transcript.append(folds.get(item)!)
+            else if (item.kind === 'image') image(transcript, item)
+            else if (item.kind === 'notice') transcript.createDiv({ cls: 'ai-chat__notice', text: item.text })
+            else if (item.kind === 'user' || item.kind === 'reply') {
+              transcript.createEl('pre', { text: item.text })
+              if (lastReplies.has(item.id)) copyButton(transcript, () => item.text)
+            }
+          }
         })
       }, { once: true })
       if ('view' in record && record.view.target.subjectId === old.subjectId) {
@@ -352,9 +373,12 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     renderRows()
   }
   function renderRows() {
+    if (visibleSend && (visibleSend.phase !== chat?.phase || !log.contains(visibleSend.bubble))) visibleSend = undefined
     shownApplying = applyingRow()
     rows.querySelectorAll('.ai-chat__queued').forEach(el => el.remove())
     for (const row of view?.rows ?? []) {
+      if (!readOnly && row.state === 'unconfirmed' && chat?.phase.kind === 'working' &&
+          visibleSend?.id === row.id && visibleSend.attempt === row.attempt && visibleSend.bubble.textContent === row.text) continue
       const el = rows.createDiv({ cls: 'ai-chat__item ai-chat__queued' })
       const resend = row.state === 'unconfirmed'
       const sending = resend && chat?.phase.kind === 'working'
@@ -551,9 +575,9 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     }
     return card
   }
-  let busy: { chat: ChatConversation; kind: string } | undefined
+  let busy: { chat: ChatConversation; kind: string; active: boolean } | undefined
+  const work = new WorkRows()
   const drawn: { item: ChatItem; el?: HTMLElement; chat?: ChatConversation; owner?: Component; rendering?: Component }[] = []
-  const nearEnd = () => messages.scrollHeight - messages.clientHeight - messages.scrollTop < 48
   function trim(keep: number) {
     for (const row of drawn.splice(keep)) {
       row.rendering?.unload()
@@ -568,9 +592,12 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
       return
     }
     renderComposer()
-    const follow = nearEnd()
-    const items = (chat?.items.length ? chat.items : past).filter(item =>
-      item.kind === 'user' || item.kind === 'reply' || item.kind === 'notice' || item.kind === 'permission')
+    const source = withoutPlans(chat?.items.length ? chat.items : past)
+    const follow = (reading.newQuestion(source) && atEnd) || nearEnd()
+    const restore = readingPosition(messages, follow)
+    const { rows: ordered, lastReplies, active } = workGroups(source, chat?.phase.kind === 'working')
+    const groups = work.render(ordered.filter((item): item is Work => item.kind === 'work'))
+    const items = ordered.filter((item): item is ChatItem => item.kind !== 'work')
     let keep = 0
     while (drawn[keep] && drawn[keep].item === items[keep] && (items[keep].kind !== 'permission' || !drawn[keep].el)) keep++
     const before = drawn[keep]
@@ -586,7 +613,9 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
       }
       const el = drawn[i]?.el ?? log.createDiv({ cls: 'ai-chat__item', attr: { 'data-kind': item.kind } })
       drawn[i] ??= { item, el, chat }
+      if (item.kind === 'image') { image(el, item); continue }
       if (item.kind !== 'reply') {
+        if (item.kind !== 'user' && item.kind !== 'notice') continue
         el.createDiv({ cls: item.kind === 'user' ? 'ai-chat__user-text' : 'ai-chat__reply', text: item.text })
         continue
       }
@@ -602,15 +631,40 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
       }).then(() => {
         if (!mounted() || !log.contains(el) || row.rendering !== owner) return
         const stick = nearEnd()
+        const keepPosition = readingPosition(messages, stick)
         removeMarks(next)
         row.owner?.unload()
         row.owner = owner
         row.rendering = undefined
-        el.replaceChildren(next)
+        const previous = el.querySelector('.ai-chat__reply')
+        if (previous) previous.replaceWith(next)
+        else el.prepend(next)
+        keepPosition?.()
         if (stick) messages.scrollTop = messages.scrollHeight
       })
     }
-    if (busy && busy.chat === chat && busy.kind === chat?.phase.kind) {
+    const elements: HTMLElement[] = []
+    let index = 0
+    for (const item of ordered) {
+      if (item.kind === 'work') {
+        elements.push(groups.get(item)!)
+        continue
+      }
+      const row = drawn[index++]
+      const el = row.el
+      if (!el) continue
+      if (item.kind === 'reply') {
+        const actions = el.querySelector('.ai-chat__item-actions')
+        if (!lastReplies.has(item.id)) actions?.remove()
+        else if (!actions) copyButton(el.createDiv({ cls: 'ai-chat__item-actions' }),
+          () => row.item.kind === 'reply' ? row.item.text : '')
+      }
+      elements.push(el)
+    }
+    arrange(log, elements)
+    if (visibleSend && (!log.contains(visibleSend.bubble) || visibleSend.phase !== chat?.phase)) renderRows()
+    restore?.()
+    if (busy && busy.chat === chat && busy.kind === chat?.phase.kind && busy.active === active) {
       updateHint()
       if (follow) messages.scrollTop = messages.scrollHeight
       return
@@ -621,8 +675,8 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     if (!chat) return updateHint()
     const phase = chat.phase
     if (phase.kind === 'opening' || phase.kind === 'working') {
-      busy = { chat, kind: phase.kind }
-      status.createSpan({ text: t(phase.kind === 'opening' ? 'aiChat.opening' : 'aiChat.working', '', { agent: chatAgentName(host) }) })
+      busy = { chat, kind: phase.kind, active }
+      if (!active) workingRow(status, chat)
     } else {
       const row = phase.kind === 'idle' && pending === discarding ? undefined : pending
       if (row) pending = undefined
@@ -672,6 +726,7 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     const { attempt } = row
     const { sessionId } = active
     const run = manager?.getRun(chatId)
+    const index = active.items.length
     if (!active.sendCoordinator({ text: row.text, attachments }, () => {
       if (!sessionId || active.sessionId !== sessionId || !link || link.id !== chatId ||
           manager?.getRun(chatId) !== run || (run && run.sessionId !== sessionId)) return
@@ -683,7 +738,18 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
         if (saved.status === 'unsaved' || (!indexed && (resolve(chatId, active)?.sessionId !== sessionId ||
             !remember({ ...link, path: file.path, sessionId })))) fail()
       } catch { fail() }
-    })) showWarning(t('aiChat.unsent.resumeFailed'))
+    })) return showWarning(t('aiChat.unsent.resumeFailed'))
+    // Only this view can tie a newly appended bubble to the exact attempt it just sent.
+    const item = active.items[index]
+    if (chat === active && active.phase.kind === 'working' && item?.kind === 'user' && item.text.trim() && item.text === row.text) {
+      const bubble = drawn.find(entry => entry.chat === active && entry.item === item)?.el?.querySelector<HTMLElement>('.ai-chat__user-text')
+      if (bubble) {
+        visibleSend = { phase: active.phase, bubble, id: rowId, attempt }
+        renderRows()
+      }
+    }
+    reading.resume()
+    messages.scrollTop = messages.scrollHeight
   }
   showPrevious()
   if (link?.deleted) {

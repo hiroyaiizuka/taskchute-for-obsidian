@@ -13736,6 +13736,7 @@ body:not(.is-mobile) .ai-chat__group-head.tree-item-self {
 
 .ai-chat__fold-summary {
   display: flex;
+  min-height: 26px;
   align-items: center;
   gap: var(--size-4-2);
   color: var(--text-muted);
@@ -13747,7 +13748,58 @@ body:not(.is-mobile) .ai-chat__group-head.tree-item-self {
   display: none;
 }
 
-.ai-chat__thought[open] .ai-chat__fold-mark {
+.ai-chat__work > summary,
+.ai-chat__work details > summary,
+details.ai-chat__failure > summary {
+  cursor: pointer;
+}
+
+.ai-chat__work-label {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.ai-chat__work-check.is-failed {
+  color: var(--color-orange);
+}
+
+.ai-chat__working .ai-chat__work-check {
+  display: none;
+}
+
+.ai-chat__work > .ai-chat__working::before {
+  content: "";
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background-color: var(--color-orange);
+}
+
+.ai-chat__failure {
+  margin-top: var(--size-4-2);
+  padding: var(--size-2-2) var(--size-4-2);
+  border: 1px solid var(--color-orange);
+  border-radius: var(--tc-radius-sm);
+}
+
+.ai-chat__tool-status {
+  flex: none;
+}
+
+:is(.is-mobile, .is-phone) :is(.ai-chat__work, .ai-chat__failure) .ai-chat__fold-summary {
+  min-height: 44px;
+}
+
+@media (pointer: coarse) {
+  :is(.ai-chat__work, .ai-chat__failure) .ai-chat__fold-summary {
+    min-height: 44px;
+  }
+}
+
+:is(.ai-chat__work, .ai-chat__thought)[open] > summary > .ai-chat__fold-mark {
   transform: rotate(90deg);
 }
 
@@ -13764,7 +13816,11 @@ body:not(.is-mobile) .ai-chat__group-head.tree-item-self {
 }
 
 .ai-chat__tool-status.is-failed {
-  color: var(--text-error);
+  color: var(--color-orange);
+}
+
+.theme-light .ai-chat__tool-status.is-failed {
+  color: color-mix(in srgb, var(--color-orange) 56%, var(--text-normal));
 }
 
 .ai-chat__tool-status.is-in_progress svg,
@@ -13782,6 +13838,7 @@ body:not(.is-mobile) .ai-chat__group-head.tree-item-self {
 }
 
 .ai-chat__plain {
+  user-select: text;
   white-space: pre-wrap;
 }
 
@@ -14014,7 +14071,7 @@ button.ai-product:hover {
   display: flex;
   flex-direction: column;
   gap: var(--size-2-2);
-  /* Below: Obsidian's status bar, as high with any text size. */
+  /* Retain the original bottom inset on mobile. */
   padding: calc(0.5 * var(--ai-chat-space)) var(--ai-chat-gutter) var(--size-4-12);
 }
 
@@ -14157,6 +14214,13 @@ body:not(.is-mobile) .ai-chat__composer {
   font-size: var(--font-text-size);
   line-height: var(--line-height-normal);
   resize: none;
+}
+
+.ai-chat__composer > textarea.ai-chat__input:placeholder-shown,
+.ai-chat__composer > textarea.ai-chat__input::placeholder {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .ai-chat__composer > input.ai-chat__file-input {
@@ -14785,35 +14849,6 @@ body:not(.is-mobile) .ai-chat__composer {
   padding-inline-start: 0;
 }
 
-.bot-view__chat-line {
-  display: flex;
-  align-items: center;
-}
-
-.bot-view__chat-line > button.bot-view__chat-close {
-  flex: none;
-  width: 28px;
-  height: 28px;
-  color: var(--text-faint);
-  --icon-size: var(--icon-xs);
-}
-
-.bot-view__chat-line > button.bot-view__chat-close:hover {
-  color: var(--text-normal);
-}
-
-body.is-mobile .bot-view__chat-line > button.bot-view__chat-close {
-  width: 40px;
-  height: 40px;
-}
-
-.bot-view__history {
-  max-height: 36vh;
-  overflow-y: auto;
-}
-
-.bot-view__history > button,
-.bot-view__chats .bot-view__chat,
 .bot-view__chats > button {
   display: flex;
   gap: var(--size-4-1);
@@ -14828,64 +14863,13 @@ body.is-mobile .bot-view__chat-line > button.bot-view__chat-close {
   font-size: var(--font-ui-small);
 }
 
-.bot-view__history > button {
-  height: 28px;
-  padding-inline-start: 44px;
-}
-
-body.is-mobile .bot-view__history > button {
-  height: 44px;
-}
-
-.bot-view__history > button:hover,
-.bot-view__chats .bot-view__chat:hover,
 .bot-view__chats > button:hover {
   background: var(--background-modifier-hover);
 }
 
-.bot-view__chat-line.is-selected,
-.bot-view__chats > button.bot-view__home[aria-current] {
+.bot-view__chats > button[aria-current] {
   background: var(--background-modifier-active-hover);
-}
-
-.bot-view__chats .bot-view__chat[aria-current] {
   color: var(--text-normal);
-}
-
-.bot-view__chat-line > button.bot-view__chat {
-  min-width: 0;
-  padding-inline-end: 0;
-}
-
-.bot-view__chats > button.bot-view__home {
-  justify-content: flex-start;
-}
-
-.bot-view__time.is-working {
-  display: inline-flex;
-  gap: var(--size-4-1);
-  align-items: center;
-  color: var(--color-orange);
-}
-
-.bot-view__time.is-working::before {
-  content: "";
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: currentColor;
-}
-
-.bot-view .ai-chat__tab {
-  min-width: 0;
-}
-
-.bot-view .ai-chat__tab.is-home {
-  flex: 0 0 auto;
-}
-
-.bot-view__home .bot-view__time {
-  margin-inline-start: auto;
 }
 
 .bot-view__time {
@@ -15305,22 +15289,6 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
 
 .bot-view__main:not(:is(.is-bot, .has-threads):not(.is-wide)) .bot-view__close-side {
   display: none;
-}
-
-.bot-view__main button.bot-view__restart {
-  flex: none;
-  margin-inline-start: auto;
-  font-size: var(--font-ui-smaller);
-  white-space: nowrap;
-}
-
-.bot-view__main button.bot-view__restart:not(.ai-chat__icon-button) {
-  padding-inline: var(--size-4-2);
-}
-
-body.is-mobile .bot-view__main button.bot-view__restart {
-  min-width: 44px;
-  min-height: 44px;
 }
 
 .ai-chat__tabs .bot-view__bar > button.ai-chat__icon-button,
@@ -16698,6 +16666,10 @@ body:not(.is-mobile) .bot-view__side :is(.bot-row__reason, .bot-row__when, .bot-
 
 .tc-threads__slot .ai-chat__bottom {
   padding-block-end: 12px;
+}
+
+body:not(.is-mobile, .is-phone, .is-tablet) :is(.ai-chat__bottom:not(:only-child), .project-conversation) {
+  padding-block-end: var(--ai-chat-clearance, 12px);
 }
 
 .tc-threads__slot > .tc-threads__requests:not(:empty) {
