@@ -4,6 +4,7 @@
  * whether or not a pane shows it.
  */
 
+import type { ChatCommandList, ChatCommandStore, ChatConnectionState } from './ChatCommandStore'
 import type {
   AvailableCommand,
   ContentBlock,
@@ -157,6 +158,7 @@ export type ChatNotice =
   | { missing: ChatSettingCategory }
 
 export interface ChatConversationDeps {
+  commandStore?: ChatCommandStore
   host: AiTaskHost
   cwd: string
   clientVersion: string
@@ -210,9 +212,6 @@ export function deliveryWarning(): string {
   return t('aiChat.unsent.warning', 'Delivery unconfirmed. Resending may create a duplicate.')
 }
 
-/** The commands each agent named last, for a chat whose agent has not started. */
-const lastCommands = new Map<AiTaskHost, readonly AvailableCommand[]>()
-
 export class ChatConversation {
   private transcript: ChatTranscript
   private readonly listeners = new Set<() => void>()
@@ -263,6 +262,7 @@ export class ChatConversation {
     userReceipt?: (attempt: Delivery) => void
   } = { injected: [] }
   private commands_: readonly AvailableCommand[] | null = null
+  private commandSession?: string
   private options_: readonly SessionConfigOption[] = []
   private restoringMode?: Promise<void>
   private openingMode?: OpeningMode
@@ -535,7 +535,30 @@ export class ChatConversation {
   }
 
   get commands(): readonly AvailableCommand[] {
-    return this.commands_ ?? lastCommands.get(this.host) ?? []
+    return this.commands_ ?? this.savedCommands() ?? []
+  }
+
+  private get commandScope() {
+    return { host: this.host, cwd: this.deps.cwd, sessionId: this.sessionId }
+  }
+
+  private savedCommands(): readonly AvailableCommand[] | undefined {
+    if (!this.deps.isReplyOnly) return this.deps.commandStore?.read(this.commandScope)
+  }
+
+  commandList(connection: ChatConnectionState): ChatCommandList {
+    if (this.commands_ && connection.kind === 'connected') return { source: 'live', commands: this.commands_ }
+    const saved = this.savedCommands()
+    return { source: saved ? 'saved' : 'unknown', commands: saved ?? [], connection }
+  }
+
+  retryConnection(): void {
+    if (this.phase_.kind !== 'interrupted' && !(this.phase_.kind === 'setup' && !this.phase_.checking)) return
+    if (this.unsent) this.deferShown(this.unsent, true)
+    this.holdQueue()
+    this.turn = { injected: [] }
+    this.wasCutOff = false
+    void this.open()
   }
 
   /** What the user can choose: not the mode, where it may only answer. */
@@ -848,9 +871,20 @@ export class ChatConversation {
     this.changed()
   }
 
-  /** Takes over what waits in the conversation that this one goes on from. */
-  takeQueue(from: ChatConversation): void {
+  takeResumePick(from: ChatConversation): void {
+    if (from === this || from.phase.kind !== 'ended' || !from.modelPending || from.host !== this.host) return
+    if (from.sessionId !== undefined && from.sessionId !== this.sessionId_) return
+    const pick = from.modelPending
+    from.modelPending = undefined
+    this.setWantedSettings(pick)
+    from.changed()
+  }
+
+  /** A replay can show the picker while the stopped run still owns the queue. */
+  takeQueue(from: ChatConversation, selectionFrom: ChatConversation | null = from): void {
+    if (selectionFrom) this.takeResumePick(selectionFrom)
     if (from === this) return
+    const sameSession = this.sessionId_ !== undefined && from.sessionId === this.sessionId_ && from.host === this.host
     // A task that was started anew asks its request by itself.
     if (this.taskPrompt) from.queue_ = from.queue_.filter(draft => !from.isOwnRequest(draft))
     else if (from.holdsRequest && from.taskPrompt) {
@@ -858,7 +892,6 @@ export class ChatConversation {
       this.messages.set(from.taskPrompt, from.messages.get(from.taskPrompt)!)
     }
     if (from.queue_.length === 0) return
-    const sameSession = this.sessionId_ !== undefined && from.sessionId === this.sessionId_ && from.host === this.host
     // One that its AI never named has no other owner.
     const isUnnamed = from.sessionId === undefined && from.host === this.host
     if (isUnnamed || (sameSession && from.phase_.kind === 'ended' && from.deps.cwd === this.deps.cwd)) {
@@ -1023,7 +1056,6 @@ export class ChatConversation {
 
   /** An omitted model keeps the pending one. An empty model explicitly clears it. */
   setWantedSettings({ model, thought_level, modelSource, effortSource, fromDefaults }: ChatModelSelection): void {
-    if (this.ended) return
     const previous = this.pendingSettings
     const source = fromDefaults ? 'saved' : 'explicit'
     this.modelPending = {
@@ -1032,6 +1064,13 @@ export class ChatConversation {
       thought_level,
       effortSource: thought_level === undefined ? undefined : effortSource ?? source,
       fromDefaults,
+    }
+    if (this.phase.kind === 'ended') {
+      if (model === '') {
+        this.modelPending = thought_level ? { thought_level, effortSource: this.modelPending.effortSource } : undefined
+      }
+      this.changed()
+      return
     }
     if (model !== undefined && this.needsModelConfirmation) {
       this.recoveryModel = model || undefined
@@ -1387,6 +1426,10 @@ export class ChatConversation {
       if (!current()) return
       await this.openSession()
       if (!current()) return
+      if (!this.deps.isReplyOnly) {
+        this.commandSession = this.sessionId
+        if (this.commands_) this.deps.commandStore?.save(this.commandScope, this.commands_)
+      }
       do {
         await this.applySettings(true)
         if (current() && this.client?.isRunning === false) throw new AcpExitError('', null)
@@ -1814,8 +1857,7 @@ export class ChatConversation {
   // --- a turn ---
 
   private isCommand({ text }: ChatDraft): boolean {
-    const name = /^\s*\/(\S+)/u.exec(text)?.[1]
-    return name !== undefined && this.commands.some((command) => command.name === name)
+    return /^\/[^\s/／@＠]+(?:\s|$)/u.test(text)
   }
 
   /** An opening message may already be on screen. */
@@ -1983,7 +2025,8 @@ export class ChatConversation {
   }
 
   private async toPrompt(draft: ChatDraft, client: AcpClient): Promise<ContentBlock[]> {
-    const blocks: ContentBlock[] = draft.text ? [{ type: 'text', text: draft.text }] : []
+    const commandLast = this.host === 'claude' && this.isCommand(draft)
+    const blocks: ContentBlock[] = !commandLast && draft.text ? [{ type: 'text', text: draft.text }] : []
     for (const attachment of draft.attachments) {
       if (attachment.kind === 'image') {
         if (client.promptCapabilities.image) blocks.push({ type: 'image', data: attachment.data, mimeType: attachment.mimeType })
@@ -1998,11 +2041,22 @@ export class ChatConversation {
       const text = isNote && client.promptCapabilities.embeddedContext
         ? await this.deps.readNote(attachment.path).catch(() => undefined)
         : undefined
+      if (commandLast && text !== undefined) {
+        blocks.push({ type: 'text', text: `<context ref="${uri}">\n${text}\n</context>` })
+        continue
+      }
       blocks.push(
         text === undefined
           ? { type: 'resource_link', name, uri, mimeType }
           : { type: 'resource', resource: { uri, text, mimeType } },
       )
+    }
+    if (commandLast) {
+      // claude-agent-acp's promptToClaude expands MCP names only in the first text block.
+      const text = blocks.some(block => block.type === 'text')
+        ? draft.text.replace(/^\/mcp:([^:\s]+):(\S+)/u, '/$1:$2 (MCP)')
+        : draft.text
+      blocks.push({ type: 'text', text })
     }
     return blocks
   }
@@ -2023,9 +2077,9 @@ export class ChatConversation {
       }
     }
     if (update.sessionUpdate === 'available_commands_update') {
+      if (this.commandSession && client.currentSessionId && client.currentSessionId !== this.commandSession) return
       this.commands_ = update.availableCommands
-      // One that only answers runs in a folder of its own, with other commands.
-      if (!this.deps.isReplyOnly) lastCommands.set(this.host, update.availableCommands)
+      if (this.commandSession) this.deps.commandStore?.save(this.commandScope, this.commands_)
       this.changed()
       return
     }
@@ -2134,6 +2188,8 @@ export class ChatConversation {
     this.restoringMode = undefined
     const { client } = this
     this.client = null
+    this.commands_ = null
+    this.commandSession = undefined
     // A live write (including one on the sign-in card) may have applied without a reply.
     // Only a pending restriction can be checked again on the next connection.
     // A refusal settles only its own write. An earlier permission change may still be in flight.

@@ -506,14 +506,14 @@ describe('ChatConversation', () => {
     expect(events.filter(({ kind }) => kind === 'user-text')).toHaveLength(1)
   })
 
-  test('a command goes out alone, also when it is chosen before the agent has named its commands', async () => {
+  test('a command goes out alone before the list arrives without borrowing another chat’s commands', async () => {
     const commands = [{ name: 'review', description: 'Review' }]
     const { clients: [other] } = await started()
     other.events.onUpdate({ sessionUpdate: 'available_commands_update', availableCommands: commands })
 
     const { chat, clients } = fakeConversation({ instructions: async () => 'Rules' })
     chat.start()
-    expect(chat.commands).toEqual(commands)
+    expect(chat.commands).toEqual([])
     chat.send(text('/review'))
     await flush()
     expect(clients[0].prompts).toEqual([[{ type: 'text', text: '/review' }]])
