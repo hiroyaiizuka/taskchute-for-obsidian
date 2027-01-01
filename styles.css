@@ -14062,11 +14062,38 @@ body:not(.is-mobile) .ai-chat__composer {
   opacity: 0.7;
 }
 
-.ai-chat__pickers {
-  display: flex;
+.ai-chat__composer-tools {
+  container: composer-tools / inline-size;
   flex-wrap: wrap;
   gap: var(--size-2-1);
+}
+
+.ai-chat__pickers {
+  display: flex;
+  flex: 1;
   min-width: 0;
+  align-items: center;
+  gap: var(--size-2-1);
+}
+
+.ai-chat__composer-tools > .ai-chat__send {
+  flex: none;
+}
+
+.ai-chat__composer-mode {
+  flex: none;
+  max-width: 50%;
+  margin-inline-start: auto;
+}
+
+.ai-chat__composer-mode > button {
+  max-width: 100%;
+}
+
+.ai-chat__composer-mode > button > span:first-child {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .ai-chat button.ai-chat__picker {
@@ -15674,8 +15701,41 @@ body:not(.is-mobile) .bot-view__side .bot-section__fold {
 }
 
 /* Chat model picker (LEV-818) */
-.ai-chat button.ai-chat-model-picker__trigger {
-  max-width: 100%;
+.ai-chat .ai-chat__pickers button.ai-chat-model-picker__trigger {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+@container composer-tools (max-width: 290px) {
+  .ai-chat__composer-tools > .ai-chat__icon-button {
+    align-self: flex-start;
+  }
+
+  .ai-chat__composer-tools > .ai-chat__send {
+    align-self: flex-end;
+  }
+
+  .ai-chat__pickers {
+    --send-size: 28px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto var(--send-size);
+  }
+
+  .is-mobile .ai-chat__pickers {
+    --send-size: 32px;
+  }
+
+  .ai-chat .ai-chat__pickers button.ai-chat-model-picker__trigger {
+    width: calc(100% + var(--send-size) + var(--size-2-1));
+    justify-content: flex-start;
+  }
+
+  .ai-chat__composer-mode {
+    justify-self: end;
+    margin-inline-start: 0;
+    max-width: calc(100cqi - 40px);
+  }
 }
 
 .ai-chat-model-picker__title {
@@ -15686,17 +15746,19 @@ body:not(.is-mobile) .bot-view__side .bot-section__fold {
 
 .ai-chat-model-picker {
   --picker-width: min(390px, 100vw - 16px);
+  --picker-height: min(440px, 100vh - 16px);
   --taskchute-icon-size: var(--icon-s);
 
   position: fixed;
   z-index: var(--layer-menu);
   left: clamp(8px, var(--picker-left), 100vw - var(--picker-width) - 8px);
-  bottom: clamp(8px, 100vh - var(--picker-top) + 4px, 100vh - min(440px, 100vh - 16px) - 8px);
+  bottom: clamp(8px, 100vh - var(--picker-top) + 4px, 100vh - var(--picker-height) - 8px);
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   gap: var(--size-4-2);
   width: var(--picker-width);
-  max-height: min(440px, 100vh - 16px);
+  height: var(--picker-height);
   padding: var(--size-4-2);
   border: 1px solid var(--background-modifier-border);
   border-radius: var(--radius-l);
@@ -15706,10 +15768,12 @@ body:not(.is-mobile) .bot-view__side .bot-section__fold {
 }
 
 .ai-chat-model-picker input.ai-chat-model-picker__search-input {
+  flex: none;
   width: 100%;
 }
 
 .ai-chat-model-picker__body {
+  flex: 1;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr) auto;
@@ -15722,6 +15786,9 @@ body:not(.is-mobile) .bot-view__side .bot-section__fold {
   display: flex;
   flex-direction: column;
   gap: var(--size-2-1);
+}
+
+.ai-chat-model-picker__body > .ai-chat-model-picker__models {
   overflow-y: auto;
 }
 
@@ -15739,7 +15806,11 @@ body:not(.is-mobile) .bot-view__side .bot-section__fold {
   color: var(--text-normal);
 }
 
-.ai-chat-model-picker button:not(.mod-cta):hover {
+.ai-chat-model-picker button:disabled {
+  opacity: 0.5;
+}
+
+.ai-chat-model-picker button:not(.mod-cta):enabled:hover {
   background: var(--background-modifier-hover);
 }
 
@@ -15754,18 +15825,29 @@ body:not(.is-mobile) .bot-view__side .bot-section__fold {
 .ai-chat-model-picker__footer {
   grid-column: 1 / -1;
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: var(--size-2-1);
+  gap: var(--size-4-2);
   border-top: 1px solid var(--background-modifier-border);
   padding-top: var(--size-4-2);
   color: var(--text-muted);
-  max-height: 30vh;
-  overflow-y: auto;
 }
 
-.ai-chat-model-picker__footer .mod-cta {
-  margin-inline-start: auto;
+.ai-chat-model-picker__efforts {
+  display: flex;
+  flex: 1;
+  height: var(--input-height);
+  min-width: 0;
+  gap: var(--size-2-1);
+}
+
+.ai-chat-model-picker__efforts select {
+  width: 100%;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+
+.ai-chat-model-picker__footer :is(button, select) {
+  height: var(--input-height);
 }
 
 .tc-threads {

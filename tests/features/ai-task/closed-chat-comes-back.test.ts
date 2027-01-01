@@ -3767,3 +3767,71 @@ describe.each(Object.keys(chats).filter((chat) => !chats[chat].ofBot && !chat.en
     expect(sent()).toEqual(before)
   })
 })
+
+describe.each(['handled', 'quit', 'killed'] as const)('after %s', leave => {
+  test.each(['no task', 'task', 'task without id'])('a stopped chat with only a draft (%s) keeps it separate', async kind => {
+    if (kind === 'task without id') delete meta!.taskId
+    share()
+    await openRight()
+    await pastRow('past-a')
+    await type('other text')
+    const run = kind === 'no task'
+      ? await w.manager!.startAgentSession({ host: 'claude', cwd: '/vault', name: '', prompt: '' })
+      : await w.manager!.startRun(note, { mode: 'chat' })
+    await w.pass(500)
+    w.pane!.view.openRun(run.id)
+    await w.pass(500)
+    await type('only a draft')
+    w.manager!.stopRun(run.id)
+    await w.settle()
+    const prior = World.leave
+    World.leave = leave
+    try { await restart() } finally { World.leave = prior }
+    expect(w.pane!.input?.value).toBe('only a draft')
+    await pastRow('past-a')
+    expect(w.pane!.input?.value).toBe('other text')
+    expect(sent()).toEqual([])
+  })
+})
+
+test('a draft written in a stopped Codex chat still goes to Codex when the default is Claude', async () => {
+  share()
+  await openRight()
+  const run = await w.manager!.startAgentSession({ host: 'codex', cwd: '/vault', name: '', prompt: '' })
+  await w.pass(500)
+  w.pane!.view.openRun(run.id)
+  await w.pass(500)
+  await type('for Codex')
+  w.manager!.stopRun(run.id)
+  await w.settle()
+  await restart()
+  expect(w.pane!.input?.value).toBe('for Codex')
+  expect(sent()).toEqual([])
+  ACTIONS.send(w, w.pane!)
+  await w.pass(500)
+  expect(live()?.host).toBe('codex')
+  expect(sent()).toEqual(['for Codex'])
+})
+
+test.each([false, true])('× keeps messages stopped before startup separate (visit another tab: %s)', async visit => {
+  jest.spyOn(FakeAcpClient.prototype, 'newSession').mockImplementationOnce(() => new Promise(() => undefined))
+  await start('a new chat')
+  await say('first')
+  await say('next')
+  const id = w.pane!.shown
+  w.manager!.stopRun(live()!.id)
+  await w.pass(2000)
+  if (visit) {
+    await pastRow('past-a')
+    expect(w.pane!.input?.value).toBe('')
+    await press(w.pane!.tabs.find(tab => tab.id === id)?.button, 'original tab')
+  }
+  expect(seen()).toEqual({ rows: ['Not sent: first', 'Not sent: next'], written: '' })
+  await close()
+  expect(sent()).toEqual([])
+  await restart()
+  expect(copies()).toHaveLength(1)
+  await openRow()
+  expect(waiting()).toEqual(['Not sent: first', 'Not sent: next'])
+  expect(sent()).toEqual([])
+})

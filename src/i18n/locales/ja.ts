@@ -2095,6 +2095,13 @@ export const ja = {
       ask: "続けて",
     },
     applyModel: "適用",
+    keepConversationModel: "この会話のモデルのまま",
+    modelsUnavailable: "この AI からモデルの候補が届いていません。別の AI を選べます。",
+    modelsLoading: "モデルを取得中…",
+    modelsFailed: "モデルの一覧を取得できませんでした。",
+    modelsEmpty: "候補がありません。既定のモデルか別の AI を選べます。",
+    modelsBuiltIn: "組み込みの候補です。使えるかどうかは接続時に確認します。",
+    modelsSaved: "保存済みの候補です。使えるかどうかは接続時に確認します。",
     notice: {
       stopped: "停止しました。",
       refused: "{agent} はこの依頼に答えませんでした。",
