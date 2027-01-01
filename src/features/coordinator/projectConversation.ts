@@ -12,6 +12,7 @@ import type { ChatAttachment, ChatItem } from '@/features/ai-task/chat/ChatTrans
 import { ConversationStore, type ConversationResult } from '@/features/ai-task/chat/ConversationStore'
 import type { ConversationDraft, ConversationRecord, ConversationTarget } from '@/features/ai-task/chat/ConversationRecord'
 import { ChatMentionMenu } from '@/features/ai-task/ui/chat/ChatMentionMenu'
+import { drawChatGreeting } from '@/features/ai-task/ui/chat/ChatMessages'
 import { textButton } from '@/features/ai-task/ui/chat/chatDom'
 import { removeMarks, safeMarkdown } from '@/features/ai-task/ui/chat/safeMarkdown'
 import { signInCard, setupCard } from '@/features/ai-task/ui/chat/ChatCards'
@@ -95,10 +96,8 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
   header.createEl('strong', { text: name, attr: { title: name } })
   const messages = containerEl.createDiv({ cls: 'ai-chat__messages' })
   const archive = messages.createDiv()
-  const hint = messages.createDiv({
-    cls: 'project-conversation__empty',
-    text: t('projectConversation.empty', 'You can discuss how to move this project forward.'),
-  })
+  const hint = messages.createDiv('project-conversation__empty')
+  drawChatGreeting(hint, name, t('projectConversation.greeting', 'What would you like to work on?'))
   const log = messages.createDiv({ cls: 'ai-chat__items', attr: { role: 'log' } })
   const status = messages.createDiv({ cls: 'ai-chat__end' })
   const rows = messages.createDiv({ cls: 'ai-chat__end' })
