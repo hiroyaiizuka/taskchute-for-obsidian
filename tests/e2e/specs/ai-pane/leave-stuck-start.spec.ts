@@ -40,6 +40,7 @@ async function startStuck({ page }: ObsidianSession, home: string): Promise<Fake
   await taskRow(page, TASK).locator(".play-stop-button").click()
   await expect.poll(() => agent.received().filter(({ method }) => method === "initialize").length, { timeout: 30_000 }).toBe(1)
   await expect(page.locator(".ai-chat__working")).toBeVisible()
+  await expect(page.locator(".ai-chat__work")).toHaveCount(0)
   expect(working(agent)).toBe(1)
   return agent
 }
