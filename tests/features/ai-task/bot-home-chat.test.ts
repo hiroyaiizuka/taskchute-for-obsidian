@@ -68,7 +68,7 @@ test('the home follows its first run and is not shared with a recreated Bot', as
   const blank = p.shown
   await send(p, 'At home')
   expect(p.shown).not.toBe(blank)
-  expect(world['storage'].get(homeKey)).toEqual([{ botId: world.bot.id, createdAt: world.bot.createdAt, id: p.shown }])
+  expect(world['storage'].get(homeKey)).toEqual([{ botId: world.bot.id, createdAt: world.bot.createdAt, id: p.shown, defaultHost: 'claude' }])
   world.processes[0].reply()
   await pass()
   const id = p.shown
@@ -916,5 +916,98 @@ test('after Start fresh a Home that used a picked AI follows the Bot back to its
   expect(label()).toContain('Cursor')
   await useBotAi('claude')
   expect(label()).toContain('Claude')
+  expect(world.processes).toHaveLength(0)
+})
+
+function botAiOnOpen() {
+  let ai: typeof AI_TASK_HOSTS[number] = 'claude'
+  const original = world['host'].bind(world)
+  world['host'] = () => {
+    const host = original()
+    const bots = host.bots!()!
+    return { ...host, bots: () => ({ ...bots, host: () => ai }) }
+  }
+  return (next: typeof ai) => { ai = next }
+}
+
+test.each(['closed', 'another Bot', 'reload'])('Home sends to the Bot AI changed while away (%s)', async when => {
+  const setAi = botAiOnOpen()
+  const bot = world.bot
+  await open()
+  world.closePane()
+  if (when === 'another Bot') {
+    world.bot = { ...bot, id: 'other', room: 'Other' }
+    await open()
+  }
+  setAi('codex')
+  if (when === 'another Bot') {
+    world.closePane()
+    world.bot = bot
+  }
+  if (when === 'reload') world.reload()
+  const p = await open()
+  expect(world.processes).toHaveLength(0)
+  await send(p, 'first')
+  expect(world.processes.map(agent => [agent.host, agent.messages])).toEqual([['codex', ['first']]])
+})
+
+test('a legacy Home adopts the current default and follows later changes in both directions across reloads', async () => {
+  const setAi = botAiOnOpen()
+  const id = 'new:cursor:legacy'
+  world['storage'].set(homeKey, [{ botId: world.bot.id, createdAt: world.bot.createdAt, id }])
+  expect((await open()).shown).toBe(id)
+  expect(world['storage'].get(homeKey)).toMatchObject([{ id, defaultHost: 'claude' }])
+  setAi('codex')
+  world.reload()
+  await pass()
+  const changed = world.pane!.shown
+  expect(changed).toMatch(/^new:codex:/)
+  world.reload()
+  await pass()
+  expect(world.pane!.shown).toBe(changed)
+  setAi('claude')
+  world.reload()
+  await pass()
+  expect(world.pane!.shown).toMatch(/^new:claude:/)
+  expect(world.processes).toHaveLength(0)
+})
+
+test('a picked Home keeps its AI across a closed change and remembers the new default on disk', async () => {
+  const setAi = botAiOnOpen()
+  const p = await open()
+  await pickAi(p, 'codex')
+  const id = p.shown
+  world.closePane()
+  setAi('cursor')
+  expect((await open()).shown).toBe(id)
+  expect(world['storage'].get(homeKey)).toMatchObject([{ id, defaultHost: 'cursor' }])
+  world.reload()
+  await pass()
+  expect(world.pane!.shown).toBe(id)
+  expect(world.processes).toHaveLength(0)
+})
+
+test('a failed Home default save leaves the original input and id recoverable', async () => {
+  const setAi = botAiOnOpen()
+  const p = await open()
+  const id = p.shown
+  write(p, '/draft')
+  world.closePane()
+  const storage = world['storage']
+  const save = storage.set.bind(storage)
+  const fail = jest.spyOn(storage, 'set').mockImplementation((key, value) => {
+    if (key === homeKey) throw Error('full')
+    return save(key, value)
+  })
+  setAi('codex')
+  const reopened = await open()
+  expect(reopened.shown).toBe(id)
+  expect(reopened.input?.value).toBe('/draft')
+  expect(storage.get(homeKey)).toMatchObject([{ id, defaultHost: 'claude' }])
+  fail.mockRestore()
+  world.closePane()
+  const retry = await open()
+  expect(retry.shown).toMatch(/^new:codex:/)
+  expect(retry.input?.value).toBe('/draft')
   expect(world.processes).toHaveLength(0)
 })
