@@ -1,5 +1,5 @@
-name: Repeat one desktop spec on Linux Obsidian
-# Repeats the spec that failed once, against the commit named below. Lives on verify/320-full only.
+name: Full desktop suite on Linux Obsidian
+# Runs every spec of tests/e2e once against the commit named below. Lives on verify/320-full only.
 on:
   push:
     branches: [verify/320-full]
@@ -10,10 +10,10 @@ concurrency:
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: 2865791367bbb5a6f0a2b34e332c61509d6cf944
+  PRODUCT_SHA: dbea2cfad7c7f2cbd6fbb70ba204e184f9f94068
 jobs:
   full:
-    name: repeat-${{ matrix.part }}
+    name: full-${{ matrix.part }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -52,94 +52,32 @@ jobs:
           export TASKCHUTE_E2E_SKIP_BUILD=1
           sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
           grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
-          cat > "$RUNNER_TEMP/patch.cjs" <<'PATCH'
-          const fs = require('node:fs')
-          const edit = (file, from, to) => {
-            const text = fs.readFileSync(file, 'utf8')
-            if (text.split(from).length !== 2) throw new Error('anchor ' + file)
-            fs.writeFileSync(file, text.replace(from, () => to))
-          }
-          edit('tests/e2e/specs/projects/project-comments.spec.ts', '  if (preferences !== page && process.platform === "linux") {', `
-            await page.evaluate(() => window.addEventListener("error", (e) => console.warn("ERR306", e.filename, e.lineno, e.colno, String(e.error), e.message)))
-            await page.evaluate(() => window.addEventListener("unhandledrejection", (e) => console.warn("ERR306", "rejection", typeof e.reason, String(e.reason), (e.reason as Error)?.stack ?? "")))
-            if (process.env.VARIANT === "core") {
-              // The plugin has settled; then only a setting of Obsidian itself is switched in the same window.
-              await page.waitForTimeout(1500)
-              await page.evaluate(() => { (window.app.setting as unknown as { openTabById(id: string): void }).openTabById("editor") })
-              const own = preferences.locator(".vertical-tab-content .checkbox-container").first()
-              const before = await own.getAttribute("class")
-              await own.click()
-              await expect.poll(() => own.getAttribute("class")).not.toBe(before)
-              await own.evaluate(async (el) => {
-                await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
-                await Promise.all(el.getAnimations({ subtree: true }).map((animation) => animation.finished))
-              })
-              console.log("CORE switched")
-            }
-            if (process.env.VARIANT === "tab") {
-              // Nothing is switched or saved: the settings window only draws another page.
-              await page.waitForTimeout(1500)
-              await page.evaluate(() => { (window.app.setting as unknown as { openTabById(id: string): void }).openTabById("editor") })
-              await expect(preferences.locator(".vertical-tab-content .checkbox-container").first()).toBeVisible()
-              console.log("CORE tab")
-            }
-            if (process.env.VARIANT === "psave" || process.env.VARIANT === "pnote") {
-              // A plain button in the settings window starts one write: the plugin's own save, or a note without the plugin.
-              await page.waitForTimeout(1500)
-              await page.evaluate(([id, kind]) => {
-                const setting = window.app.setting as unknown as { activeTab: { containerEl: HTMLElement } }
-                const host = setting.activeTab.containerEl
-                const own = host.ownerDocument.createElement("button")
-                own.id = "e2e-write"
-                own.textContent = "write"
-                own.addEventListener("click", () => {
-                  const plugin = window.app.plugins.plugins[id] as unknown as { saveSettings(): Promise<void> }
-                  const work = kind === "psave" ? plugin.saveSettings() : window.app.vault.adapter.write("Scratch.md", "scratch " + Date.now())
-                  void work.then(() => { own.dataset["done"] = "1" })
-                })
-                host.prepend(own)
-              }, [PLUGIN_ID, process.env.VARIANT] as const)
-              await preferences.locator("#e2e-write").evaluate((el) => { (el as HTMLElement).click() })
-              await expect(preferences.locator("#e2e-write")).toHaveAttribute("data-done", "1")
-              await preferences.locator("#e2e-write").evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
-              console.log("CORE " + process.env.VARIANT)
-            }
-            if (process.env.VARIANT === "save") {
-              // The plugin saves again, without a click in the settings window.
-              await page.waitForTimeout(1500)
-              await page.evaluate(async (id) => { await (window.app.plugins.plugins[id] as unknown as { saveSettings(): Promise<void> }).saveSettings() }, PLUGIN_ID)
-            }
-            if (process.env.VARIANT === "saved") {
-              const base = await page.evaluate(() => (window.app.vault.adapter as unknown as { basePath: string }).basePath)
-              await expect.poll(() => { try { return (JSON.parse(fs.readFileSync(path.join(base, settings), "utf8")) as Record<string, unknown>)[key] } catch { return undefined } }).toBe(value)
-            }
-            console.log("CLOSE", process.env.VARIANT, Date.now())
-            if (preferences !== page && process.platform === "linux") {`)
-          edit('tests/e2e/obsidian/launch.ts', '      errors.push(`[pageerror] ${error.message}`)', '      errors.push(`[pageerror] ${error.message}`); console.log("PE306", Date.now(), JSON.stringify(error.stack ?? ""), JSON.stringify(consoleLines.filter(l => l.includes("ERR306")).slice(-3)))')
-          PATCH
-          node "$RUNNER_TEMP/patch.cjs"
           mkdir -p proof
           npm run test:e2e -- --list > proof/all.txt
-          npm run test:e2e -- --list tests/e2e/specs/projects/project-comments.spec.ts -g "keeps the button only until explicitly switched off" --repeat-each=60 > proof/list.txt
+          npm run test:e2e -- --list --shard="$PART/6" > proof/list.txt
           tail -n 1 proof/all.txt
           tail -n 1 proof/list.txt
-          grep -Eq '^Total: 60 tests in ' proof/list.txt
+          grep -Eq '^Total: [1-9][0-9]* tests? in ' proof/list.txt
           export PLAYWRIGHT_JSON_OUTPUT_NAME="$PWD/proof/results.json"
           code=0
-          for v in plain psave pnote plain psave pnote; do
-            echo "== variant $v"
-            VARIANT=$v xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:e2e -- tests/e2e/specs/projects/project-comments.spec.ts -g "keeps the button only until explicitly switched off" --repeat-each=10 --workers=1 --retries=0 --max-failures=0 --reporter=list 2>&1 | tee -a proof/run.txt | grep -E "variant|passed|failed|PE306|CLOSE|CORE|Error:" || true
-          done
+          xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:e2e -- --shard="$PART/6" --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
           if [ "$code" != 0 ]; then
             mkdir -p proof/failed
             cp -R e2e-results/output proof/failed/ || true
+            # What Obsidian had on disk once it had closed: whether a switch made in the failed test was saved.
+            (cd e2e-results/output && find . -type f \( -path '*/.obsidian/plugins/taskchute-plus/data.json' -o -path '*/.obsidian/community-plugins.json' \) -print0) |
+              while IFS= read -r -d '' file; do
+                mkdir -p "proof/saved-settings/$(dirname "$file")"
+                cp "e2e-results/output/$file" "proof/saved-settings/$file"
+                echo "SAVED $file $(tr -d '\n' < "e2e-results/output/$file" | cut -c1-2000)"
+              done || true
             find proof/failed -type d \( -name run -o -name home \) -prune -exec rm -rf {} +
           fi
           exit "$code"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: repeat-${{ matrix.part }}
+          name: full-${{ matrix.part }}
           path: proof/
           retention-days: 14
           if-no-files-found: error
