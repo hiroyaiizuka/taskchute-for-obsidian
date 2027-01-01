@@ -4134,6 +4134,7 @@ export class ChatView extends ItemView {
   }
 
   refreshThreadQuestions(added: boolean): void {
+    this.screen?.messages.render(!!this.thread?.questionCount)
     if (this.conversation) this.drawEnd(this.conversation)
     this.screen?.composer.refreshPlaceholder()
     if (added) this.screen?.messages.follow()
@@ -4158,7 +4159,7 @@ export class ChatView extends ItemView {
       screen.messages.el.toggleClass('ai-chat__start-screen', botName !== undefined)
       this.drawStart(screen.messages.startEl, conversation, botName)
     }
-    screen.messages.render()
+    screen.messages.render(!!this.thread?.questionCount)
     if (chatTab?.conversation) this.drawQueue(chatTab.conversation, screen.queueEl)
     else screen.queueEl.empty()
     this.drawEnd(conversation)
@@ -4176,7 +4177,7 @@ export class ChatView extends ItemView {
     const cutOff = record !== undefined && wasCutOff(record) && phase.kind === 'ended'
     const waiting = !!this.chatTab?.resuming?.cancelSettings
     const asking = !!this.thread?.questionCount
-    const state = JSON.stringify([phase, cutOff, this.chatTab?.resuming !== undefined, waiting, asking])
+    const state = JSON.stringify([phase, cutOff, this.chatTab?.resuming !== undefined, waiting, asking, screen.messages.activeWork])
     if (state === screen.drawnEnd) return
     screen.drawnEnd = state
     const { endEl } = screen.messages
@@ -4200,7 +4201,7 @@ export class ChatView extends ItemView {
         text: t('aiChat.permissions.waitingFor', 'Pending: {name}', { name: t('aiChat.settings', 'Settings') }),
       })
     } else if (this.chatTab?.resuming || phase.kind === 'working' || (phase.kind === 'opening' && (this.shown?.kind === 'past' || hasMessages(conversation)))) {
-      if (!asking) workingRow(endEl, conversation)
+      if (!asking && !screen.messages.activeWork) workingRow(endEl, conversation)
     } else if (phase.kind === 'setup') setupCard(endEl, conversation, phase, cards)
     else if (phase.kind === 'signIn') signInCard(endEl, conversation, phase, cards)
     else if (phase.kind === 'interrupted') interruptedCard(endEl, phase.message, () => conversation.goOn(ask), cards)
