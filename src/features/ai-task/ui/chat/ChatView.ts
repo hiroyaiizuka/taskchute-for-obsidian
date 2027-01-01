@@ -1997,9 +1997,10 @@ export class ChatView extends ItemView {
     const threads = new Map(own.map(thread => [threadKey(thread.host, thread.sessionId), thread]))
     const items = await this.botHistory(own)
     if (manager !== this.manager || !openViews.has(this)) return
-    for (const item of items) {
-      const thread = threads.get(threadKey(item.host, item.id))
-      if (thread) this.missingChats.delete(thread.id)
+    const readable = new Set(items.map(item => threadKey(item.host, item.id)))
+    for (const [key, thread] of threads) {
+      if (readable.has(key)) this.missingChats.delete(thread.id)
+      else this.missingChats.add(thread.id)
     }
     this.renderBotTabs()
     const current = this.openBotIds()

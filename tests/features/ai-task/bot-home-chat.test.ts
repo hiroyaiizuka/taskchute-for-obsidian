@@ -787,3 +787,29 @@ test('a Bot AI change while Home is in the background applies on return', async 
   expect(p.find('.ai-chat-model-picker__trigger')!.getAttribute('aria-label')).toContain('Codex')
   expect(world.processes).toHaveLength(0)
 })
+
+test('closing history keeps the count of readable conversations and retries missing ones', async () => {
+  const p = await open()
+  const saved = world.sessions.get('past-bot')!
+  world.sessions.delete('past-bot')
+  history(p).click()
+  await pass()
+  expect(pastRows(p)).toHaveLength(0)
+  history(p).click()
+  await pass()
+  expect(history(p).textContent).toContain('0')
+  world.sessions.set('past-bot', saved)
+  history(p).click()
+  await pass()
+  expect(pastRows(p)).toHaveLength(1)
+  expect(history(p).textContent).toContain('1')
+})
+
+test('two presses on an unreadable Home leave a single explanation', async () => {
+  world['storage'].set(homeKey, [{ botId: world.bot.id, createdAt: world.bot.createdAt, id: 'missing' }])
+  const p = await open()
+  p.tabs[0].button!.click()
+  p.tabs[0].button!.click()
+  await pass()
+  expect(p.el.textContent.split('The previous chat could not be read.')).toHaveLength(2)
+})
