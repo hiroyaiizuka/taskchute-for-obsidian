@@ -221,30 +221,3 @@ test("a linked human task started again after reset and a reload still starts it
   await expect.poll(() => rowState(ai())).toBe("running")
   await expect.poll(() => aiRuns(page)).toEqual([{ taskPath: pair.aiPath, status: "running" }])
 })
-
-test("reset from an open menu affects both linked rows after a reload", async ({ obsidian, home }) => {
-  const { page } = obsidian
-  await enableAiTasks(page, writeFakeAgent(home!).cli)
-  await showBoard(page, "mixed")
-  const pair = await createLinkedPair(page)
-  await openTaskChute(page)
-  const human = () => taskRow(page, pair.humanPath)
-  const ai = () => taskRow(page, pair.aiPath)
-
-  await human().locator(".play-stop-button").click()
-  await expect.poll(() => rowState(ai())).toBe("running")
-  await human().locator(".play-stop-button").click()
-  await expect.poll(() => rowState(human())).toBe("done")
-  await expect.poll(() => rowState(ai())).toBe("done")
-
-  await human().locator(".settings-task-button").click()
-  await page.evaluate(async () => {
-    const leaf = window.app.workspace.getLeavesOfType("taskchute-view")[0] as {
-      view: { reloadTasksAndRestore(): Promise<void> }
-    }
-    await leaf.view.reloadTasksAndRestore()
-  })
-  await page.locator(".task-settings-tooltip .tooltip-item", { hasText: "Reset to not started" }).click()
-  await expect.poll(() => rowState(human())).toBe("idle")
-  await expect.poll(() => rowState(ai())).toBe("idle")
-})

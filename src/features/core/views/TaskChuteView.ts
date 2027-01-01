@@ -1,4 +1,4 @@
-import { unverifiedRun, belongs, keepPathSlot, lateIds, lateKey, ambiguousSlot, moveAssignedSlots, moveSlotOwner, protectedPath, rememberKeys, separateSlot, takenSince, trackRename, usedAgain } from '@/services/observedRename'
+import { unverifiedRun, belongs, keepPathSlot, lateKey, ambiguousSlot, moveAssignedSlots, moveSlotOwner, protectedPath, rememberKeys, separateSlot, takenSince, trackRename, usedAgain } from '@/services/observedRename'
 import { viewIconId } from '@/ui/viewIcons'
 import { EventRef, ItemView, Notice, Platform, TAbstractFile, TFile, WorkspaceLeaf } from 'obsidian'
 import {
@@ -5455,38 +5455,10 @@ export class TaskChuteView
   }
 
   private async resetTaskToIdle(inst: TaskInstance): Promise<void> {
-    // The menu can outlive its row. Never fall back to another run of the same note:
-    // resetting also removes the execution log.
-    const { instanceId, date, state } = inst
-    if (!instanceId) return
-    const { file, path, taskId } = inst.task
-    const timerWindow = activeWindow
-    let timer: number | undefined
-    const timedOut = await Promise.race([
-      this.taskReloadCoordinator.settled(),
-      new Promise<true>((resolve) => {
-        timer = timerWindow.setTimeout(() => resolve(true), 5000)
-      }),
-    ])
-    timerWindow.clearTimeout(timer)
-    if (timedOut) {
-      new Notice(this.tv('notices.taskResetFailed', 'Failed to reset task'))
-      return
-    }
-
-    const row = [...this.taskInstances, ...this.linkedAiTaskCandidates].find(candidate =>
-      candidate.instanceId === instanceId && candidate.date === date &&
-      candidate.task.file === file && candidate.task.path === path,
-    )
-    if (!row || row.state !== state) return
-    // Starting the timer can give this very file its first ID before the reload.
-    const assignedHere = !taskId && file && lateIds.get(file) === row.task.taskId
-    if (row.task.taskId !== taskId && !assignedHere) return
-
     // AI stop coupling happens via the TaskTimeController host callback
     // (onInstanceResetToIdle), which also covers the controller-internal
     // reset paths (start-time popup clear, TimeEditModal).
-    await this.taskTimeController.resetTaskToIdle(row)
+    await this.taskTimeController.resetTaskToIdle(inst)
   }
 
   private moveIdleTasksToCurrentTime(): void {
