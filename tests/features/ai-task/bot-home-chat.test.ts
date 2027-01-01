@@ -1,6 +1,6 @@
 import { AI_TASK_HOSTS } from '@/features/ai-task/types'
-import { World, type Pane } from './chatTabs/chatTabsWorld'
-import { chooseFirst, itemsOfMenu, resized } from './chatTabs/fakeObsidian'
+import { AgentProcess, World, type Pane } from './chatTabs/chatTabsWorld'
+import { chooseFirst, closeMenu, itemsOfMenu, resized } from './chatTabs/fakeObsidian'
 
 jest.mock('obsidian', () =>
   jest.requireActual<typeof import('./chatTabs/fakeObsidian')>('./chatTabs/fakeObsidian').fakeObsidian(jest.requireActual('obsidian')),
@@ -20,8 +20,8 @@ afterEach(() => {
 })
 
 const pass = () => world.pass(600)
-async function open() {
-  world.openPane(true)
+async function open(middle = true) {
+  world.openPane(middle)
   await pass()
   return world.pane!
 }
@@ -493,5 +493,243 @@ test('the other pane’s hidden tab can hold the only queue for a past chat', as
   await pass()
   expect(local.queue.map(q => q.text)).toEqual(['Only on B'])
   expect(Array.from(b.el.querySelectorAll('.ai-chat__queued-text'), row => row.textContent)).toEqual(['Only on B'])
+  expect(sent()).toEqual([])
+})
+
+async function picture(p: Pane, name = 'sheet.png') {
+  const file = { name, type: 'image/png', size: 3, arrayBuffer: () => Promise.resolve(new Uint8Array([1, 2, 3]).buffer) }
+  p.input!.dispatchEvent(Object.assign(new Event('paste'), { clipboardData: { files: [file] } }))
+  await pass()
+}
+const images = (p: Pane) => Array.from(p.el.querySelectorAll('.ai-chat__attachment.is-image img')).length
+async function pickAi(p: Pane, host: string) {
+  p.find('.ai-chat-model-picker__trigger')!.click()
+  const dialog = document.querySelector('.ai-chat-model-picker')!
+  dialog.querySelector<HTMLButtonElement>(`[data-host="${host}"]`)!.click()
+  dialog.querySelector<HTMLButtonElement>('.mod-cta')!.click()
+  await pass()
+}
+const queued = (p: Pane) => Array.from(p.el.querySelectorAll('.ai-chat__queued-text'), el => el.textContent)
+async function toHome(p: Pane) {
+  p.tabs[0].button!.click()
+  await pass()
+}
+
+test('changing the AI after writing in Home keeps one Home and one copy of the text', async () => {
+  const p = await open()
+  write(p, 'hello')
+  await pass()
+  await pickAi(p, 'codex')
+  expect(p.input!.value).toBe('hello')
+  expect(p.tabs.map(t => t.name)).toEqual(['Home chat'])
+  expect(world.processes.map(a => [a.host, a.isAlive])).toEqual([['claude', false], ['codex', true]])
+  p.input!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
+  await pass()
+  expect(world.processes.map(a => a.messages)).toEqual([[], ['hello']])
+})
+
+test('changing the AI while Home is still starting replaces Home and stops the first AI', async () => {
+  let release!: () => void
+  const start = AgentProcess.prototype.newSession
+  jest.spyOn(AgentProcess.prototype, 'newSession').mockImplementationOnce(async function (this: AgentProcess) {
+    await new Promise<void>(resolve => { release = resolve })
+    return start.call(this)
+  })
+  const p = await open()
+  write(p, 'hello')
+  await pass()
+  await pickAi(p, 'codex')
+  release()
+  await pass()
+  expect(p.tabs.map(t => t.name)).toEqual(['Home chat'])
+  expect(p.input!.value).toBe('hello')
+  expect(world.processes.map(a => [a.host, a.isAlive])).toEqual([['claude', false], ['codex', true]])
+})
+
+test.each(['on screen', 'in background'] as const)(
+  'a message from Home that the AI never got (%s) comes back in Home after the right list stops it',
+  async where => {
+    for (const how of ['signed out', 'opening'] as const) {
+      while (world.pane) world.closePane()
+      world.turnOff()
+      world = new World(AI_TASK_HOSTS, 'Coach role and memory')
+      world.canRead = true
+      const p = await open()
+      if (how === 'signed out') jest.spyOn(AgentProcess.prototype, 'authState').mockResolvedValue('unauthenticated')
+      else jest.spyOn(AgentProcess.prototype, 'newSession').mockImplementationOnce(() => new Promise(() => undefined))
+      await picture(p)
+      await send(p, 'not delivered')
+      const right = await open(false)
+      if (where === 'in background') {
+        closeMenu()
+        await add(p)
+      }
+      right.find('[data-run] [aria-label="Stop and close"]')!.click()
+      await pass()
+      if (world.confirm) await answer('Stop and close')
+      jest.restoreAllMocks()
+      if (where === 'on screen') {
+        closeMenu()
+        await add(p)
+      }
+      expect(p.input?.value).toBe('')
+      await toHome(p)
+      expect([p.input?.value, images(p), queued(p)]).toEqual(['not delivered', 1, []])
+      expect(right.tabs.map(t => t.name)).toEqual(['New chat'])
+      expect(right.el.textContent).not.toContain('not delivered')
+      expect(sent()).toEqual([])
+    }
+  },
+)
+
+test('an unsent Home stopped before any prompt reopens as a blank Home input with its draft', async () => {
+  const p = await open()
+  write(p, 'keep me')
+  await pass()
+  world.manager!.stopRun(world.manager!.getRuns()[0].id)
+  await pass()
+  await add(p)
+  expect(p.input?.value).toBe('')
+  await toHome(p)
+  expect(p.el.textContent).not.toContain('The previous chat could not be read.')
+  expect(p.input?.value).toBe('keep me')
+  expect(sent()).toEqual([])
+})
+
+test('an unreadable Home conversation carries a half-written draft into Start fresh', async () => {
+  const p = await open()
+  await send(p, 'Recorded')
+  world.processes[0].reply()
+  await pass()
+  write(p, 'draft for next')
+  await picture(p)
+  await add(p)
+  world.manager!.stopRun(world.manager!.getRuns()[0].id)
+  world.sessions.clear()
+  await pass()
+  await toHome(p)
+  expect(p.el.textContent).toContain('The previous chat could not be read.')
+  restart(p).click()
+  await pass()
+  expect(world.confirm).toBeUndefined()
+  expect([p.input?.value, images(p)]).toEqual(['draft for next', 1])
+  expect(sent()).toEqual(['Recorded'])
+})
+
+test.each(['picture', 'slash text'] as const)(
+  'a %s in Home survives a change of AI while a second pane shows Home',
+  async what => {
+    const a = await open()
+    const b = await open()
+    if (what === 'picture') await picture(a)
+    else {
+      write(a, '/plan my week')
+      await pass()
+    }
+    await pickAi(a, 'codex')
+    expect([images(a), a.input!.value]).toEqual(what === 'picture' ? [1, ''] : [0, '/plan my week'])
+    expect([images(b), b.input!.value]).toEqual([0, ''])
+    expect(world.processes).toHaveLength(0)
+  },
+)
+
+test('separate drafts in two panes on Home both survive a change of AI', async () => {
+  const a = await open()
+  const b = await open()
+  write(a, '/plan A')
+  write(b, '/plan B')
+  await pass()
+  await pickAi(a, 'codex')
+  expect(a.input!.value).toBe('/plan A')
+  expect(b.input!.value).toBe('/plan B')
+})
+
+test.each(['leaves Home', 'is closed'] as const)(
+  'a text in Home stays when an empty second pane %s',
+  async how => {
+    const a = await open()
+    const b = await open()
+    await picture(a)
+    write(a, 'mine')
+    await pass()
+    await add(a)
+    if (how === 'is closed') {
+      world.closePane()
+      await pass()
+    } else await add(b)
+    await toHome(a)
+    expect([a.input!.value, images(a)]).toEqual(['mine', 1])
+  },
+)
+
+test('separate texts in two panes on Home are both kept when both panes leave Home', async () => {
+  const a = await open()
+  const b = await open()
+  write(a, 'from A')
+  write(b, 'from B')
+  await pass()
+  await add(a)
+  await add(b)
+  await toHome(a)
+  expect(a.input!.value).toBe('from A\nfrom B')
+  await toHome(b)
+  expect(b.input!.value).toBe('')
+})
+
+test('a text in the second pane stays when both panes are closed and opened again', async () => {
+  await open()
+  const b = await open()
+  write(b, 'mine')
+  await pass()
+  world.closePane()
+  world.closePane()
+  await pass()
+  const next = await open()
+  await toHome(next)
+  expect(next.input!.value).toBe('mine')
+})
+
+test('changing AI during a reply moves only the draft and leaves the first AI working', async () => {
+  const p = await open()
+  await send(p, 'first')
+  world.processes[0].say('working')
+  await pass()
+  write(p, 'for the next AI')
+  await picture(p)
+  await pickAi(p, 'codex')
+  expect([p.input?.value, images(p)]).toEqual(['for the next AI', 1])
+  expect(world.processes[0].isWorking).toBe(true)
+  await toHome(p)
+  expect([p.input?.value, images(p)]).toEqual(['', 0])
+  expect(sent()).toEqual(['first'])
+})
+
+test('leaving Home twice with the same text does not repeat it or resurrect it after clearing', async () => {
+  const a = await open()
+  const b = await open()
+  write(a, 'same')
+  await pass()
+  write(b, 'same')
+  await pass()
+  await add(a)
+  await add(b)
+  await toHome(a)
+  expect(a.input?.value).toBe('same')
+  write(a, '')
+  await add(a)
+  await toHome(b)
+  expect(b.input?.value).toBe('')
+})
+
+test('switching a running blank Home in two panes starts only one replacement', async () => {
+  const a = await open()
+  const b = await open()
+  write(a, 'first draft')
+  await pass()
+  write(b, 'other draft')
+  await pass()
+  await pickAi(a, 'codex')
+  expect([a.input?.value, b.input?.value]).toEqual(['first draft', 'other draft'])
+  expect(world.processes.map(agent => [agent.host, agent.isAlive])).toEqual([['claude', false], ['codex', true]])
   expect(sent()).toEqual([])
 })

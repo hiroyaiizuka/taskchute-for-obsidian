@@ -334,6 +334,15 @@ function shareLaunch(manager: AiTaskManager, tab: PaneChat, host: AiTaskHost, se
 }
 /** By the Bot's id: another Bot can be looked at in between. */
 const draftsOf = new Map<string, Map<string, ChatDraft>>()
+/** The last Home launch can end before the manager has a thread for it. */
+const homeLaunch = new WeakMap<Map<string, ChatDraft>, { id: string; host: AiTaskHost }>()
+
+function joinInputs(first?: ChatDraft, second?: ChatDraft): ChatDraft | undefined {
+  if (!first || !second) return first ?? second
+  if (first.text === second.text && first.hadImages === second.hadImages &&
+      JSON.stringify(first.attachments) === JSON.stringify(second.attachments)) return first
+  return joinDrafts([first, second])
+}
 
 /**
  * The chats with the AIs, in the right sidebar: the list, and one chat. As a
@@ -1524,8 +1533,11 @@ export class ChatView extends ItemView {
   }
 
   private newHomeId(): string {
-    const host = this.host.bots?.()?.host(this.onlyBot!.room) ?? resolveDefaultAiHost(this.host.settings())
-    return `new:${host}:${window.crypto.randomUUID()}`
+    return `new:${this.defaultBotHost()}:${window.crypto.randomUUID()}`
+  }
+
+  private defaultBotHost(): AiTaskHost {
+    return (this.onlyBot && this.host.bots?.()?.host(this.onlyBot.room)) ?? resolveDefaultAiHost(this.host.settings())
   }
 
   private showTabs(room: string): void {
@@ -1608,12 +1620,20 @@ export class ChatView extends ItemView {
       if (!isWanted()) return
       new Notice(t('aiChat.unsent.readFailed'))
     }
-    if (isWanted() && id === this.home?.id) {
+    // Its file is gone, or nothing was ever sent in it. Without AI there is nothing to say about it.
+    if (!isWanted() || !this.manager) return
+    if (id === this.home?.id) {
+      const launch = homeLaunch.get(this.drafts)
+      const threads = this.manager.getChatThreads()?.list()
+      if (launch?.id === id && threads && !threads.some(thread => thread.id === id)) {
+        this.replaceInput(id, `new:${launch.host}:${window.crypto.randomUUID()}`, launch)
+        return
+      }
+      this.unreadableHome = id
+      this.chatEl.empty()
       this.chatEl.createDiv({ text: t('bot.homeChat.missing', 'The previous chat could not be read.') })
       return
     }
-    // Its file is gone, or nothing was ever sent in it. Without AI there is nothing to say about it.
-    if (!isWanted() || !this.manager) return
     this.missingChats.add(id)
     this.openTabs?.close(id)
     this.giveBack({ kind: 'chat', id, host: resolveDefaultAiHost(this.host.settings()), title: t('aiChat.newChat', 'New chat') }, this.drafts.get(id))
@@ -1648,43 +1668,63 @@ export class ChatView extends ItemView {
     if (!tabs || !this.onlyBot || !openViews.has(this) || !this.manager) return
     const id = `new:${host}:${window.crypto.randomUUID()}`
     this.opening = null
-    if (replace?.local && !replace.local.starting) {
-      this.leaveChat()
-      this.paneTabs = this.paneTabs.filter(tab => tab !== replace)
-      this.replaceInput(replace.id, id)
-    } else if (tabs.ids.includes(NEW_CHAT)) {
-      const usual = this.host.bots?.()?.host(this.onlyBot.room) ?? resolveDefaultAiHost(this.host.settings())
-      tabs.replace(NEW_CHAT, `new:${usual}:${window.crypto.randomUUID()}`)
+    if (replace) {
+      const started = replace.local ? replace.local.starting : !!replace.runId
+      this.replaceInput(tabs.active, id, { host, selection, runId: replace.runId })
+      if (started && this.chatTab?.id === id && this.chatTab.local) this.startInput(this.chatTab)
+      return
     }
-    if (!replace) this.moveReturnedDraft(id)
+    if (tabs.ids.includes(NEW_CHAT)) {
+      tabs.replace(NEW_CHAT, `new:${this.defaultBotHost()}:${window.crypto.randomUUID()}`)
+    }
+    this.moveReturnedDraft(id)
     this.showBotInput(id, host, selection)
   }
 
-  private replaceInput(before: string, after: string): void {
-    if (this.home?.id === before) {
-      if (!this.home.replace(before, after)) {
-        new Notice(t('aiChat.unsent.readFailed'))
-        return
-      }
-      for (const view of this.botViews()) {
-        if (view === this) continue
-        const selected = view.openTabs?.active === before && !view.terminal
-        const input = selected ? view.screen?.composer.draft : undefined
-        if (selected) view.leaveChat()
-        view.paneTabs = view.paneTabs.filter(tab => tab.id !== before)
-        view.openTabs?.replace(before, after)
-        if (selected) {
-          view.drafts.delete(before)
-          view.openTab(after)
-          if (isWritten(input)) view.screen?.composer.restore(input!)
-        }
-        view.renderBotTabs()
-      }
+  private takeInput(id: string): ChatDraft | undefined {
+    const draft = this.drafts.get(id)
+    this.drafts.delete(id)
+    return draft
+  }
+
+  /** Starting a run keeps this composer. Changing AI replaces it along with the other panes. */
+  private replaceInput(before: string, after: string, blank?: {
+    host: AiTaskHost; selection?: ChatModelSelection; runId?: string
+  }): void {
+    const wasHome = this.home?.id === before
+    if (wasHome && !this.home.replace(before, after)) {
+      new Notice(t('aiChat.unsent.readFailed'))
+      return
     }
-    this.openTabs?.replace(before, after)
-    const draft = this.drafts.get(before)
-    if (draft) this.drafts.set(after, draft)
-    this.drafts.delete(before)
+    const parked = this.takeInput(before)
+    const views = wasHome ? this.botViews() : [this]
+    const inputs = new Map<ChatView, ChatDraft | undefined>()
+    for (const view of views) {
+      if (view !== this || blank) {
+        if (view.openTabs?.active === before && !view.terminal) {
+          view.leaveChat()
+          inputs.set(view, this.takeInput(before))
+        }
+        view.paneTabs = view.paneTabs.filter(tab => tab.id !== before)
+      }
+      view.openTabs?.replace(before, after)
+    }
+    if (blank?.runId) {
+      const run = this.manager?.getRun(blank.runId)
+      if (run && LIVE.has(run.status)) this.manager?.stopRun(run.id)
+      else if (run) this.manager?.releaseRun?.(run.id)
+    }
+    for (const [view, draft] of inputs) {
+      if (view === this) continue
+      view.isFollowing = true
+      view.openTab(after)
+      view.isFollowing = false
+      if (draft) view.screen?.composer.restore(draft)
+    }
+    const here = joinInputs(parked, inputs.get(this))
+    if (here) this.drafts.set(after, here)
+    if (blank) this.showBotInput(after, blank.host, blank.selection)
+    for (const view of views) view.renderBotTabs()
   }
 
   /** Only an explicit new chat may take a message from a session the AI never kept. */
@@ -1718,7 +1758,8 @@ export class ChatView extends ItemView {
     const chat = record && this.manager?.getConversation(record.id)
     const chats = new Set<ChatConversation>()
     if (chat) chats.add(chat)
-    const drafts = [this.drafts.get(id)]
+    const carryDraft = !record && this.unreadableHome === id ? this.drafts.get(id) : undefined
+    const drafts = [carryDraft ? undefined : this.drafts.get(id)]
     let working = !!record && !!chat && stateOf(record, chat) !== 'interrupted' && chatActivity(chat) !== 'idle'
     for (const view of this.botViews()) {
       const visible = view.openTabs?.active === id && !view.terminal
@@ -1740,8 +1781,8 @@ export class ChatView extends ItemView {
     const unknown = [...rows.values()].filter(row => row.isUnknown)
     const pictures = unknown.filter(row => row.hadImages || attachedTo(row, 'image'))
     const total = inputs.length + rows.size
-    const revision = JSON.stringify([record?.id, working, inputs, [...rows.values()]])
-    return { record, total, working, revision, unknown, pictures }
+    const revision = JSON.stringify([record?.id, working, carryDraft, inputs, [...rows.values()]])
+    return { record, total, working, revision, unknown, pictures, carryDraft }
   }
 
   closeBotChat(id: string): Promise<void> {
@@ -1784,6 +1825,7 @@ export class ChatView extends ItemView {
         new Notice(t('aiChat.unsent.tabsNotSaved'))
         return
       }
+      if (next && state.carryDraft) this.drafts.set(next, state.carryDraft)
       const { record, pictures } = state
       const chat = record && this.manager?.getConversation(record.id)
       if (chat && pictures.length) {
@@ -1811,6 +1853,7 @@ export class ChatView extends ItemView {
     }
   }
 
+  private unreadableHome?: string
   private readonly missingChats = new Set<string>()
   private readonly cursorRows = new Map<string, boolean>()
   private lastRows = ''
@@ -1952,15 +1995,14 @@ export class ChatView extends ItemView {
   /** What is being written stays with its tab: called while that is the active one. */
   private keepDraft(draft: ChatDraft | undefined): void {
     const id = this.openTabs?.active
-    if (id === undefined || !this.screen) return
-    if (draft && (draft.text.trim() !== '' || draft.attachments.length > 0)) this.drafts.set(id, draft)
-    else this.drafts.delete(id)
+    if (id === undefined || !this.screen || !isWritten(draft)) return
+    this.drafts.set(id, joinInputs(this.drafts.get(id), draft)!)
   }
 
   private bringDraftBack(): void {
     const id = this.openTabs?.active ?? NEW_CHAT
-    const draft = this.drafts.get(id)
-    this.drafts.delete(id)
+    this.unreadableHome = undefined
+    const draft = this.takeInput(id)
     if (!draft || !this.screen) return
     this.screen.composer.restore(draft)
     if (!this.isFollowing) this.screen.composer.focus()
@@ -2147,7 +2189,10 @@ export class ChatView extends ItemView {
     }
     tab.replaces = undefined
     if (local.pendingSettings) chat.setWantedSettings(local.pendingSettings)
-    if (pane.onlyBot) pane.replaceInput(tab.id, record.id)
+    if (pane.onlyBot) {
+      if (tab.id === pane.home?.id) homeLaunch.set(pane.drafts, { id: record.id, host: tab.host })
+      pane.replaceInput(tab.id, record.id)
+    }
     tab.local = undefined
     tab.id = tab.runId = record.id
     tab.record = record
@@ -4261,9 +4306,15 @@ export class ChatView extends ItemView {
         if (this.thread) return
         if (this.conversation !== conversation || !getEnabledAiHosts(this.host.settings()).includes(host)) return
         const newTab = !fresh || hasMessages(conversation)
+        const home = this.onlyBot && this.openTabs?.active === this.home?.id
         const origin = this.shownOrigin()
-        if (this.onlyBot && (newTab || this.chatTab?.local)) {
-          this.addBotInput(host, settings, newTab ? undefined : this.chatTab ?? undefined)
+        if (this.onlyBot && (newTab || this.chatTab?.local || home)) {
+          const keep = newTab || conversation.undelivered || this.chatTab?.local?.submitted.length ||
+            conversation.phase.kind === 'working' || this.chatTab?.resuming
+          const moving = home && keep ? this.screen?.composer.draft : undefined
+          if (moving) this.screen?.composer.replaceDraft({ text: '', attachments: [] })
+          this.addBotInput(host, settings, keep ? undefined : this.chatTab ?? undefined)
+          if (moving) this.screen?.composer.restore(moving)
           return
         }
         this.openNew({
@@ -4792,9 +4843,11 @@ export class ChatView extends ItemView {
     if (this.isCoordinator(record, conversation?.sessionId)) return
     const bot = conversation && this.originOf(record, conversation).bot
     const id = conversation && this.chatIdOf(record, conversation)
-    // Where it is on screen, was closed, or has a tab; otherwise on the right, which shows a tab for it, or with its Bot.
+    const home = views.find(view => id && view.manager === this.manager && view.home?.id === id && homeLaunch.get(view.drafts)?.id === id)
+    // An unseen Home still owns its first prompt when the sidebar stops the run.
     const pane =
       views.find(({ chatTab }) => chatTab?.runId === record.id) ??
+      home ??
       views.find(({ closedRun }) => closedRun === record.id) ??
       views.find((view) => (view.openTabs ? id && view.openTabs.ids.includes(id) : view.chatTabOf(record.id))) ??
       views.find(view => !view.onlyBot && !view.thread) ??

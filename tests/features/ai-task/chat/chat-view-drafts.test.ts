@@ -717,3 +717,14 @@ test('a chat with a Bot that was closed with × or sent to holds nothing back', 
   await new Pane().newChat()
   expect(live()).toEqual(['run-2', 'run-3'])
 })
+
+test('what is being written in Home goes along to the other AI and stays in one Home tab', async () => {
+  const bot = new Pane(newBot())
+  await settle()
+  bot.write('half in home')
+  await settle()
+  await bot.pick('Codex')
+  expect(bot.input?.value).toBe('half in home')
+  expect(bot.tabs).toEqual(['Home chat'])
+  expect(live()).toEqual(['run-2'])
+})

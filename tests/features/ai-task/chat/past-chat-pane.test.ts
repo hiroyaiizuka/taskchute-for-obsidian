@@ -1820,6 +1820,25 @@ describe('the chats with a Bot, in the middle', () => {
       expect(at(first).input.value).toBe('half of the first pane')
     })
   })
+
+  test.each(['closed in the list', 'stopped elsewhere'] as const)(
+    'what was sent in Home before its AI kept it, that is %s, comes back in Home',
+    async (end) => {
+      pane.waits.hold('up')
+      await begin('')
+      for (const text of sent) await pane.send(text)
+      const run = pane.manager?.getRuns()[0].id ?? ''
+      if (end === 'closed in the list') list().close({ runId: run, title: '' })
+      else pane.manager?.stopRun(run)
+      await settle(500)
+      await talkToBot()
+      await tab(middle.contentEl.querySelector<HTMLElement>('.ai-chat__tab.is-home')!.dataset['chat']!)
+      expect(found()).toEqual(sent)
+      expect(at(right).tabs).toEqual(['New chat'])
+      expect(at(right).input.value).toBe('')
+      expect(middleTabs()).toEqual(['Home chat', 'New chat'])
+    },
+  )
 })
 
 describe('a waiting message that is handed over in the middle of a reply is in one place', () => {
