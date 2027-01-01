@@ -28,7 +28,7 @@ async function setup(goals: BotHomeHost['goals'] = () => []) {
   const el = drawer.createDiv()
   const makeTask = jest.fn().mockResolvedValue(undefined)
   const home = new BotHome(el, {
-    app, store, runner: { host: 'elsewhere' }, goals, makeTask,
+    app, store, runner: { host: 'elsewhere', waitingTasks: () => [] }, goals, makeTask,
   } as unknown as BotHomeHost)
   const draw = () => home.draw(bot)
   store.onChange(draw)
@@ -46,7 +46,7 @@ test('only the Home list has section spacing across cards, redraws, tabs and bot
   const [first] = store.bots
   const second = await store.create('Other', [])
   const side = document.body.createDiv()
-  const service = { store, runner: { host: 'elsewhere' } }
+  const service = { store, runner: { host: 'elsewhere', waitingTasks: () => [] } }
   const view = new BotView({ app } as never, { app, settings: {} } as never, service as never, jest.fn())
   Object.assign(view, { app, sideEl: side })
   const click = (selector: string) => side.querySelector<HTMLButtonElement>(selector)!.click()
@@ -291,7 +291,7 @@ async function draftScreen() {
   const [bot] = store.bots
   const answer = jest.spyOn(store, 'answer')
   const host = {
-    app: { loadLocalStorage: jest.fn() }, runner: { host: 'elsewhere' }, goals: () => [],
+    app: { loadLocalStorage: jest.fn() }, runner: { host: 'elsewhere', waitingTasks: () => [] }, goals: () => [],
     store: {
       items: (id: string) => [{ ...item, bot: id }, { ...item, bot: id, itemId: 'second' }],
       suggestions: () => [], runs: () => [], answer,

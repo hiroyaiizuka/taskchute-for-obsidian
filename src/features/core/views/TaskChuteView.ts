@@ -82,6 +82,7 @@ import AccentContrastController from "@/ui/tasklist/AccentContrastController"
 import RoutineController from "@/features/routine/controllers/RoutineController"
 import TaskHeaderController from "@/ui/header/TaskHeaderController"
 import { showConfirmModal, type ConfirmModalOptions } from "@/ui/modals/ConfirmModal"
+import { skipPermissionsConfirmOptions } from "@/features/ai-task/ui/skipPermissionsConfirm"
 import type { DeleteChoice } from "@/ui/task/deleteChoice"
 import { permanentDeleteWarning, trashIsRecoverable } from "@/features/goal/ui/trashWording"
 import { showDisambiguateStopTimeDateModal } from "@/ui/modals/DisambiguateStopTimeDateModal"
@@ -184,8 +185,6 @@ export const AI_TASK_BOARD_VIEW_STORAGE_KEY = 'taskchute-plus.ai-task-board-view
 type TimerStopCause = 'user' | 'settling'
 
 const timerKey = (row: TaskInstance) => JSON.stringify([row.date, row.instanceId, row.startTime?.getTime()])
-// A completed run can reuse the base row ID. Its log only keeps whole seconds.
-const startSecond = (row: TaskInstance) => row.startTime ? Math.floor(row.startTime.getTime() / 1000) : undefined
 
 interface TimerStartSnapshot {
   state: TaskInstance['state']
@@ -195,15 +194,6 @@ interface TimerStartSnapshot {
   originalSlotKey?: string
   currentInstance: TaskInstance | null
   dispatchedTimer?: string
-}
-
-interface ActiveHumanStart {
-  readonly matchesRow: (row: TaskInstance) => boolean
-  dispatchedTimer: string
-  movedRow?: TaskInstance
-  /** The start time as edited while the start waits, and the timers it replaced. */
-  edit?: { readonly row: TaskInstance; readonly replaced: readonly string[] }
-  cancelled: boolean
 }
 
 const resumedTimers = new WeakMap<AiRunRecord, { before: TimerStartSnapshot; duplicate: boolean }>()
@@ -352,10 +342,6 @@ export class TaskChuteView
   private isClosingOrClosed = false
   /** The rows were read again, their timers not yet. */
   private beforeTimers = false
-  private loadingDate: string | null = null
-  private boardDate: string | null | undefined = undefined
-  public loadFailed = false
-  private activeHumanStarts?: Set<ActiveHumanStart>
   private retryInitialFolders?: () => Promise<boolean>
   private initialWatch?: { active: () => boolean; needsRender: boolean }
 
@@ -577,7 +563,6 @@ export class TaskChuteView
       onInstanceResetToIdle: async (inst, { wasRunning, previousState }) => {
         if (isDetachedTimer(inst)) return
         if (wasRunning) {
-          this.cancelActiveHumanStart(inst)
           await this.aiTaskObsidianLinkCoordinator.handleSourceStopped(inst)
         }
         // The title-based partner search is scoped to the displayed day.
@@ -587,7 +572,6 @@ export class TaskChuteView
       },
       onInstanceStopped: async (inst) => {
         if (isDetachedTimer(inst)) return
-        this.cancelActiveHumanStart(inst)
         await this.aiTaskObsidianLinkCoordinator.handleSourceStopped(inst)
         await this.aiTaskLinkSync.afterStopped(inst)
       },
@@ -677,21 +661,10 @@ export class TaskChuteView
       onInstanceMoved: (inst, dateStr) =>
         this.aiTaskLinkSync.afterMoved(inst, dateStr),
       moveRunningTaskToDate: async (inst, dateStr) => {
-        const previousKey = timerKey({ ...inst, date: inst.date ?? this.getCurrentDateString() })
-        const moved = await this.runningTasksService.moveRunningTaskToDateStrict({
+        return await this.runningTasksService.moveRunningTaskToDateStrict({
           targetDate: dateStr,
           ...timerSelector(inst, this.getCurrentDateString()),
         })
-        if (moved > 0 && this.activeHumanStarts) {
-          const nextKey = timerKey({ ...inst, date: dateStr })
-          for (const active of this.activeHumanStarts) {
-            if (active.dispatchedTimer === previousKey && active.matchesRow(inst)) {
-              active.dispatchedTimer = nextKey
-              active.movedRow = inst
-            }
-          }
-        }
-        return moved
       },
       hideRoutineInstanceForDate: (inst, dateStr) =>
         this.hideRoutineInstanceForDate(inst, dateStr),
@@ -1824,7 +1797,6 @@ export class TaskChuteView
     // case, so gate before TaskExecutionService changes the target.
     const managerAtDispatch = this.plugin.aiTaskManager
     if (!managerAtDispatch) return null
-    const sourceWasRunning = source?.state === 'running'
 
     const { file, path, taskId } = target.task
     const id = taskId ?? extractTaskIdFromFrontmatter(target.task.frontmatter)
@@ -1877,7 +1849,7 @@ export class TaskChuteView
       const row = await this.currentRowForAiStart(target)
       if (!row || !this.isCurrentAiStartAttempt(target, targetGeneration)) return null
       // The human task it goes with may have been stopped on its new row.
-      if (sourceWasRunning && source && this.rowAfterReload(source).state !== 'running') return null
+      if (source?.state === 'running' && this.rowAfterReload(source).state !== 'running') return null
       if (row !== target) {
         target = row
         targetGeneration = this.beginAiStartAttempt(row)
@@ -2312,24 +2284,10 @@ export class TaskChuteView
   /** Asked when the user starts a skip-permissions task this device has not allowed. */
   private skipPermissionsConfirmOptions(inst: TaskInstance): ConfirmModalOptions {
     const name = inst.task.file?.basename ?? inst.task.name
-    return {
-      title: this.tv(
-        "aiTask.skipPermissions.title",
-        'Run "{name}" with skip permissions?',
-        { name },
-      ),
-      message: this.tv(
-        "aiTask.skipPermissions.message",
-        "This task is set to skip permissions: the AI runs anything without asking.",
-      ),
-      description: this.tv(
-        "aiTask.skipPermissions.description",
-        'Allowing it turns skip permissions on for every AI task on this device, including ones that start automatically. It is kept on this device only (not synced); turn it off any time in the AI task settings.',
-      ),
-      confirmText: this.tv("aiTask.skipPermissions.allow", "Allow on this device"),
-      cancelText: this.tv("aiTask.skipPermissions.useAuto", "Run in auto mode this time"),
-      destructive: true,
-    }
+    return skipPermissionsConfirmOptions({
+      name,
+      tv: (key, fallback, vars) => this.tv(key, fallback, vars),
+    })
   }
 
   /** Asked when the user starts a task in a folder this device has not approved. */
@@ -2503,11 +2461,7 @@ export class TaskChuteView
   }
 
   private async completeLinkedAiRunOnExit(record: AiRunRecord): Promise<void> {
-    const waited = this.beforeTimers && record.instanceId
-    if (waited) await this.waitForRows()
     const target = this.findRunningInstanceForAiRun(record)
-    // Another row of the note may have started its own run during the wait.
-    if (waited && target?.instanceId !== record.instanceId) return
     if (!target || !this.aiTaskLinkSync.partnerOf(target)) return
     // Every mounted leaf hears the same exit; the first that sees each timer
     // finishes it (two leaves on the same day share instanceId; two leaves on
@@ -2671,9 +2625,6 @@ export class TaskChuteView
     this.dayStateManager.beginWriteBarrier()
     try {
       await this.ensureDayStateForCurrentDate()
-      this.loadingDate = this.getCurrentDateString()
-      this.boardDate = null
-      this.loadFailed = false
       this.beforeTimers = true
       await loadTasksRefactored.call(this)
     } finally {
@@ -3930,7 +3881,7 @@ export class TaskChuteView
     // A start mirrored from a linked AI routine (AiTaskLinkSync) is not the
     // user's own start, so it does not run the task's actions (LEV-338).
     const isMirroredStart = this.aiTaskLinkSync.isSyncing(inst)
-    const startedInstance = await whileStarting(() => this.startInstanceCore(inst, false, isMirroredStart))
+    const startedInstance = await whileStarting(() => this.startInstanceCore(inst))
     if (startedInstance && !isMirroredStart) {
       await this.runTaskActions(startedInstance)
     }
@@ -4239,40 +4190,11 @@ export class TaskChuteView
   }
 
   /** Resolves the running instance the start produced, or null when it did not start. */
-  private async startInstanceCore(
-    inst: TaskInstance,
-    remeasure = false,
-    isMirroredStart = false,
-  ): Promise<TaskInstance | null> {
-    // Capture the board row before the first await. A menu can outlive its row.
-    const matchesHumanRow = inst.date && !readAiTaskConfig(inst.task.frontmatter) ? this.isSameBoardRow(inst) : undefined
-    const findHumanRow = matchesHumanRow
-      ? () => [...this.taskInstances, ...this.linkedAiTaskCandidates].find(matchesHumanRow)
-      : undefined
-    const initialState = inst.state
-    const initialStart = startSecond(inst)
-    if (findHumanRow) {
-      if (initialState === 'running') return null
-      let current = findHumanRow()
-      // The loader clears the array while the old buttons are still visible.
-      // Only the completed reload can confirm that this row has disappeared.
-      if (!current && this.beforeTimers && inst.task.file &&
-        this.app.vault.getAbstractFileByPath(inst.task.file.path) === inst.task.file &&
-        !this.taskInstances.some(row => row.instanceId === inst.instanceId)) {
-        current = inst
-      }
-      if (!current || current.state !== initialState || startSecond(current) !== initialStart ||
-        current.date !== this.getCurrentDateString() || this.isClosingOrClosed ||
-        isDetachedTimer(current) || readAiTaskConfig(current.task.frontmatter)) {
-        new Notice(this.tv('notices.taskStartFailed', 'Failed to start task'))
-        return null
-      }
-      inst = current
-    }
+  private async startInstanceCore(inst: TaskInstance, remeasure = false): Promise<TaskInstance | null> {
     let startGeneration = remeasure ? undefined : this.beginAiStartAttempt(inst)
     const manager = this.plugin.aiTaskManager
     const source = remeasure ? this.remeasurementSource(inst, manager) : undefined
-    const preflight = manager && !findHumanRow
+    const preflight = manager
       ? await this.prepareAiRunForInstance(inst, manager, 'manual', undefined, source && { current: () => !!source() })
       : { kind: 'not-needed' as const }
     if (source) {
@@ -4297,7 +4219,6 @@ export class TaskChuteView
       }
     }
 
-    let activeStart: ActiveHumanStart | undefined
     try {
       // ☑️ commits the copy only after the last chat check. Once visible, it could
       // already have been edited or started elsewhere, so it is never rolled back.
@@ -4328,89 +4249,15 @@ export class TaskChuteView
         currentInstance: this.currentInstance,
       }
       if (!remeasure && preflight.kind === 'ready' && preflight.beforeTimer?.() === false) return null
-      let message: string | undefined
-      const sameDay = findHumanRow && inst.date === this.formatDateKey(new Date())
-      const start = findHumanRow
-        ? this.taskExecutionService.startInstance(inst, undefined, text => { message = text })
-        : this.taskExecutionService.startInstance(inst)
-      if (sameDay && matchesHumanRow) {
-        snapshot.dispatchedTimer = timerKey(inst)
-        activeStart = {
-          matchesRow: row => row === inst || matchesHumanRow(row),
-          dispatchedTimer: snapshot.dispatchedTimer,
-          cancelled: false,
-        }
-        ;(this.activeHumanStarts ??= new Set()).add(activeStart)
-      }
+      const started = await this.taskExecutionService.startInstance(inst)
       // Fire the coupled AI run only when the human start actually happened
       // (the service resolves false on refusals like the future-date guard).
-      if (!await start) return null
+      if (!started) return null
 
-      let startedInstance: TaskInstance | undefined
-      if (findHumanRow && sameDay && activeStart) {
-        // A reload can read the timers before this write lands. Read it back
-        // once on the same idle row, without starting or saving a second time.
-        const ready = await this.waitForRows(async () => {
-          const displayed = findHumanRow()
-          if (!activeStart?.cancelled && displayed?.state === initialState && startSecond(displayed) === initialStart &&
-            inst.state === 'running' && timerKey(inst) === activeStart?.dispatchedTimer) {
-            await this.reloadTasksAndRestore()
-          }
-        })
-        snapshot.dispatchedTimer = activeStart.dispatchedTimer
-        const current = findHumanRow()
-        // A new row has no generation until somebody presses play or stop on it.
-        if (activeStart.cancelled || !this.isCurrentAiStartAttempt(inst, startGeneration) ||
-          (current && current !== inst && this.aiStartGenerations.has(current))) return null
-        const boardLoaded = ready && !this.beforeTimers && !this.isClosingOrClosed &&
-          this.getCurrentDateString() === inst.date &&
-          (this.boardDate === undefined || this.boardDate === inst.date)
-        // A slow or failed read, a closed view, or another day's list cannot invalidate an already confirmed write.
-        if (!boardLoaded || activeStart.movedRow) {
-          startedInstance = [current, activeStart.movedRow, inst].find(
-            (candidate): candidate is TaskInstance =>
-              candidate?.state === 'running' && timerKey(candidate) === snapshot.dispatchedTimer,
-          )
-        } else if (current?.state === 'running' && timerKey(current) === snapshot.dispatchedTimer) {
-          startedInstance = current
-        } else if (current?.state === 'running' && activeStart.edit?.replaced.includes(timerKey(current))) {
-          // The list read the timers before the edit was saved.
-          current.startTime = activeStart.edit.row.startTime
-          current.slotKey = activeStart.edit.row.slotKey
-          this.renderTaskList()
-          startedInstance = current
-        } else if (
-          current?.state === initialState &&
-          startSecond(current) === initialStart &&
-          inst.state === 'running' &&
-          timerKey(inst) === snapshot.dispatchedTimer
-        ) {
-          const persisted = await this.runningTasksService
-            .findByInstanceOrPathStrict({ instanceId: inst.instanceId })
-            .catch(() => 'unreadable' as const)
-          snapshot.dispatchedTimer = activeStart.dispatchedTimer
-          if (activeStart.cancelled || (current !== inst && this.aiStartGenerations.has(current))) return null
-          if (
-            persisted === 'unreadable' ||
-            (persisted &&
-              JSON.stringify([persisted.date, persisted.instanceId, Date.parse(persisted.startTime)]) ===
-                snapshot.dispatchedTimer)
-          ) {
-            current.state = 'running'
-            current.startTime = inst.startTime
-            current.stopTime = undefined
-            current.slotKey = inst.slotKey
-            current.originalSlotKey = inst.originalSlotKey
-            this.setCurrentInstance(current)
-            this.startGlobalTimer()
-            this.restartTimerService()
-            this.renderTaskList()
-            startedInstance = current
-          }
-        }
-      } else {
-        startedInstance = this.resolveCurrentAiStartInstance(inst, originalWasKnownToView)
-      }
+      let startedInstance = this.resolveCurrentAiStartInstance(
+        inst,
+        originalWasKnownToView,
+      )
       if (
         !this.isCurrentAiStartAttempt(inst, startGeneration) ||
         !startedInstance
@@ -4420,11 +4267,9 @@ export class TaskChuteView
         if (rollbackTarget?.state === 'running') {
           await this.rollbackAiTimerStart(rollbackTarget, snapshot)
         }
-        if (findHumanRow) new Notice(this.tv('notices.taskStartFailed', 'Failed to start task'))
         return null
       }
 
-      if (message) new Notice(message)
       if (preflight.kind === 'ready' && manager) {
         if (this.plugin.aiTaskManager !== manager) {
           await this.rollbackAiTimerStart(startedInstance, snapshot)
@@ -4468,15 +4313,12 @@ export class TaskChuteView
       } else {
         this.maybeStartAiRunForInstance(startedInstance)
       }
-      if (!isMirroredStart) {
-        await this.aiTaskObsidianLinkCoordinator.handleSourceStarted(
-          startedInstance,
-        )
-      }
+      await this.aiTaskObsidianLinkCoordinator.handleSourceStarted(
+        startedInstance,
+      )
       await this.aiTaskLinkSync.afterStarted(startedInstance)
       return startedInstance
     } finally {
-      if (activeStart) this.activeHumanStarts?.delete(activeStart)
       if (manager) {
         this.releasePreparedAiRunReservation(manager, reservation)
       }
@@ -4515,7 +4357,6 @@ export class TaskChuteView
     // Kill the coupled AI run only when the instance actually transitioned
     // running -> done (a no-op stop must not touch the AI run).
     if (stopped) {
-      this.cancelActiveHumanStart(inst)
       const linkedCause = cause === 'cli-ended' ? 'user' : cause
       if (stopAi) await stopAi()
       await this.aiTaskObsidianLinkCoordinator.handleSourceStopped(inst, (target) =>
@@ -4592,19 +4433,9 @@ export class TaskChuteView
       }
       if (previous.state === 'running') {
         if (started?.state === 'running') {
-          const previousKey = timerKey({ ...previous, date: board })
           await this.runningTasksService.updateTimer(previous, board, {
             startTime: started.startTime?.toISOString(), slotKey: started.slotKey,
           })
-          if (this.activeHumanStarts) {
-            const nextKey = timerKey({ ...started, date: started.date ?? board })
-            for (const active of this.activeHumanStarts) {
-              if (active.dispatchedTimer === previousKey && active.matchesRow(previous)) {
-                active.dispatchedTimer = nextKey
-                active.edit = { row: started, replaced: [...active.edit?.replaced ?? [], previousKey] }
-              }
-            }
-          }
           followThreadTimerEdit(this.plugin, previous, started)
         } else {
           const selector = timerSelector(previous, board)
@@ -4710,11 +4541,7 @@ export class TaskChuteView
         this.startGlobalTimer()
         this.renderTaskList()
       }
-      if (!this.loadFailed && this.loadingDate === dateKey && this.getCurrentDateString() === dateKey) {
-        this.boardDate = dateKey
-      }
     } catch (e) {
-      this.boardDate = null
       console.error(
         this.tv(
           "notices.runningTaskRestoreFailed",
@@ -5476,7 +5303,6 @@ export class TaskChuteView
       ? this.taskInstances.find((row) => row.instanceId === linked.instanceId)
       : this.aiTaskLinkSync.partnerOf(inst)
     const deleted = await this.taskMutationService.deleteTask(inst)
-    if (deleted) this.cancelActiveHumanStart(inst)
     // Deleting a running instance never goes through stopInstance, so stop
     // the coupled AI run here (otherwise it would keep running orphaned).
     if (wasRunning && deleted) {
@@ -5606,7 +5432,6 @@ export class TaskChuteView
     const stopAi = wasRunning ? this.captureAiStop(inst) : undefined
     const partner = this.aiTaskLinkSync.partnerOf(inst)
     const deleted = await this.taskMutationService.deleteInstance(inst)
-    if (deleted) this.cancelActiveHumanStart(inst)
     // Same reasoning as deleteTask: a deleted running instance must not
     // leave its coupled AI run orphaned.
     if (wasRunning && deleted) {
@@ -5616,60 +5441,37 @@ export class TaskChuteView
     if (deleted) await this.aiTaskLinkSync.afterDeleted(inst, partner)
   }
 
-  private cancelActiveHumanStart(inst: TaskInstance): void {
-    if (!this.activeHumanStarts) return
-    for (const active of this.activeHumanStarts) {
-      if (active.matchesRow(inst)) active.cancelled = true
-    }
-  }
-
-  private isSameBoardRow(inst: TaskInstance): (candidate: TaskInstance) => boolean {
-    const { instanceId, date } = inst
+  private async resetTaskToIdle(inst: TaskInstance): Promise<void> {
+    // The menu can outlive its row. Never fall back to another run of the same note:
+    // resetting also removes the execution log.
+    const { instanceId, date, state } = inst
+    if (!instanceId) return
     const { file, path, taskId } = inst.task
-    return candidate => {
-      if (!instanceId || candidate.instanceId !== instanceId || candidate.date !== date) return false
-      if (candidate.task.file !== file || (!file && candidate.task.path !== path)) return false
-      // Starting the timer can give this very file its first ID before the reload.
-      const assignedHere = !taskId && file && lateIds.get(file) === candidate.task.taskId
-      return candidate.task.taskId === taskId || Boolean(assignedHere)
-    }
-  }
-
-  /** Locate this board row after a reload. Another row of the note is never a substitute. */
-  private boardRow(inst: TaskInstance) {
-    const matches = this.isSameBoardRow(inst)
-    return () => [...this.taskInstances, ...this.linkedAiTaskCandidates].find(matches)
-  }
-
-  private async waitForRows(afterReload?: () => Promise<void>): Promise<boolean> {
+    // A new run can reuse the base row ID. The log only keeps whole seconds.
+    const startSecond = (row: TaskInstance) => row.startTime ? Math.floor(row.startTime.getTime() / 1000) : undefined
+    const started = startSecond(inst)
     const timerWindow = activeWindow
     let timer: number | undefined
-    const timeout = new Promise<false>(resolve => {
-      timer = timerWindow.setTimeout(() => resolve(false), 5000)
-    })
-    try {
-      const settled = this.taskReloadCoordinator.settled()
-      // A late reload can still need the timer that was saved while it was reading.
-      return await Promise.race([afterReload ? settled.then(afterReload) : settled, timeout]) !== false
-    } catch {
-      return false
-    } finally {
-      timerWindow.clearTimeout(timer)
-    }
-  }
-
-  private async resetTaskToIdle(inst: TaskInstance): Promise<void> {
-    if (!inst.instanceId) return
-    const current = this.boardRow(inst)
-    const { state } = inst
-    const started = startSecond(inst)
-    if (!await this.waitForRows()) {
+    const timedOut = await Promise.race([
+      this.taskReloadCoordinator.settled(),
+      new Promise<true>((resolve) => {
+        timer = timerWindow.setTimeout(() => resolve(true), 5000)
+      }),
+    ])
+    timerWindow.clearTimeout(timer)
+    if (timedOut) {
       new Notice(this.tv('notices.taskResetFailed', 'Failed to reset task'))
       return
     }
 
-    const row = current()
+    const row = [...this.taskInstances, ...this.linkedAiTaskCandidates].find(candidate =>
+      candidate.instanceId === instanceId && candidate.date === date &&
+      candidate.task.file === file && (!!file || candidate.task.path === path),
+    )
     if (!row || row.state !== state || startSecond(row) !== started) return
+    // Starting the timer can give this very file its first ID before the reload.
+    const assignedHere = !taskId && file && lateIds.get(file) === row.task.taskId
+    if (row.task.taskId !== taskId && !assignedHere) return
 
     // AI stop coupling happens via the TaskTimeController host callback
     // (onInstanceResetToIdle), which also covers the controller-internal

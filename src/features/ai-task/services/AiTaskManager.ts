@@ -460,7 +460,7 @@ export interface AiTaskManagerDeps {
     /** The goals the project serves, from the top. */
     getGoalPath?(project: string): Promise<ReadonlyArray<{ name: string; purpose: string; successLine: string; notePath: string }>>
     /** What a Bot is told before the first message of a chat with it. */
-    getBotInstructions?(room: string): Promise<string | undefined>
+    getBotInstructions?(room: string, runId: string): Promise<string | undefined>
   }
   /** What the chats of this device were started from. */
   chatThreads?: ChatThreadStore
@@ -1963,8 +1963,8 @@ export class AiTaskManager {
   }
 
   /** What a chat hands over of its project now; its origin says from which notes. */
-  async readInstructions({ origin }: AiRunRecord): Promise<string | undefined> {
-    if (origin?.bot !== undefined) return this.deps.chatOriginProvider?.getBotInstructions?.(origin.bot)
+  async readInstructions({ id, origin }: AiRunRecord): Promise<string | undefined> {
+    if (origin?.bot !== undefined) return this.deps.chatOriginProvider?.getBotInstructions?.(origin.bot, id)
     if (origin?.project === undefined) return undefined
     const goals = (await this.deps.chatOriginProvider?.getGoalPath?.(origin.project)) ?? []
     const goalPath = buildGoalPathBlock(
