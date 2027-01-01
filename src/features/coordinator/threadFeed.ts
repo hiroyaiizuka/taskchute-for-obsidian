@@ -4,6 +4,7 @@ import { chatsToShow } from '@/features/ai-task/chat/chatsToShow'
 import { threadKey, type ChatThread } from '@/features/ai-task/chat/ChatThreadStore'
 import type { ChatItem } from '@/features/ai-task/chat/ChatTranscript'
 import type { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
+import { ACTIVE_STATUSES } from '@/features/ai-task/services/taskRunOwner'
 import type { TaskChutePluginLike } from '@/types'
 import { THREAD_GROUPS } from './projectThreads'
 import { bindActions, type ThreadAction, type ThreadActionResult } from './threadActions'
@@ -33,7 +34,9 @@ function sessions(manager: AiTaskManager, threads: ChatThread[]): ThreadInput['l
   })
 }
 
-function snapshot(plugin: TaskChutePluginLike, project: string, manager: AiTaskManager): ThreadInput {
+function snapshot(
+  plugin: TaskChutePluginLike, project: string, manager: AiTaskManager, previous?: ReadonlySet<ThreadRun['record']>,
+): ThreadInput {
   const threads = manager.getChatThreads()
   const local = sessions(manager, threads?.list() ?? [])
   const runs: ThreadRun[] = []
@@ -45,7 +48,8 @@ function snapshot(plugin: TaskChutePluginLike, project: string, manager: AiTaskM
       !thread?.bot && !origin?.bot && thread?.role !== 'coordinator' && origin?.role !== 'coordinator'
       ? manager.getConversation(id) : undefined
     const active = thread && manager.liveRunOf(chatId, sessionId)
-    runs.push({ chatId, record, live, previous: !!active && active !== record })
+    // After a stop liveRunOf is empty. Only the records already superseded at the click stay historical.
+    runs.push({ chatId, record, live, previous: active ? active !== record : !!previous?.has(record) && !ACTIVE_STATUSES.has(record.status) })
   }
   return { project, local, shared: chatsToShow(plugin), runs }
 }
@@ -127,7 +131,8 @@ export function watchProjectThreads(
     ensureFolderExists: (path: string) => pathManager.ensureFolderExists(path),
   }
   const file = vault.getAbstractFileByPath(project)
-  const available = () => plugin.aiTaskManager === manager && plugin.sharedChats === sharedChats &&
+  const available = () => plugin.app.vault === vault && plugin.pathManager === pathManager &&
+    plugin.aiTaskManager === manager && plugin.sharedChats === sharedChats &&
     plugin.aiTaskLifecycleActive !== false && isAiTaskFeatureAvailable(plugin) && vault.getAbstractFileByPath(project) === file
   let input: ThreadInput
   let revision = 0
@@ -143,9 +148,12 @@ export function watchProjectThreads(
     const current = () => !disposed && revision === turn && available() && store.sources() === sources
     const superseded = () => !disposed && revision !== turn && available()
     if (!list || !sources || !current()) return
+    const previous = new Set(input.runs.filter(run => run.previous).map(run => run.record))
     const missing = new Map<string, string>()
+    let publication = 0
     const publish = () => {
       if (!current()) return
+      const shown = ++publication
       const groups = { ...list.groups }
       for (const group of THREAD_GROUPS) {
         groups[group] = list.groups[group].map(row => {
@@ -160,9 +168,9 @@ export function watchProjectThreads(
             if (summary) row = Object.freeze({ ...row, summary })
           }
           const apply = bindActions(plugin, store, row, source, {
-            current, refresh,
+            current: () => shown === publication && current(), refresh,
             latest: () => !disposed && available() && file
-              ? threadSources(snapshot(plugin, project, manager)).find(s => s.chat.id === id) : undefined,
+              ? threadSources(snapshot(plugin, project, manager, previous)).find(s => s.chat.id === id) : undefined,
           })
           bindings.set(row, { plugin, source, current, superseded, apply })
           return row

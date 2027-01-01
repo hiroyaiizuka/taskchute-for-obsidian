@@ -37,8 +37,9 @@ function isClosed({ chat, closedAt, reopenedAt, completion, completedAt, markedC
   if (!isTimestamp(chat.startedAt)) return false
   const endedAt = completion?.chatId === chat.id && completion.taskPath === chat.task &&
     isTimestamp(completion.endedAt) && completion.endedAt > chat.startedAt ? completion.endedAt : -1
-  const resolvedAt = Math.max(endedAt, isTimestamp(completedAt) ? completedAt : -1,
-    (markedChatId === chat.id || endedAt >= 0) && isTimestamp(closedAt) ? closedAt : -1)
+  const ended = Math.max(endedAt, isTimestamp(completedAt) ? completedAt : -1)
+  const resolvedAt = (markedChatId === chat.id || ended >= chat.startedAt) && isTimestamp(closedAt)
+    ? Math.max(ended, closedAt) : ended
   if (resolvedAt < chat.startedAt) return false
   return !isTimestamp(reopenedAt) || reopenedAt <= resolvedAt
 }

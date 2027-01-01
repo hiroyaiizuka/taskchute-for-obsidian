@@ -60,7 +60,7 @@ function sessionIds(local: Local): readonly string[] {
 function matches(chat: Chat, local: Local | undefined, { record, live, role }: ThreadRun): boolean {
   const { origin, sessionId } = record
   if (record.mode !== 'chat' || record.host !== chat.host || role === 'coordinator') return false
-  if (origin && (origin.bot !== undefined || origin.goal !== undefined ||
+  if (origin && (origin.bot !== undefined || origin.goal !== undefined || origin.role !== chat.role ||
       origin.project !== chat.project || origin.task !== chat.task)) return false
   if (record.taskPath && record.taskPath !== chat.task) return false
   if (!record.taskPath && (record.taskId !== undefined || record.instanceId !== undefined)) return false

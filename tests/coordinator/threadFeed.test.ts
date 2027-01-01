@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto'
 import { stringify } from 'yaml'
 import { SharedChatStore } from '@/features/ai-task/chat/SharedChatStore'
+import type { OnlyTimer } from '@/features/ai-task/uri/AiRequestHandler'
+import { RunningTasksService } from '@/features/core/services/RunningTasksService'
 import { applyThreadAction, readThreadItems, watchProjectThreads } from '@/features/coordinator/threadFeed'
 import type { ThreadList } from '@/features/coordinator/threadList'
 import { ThreadMarkStore } from '@/features/coordinator/threadMarks'
@@ -53,6 +55,7 @@ beforeEach(() => {
 
 afterEach(() => {
   stop()
+  jest.restoreAllMocks()
   world.turnOff()
   jest.useRealTimers()
 })
@@ -332,6 +335,115 @@ test.each(['stopped', 'no-op', 'exception'] as const)('requires a confirmed stop
   expect(latest().groups.closed).toHaveLength(state === 'stopped' ? 1 : 0)
   expect(world.processes[0].messages).toEqual(['Hello'])
 })
+
+test.each(['completedAt', 'closedAt'] as const)('reopens only after a later confirmed send and recloses without a second stop: %s', async field => {
+  const manager = world.manager!
+  manager.getChatThreads()!.keep({ ...chat, task, sessionId })
+  const path = chats + '/marks/' + id + '.json'
+  const mark = { version: 1, chatId: id, [field]: 30 }
+  files.add(path, JSON.stringify({ ...mark, reopenedAt: 30 }))
+  watch()
+  await world.pass(100)
+  expect(latest().groups.closed[0].chat.id).toBe(id)
+  files.write(path, JSON.stringify({ ...mark, reopenedAt: 31 }))
+  await world.pass(100)
+  const halt = jest.spyOn(manager, 'stopRun')
+  const row = latest().groups.resting[0]
+  expect(await applyThreadAction(plugin, project, row, { kind: 'resolve' })).toBe('saved')
+  await world.pass(100)
+  expect(latest().groups.closed[0]).toMatchObject({ [field]: field === 'completedAt' ? 30 : expect.any(Number), reopenedAt: 31 })
+  expect(halt).not.toHaveBeenCalled()
+  expect(world.processes).toHaveLength(0)
+})
+
+test('reclosing a resumed task stops its new conversation only, even if the original record is retained', async () => {
+  const manager = world.manager!
+  manager.getChatThreads()!.keep({ ...chat, task, sessionId })
+  const resumed = await manager.resumeAgentSession({ host, sessionId, name: 'Resumed', cwd: '/vault' })
+  const records = manager.getRuns()
+  const first = { ...original, events: [] }
+  jest.spyOn(manager, 'getRuns').mockReturnValue([first, ...records])
+  const path = chats + '/marks/' + id + '.json'
+  files.add(path, JSON.stringify({ version: 1, chatId: id, completedAt: 30, reopenedAt: 31 }))
+  watch()
+  await world.pass(300)
+  const halt = jest.spyOn(manager, 'stopRun')
+  const timers = jest.spyOn(RunningTasksService.prototype, 'loadAll')
+  const row = latest().groups.resting[0]
+  expect(await applyThreadAction(plugin, project, row, { kind: 'resolve' })).toBe('saved')
+  await world.pass(100)
+  expect(latest().groups.closed[0].chat.id).toBe(id)
+  expect(halt).toHaveBeenCalledTimes(1)
+  expect(halt).toHaveBeenCalledWith(resumed.id)
+  expect(timers).not.toHaveBeenCalled()
+})
+
+test.each(['stopped', 'timer', 'unknown end', 'pending', 'interrupted', 'reply only', 'unreadable'] as const)(
+  'manual resolution without a completion mark requires a verified ended task run: %s', async state => {
+    const manager = world.manager!
+    manager.getChatThreads()!.keep({ ...chat, task, sessionId })
+    const record = { ...original, events: [], endedAt: state === 'unknown end' ? undefined : 50,
+      status: state === 'interrupted' ? 'interrupted' as const : 'stopped' as const }
+    if (state !== 'reply only') {
+      jest.spyOn(manager, 'getRuns').mockReturnValue([record])
+      jest.spyOn(manager, 'getRun').mockReturnValue(record)
+    }
+    await shared.change(id, () => ({ ...chat, task, status: 'succeeded' }))
+    const timer = { taskPath: task, taskId, taskTitle: 'Task', date: '2026-12-31',
+      instanceId: record.instanceId, startTime: new Date(0).toISOString() }
+    const probe = jest.spyOn(RunningTasksService.prototype, 'findByInstanceOrPathStrict')
+      .mockResolvedValue(state === 'timer' ? timer : undefined)
+    if (state === 'unreadable') probe.mockRejectedValueOnce(new Error('Cannot read timers'))
+    if (state === 'pending') files.app.loadLocalStorage = () => ({ [host + ':' + sessionId]: 'pending' })
+    const halt = jest.spyOn(manager, 'stopRun')
+    watch()
+    await world.pass(100)
+    const result = await applyThreadAction(plugin, project, latest().groups.resting[0], { kind: 'resolve' })
+    expect(result).toBe(state === 'stopped' ? 'saved' : 'unverified')
+    expect(halt).not.toHaveBeenCalled()
+    const marks = await new ThreadMarkStore(files.app.vault, () => chats, files.paths.ensureFolderExists).read(id)
+    expect(marks).toEqual(state === 'stopped' ? { closedAt: expect.any(Number) } : {})
+  })
+
+test.each(['exact', 'sibling', 'later', 'changed', 'not stopped', 'no evidence', 'draft'] as const)(
+  'resolves only the timer of the shown run: %s', async state => {
+    const manager = world.manager!
+    const run = await manager.startAgentSession({ host, name: 'Chat', project, cwd: '/vault', prompt: 'Hello' })
+    await world.pass(300)
+    world.processes[0].reply()
+    await world.pass(300)
+    const thread = manager.getChatThreads()!.find(host, run.sessionId)!
+    const instanceId = 'instance'
+    thread.task = task
+    Object.assign(run, { taskPath: task, taskId, instanceId, origin: { project, task } })
+    files.add(task, '')
+    const timer = { taskPath: task, taskId, taskTitle: 'Task', date: '2026-12-31',
+      instanceId: state === 'sibling' ? 'other' : instanceId,
+      startTime: new Date(run.startedAt + (state === 'later' ? 100 : -100)).toISOString() }
+    jest.spyOn(RunningTasksService.prototype, 'loadAll').mockResolvedValue([timer])
+    const halt = jest.spyOn(manager, 'stopRun')
+    const marks = new ThreadMarkStore(files.app.vault, () => chats, files.paths.ensureFolderExists)
+    const stopTimer = jest.fn(async (_path: string, _end: Date | undefined, only: OnlyTimer) => {
+      if (state === 'changed') run.turns = { runId: id, startedAt: Date.now(), earlierRunIds: [run.id] }
+      if (!only.atWork() || state === 'not stopped') return
+      if (state !== 'no evidence') await marks.complete(run.id, Date.now())
+      only.stopped()
+    })
+    const fallback = jest.fn()
+    const view = { hasRunningTimerOnScreen: () => true, stopTaskTimersForRequest: stopTimer, stopTaskOfRun: fallback }
+    Object.assign(plugin, { taskChuteViews: { getViews: () => [view] } })
+    if (state === 'draft') files.app.loadLocalStorage = () => ({ ['run:' + run.id]: 'unsent' })
+    watch()
+    await world.pass(100)
+    const result = await applyThreadAction(plugin, project, latest().groups.resting[0], { kind: 'resolve' })
+    expect(fallback).not.toHaveBeenCalled()
+    expect(stopTimer).toHaveBeenCalledTimes(['sibling', 'later', 'draft'].includes(state) ? 0 : 1)
+    if (stopTimer.mock.calls.length) expect(stopTimer.mock.calls[0][2].timer).toEqual(timer)
+    expect(result).toBe(state === 'exact' ? 'saved' : state === 'changed' ? 'stale' : 'unverified')
+    expect(halt).toHaveBeenCalledTimes(state === 'exact' ? 1 : 0)
+    await world.pass(100)
+    expect(latest().groups.closed).toHaveLength(state === 'exact' ? 1 : 0)
+  })
 
 test('the question survives a reload with both sign-in sessions and a stopped task run', async () => {
   const threads = world.manager!.getChatThreads()!

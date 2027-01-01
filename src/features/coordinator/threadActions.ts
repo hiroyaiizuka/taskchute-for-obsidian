@@ -1,8 +1,11 @@
+import type { TaskChuteViewController } from '@/app/taskchute/TaskChuteViewController'
 import { readDraft } from '@/features/ai-task/chat/ChatDraftStore'
 import { threadKey } from '@/features/ai-task/chat/ChatThreadStore'
 import type { ChatItem } from '@/features/ai-task/chat/ChatTranscript'
 import { currentRunId } from '@/features/ai-task/services/aiRunTurns'
 import { ACTIVE_STATUSES, isTimerOfRun } from '@/features/ai-task/services/taskRunOwner'
+import type { AiRunRecord } from '@/features/ai-task/types'
+import { createAiRequestHost } from '@/features/ai-task/uri/aiRequestHost'
 import { RunningTasksService } from '@/features/core/services/RunningTasksService'
 import { closeChatRun } from '@/features/goal/closeChatRun'
 import type { TaskChutePluginLike } from '@/types'
@@ -27,6 +30,28 @@ interface Subscription {
 
 const pending = new WeakMap<TaskChutePluginLike, Set<string>>()
 
+/** A normal chat close can fall back to the note's other timer. Pin this stop to one persisted start. */
+async function stopTimer(
+  plugin: TaskChutePluginLike & { taskChuteViews?: TaskChuteViewController },
+  run: AiRunRecord, current: () => boolean,
+): Promise<ThreadActionResult> {
+  const { taskChuteViews, aiTaskManager: manager } = plugin
+  const { taskPath, taskId, instanceId } = run
+  const file = plugin.app.vault.getAbstractFileByPath(taskPath)
+  if (!taskChuteViews || !file || !manager || !instanceId || !taskId || manager.isResumedChat(run.id)) return 'unverified'
+  const host = createAiRequestHost(plugin, taskChuteViews)
+  const timers = (await host.loadRunningTimers()).filter(t => t.instanceId === instanceId)
+  const timer = timers[0]
+  if (timers.length !== 1 || timer.taskPath !== taskPath || timer.taskId !== taskId ||
+      !(Date.parse(timer.startTime) <= run.startedAt)) return 'unverified'
+  const atWork = () => current() && manager.getActiveRunForTask(taskPath) === run &&
+    plugin.app.vault.getAbstractFileByPath(taskPath) === file && isTimerOfRun(timer, run, manager.getRuns())
+  if (!atWork()) return 'stale'
+  let stopped = false
+  await host.stopTaskTimers(taskPath, { timer, atWork, stopped: () => { stopped = true } })
+  return stopped ? 'saved' : atWork() ? 'unverified' : 'stale'
+}
+
 function selectable(item: Permission, optionId: string): boolean {
   if (!optionId.trim() || item.answer !== undefined) return false
   const options = item.options.filter(o => o.optionId === optionId)
@@ -41,25 +66,27 @@ export function bindActions(
 ): (action: ThreadAction) => Promise<ThreadActionResult> {
   const { id, host, task, role, startedAt } = row.chat
   const { record, live, sessionId } = source
-  const { taskId, instanceId, taskPath } = record ?? {}
+  const { taskId, instanceId, taskPath, id: runId, startedAt: runStart } = record ?? {}
+  const file = task && plugin.app.vault.getAbstractFileByPath(task)
   const turn = record && currentRunId(record)
   const permissions = new Map<Permission, string>()
   for (const item of live?.items ?? []) {
     if (item.kind === 'permission' && item.answer === undefined) permissions.set(item, JSON.stringify(item))
   }
   const latest = () => {
+    if (task && plugin.app.vault.getAbstractFileByPath(task) !== file) return
     const fresh = watch.latest()
     if (fresh?.chat.host === host && fresh.chat.startedAt === startedAt && fresh.chat.role === role &&
         fresh.chat.task === task && fresh.sessionId === sessionId) return fresh
   }
-  const current = () => {
-    if (!watch.current()) return
+  const sameRun = () => {
     const fresh = latest()
     if (!fresh || fresh.record !== record || fresh.live !== live || fresh.ambiguous !== source.ambiguous) return
-    if (record && (currentRunId(record) !== turn || record.taskPath !== taskPath ||
+    if (record && (record.id !== runId || record.startedAt !== runStart || currentRunId(record) !== turn || record.taskPath !== taskPath ||
         record.instanceId !== instanceId || record.taskId !== taskId)) return
     return fresh
   }
+  const current = () => watch.current() ? sameRun() : undefined
 
   async function perform(action: ThreadAction): Promise<ThreadActionResult> {
     const manager = plugin.aiTaskManager
@@ -68,8 +95,9 @@ export function bindActions(
     if (action.kind === 'question') {
       const { question, option } = action
       const matches = (q: ThreadSource['questions'][number]) => q.runId === question.runId && q.taskId === question.taskId
-      const owner = fresh.questions.find(matches)
-      if (!owner || !row.pendingQuestions.includes(question) || !question.options.includes(option)) return 'stale'
+      const owner = source.questions.find(matches)
+      if (!owner || !fresh.questions.some(matches) || !row.pendingQuestions.includes(question) ||
+          !question.options.includes(option)) return 'stale'
       const result = await store.questions.answer(owner, question, option, () => !!current()?.questions.some(matches))
       return result === 'invalid' ? 'stale' : result
     }
@@ -100,36 +128,58 @@ export function bindActions(
       await marks.setPinned(id, at)
       return (await marks.read(id)).pinnedAt === (at ?? undefined) ? 'saved' : 'failed'
     }
-    if (groupOf(row) === 'waiting') return 'stale'
-    const completed = row.completedAt !== undefined || row.closedAt !== undefined
-    if (!sessionId || (!run && !completed && (task || row.chat.status === undefined))) return 'unverified'
+    const group = groupOf(row)
+    if (group === 'waiting' || group === 'closed') return 'stale'
+    const completed = Math.max(row.completedAt ?? -1, row.closedAt ?? -1) >= startedAt
+    if (!sessionId || (!run && !completed && (task || row.chat.status === undefined)) ||
+        (row.reopenedAt !== undefined && row.reopenedAt > Date.now())) return 'unverified'
     const held = () => chat?.waiting.length || chat?.undelivered || chat?.holdsRequest ||
-      chat?.deliveries.some(d => d.evidence !== 'received') || manager.chatRecovery(id, sessionId) ||
+      chat?.deliveries.some(d => d.evidence !== 'received') || manager.chatRecovery(id, sessionId, true) ||
       readDraft(plugin.app, threadKey(host, sessionId)).text || (run && readDraft(plugin.app, 'run:' + run.id).text)
     if (held()) return 'unverified'
     if (run && ACTIVE_STATUSES.has(run.status)) {
       if (!chat || run !== active || run.status !== 'running' || chat.needsUser) return 'unverified'
-      if (run.taskPath) {
-        if (completed || !instanceId || !taskId || manager.isResumedChat(run.id)) return 'unverified'
-        const timers = await new RunningTasksService(plugin).loadAll()
-        const matching = timers.filter(t => t.instanceId === instanceId || t.taskPath === taskPath)
-        const timer = matching[0]
-        if (matching.length !== 1 || timer.taskPath !== taskPath || timer.taskId !== taskId ||
-            !isTimerOfRun(timer, run, manager.getRuns()) || !(Date.parse(timer.startTime) <= run.startedAt)) return 'unverified'
-      } else if (task && !completed) return 'unverified'
-      if (!current() || manager.liveRunOf(id) !== run || manager.getRun(run.id) !== run || held()) return 'stale'
-      await closeChatRun(plugin, run.id)
+      const safe = () => !!sameRun() && manager.liveRunOf(id) === run && manager.getRun(run.id) === run &&
+        run.status === 'running' && !chat.needsUser && !held()
+      if (task && !completed) {
+        if (!run.taskPath) return 'unverified'
+        const stopped = await stopTimer(plugin, run, () => watch.current() && safe())
+        if (stopped !== 'saved') return stopped
+        const proof = await marks.read(id)
+        if (proof.completedAt === undefined || proof.completedAt < startedAt) return 'unverified'
+      }
+      if (!safe()) return 'stale'
+      // Saving completion can advance the list. Recheck the same live turn after I/O.
+      // The timer was already handled above, so never give closeChatRun a view to stop it again.
+      await closeChatRun({
+        app: plugin.app, pathManager: plugin.pathManager,
+        aiTaskManager: {
+          getRun: (key: string) => manager.getRun(key),
+          getRuns: () => manager.getRuns(),
+          stopRun: (key: string) => { if (key === run.id && safe()) manager.stopRun(key) },
+        },
+      }, run.id)
       if (ACTIVE_STATUSES.has(run.status) || chat.phase.kind !== 'ended' || held()) return 'unverified'
+    } else if (task && !completed) {
+      // A reply status or an interrupted session says nothing about the end of its timer.
+      if (!run || run.id !== id || run.taskPath !== task || !instanceId || !taskId || run.status === 'interrupted' ||
+          run.endedAt === undefined || !Number.isSafeInteger(run.endedAt) || run.endedAt < startedAt ||
+          manager.hasTaskRunLifecycle(task)) return 'unverified'
+      const timers = new RunningTasksService(plugin)
+      const timer = await timers.findByInstanceOrPathStrict({ instanceId, taskId }).catch(() => null)
+      if (timer !== undefined || manager.hasTaskRunLifecycle(task)) return 'unverified'
+      if (!current() || manager.getRun(id) !== run || held()) return 'stale'
     }
     const after = await marks.read(id)
-    if (task && !completed && after.completedAt === undefined) return 'unverified'
     const now = latest()
-    if (!now || now.ambiguous || (now.record && now.record !== record) || manager.liveRunOf(id) ||
-        (record && currentRunId(record) !== turn) || after.reopenedAt !== row.reopenedAt) return 'stale'
+    if (!now || now.ambiguous || (now.record && now.record !== record) || manager.liveRunOf(id) || held() ||
+        (record && currentRunId(record) !== turn) || after.reopenedAt !== row.reopenedAt ||
+        (task && manager.hasTaskRunLifecycle(task) && !completed)) return 'stale'
     const at = Date.now()
     await marks.close(id, at)
     const saved = await marks.read(id)
-    return saved.closedAt !== undefined && saved.closedAt >= at ? 'saved' : 'failed'
+    if (saved.closedAt === undefined || saved.closedAt < at) return 'failed'
+    return saved.reopenedAt !== undefined && saved.reopenedAt > saved.closedAt ? 'stale' : 'saved'
   }
 
   return async action => {
