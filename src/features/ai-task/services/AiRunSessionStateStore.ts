@@ -328,7 +328,7 @@ function normalizeUndelivered(value: unknown): ChatDraft | undefined {
   return typeof text === 'string' && (text || notes.length > 0) ? { text, attachments: notes, hadImages: hadImages === true || listed.some((each) => each?.kind === 'image') || undefined } : undefined
 }
 
-export function normalizeWaiting(value: unknown): Waiting[] | undefined {
+function normalizeWaiting(value: unknown): Waiting[] | undefined {
   const rows = (Array.isArray(value) ? value : []).flatMap((row: Partial<Waiting> | null): Waiting[] => {
     const draft = normalizeUndelivered({ text: row?.text, attachments: row?.notes })
     if (!row || (!draft && row.hasImage !== true) || !present(row.id) || !positive(row.attempt)) return []
