@@ -4862,4 +4862,73 @@ describe('project composer Stop', () => {
     await other.view.onClose()
     await first.view.onClose()
   })
+
+  test('reopening with AI disabled stops only the current reply and keeps the draft and waiting message', async () => {
+    const { launch, mount, plugin } = await throughManager('claude')
+    const first = await launch()
+    first.submit('first')
+    await flush()
+    const client = first.agents[0]
+    client.say('partial reply')
+    await flush()
+    first.submit('waiting message')
+    await flush()
+    first.write('next draft')
+    const send = jest.spyOn(client, 'prompt')
+    const start = jest.spyOn(first.manager, 'openCoordinator')
+    plugin.settings.aiTaskEnabledHosts = ['codex']
+    await first.view.onClose()
+    const next = await mount()
+    expect(next.input().readOnly).toBe(true)
+    expect(next.root.querySelector('.ai-chat__send:disabled')).not.toBeNull()
+    expect(next.root.querySelectorAll(stop + ':enabled')).toHaveLength(1)
+    next.click('Stop')
+    await flush()
+    expect(client.cancelled).toBe(1)
+    expect(next.root.querySelector(stop)).toBeNull()
+    expect(next.input().value).toBe('next draft')
+    expect(Array.from(next.root.querySelectorAll('.ai-chat__queued-text'), el => el.textContent))
+      .toEqual(['first', 'waiting message'])
+    expect(Array.from(next.root.querySelectorAll('.ai-chat__queued-label'), el => el.textContent))
+      .toEqual(['Delivery unconfirmed', 'Not sent'])
+    expect(send).not.toHaveBeenCalled()
+    expect(start).not.toHaveBeenCalled()
+    expect(first.agents).toHaveLength(1)
+    await next.view.onClose()
+    first.manager.dispose()
+  })
+
+  test.each(['project', 'session'])('reopening with AI disabled cannot stop a different %s', async change => {
+    const first = await center('claude')
+    first.submit('first')
+    first.plugin.settings.aiTaskEnabledHosts = ['codex']
+    await first.view.onClose()
+    const next = await first.mount()
+    const button = next.root.querySelector<HTMLButtonElement>(stop + ':enabled')
+    expect(button).not.toBeNull()
+    if (change === 'project') first.threads[0].project = zeta
+    else first.threads[0].sessionId = 'different'
+    button!.click()
+    expect(first.chat.stopReply).not.toHaveBeenCalled()
+    first.phase({ kind: 'working' })
+    expect(next.root.querySelector(stop)).toBeNull()
+    await next.view.onClose()
+  })
+
+  test.each(['unavailable', 'corrupt'])('the linked reply can still be stopped when saved messages are %s', async reason => {
+    const first = await center('claude')
+    first.submit('first')
+    await first.view.onClose()
+    const saved = first.app.loadLocalStorage(records) as Record<string, ConversationRecord>
+    const broken = reason === 'unavailable' ? [] : { [Object.keys(saved)[0]]: null }
+    first.app.saveLocalStorage(records, broken)
+    const next = await first.mount()
+    expect(next.input().readOnly).toBe(true)
+    expect(next.root.querySelectorAll(stop + ':enabled')).toHaveLength(1)
+    next.click('Stop')
+    expect(first.chat.stopReply).toHaveBeenCalledTimes(1)
+    expect(first.chat.sendCoordinator).toHaveBeenCalledTimes(1)
+    expect(first.app.loadLocalStorage(records)).toEqual(broken)
+    await next.view.onClose()
+  })
 })

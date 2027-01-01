@@ -196,7 +196,8 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     if (disposed || !attached()) return false
     if (!chat?.canStop && (!shownApplying || shownApplying !== applyingRow())) return false
     if (!readOnly) return true
-    return stopAfterFailure && chat?.phase.kind === 'working' && !!link && manager?.getConversation(link.id) === chat
+    if (!stopAfterFailure || chat?.phase.kind !== 'working' || !link) return false
+    try { return !!resolve(link.id, chat, 'read') } catch { return false }
   }
   function renderComposer() {
     composer.setOptions(options())
@@ -300,7 +301,7 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
   }
   function show(result: ConversationResult, keepInput = false) {
     if (result.status !== 'cleared' && result.status !== 'missing' && !('view' in result)) {
-      fail(undefined, result.status === 'unsaved')
+      fail(undefined, result.status === 'unsaved' || result.status === 'unavailable' || result.status === 'corrupt')
       return false
     }
     view = 'view' in result ? result.view : undefined
@@ -319,7 +320,7 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     stopAfterFailure = false
     if (!resolve(link?.id ?? '') || result.status === 'targetChanged') fail(t('aiChat.unsent.destinationUnknown'))
     if (link && !enabled()) {
-      fail(t('aiChat.chooseEnabledAgent'))
+      fail(t('aiChat.chooseEnabledAgent'), true)
       offerChoice(warning, link)
     } else if (link?.sessionId && !link.deleted && !threads().length && result.status !== 'elsewhere') offerChoice(warning, link)
     if (result.status === 'elsewhere') {
