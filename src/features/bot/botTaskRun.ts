@@ -77,24 +77,30 @@ export function scheduledChatName(jobName: string, at: Date): string {
 
 /** Waits until an opened conversation finishes initial client/session/settings setup. */
 export async function waitUntilChatOpened(conversation: ChatConversation, signal: AbortSignal): Promise<void> {
-  const isOpening = (): boolean =>
-    conversation.phase.kind === 'opening' || (conversation.phase.kind === 'setup' && conversation.phase.checking)
-  if (isOpening() && !signal.aborted) {
-    await new Promise<void>((resolve) => {
-      const done = (): void => {
-        signal.removeEventListener('abort', done)
-        off()
-        resolve()
-      }
-      const off = conversation.onChange(() => {
-        if (!isOpening()) done()
-      })
-      signal.addEventListener('abort', done, { once: true })
-    })
-  }
+  await waitWhile(conversation, ({ phase }) => phase.kind === 'opening' || (phase.kind === 'setup' && phase.checking), signal)
   if (!signal.aborted && conversation.phase.kind === 'idle') {
     await conversation.waitForSettings(signal)
   }
+}
+
+/** Waits until the agent has what the user wrote in it before the schedule did, or is not about to be given it. */
+export async function waitUntilUserWasHeard(conversation: ChatConversation, signal: AbortSignal): Promise<void> {
+  await waitWhile(conversation, ({ phase, deliveries }) => phase.kind === 'working' && !deliveries.some(({ handed }) => handed), signal)
+}
+
+async function waitWhile(conversation: ChatConversation, isSo: (conversation: ChatConversation) => boolean, signal: AbortSignal): Promise<void> {
+  if (!isSo(conversation) || signal.aborted) return
+  await new Promise<void>((resolve) => {
+    const done = (): void => {
+      signal.removeEventListener('abort', done)
+      off()
+      resolve()
+    }
+    const off = conversation.onChange(() => {
+      if (!isSo(conversation)) done()
+    })
+    signal.addEventListener('abort', done, { once: true })
+  })
 }
 
 /**

@@ -2336,6 +2336,7 @@ export const en = {
       signIn: "The AI is signed out",
       skipDowngraded: "Ran in auto mode because skip permissions is not allowed for this schedule on this computer.",
       suggestions: "suggestions {count}",
+      writtenFirst: "Did not start because something was written in its chat first",
     },
     runAgain: "Run again",
     runNow: "Run now",

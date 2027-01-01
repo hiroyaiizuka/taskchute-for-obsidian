@@ -650,6 +650,8 @@ export interface AiAgentSessionOptions {
   project?: string
   /** The folder of the Bot the chat is with; what it knows goes along with the first message. */
   bot?: string
+  /** A schedule opens it, and sends its own first message once it is open: until then it is not an empty chat to write in. */
+  isScheduled?: boolean
   cols?: number
   rows?: number
 }
@@ -2005,6 +2007,12 @@ export class AiTaskManager {
     return this.deps.chatThreads
   }
 
+  /** Whether a schedule opened the chat of this run. */
+  isScheduledChat(runId: string): boolean {
+    const record = this.runs.get(runId)?.record
+    return record !== undefined && this.scheduledRuns.has(record)
+  }
+
   /** A history send can start a timed run, or continue on its own after ■ released the run. */
   isResumedChat(runId: string): boolean {
     const run = this.runs.get(runId)
@@ -2061,6 +2069,8 @@ export class AiTaskManager {
   }
 
   private readonly unissuedRuns = new WeakSet<AiRunRecord>()
+  /** The chats that schedules opened. */
+  private readonly scheduledRuns = new WeakSet<AiRunRecord>()
   private readonly retryInitial = new Set<string>()
   private readonly holdingInitial = new WeakSet<AiRunRecord>()
   private static readonly firstChoices = new WeakMap<object, Map<string,object>>()
@@ -4202,7 +4212,7 @@ export class AiTaskManager {
 
   /** A conversation tied to no task: no log note, no timer. */
   private launchChatSession(
-    options: { host: AiTaskHost; cwd: string; name: string },
+    options: { host: AiTaskHost; cwd: string; name: string; isScheduled?: boolean },
     { origin, ...chat }: { args: readonly string[]; prompt: string; sessionId?: string; withInstructions?: boolean; origin?: ChatOrigin },
     coordinatorId?: string,
   ): AiRunRecord {
@@ -4221,6 +4231,8 @@ export class AiTaskManager {
     const internal = finishedRun(record, chat.args)
     internal.exited = false
     internal.exitPersisted = false
+    // Before anyone can find it in the list.
+    if (options.isScheduled) this.scheduledRuns.add(record)
     this.runs.set(record.id, internal)
     if (!chat.sessionId) this.unissuedRuns.add(record)
     this.startChat(internal, { host: options.host, ...chat })

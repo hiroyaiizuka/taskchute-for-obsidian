@@ -22,6 +22,7 @@ import {
   takeLock,
   userTookOver,
   waitUntilChatOpened,
+  waitUntilUserWasHeard,
   withDowngradeNote,
   type ScheduledTaskLiveState,
   type ScheduledWaitingItem,
@@ -230,6 +231,7 @@ export class BotTaskRunner {
       name: scheduledChatName(job.name, at),
       prompt: '',
       bot: bot.room,
+      isScheduled: true,
       extraArgs: buildScheduledTaskArgs(host, job, task.permission),
     })
     const conversation = manager.getConversation(record.id)
@@ -245,10 +247,17 @@ export class BotTaskRunner {
     // What was changed meanwhile, here or on another computer.
     await this.host.readChosen()
     await this.store.reload()
+    await waitUntilUserWasHeard(conversation, this.host.stopping)
     if (this.host.stopping.aborted) manager.stopRun(record.id)
     if (this.host.stopping.aborted || task.isOver) return
-    if (conversation.phase.kind !== 'idle') {
+    const { kind } = conversation.phase
+    if (kind !== 'idle' && kind !== 'working') {
       await this.end(task, 'failed', openingFailureText(conversation))
+      return
+    }
+    // The user opened it meanwhile, and has it now.
+    if (userTookOver(conversation, undefined)) {
+      await this.end(task, 'failed', t('bot.run.writtenFirst', 'Did not start because something was written in its chat first'))
       return
     }
     if (!this.checkBeforeHandover(task, true)) return

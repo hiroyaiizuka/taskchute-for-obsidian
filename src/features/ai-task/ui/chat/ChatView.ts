@@ -2630,10 +2630,11 @@ export class ChatView extends ItemView {
     return { sessionId: this.shown?.kind === 'past' ? this.shown.chat.sessionId : undefined }
   }
 
+  /** The empty chats, to be used again or let go of. That of a schedule only looks like one until its message is sent. */
   private unsentRuns(): AiRunRecord[] {
     const { manager } = this
     return (manager?.getRuns() ?? []).filter((record) => {
-      if (record.mode !== 'chat' || record.taskPath !== '' || !LIVE.has(record.status)) return false
+      if (record.mode !== 'chat' || record.taskPath !== '' || !LIVE.has(record.status) || manager?.isScheduledChat?.(record.id)) return false
       const conversation = manager?.getConversation(record.id)
       return conversation !== undefined && !this.isCoordinator(record, conversation.sessionId) && !hasMessages(conversation)
     })

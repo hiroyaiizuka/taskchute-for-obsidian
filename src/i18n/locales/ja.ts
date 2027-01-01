@@ -2329,6 +2329,7 @@ export const ja = {
       signIn: "AI にログインしていません",
       skipDowngraded: "このパソコンでこの予定の権限スキップが許可されていないため、オートモードで実行しました。",
       suggestions: "提案 {count}",
+      writtenFirst: "この会話に先に書き込みがあったので、始めませんでした",
     },
     runAgain: "もう一度動かす",
     runNow: "今すぐ動かす",
