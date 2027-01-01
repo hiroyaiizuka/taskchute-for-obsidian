@@ -790,11 +790,11 @@ export class ChatConversation {
     const pending = previous.permissionChange
     const mismatch = pending?.kind === 'pending' && pending.value !== previous.coordinatorChoices.get('mode')?.value
     if (previous.modeUnconfirmed || mismatch) this.requireModeSelection()
-    const pick = previous.modelPending
+    const pick = previous.modelPending?.modelSource === 'explicit'
+      ? previous.recoverySelection(previous.modelPending.model ?? '') : undefined
     for (const [category, choice] of previous.coordinatorChoices) {
       if (category === 'mode' && (mismatch || (previous.modeUnconfirmed && pending?.kind !== 'pending'))) continue
-      if (category === 'thought_level' && pick?.modelSource === 'explicit' && !pick.thought_level &&
-          nextSetting(previous.options_, { model: pick.model }, new Set())) continue
+      if (category === 'thought_level' && pick) continue
       const { value } = choice
       const full = category === 'mode' && value === getAcpAgent(this.host).modes?.['skip-permissions']
       // A full-access pick passed the picker confirmation. It belongs to this session alone.
@@ -804,7 +804,7 @@ export class ChatConversation {
       if (category === 'mode') this.openingMode = { value, explicit: true }
       else this.wantedSettings[category] = value
     }
-    if (pick?.modelSource === 'explicit' && pick.thought_level && !this.coordinatorChoices.has('thought_level')) {
+    if (pick?.thought_level) {
       this.chooseForCoordinator('thought_level', pick.thought_level)
       this.wantedSettings.thought_level = pick.thought_level
     }

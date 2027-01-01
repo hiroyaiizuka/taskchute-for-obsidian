@@ -3940,6 +3940,13 @@ describe('project settings across turns', () => {
     }
   }
 
+  async function chooseModel(root: HTMLElement, id: string, level?: string) {
+    root.querySelector<HTMLButtonElement>('.ai-chat-model-picker__trigger')!.click()
+    if (level) document.querySelector<HTMLButtonElement>(`[data-effort="${level}"]`)!.click()
+    document.querySelector<HTMLButtonElement>(`[data-model-id="${id}"]`)!.click()
+    await flush()
+  }
+
   test.each([
     ['offline Opus', 'opus[1m]', 'high'], ['offline Haiku', 'haiku', ''],
     ['offline missing High', 'opus[1m]', 'high'], ['live missing High', 'opus[1m]', 'medium'],
@@ -3967,16 +3974,10 @@ describe('project settings across turns', () => {
     client.finish()
     await flush()
     deliveries.length = 0
-    const choose = async (id: string, level?: string) => {
-      root.querySelector<HTMLButtonElement>('.ai-chat-model-picker__trigger')!.click()
-      if (level) document.querySelector<HTMLButtonElement>(`[data-effort="${level}"]`)!.click()
-      document.querySelector<HTMLButtonElement>(`[data-model-id="${id}"]`)!.click()
-      await flush()
-    }
     if (scenario === 'agent supplied High') {
       await manager.getConversation(manager.getChatThreads()!.list()[0].id)!.setOption('model', 'sonnet')
       await client.setConfigOption('thought_level', 'high')
-    } else await choose('sonnet', 'high')
+    } else await chooseModel(root, 'sonnet', 'high')
     expect(picture(root)[0]).toBe('sonnet · high')
     if (!scenario.startsWith('live')) {
       client.die()
@@ -3984,7 +3985,7 @@ describe('project settings across turns', () => {
     }
     if (scenario === 'same model without effort in pick') {
       manager.getConversation(manager.getChatThreads()!.list()[0].id)!.setWantedSettings({ model })
-    } else await choose(model, scenario === 'model and effort' ? effort : undefined)
+    } else await chooseModel(root, model, scenario === 'model and effort' ? effort : undefined)
     pickPermission(root, 'plan')
     await flush()
     const shown = picture(root)
@@ -4000,7 +4001,141 @@ describe('project settings across turns', () => {
     manager.dispose()
   })
 
+  const efforts = ['chosen', 'refused', 'unset'].flatMap(history => ['high', 'medium', 'none'].flatMap(level =>
+    ['different', 'same', 'both', 'unchanged'].filter(action => level !== 'none' || action !== 'both')
+      .map(action => ({ history, level, action }))))
+  efforts.push({ history: 'chosen', level: 'medium', action: 'default' })
+  efforts.push({ history: 'chosen', level: 'none', action: 'same with hidden effort' })
+  efforts.push({ history: 'refused', level: 'medium', action: 'saved defaults' })
+  test.each(efforts)('offline effort: $history / $level / $action', async ({ history, level, action }) => {
+    const deliveries: Array<Array<string | undefined>> = []
+    const writes: string[] = []
+    const limited = history === 'chosen' && level === 'medium'
+    const { root, submit, agents, manager, view } = await (await throughManager('claude')).launch((client, index) => {
+      configure(client)
+      atDelivery(client, deliveries)
+      const effort = client.configOptions[1]
+      if (index && history === 'unset' && level === 'high') effort.currentValue = 'high'
+      const set = client.setConfigOption.bind(client)
+      client.setConfigOption = async (id, value) => {
+        if (id === 'thought_level') {
+          if (index) writes.push(value)
+          if (!index && history === 'refused' && value === 'high') throw new AcpRequestError(-1, 'unavailable')
+        }
+        if (value === 'opus[1m]' && limited) {
+          client.configOptions[1] = { ...effort, type: 'select', currentValue: 'medium',
+            options: [{ name: 'medium', value: 'medium' }] }
+        }
+        if (value === 'haiku' && (index || action !== 'same with hidden effort')) {
+          client.configOptions = client.configOptions.filter(o => o.category !== 'thought_level')
+        }
+        await set(id, value)
+      }
+    })
+    submit('start')
+    await flush()
+    const client = agents[0]
+    client.say('response')
+    client.finish()
+    await flush()
+    deliveries.length = 0
+    const chat = manager.getConversation(manager.getChatThreads()!.list()[0].id)!
+    await chat.setOption('model', 'sonnet')
+    if (history !== 'unset') await chooseModel(root, 'sonnet', 'high')
+    if (level === 'high' && history !== 'chosen') {
+      client.configOptions[1].currentValue = 'high'
+      client.events.onConfig?.(client.configOptions)
+      await flush()
+    }
+    const before = limited ? 'opus[1m]' : level === 'none' ? 'haiku' : 'sonnet'
+    if (before !== 'sonnet') await chooseModel(root, before)
+    expect(picture(root)[0]).toBe(level === 'none' ? before : before + ' · ' + level)
+    client.die()
+    await flush()
+    const other = before === 'sonnet' ? 'opus[1m]' : 'sonnet'
+    const unchanged = action === 'unchanged' || action === 'saved defaults'
+    const model = action === 'default' ? 'default' : action.startsWith('same') || unchanged ? before : other
+    const amount = action === 'both' ? (level === 'medium' && !limited ? 'high' : 'medium') : level
+    if (!unchanged) await chooseModel(root, model, action === 'both' ? amount : undefined)
+    if (action === 'saved defaults') chat.setWantedSettings({ model, thought_level: amount, fromDefaults: true })
+    pickPermission(root, 'plan')
+    await flush()
+    const shown = picture(root)
+    expect(shown).toEqual([amount === 'none' ? model : model + ' · ' + amount, 'plan'])
+    submit('next')
+    await flush()
+    if (unchanged && (limited || (history === 'refused' && level !== 'none'))) {
+      expect(deliveries).toEqual([])
+      expect(root.querySelector('[role=alert]')?.textContent).toContain('effort')
+      expect(root.querySelector('.ai-chat__queued')?.textContent).toContain('next')
+    } else if (level === 'none' && action === 'different') {
+      // No control was shown on Haiku. Sonnet supplies its own default without a write.
+      expect(deliveries).toEqual([[shown[0] + ' · medium', shown[1]]])
+      expect(writes).toEqual([])
+    } else {
+      expect(deliveries).toEqual([shown])
+      if (level === 'none') expect(writes).toEqual([])
+    }
+    await view.onClose()
+    manager.dispose()
+  })
+
   const modes = ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions']
+
+  test.each(modes.flatMap(mode => ['failure', 'sign-in', 'stop'].map(reason => ({ mode, reason }))))(
+    'confirmed permission at reopening: $mode / $reason', async ({ mode, reason }) => {
+      const deliveries: Array<Array<string | undefined>> = []
+      const { root, submit, agents, manager, click, view } = await (await throughManager('claude')).launch((client, index) => {
+        configure(client)
+        atDelivery(client, deliveries)
+        client.signInMethods = [{ id: 'login', name: 'Login' }]
+        if (index !== 1) return
+        if (reason === 'failure') client.failSession = new AcpExitError('gone', 1)
+        if (reason === 'sign-in') client.failSession = new AcpAuthRequiredError('expired', client.signInMethods)
+        if (reason === 'stop') client.resumeSession = () => new Promise(() => {})
+      })
+      submit('start')
+      await flush()
+      const client = agents[0]
+      client.say('response')
+      client.finish()
+      await flush()
+      deliveries.length = 0
+      if (client.configOptions[2].currentValue === mode) {
+        pickPermission(root, 'plan')
+        await flush()
+      }
+      pickPermission(root, mode)
+      await flush()
+      expect(client.configOptions[2].currentValue).toBe(mode)
+      client.die()
+      await flush()
+      submit('next')
+      await flush()
+      if (reason === 'stop') root.querySelector<HTMLButtonElement>('.ai-chat__composer [aria-label="Stop"]')!.click()
+      if (reason === 'sign-in') click('Sign in')
+      await flush()
+      expect(deliveries).toEqual([])
+      expect(root.querySelectorAll('.ai-chat__queued')).toHaveLength(1)
+      expect(root.querySelector('.ai-chat__queued')?.textContent).toContain('next')
+      click('Send now')
+      await flush()
+      if (mode === 'bypassPermissions') {
+        expect(deliveries).toEqual([])
+        expect(root.querySelectorAll('.ai-chat__queued')).toHaveLength(1)
+        expect(root.querySelector('.ai-chat__queued')?.textContent).toContain('next')
+        expect(root.querySelector('[role=alert]')?.textContent).toContain('Unconfirmed')
+        pickPermission(root, mode)
+        await flush()
+        expect(deliveries).toEqual([])
+        click('Send now')
+        await flush()
+      }
+      expect(deliveries.map(([, permission]) => permission)).toEqual([mode])
+      expect(agents.at(-1)?.lastPrompt).toBe('next')
+      await view.onClose()
+      manager.dispose()
+    })
 
   // Inject the competing replies at the live setting boundary, then use the actual picker and sender.
   const failures = ['manual check', 'recheck', 'overlapping reports', 'restore before Plan', 'conflict',
