@@ -502,3 +502,48 @@ test.each(['read', 'draft', 'send'])('a fresh project thread stays open before a
   expect(world.processes[0].messages).toEqual(action === 'send' ? ['Begin', 'Follow up'] : ['Begin'])
   await view.onClose()
 })
+
+test('browsing the list, another thread and another project leaves the original run, queue and drafts alone', async () => {
+  const { app, view, main, select } = await openCenter()
+  // The thread reads back what its manager wrote on the very same device.
+  Object.assign(app, {
+    loadLocalStorage: world['app'].loadLocalStorage,
+    saveLocalStorage: world['app'].saveLocalStorage,
+  })
+  const { manager, record, agent, unrelated } = await startTwoProjects()
+  const write = (input: HTMLTextAreaElement, text: string) => {
+    input.value = text
+    input.dispatchEvent(new Event('input'))
+  }
+  const center = () => main.querySelector<HTMLTextAreaElement>('.project-conversation textarea')!
+  const open = async (name: string) => {
+    const buttons = main.querySelectorAll<HTMLButtonElement>('.tc-threads__open')
+    Array.from(buttons).find(el => el.querySelector('.tc-threads__name')?.textContent === name)!.click()
+    await world.pass(300)
+    return main.querySelector<HTMLTextAreaElement>('.tc-threads__slot textarea')!
+  }
+  write(center(), 'Center draft')
+  const box = await open('Review')
+  write(box, 'Follow up')
+  box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  await world.pass(300)
+  write(box, 'Thread draft')
+  main.querySelector<HTMLButtonElement>('.tc-threads__bar button')!.click()
+  await world.pass(300)
+  expect(center().value).toBe('Center draft')
+  expect((await open('Check release')).value).toBe('')
+  await select(other)
+  expect(center().value).toBe('')
+  expect((await open('Review')).value).toBe('')
+  expect(manager.getConversation(record.id)?.queue.map(row => row.text)).toEqual(['Follow up'])
+  expect(agent.isAlive).toBe(true)
+  agent.reply()
+  await world.pass(500)
+  await select(project)
+  expect(center().value).toBe('Center draft')
+  expect((await open('Review')).value).toBe('Thread draft')
+  expect(agent.messages).toEqual(['Check', 'Follow up'])
+  expect(unrelated.messages).toEqual(['Check'])
+  expect(world.processes).toHaveLength(2)
+  await view.onClose()
+})

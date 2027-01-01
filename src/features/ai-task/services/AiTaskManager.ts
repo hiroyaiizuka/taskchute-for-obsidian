@@ -2746,9 +2746,18 @@ export class AiTaskManager {
 
   private capture(run: InternalRun): void {
     // The tab of a chat gone on with keeps what waits. What only may have arrived is not a reason to keep that tab.
-    const onlyUncertain = !!run.chat?.queue.length && run.chat.queue.every(draft => draft.deliveryWarning)
-    if (!run.chat || (run.resumedChat && !onlyUncertain) || run.exited || this.closedRuns.has(run.record.id) || this.pendingClose.has(run.record.id)) return
-    this.prepareChatClose(this.ownerOf(run), undefined, 'stopped')
+    const { chat, record } = run
+    if (!chat || run.exited || this.closedRuns.has(record.id) || this.pendingClose.has(record.id)) return
+    if (!run.resumedChat || (chat.queue.length && chat.queue.every(draft => draft.deliveryWarning))) {
+      this.prepareChatClose(this.ownerOf(run), undefined, 'stopped')
+      return
+    }
+    // A resumed project thread may have no history of a prompt still awaiting its first reply.
+    const thread = this.resumedOrigins.get(chat)?.thread
+    if (chat.queue.length || !thread?.project || thread.task || thread.bot || thread.goal || thread.role === 'coordinator' || record.taskPath) return
+    const left = chat.deliveries.filter(row => row.evidence !== 'received')
+    if (!left.length || !left.every(row => row.handed && row.evidence === 'unknown')) return
+    this.prepareChatClose({ ...this.ownerAtClose(run), runId: record.id }, undefined, 'stopped')
   }
 
   /** Only the tab of a past chat that was stopped keeps what waits, and it goes with Obsidian. */
