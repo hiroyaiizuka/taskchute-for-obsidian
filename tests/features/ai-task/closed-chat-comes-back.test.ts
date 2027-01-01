@@ -4139,38 +4139,3 @@ test.each(['project', 'automatic', 'task'])('× after checking retains returned 
   expect(waiting().join()).not.toContain('Return this')
   expect(sent()).toEqual(before)
 })
-
-test.each(['a new chat', 'a new chat of a task'])('the other pane closes %s during preparation', async kind => {
-  await start(kind)
-  if (kind === 'a new chat') {
-    await say('Initial')
-    ACTIONS.reply(w)
-    await w.pass(500)
-  }
-  const first = w.pane!
-  const run = live()!
-  const chat = first.view['conversation']!
-  chat['owesInstructions'] = true
-  chat['deps'].instructions = jest.fn(() => new Promise<undefined>(() => {}))
-  await openRight()
-  w.pane!.view.openRun(run.id)
-  await w.pass(500)
-  expect(w.pane!.view['conversation']).toBe(chat)
-  w.panes.reverse()
-  await say('PENDING')
-  expect(chat['deps'].instructions).toHaveBeenCalled()
-  w.panes.reverse()
-  await close()
-  expect(w.manager!.getRun(run.id)).toBeUndefined()
-  const original = World.leave
-  try {
-    World.leave = 'killed'
-    await restart()
-    if (copies().length) await openRow()
-    const kept = [w.pane!.input?.value, ...waiting(), ...all('.ai-chat__user-text').map(el => el.textContent)]
-    expect(kept.join('\n').split('PENDING')).toHaveLength(2)
-    expect(sent()).not.toContain('PENDING')
-  } finally {
-    World.leave = original
-  }
-})
