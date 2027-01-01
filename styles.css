@@ -14829,7 +14829,8 @@ body.is-mobile .bot-view__chat-line > button.bot-view__chat-close {
 }
 
 .bot-view__history > button {
-  height: 32px;
+  height: 28px;
+  padding-inline-start: 44px;
 }
 
 body.is-mobile .bot-view__history > button {
@@ -14842,8 +14843,12 @@ body.is-mobile .bot-view__history > button {
   background: var(--background-modifier-hover);
 }
 
-.bot-view__chats .bot-view__chat[aria-current] {
+.bot-view__chat-line.is-selected,
+.bot-view__chats > button.bot-view__home[aria-current] {
   background: var(--background-modifier-active-hover);
+}
+
+.bot-view__chats .bot-view__chat[aria-current] {
   color: var(--text-normal);
 }
 

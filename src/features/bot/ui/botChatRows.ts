@@ -40,7 +40,10 @@ export function drawBotChats(row: HTMLElement, chat: Chat, folded: boolean, togg
       createIconSpan(open, 'house')
     }
     open.title = title
-    if (selected) open.setAttribute('aria-current', 'true')
+    if (selected) {
+      open.setAttribute('aria-current', 'true')
+      if (!home) line.addClass('is-selected')
+    }
     open.createSpan({ cls: 'bot-view__name', text: title })
     if (working) open.createSpan({ cls: 'bot-view__time is-working', text: t('bot.homeChat.working', 'Working') })
     else if (at) open.createSpan({ cls: 'bot-view__time', text: timeAgo(at) })
