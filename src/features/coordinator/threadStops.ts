@@ -1,7 +1,8 @@
 import type { TFile } from 'obsidian'
+import type { ChatThread } from '@/features/ai-task/chat/ChatThreadStore'
 import type { AiRunRecord } from '@/features/ai-task/types'
 import { isTimerOfRun } from '@/features/ai-task/services/taskRunOwner'
-import type { RunningTaskDeletion } from '@/features/core/services/RunningTasksService'
+import type { RunningTaskDeletion, RunningTaskRecord } from '@/features/core/services/RunningTasksService'
 import { lateIds } from '@/services/observedRename'
 import type { TaskChutePluginLike, TaskInstance } from '@/types'
 import { ThreadMarkStore } from './threadMarks'
@@ -35,7 +36,11 @@ export function captureThreadTimer(row: TaskInstance) {
   }
 }
 
-function owner(plugin: TaskChutePluginLike, row: TaskInstance) {
+type TimedRow = Pick<TaskInstance, 'date' | 'instanceId' | 'startTime'> & {
+  task: Pick<TaskInstance['task'], 'path' | 'taskId' | 'file'>
+}
+
+function owner(plugin: TaskChutePluginLike, row: TimedRow) {
   const runs = plugin.aiTaskManager?.getRuns?.() ?? []
   const start = row.startTime?.getTime()
   const { instanceId, task } = row
@@ -49,6 +54,22 @@ function owner(plugin: TaskChutePluginLike, row: TaskInstance) {
       isTimerOfRun({ instanceId, startTime: new Date(timer.start).toISOString() }, run, runs)
   })
   if (matches.length === 1) return matches[0]
+}
+
+function sameThread(thread: ChatThread, run: AiRunRecord, path: string): boolean {
+  return thread.id === run.id && thread.startedAt === run.startedAt && thread.host === run.host &&
+    thread.sessionId === run.sessionId && thread.task === path && thread.project === run.origin?.project &&
+    thread.role === run.origin?.role && !thread.bot && !thread.goal
+}
+
+/** A restored run can have a timer but no surviving proof tying its start to this chat. */
+export function canCompleteThread(plugin: TaskChutePluginLike, run: AiRunRecord, timer: RunningTaskRecord): boolean {
+  const { date, instanceId, startTime, taskPath, taskId } = timer
+  const file = timers.get(run)?.file
+  const thread = plugin.aiTaskManager?.getChatThreads()?.find(run.host, run.sessionId)
+  return !!file && !!instanceId && !!thread && sameThread(thread, run, taskPath) &&
+    Number.isSafeInteger(run.startedAt) && Math.floor(Date.now() / 1000) > Math.floor(run.startedAt / 1000) &&
+    owner(plugin, { date, instanceId, startTime: new Date(startTime), task: { path: taskPath, taskId, file } }) === run
 }
 
 export function followThreadTimerEdit(plugin: TaskChutePluginLike, row: TaskInstance, next?: TaskInstance): void {
@@ -74,10 +95,7 @@ export async function completeStoppedThread(
   const endedAt = row.stopTime.getTime()
   if (!Number.isSafeInteger(run.startedAt) || Math.floor(endedAt / 1000) <= Math.floor(run.startedAt / 1000)) return
   const thread = manager.getChatThreads()?.find(run.host, run.sessionId)
-  if (thread && (thread.id !== run.id || thread.startedAt !== run.startedAt || thread.host !== run.host ||
-      thread.sessionId !== run.sessionId ||
-      thread.task !== row.task.path || thread.project !== run.origin?.project || thread.role !== run.origin?.role ||
-      thread.bot || thread.goal)) return
+  if (thread && !sameThread(thread, run, row.task.path)) return
   const folder = `${paths.getAiPath()}/Chats`
   const marks = new ThreadMarkStore(plugin.app.vault, () => folder, path => paths.ensureFolderExists(path))
   await marks.complete(run.id, endedAt)

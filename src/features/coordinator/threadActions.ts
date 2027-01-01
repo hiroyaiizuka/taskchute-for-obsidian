@@ -1,9 +1,10 @@
 import type { TaskChuteViewController } from '@/app/taskchute/TaskChuteViewController'
+import type { ChatConversation } from '@/features/ai-task/chat/ChatConversation'
 import { readDraft } from '@/features/ai-task/chat/ChatDraftStore'
 import { threadKey } from '@/features/ai-task/chat/ChatThreadStore'
 import type { ChatItem } from '@/features/ai-task/chat/ChatTranscript'
 import { currentRunId } from '@/features/ai-task/services/aiRunTurns'
-import { ACTIVE_STATUSES, isTimerOfRun } from '@/features/ai-task/services/taskRunOwner'
+import { ACTIVE_STATUSES } from '@/features/ai-task/services/taskRunOwner'
 import type { AiRunRecord } from '@/features/ai-task/types'
 import { createAiRequestHost } from '@/features/ai-task/uri/aiRequestHost'
 import { RunningTasksService } from '@/features/core/services/RunningTasksService'
@@ -13,6 +14,7 @@ import { groupOf } from './projectThreads'
 import type { ThreadListStore, ThreadRow } from './threadList'
 import type { ThreadQuestion } from './threadQuestions'
 import type { ThreadSource } from './threadSources'
+import { canCompleteThread } from './threadStops'
 
 type Permission = Extract<ChatItem, { kind: 'permission' }>
 export type ThreadAction =
@@ -37,15 +39,14 @@ async function stopTimer(
 ): Promise<ThreadActionResult> {
   const { taskChuteViews, aiTaskManager: manager } = plugin
   const { taskPath, taskId, instanceId } = run
-  const file = plugin.app.vault.getAbstractFileByPath(taskPath)
-  if (!taskChuteViews || !file || !manager || !instanceId || !taskId || manager.isResumedChat(run.id)) return 'unverified'
+  if (!taskChuteViews || !manager || !instanceId || !taskId || manager.isResumedChat(run.id)) return 'unverified'
   const host = createAiRequestHost(plugin, taskChuteViews)
   const timers = (await host.loadRunningTimers()).filter(t => t.instanceId === instanceId)
   const timer = timers[0]
   if (timers.length !== 1 || timer.taskPath !== taskPath || timer.taskId !== taskId ||
-      !(Date.parse(timer.startTime) <= run.startedAt)) return 'unverified'
+      !(Date.parse(timer.startTime) <= run.startedAt) || !canCompleteThread(plugin, run, timer)) return 'unverified'
   const atWork = () => current() && manager.getActiveRunForTask(taskPath) === run &&
-    plugin.app.vault.getAbstractFileByPath(taskPath) === file && isTimerOfRun(timer, run, manager.getRuns())
+    canCompleteThread(plugin, run, timer)
   if (!atWork()) return 'stale'
   let stopped = false
   await host.stopTaskTimers(taskPath, { timer, atWork, stopped: () => { stopped = true } })
@@ -60,6 +61,17 @@ function selectable(item: Permission, optionId: string): boolean {
     item.content.length > 0 && item.content.every(part => part.type === 'diff'
       ? !!part.path.trim() && !!(part.oldText?.trim() || part.newText?.trim())
       : part.type === 'content' && part.content.type === 'text' && !!part.content.text.trim()))
+}
+
+/** Only the first handoff of the actual prompt being answered, never a steer, transfer or retry. */
+function answering(chat: ChatConversation) {
+  const draft = chat['given']
+  if (chat.phase.kind !== 'working' || !draft || draft !== chat['unsent'] || chat['turn'].stopped) return
+  const entry = chat['entry'](draft)
+  if (!entry || entry.origin) return
+  const { view } = entry
+  if (view.handed && view.attempt === 1 && view.intent === 'active' && view.evidence === 'unknown' &&
+      !view.images && view.text.trim()) return view
 }
 
 /** Bind to the exact publication, including questions and mutable choices, before the UI sees it. */
@@ -146,17 +158,34 @@ export function bindActions(
     const completed = Math.max(row.completedAt ?? -1, row.closedAt ?? -1) >= startedAt
     if (!sessionId || (!run && !completed && (task || row.chat.status === undefined)) ||
         (row.reopenedAt !== undefined && row.reopenedAt > Date.now())) return 'unverified'
-    const held = () => chat?.waiting.length || chat?.undelivered || chat?.holdsRequest ||
-      chat?.deliveries.some(d => d.evidence !== 'received') || manager.chatRecovery(id, sessionId, true) ||
+    const prompt = chat && run === active ? answering(chat) : undefined
+    let copied = false
+    const kept = () => {
+      const copy = manager.chatRecoveries(true).find(c => c.owner.runId === id && c.owner.sessionId === sessionId)
+      const message = copy?.rows[0]
+      return !!prompt && copy?.owner.host === host && copy.owner.project === row.chat.project &&
+        copy.owner.taskPath === task && !copy.draft && copy.rows.length === 1 && message?.id === prompt.id &&
+        message.attempt === prompt.attempt && message.text === prompt.text && message.evidence === 'unknown' &&
+        message.intent === 'stopped'
+    }
+    const held = () => chat?.waiting.length || chat?.undelivered || chat?.holdsRequest || chat?.queue.length ||
+      chat?.deliveries.some(d => d.evidence !== 'received' && (copied ? d.message !== prompt?.message : d !== prompt)) ||
+      (copied ? !kept() : manager.chatRecovery(id, sessionId, true)) ||
       readDraft(plugin.app, threadKey(host, sessionId)).text || (run && readDraft(plugin.app, 'run:' + run.id).text)
     if (held()) return 'unverified'
     if (run && ACTIVE_STATUSES.has(run.status)) {
       if (!chat || run !== active || run.status !== 'running' || chat.needsUser) return 'unverified'
+      const owner = { runId: run.id, tabId: run.id, host, surface: 'right', sessionId,
+        project: row.chat.project, taskPath: task, taskId } as const
       const safe = () => !!sameRun() && manager.liveRunOf(id) === run && manager.getRun(run.id) === run &&
         run.status === 'running' && !chat.needsUser && !held()
-      if (task && !completed) {
-        if (!run.taskPath) return 'unverified'
-        const stopped = await stopTimer(plugin, run, () => watch.current() && safe())
+      if (task && (run.taskPath || !completed)) {
+        // A previous completion never proves the end of a newly timed continuation.
+        if (!run.taskPath || completed || run.id !== id) return 'unverified'
+        // Use the same owner check as prepareChatClose before touching the timer.
+        const canKeep = () => !prompt || manager['original'](owner)
+        if (!canKeep()) return 'unverified'
+        const stopped = await stopTimer(plugin, run, () => watch.current() && safe() && canKeep())
         if (stopped !== 'saved') return stopped
         const proof = await marks.read(id)
         if (proof.completedAt === undefined || proof.completedAt < startedAt) return 'unverified'
@@ -169,7 +198,17 @@ export function bindActions(
         aiTaskManager: {
           getRun: (key: string) => manager.getRun(key),
           getRuns: () => manager.getRuns(),
-          stopRun: (key: string) => { if (key === run.id && safe()) manager.stopRun(key) },
+          stopRun: (key: string) => {
+            if (key !== run.id || !safe()) return
+            if (prompt) {
+              if (answering(chat) !== prompt) return
+              const result = manager.prepareChatClose(owner, undefined, 'stopped')
+              if (result !== 'saved') return
+              copied = true
+              if (!safe()) return
+            }
+            manager.stopRun(key)
+          },
         },
       }, run.id)
       if (ACTIVE_STATUSES.has(run.status) || chat.phase.kind !== 'ended' || held()) return 'unverified'

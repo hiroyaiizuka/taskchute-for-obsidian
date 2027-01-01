@@ -40,7 +40,8 @@ function snapshot(
   const threads = manager.getChatThreads()
   const local = sessions(manager, threads?.list() ?? [])
   const runs: ThreadRun[] = []
-  for (const record of manager.getRuns()) {
+  const records = manager.getRuns()
+  for (const record of records) {
     const { id, host, sessionId, origin } = record
     const thread = threads?.find(host, sessionId)
     const chatId = thread?.id ?? id
@@ -49,7 +50,13 @@ function snapshot(
       ? manager.getConversation(id) : undefined
     const active = thread && manager.liveRunOf(chatId, sessionId)
     // After a stop liveRunOf is empty. Only the records already superseded at the click stay historical.
-    runs.push({ chatId, record, live, previous: active ? active !== record : !!previous?.has(record) && !ACTIVE_STATUSES.has(record.status) })
+    // liveRunOf looks up today's session mapping. Also require the card captured at resume.
+    const resumed = !!live && !!thread && chatId !== id && active === record && manager.isResumedChat(id) &&
+      manager['resumedOrigins']?.get(live)?.thread === thread &&
+      !records.some(other => other !== record && other.host === host && other.sessionId === sessionId &&
+        ACTIVE_STATUSES.has(other.status))
+    runs.push({ chatId, record, live, resumed,
+      previous: active ? active !== record : !!previous?.has(record) && !ACTIVE_STATUSES.has(record.status) })
   }
   return { project, local, shared: chatsToShow(plugin), runs }
 }
