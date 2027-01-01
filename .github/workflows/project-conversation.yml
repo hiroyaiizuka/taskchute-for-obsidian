@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scene: [after, regression, board]
+        scene: [after, regression, board, stream]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -33,6 +33,7 @@ jobs:
           set -euo pipefail
           sudo apt-get -o Acquire::Retries=3 -o DPkg::Lock::Timeout=120 update -qq >/dev/null
           sudo apt-get -o Acquire::Retries=3 -o DPkg::Lock::Timeout=120 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libnspr4 libasound2t64 >/dev/null
+          if [[ "$SCENE" == stream ]]; then sudo apt-get -o Acquire::Retries=3 -o DPkg::Lock::Timeout=120 install -y -qq ffmpeg >/dev/null; fi
           home="$(mktemp -d)"
           test "$home" != "$HOME"
           env -i PATH="$PATH" HOME="$home" USERPROFILE="$home" LANG=C.UTF-8 SHELL=/bin/bash CI=true GITHUB_ACTIONS=true TZ=Asia/Tokyo \
@@ -44,6 +45,7 @@ jobs:
           sha="$PRODUCT"
           flags=()
           case "$SCENE" in
+            stream) spec=tests/e2e/specs/bots/project-stream.spec.ts; specs=(specs/bots/project-stream.spec.ts) ;;
             before) sha="$BASE"; flags=(--grep 'before: clicking'); export TASKCHUTE_E2E_PROJECT_BEFORE=1; specs=(specs/bots/project-conversation.spec.ts) ;;
             after) flags=(--grep 'central project conversation|count live fake AI processes|copy the previous'); specs=(specs/bots/project-conversation.spec.ts) ;;
             board-base) sha="$BASE"; specs=(specs/bots/look-after-bots.spec.ts specs/projects/open-project-tabs-from-menu.spec.ts specs/projects/project-comments.spec.ts) ;;
@@ -54,7 +56,7 @@ jobs:
           test "$(git rev-parse "$sha^{commit}")" = "$sha"
           echo "$sha" | tee "$evidence/commit.txt"
           git archive "$sha" | tar -xf - -C "$HOME/tree"
-          if [[ "$SCENE" == before ]]; then cp "$spec" "$HOME/tree/$spec"; fi
+          if [[ "$SCENE" == before || "$SCENE" == stream ]]; then cp "$spec" "$HOME/tree/$spec"; fi
           cd "$HOME/tree"
           (( ${#specs[@]} > 0 ))
           for f in "${specs[@]}"; do test -s "tests/e2e/$f"; echo "$f"; done
@@ -63,15 +65,33 @@ jobs:
           export TASKCHUTE_E2E_SKIP_BUILD=1 TASKCHUTE_E2E_CACHE="$HOME/cache"
           xvfb-run -a npm run test:e2e -- "${specs[@]}" "${flags[@]}" --list --reporter=list | tee "$evidence/selected.txt"
           case "$SCENE" in
+            stream) expected=1 ;;
             after) expected=4 ;;
             regression) expected=25 ;;
             board) expected=9 ;;
             *) exit 1 ;;
           esac
-          grep -Eq "^Total: ${expected} tests in " "$evidence/selected.txt" || exit 1
+          grep -Eq "^Total: ${expected} tests? in " "$evidence/selected.txt" || exit 1
           set +e
-          xvfb-run -a -s "-screen 0 3200x1080x24" npm run test:e2e -- "${specs[@]}" "${flags[@]}" --workers=1 --retries=0 --reporter=list 2>&1 | tee "$evidence/run.txt"
-          code="${PIPESTATUS[0]}"
+          if [[ "$SCENE" == stream ]]; then
+            export evidence
+            xvfb-run -a -s "-screen 0 1600x1000x24" bash -eu -c '
+              date +%s%3N > "$evidence/start-ms.txt"
+              ffmpeg -hide_banner -nostdin -loglevel warning -f x11grab -framerate 30 -video_size 1600x1000 -i "$DISPLAY" -an -c:v libx264 -preset ultrafast -threads 2 -pix_fmt yuv420p -crf 16 "$evidence/stream.mp4" &
+              capture=$!
+              stop_recording() {
+                kill -INT "$capture" || true
+                wait "$capture" || true
+              }
+              trap stop_recording EXIT
+              npm run test:e2e -- "$@" --workers=1 --retries=0 --reporter=list
+            ' bash "${specs[@]}" "${flags[@]}" 2>&1 | tee "$evidence/run.txt"
+            code="${PIPESTATUS[0]}"
+            ffprobe -v error -show_entries stream=codec_name,width,height,nb_frames -of csv "$evidence/stream.mp4" || exit 1
+          else
+            xvfb-run -a -s "-screen 0 3200x1080x24" npm run test:e2e -- "${specs[@]}" "${flags[@]}" --workers=1 --retries=0 --reporter=list 2>&1 | tee "$evidence/run.txt"
+            code="${PIPESTATUS[0]}"
+          fi
           set -e
           if test -d e2e-results/output; then
             find e2e-results/output -name '*.png' -exec cp '{}' "$evidence/" \;
