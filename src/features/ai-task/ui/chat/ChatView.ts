@@ -258,6 +258,12 @@ interface PaneChat {
   isEnded?: boolean
 }
 
+/** A stopped queue rewraps each row but keeps the same message identity. */
+function startingDraft({ resuming, conversation }: PaneChat): ChatDraft | undefined {
+  if (resuming?.held && conversation?.queue.some(row => row === resuming.draft || bound(conversation, row)?.message === resuming.held)) return
+  return resuming?.draft
+}
+
 /** A terminal that runs; its id is that of its run. */
 interface TerminalTab {
   kind: 'terminal'
@@ -654,7 +660,7 @@ export class ChatView extends ItemView {
   private saveDraft(tab: PaneChat, writing = tab === this.chatTab && this.screen ? this.screen.composer.draft : tab.draft): void {
     if ((this.onlyBot && (!tab.saved?.text || tab.sendingBotDraft)) || tab.recovery || tab.unsaved || tab.beforeFirst) return
     // What waits for its AI to start is not with the chat yet.
-    const text = joinDrafts([tab.resuming?.held ? undefined : tab.resuming?.draft, ...(tab.local?.submitted ?? []), writing])?.text ?? ''
+    const text = joinDrafts([startingDraft(tab), ...(tab.local?.submitted ?? []), writing])?.text ?? ''
     const next = { id: this.rememberedId(tab), text: text.trim() ? text : '' }
     const { saved } = tab
     if (saved ? saved.text === next.text && (!next.text || saved.id === next.id) : !next.text) return
@@ -3202,20 +3208,22 @@ export class ChatView extends ItemView {
       const rows = held.queue.map(d => ({ text: d.text, unknown: !!d.deliveryWarning }))
       if (isUnsaved) rows.unshift(...held.deliveries.filter(d => d.handed && d.evidence !== 'received' && !held.isTaskPrompt?.(d.message) &&
         !held.queue.some(q => bound(held, q) === d)).map(d => ({ text: d.text, unknown: true })))
+      const unissued = startingDraft(tab)
       if (pendingStart) {
-        rows.push({ text: pendingStart.draft.text, unknown: false })
+        if (unissued) rows.push({ text: unissued.text, unknown: false })
         tab.isEnded = !pendingStart.cancel
         tab.resuming = undefined
       }
       tab.unsaved = { rows, waiting: held.queue, draft: writing,
-        images: [pendingStart?.draft, writing, ...held.queue].some(d => attachedTo(d, 'image')) }
+        images: [unissued, writing, ...held.queue].some(d => attachedTo(d, 'image')) }
       const port = this.closePort()
       if (port && tab.runId) {
-        tab.unsaved.unissued = pendingStart?.draft
+        tab.unsaved.unissued = unissued
         tab.unsaved.retry = { port, chat: held, owner: { runId: tab.runId, tabId: tab.id, surface: 'right', host: tab.host, project,
           taskPath: (record ?? tab.record)?.taskPath || undefined, taskId: (record ?? tab.record)?.taskId, sessionId: held.sessionId } }
         if (this.saveCopy(port, tab.unsaved.retry.owner, tab.unsaved, held) === 'saved') {
-          if (hasMoreThanPictures(pendingStart?.draft) || held.queue.some(d => !d.deliveryWarning && hasMoreThanPictures(d))) notifyNotSent(tab)
+          if (pendingStart?.cancel && record) closedHere.add(record)
+          if (hasMoreThanPictures(unissued) || held.queue.some(d => !d.deliveryWarning && hasMoreThanPictures(d))) notifyNotSent(tab)
           if (tab.unsaved.images) new Notice(t('aiChat.unsent.imagesLost', 'Images were not saved. Attach them again before sending.'))
           if (!pressed) this.showList()
           this.dropSaved(tab)
@@ -3348,7 +3356,7 @@ export class ChatView extends ItemView {
 
   private writtenIn(tab: PaneChat): ChatDraft | undefined {
     const chat = tab.conversation ?? (tab === this.chatTab ? this.conversation : undefined)
-    return joinDrafts([tab.resuming?.held ? undefined : tab.resuming?.draft, chat && this.isCopied(chat) ? undefined : chat?.undelivered, this.boxOf(tab)])
+    return joinDrafts([startingDraft(tab), chat && this.isCopied(chat) ? undefined : chat?.undelivered, this.boxOf(tab)])
   }
 
   private boxOf(tab: PaneChat): ChatDraft | undefined {
@@ -3867,8 +3875,7 @@ export class ChatView extends ItemView {
           Object.assign(tab, { runId, record, conversation: preview })
           if (pane.chatTab === tab) pane.fill(tab, { kind: 'run', runId, record }, preview)
         }
-        if (held) tab.resuming = undefined
-        else pane.giveBack(tab, draft)
+        pane.giveBack(tab, draft)
         new Notice(t('aiChat.notStartedAnew', 'The task could not be started again, so your message was not sent.'))
       }
       pane.draw()
@@ -3984,7 +3991,8 @@ export class ChatView extends ItemView {
             },
     }
     const ask = t('aiChat.interrupted.ask', 'Continue')
-    if (this.chatTab?.resuming && !this.chatTab.resuming.held) screen.messages.drawSent(endEl, this.chatTab.resuming.draft)
+    const starting = this.chatTab && startingDraft(this.chatTab)
+    if (starting) screen.messages.drawSent(endEl, starting)
     if (this.chatTab?.resuming || phase.kind === 'working' || (phase.kind === 'opening' && (this.shown?.kind === 'past' || hasMessages(conversation)))) {
       workingRow(endEl, conversation)
     } else if (phase.kind === 'setup') setupCard(endEl, conversation, phase, cards)
@@ -4295,8 +4303,11 @@ export class ChatView extends ItemView {
 
   /** The message that was not sent is in its own chat again. */
   private giveBack(tab: PaneChat, draft: ChatDraft | undefined): void {
+    if (tab.resuming && tab.resuming.draft === draft) {
+      draft = startingDraft(tab)
+      tab.resuming = undefined
+    }
     if (!draft) return
-    if (tab.resuming?.draft === draft) tab.resuming = undefined
     // One that nothing was sent in is only known by its run.
     const run = tab.sessionId === undefined ? undefined : this.manager?.getRun(tab.runId ?? '')
     const id = this.openTabs ? (tab.local ? tab.id : this.chatIdOf(run, tab)) : undefined
