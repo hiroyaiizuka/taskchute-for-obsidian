@@ -2235,6 +2235,12 @@ export const en = {
     empty: "This project has no threads yet.",
   },
   bot: {
+    homeChat: {
+      title: "Home chat",
+      working: "Working",
+      history: "History ({count}) ›",
+      missing: "The previous chat could not be read.",
+    },
     edit: "Edit",
     work: {
       patrol: "Look over the state of the goals and projects, and ask about what has to be decided:\n- a planned or started task that nothing has happened to for three days or more\n- a goal without a purpose or a success line, or a project whose purpose cannot be told\n- a task that has been running far longer than such a task takes\n- a project or a task whose note does not match what was done, such as a status that is behind\n- finished work the user has to look at or decide about\n- something in your memory that no longer fits what you see\n- a goal or a project where what is done does not lead to the success line, or that is about to miss its due date",

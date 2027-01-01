@@ -14808,6 +14808,15 @@ body:not(.is-mobile) .ai-chat__composer {
   color: var(--text-normal);
 }
 
+.bot-view__chats > button.bot-view__home {
+  justify-content: flex-start;
+  font-weight: var(--font-semibold);
+}
+
+.bot-view__home .bot-view__time {
+  margin-inline-start: auto;
+}
+
 .bot-view__time {
   flex: none;
   font-size: var(--font-ui-smaller);
