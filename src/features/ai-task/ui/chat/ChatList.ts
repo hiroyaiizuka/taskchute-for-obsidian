@@ -42,10 +42,12 @@ export interface ElsewhereChat extends ChatPlace {
   updatedAt: number
 }
 
-export type KnownChats = ReadonlyMap<string, ChatPlace & { name: string }>
+/** A hidden session stays known so it cannot return as unclassified agent history. */
+export type KnownChats = ReadonlyMap<string, (ChatPlace & { name: string }) | undefined>
 
 export interface ChatListHost {
   active(): readonly ActiveChat[]
+  archiveChanged?(): void
   history(): { history: AgentSessionHistory; folder: string } | undefined
   /** The past chats whose origin is known, by `threadKey`, with the name they were given. */
   known(): KnownChats
@@ -328,10 +330,10 @@ export class ChatList {
   }
 
   /** The past chats each group is to show. */
-  private wanted(known = this.host.known()): Map<string, Set<string>> {
+  private wanted(known: KnownChats): Map<string, Set<string>> {
     const wanted = new Map<string, Set<string>>()
     for (const [key, place] of known) {
-      if (this.tab === 'screen' && !place.onScreen) continue
+      if (!place || (this.tab === 'screen' && !place.onScreen)) continue
       const id = this.groupOf(place)
       wanted.set(id, (wanted.get(id) ?? new Set()).add(key))
     }
@@ -345,9 +347,11 @@ export class ChatList {
   }
 
   private filling(): string {
+    const known = this.host.known()
     return JSON.stringify([
       this.tab,
-      [...this.wanted()].map(([id, keys]) => [id, this.nameOf(id), [...keys]]),
+      [...known].filter(([, place]) => !place).map(([key]) => key),
+      [...this.wanted(known)].map(([id, keys]) => [id, this.nameOf(id), [...keys]]),
       this.elsewhere().map((chat) => [chat.id, this.groupOf(chat), this.nameOf(this.groupOf(chat)), chat.title, chat.updatedAt]),
     ])
   }
@@ -651,6 +655,7 @@ export class ChatList {
       const history = this.host.history()?.history
       if (item.archived) history?.restoreSession(item.host, item.id)
       else history?.archiveSession(item.host, item.id)
+      this.host.archiveChanged?.()
       row.el.remove()
       this.drawn = ''
       this.render()
@@ -699,7 +704,7 @@ export class ChatList {
 }
 
 function namesOf(known: KnownChats): ReadonlyMap<string, string> {
-  return new Map([...known].map(([key, { name }]) => [key, name]))
+  return new Map([...known].map(([key, place]) => [key, place?.name ?? '']))
 }
 
 /** Those nothing is known of, and those known to be of no goal, project or task, wherever they ran. */
@@ -749,7 +754,7 @@ const UNITS: ReadonlyArray<[Intl.RelativeTimeFormatUnit, number]> = [
 ]
 
 /** "3 hours ago", in the language of the screens. */
-function timeAgo(at: number): string {
+export function timeAgo(at: number): string {
   const seconds = Math.round((at - Date.now()) / 1000)
   const format = new Intl.RelativeTimeFormat(getCurrentLocale(), { numeric: 'auto' })
   const [unit, size] = UNITS.find(([, length]) => Math.abs(seconds) >= length) ?? ['minute', 60]

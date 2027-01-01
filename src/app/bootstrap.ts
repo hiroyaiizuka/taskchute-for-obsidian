@@ -12,6 +12,8 @@ import { TaskChuteView } from "../features/core/views/TaskChuteView"
 import { TaskChuteSettingTab } from "../settings"
 import { VIEW_TYPE_TASKCHUTE, VIEW_TYPE_PROJECT_BOARD, VIEW_TYPE_GOAL_TREE, VIEW_TYPE_GOALS, VIEW_TYPE_PROJECT, VIEW_TYPE_AI_CHAT, VIEW_TYPE_BOT, type TaskChutePlugin } from "../types"
 import { BotService } from "@/features/bot/BotService"
+import { projectConversation } from "@/features/coordinator/projectConversation"
+import { moveConversation } from "@/features/coordinator/projectLinks"
 import { BotView } from "@/features/bot/ui/BotView"
 import { GoalTreeView } from "@/features/goal/ui/GoalTreeView"
 import { GoalsView } from "@/features/goal/ui/GoalsView"
@@ -326,11 +328,16 @@ export async function bootstrapPlugin(
   plugin.app.workspace.onLayoutReady(() => {
     if (!unloaded) plugin.register(sharedChats.watch())
   })
+  function followProject(from: string, to?: string) {
+    try { moveConversation(plugin.app, from, to, plugin.aiTaskManager) }
+    catch (error) { plugin._log?.("warn", "Failed to update the project chat index", error) }
+  }
   plugin.registerEvent(
     plugin.app.vault.on("rename", (file, oldPath) => {
       // Also while AI is off: the chats are there again once it is on.
       const threads = plugin.aiTaskManager?.getChatThreads() ?? chatThreadStoreOf(plugin.app)
       threads.rename(oldPath, file.path)
+      followProject(oldPath, file.path)
       ChatView.renameRightTabs(plugin.app, oldPath, file.path)
       sharedChats.rename(oldPath, file.path).catch((error: unknown) => console.error("[AiTask] Could not follow a rename in the chats", error))
       chatScreenChanged(plugin.app)
@@ -340,7 +347,10 @@ export async function bootstrapPlugin(
   // Before the views that Obsidian brings back.
   const bots = new BotService(plugin)
   plugin.bots = bots
-  plugin.registerView(VIEW_TYPE_BOT, (leaf) => new BotView(leaf, plugin, bots, (chatLeaf, bot) => new ChatView(chatLeaf, chatHost, bot)))
+  plugin.registerEvent(plugin.app.vault.on("delete", file => followProject(file.path)))
+  plugin.registerView(VIEW_TYPE_BOT, (leaf) => new BotView(leaf, plugin, bots,
+    (chatLeaf, bot) => new ChatView(chatLeaf, chatHost, bot),
+    selection => projectConversation(plugin, selection, () => chatHost.openSettings())))
   plugin.app.workspace.onLayoutReady(() => {
     if (!unloaded) plugin.register(bots.start())
   })

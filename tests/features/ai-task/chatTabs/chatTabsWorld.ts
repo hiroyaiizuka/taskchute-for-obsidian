@@ -12,10 +12,12 @@ import type { SharedChat, SharedChatStore } from '@/features/ai-task/chat/Shared
 import { AiRunSessionStateStore } from '@/features/ai-task/services/AiRunSessionStateStore'
 import { AiTaskManager, type AiTaskManagerDeps } from '@/features/ai-task/services/AiTaskManager'
 import { AgentSessionHistory } from '@/features/ai-task/sessions/AgentSessionHistory'
+import { cursorSessions } from '@/features/ai-task/sessions/cursorSessions'
 import type { AgentSessionSource, SessionFileSystem } from '@/features/ai-task/sessions/AgentSessionTypes'
 import { SessionArchiveStore } from '@/features/ai-task/sessions/SessionArchiveStore'
 import type { AiTaskHost } from '@/features/ai-task/types'
 import { ChatView, type ChatViewHost } from '@/features/ai-task/ui/chat/ChatView'
+import { drawBotChats } from '@/features/bot/ui/botChatRows'
 import type { TaskChuteSettings } from '@/types'
 import { FakeAcpClient, READY } from '../chat/fakeAcpClient'
 import { forgetElements } from './fakeObsidian'
@@ -71,7 +73,9 @@ export class AgentProcess extends FakeAcpClient {
   async newSession(): Promise<string> {
     await super.newSession()
     this.isNew = true
-    this.session = { id: `new-${this.world.processes.indexOf(this) + 1 || this.world.processes.length}`, host: this.host, said: [], at: Date.now(), cwd: this.cwd }
+    const number = this.world.processes.indexOf(this) + 1 || this.world.processes.length
+    const id = this.host === 'cursor' ? `12345678-1234-4321-8765-${String(number).padStart(12, '0')}` : `new-${number}`
+    this.session = { id, host: this.host, said: [], at: Date.now(), cwd: this.cwd }
     this.world.sessions.set(this.session.id, this.session)
     return this.session.id
   }
@@ -128,10 +132,22 @@ export class AgentProcess extends FakeAcpClient {
 export class Pane {
   readonly view: ChatView & { unload(): void }
 
-  constructor(world: World, host: ChatViewHost, readonly isMiddle = false) {
-    this.view = new ChatView({ app: host.app } as unknown as WorkspaceLeaf, host, isMiddle ? { id: world.botId, room: BOT } : undefined)
+  readonly list = document.createElement('div')
+  private folded = false
+
+  private drawList(): void {
+    this.list.empty()
+    drawBotChats(this.list.createDiv(), this.view, this.folded, () => {
+      this.folded = !this.folded
+      this.drawList()
+    })
+  }
+
+  constructor(private readonly world: World, host: ChatViewHost, readonly isMiddle = false) {
+    this.view = new ChatView({ app: host.app } as unknown as WorkspaceLeaf, host, isMiddle ? { ...world.bot, currentBot: () => world.bot, chatsChanged: () => this.drawList() } : undefined)
     Object.defineProperty(this.el, 'clientWidth', { get: () => (world.isNarrow ? 400 : 800) })
     void this.view.onOpen()
+    if (isMiddle) this.drawList()
     // "This screen" lists nothing beside a screen that is not of TaskChute.
     this.el.querySelectorAll<HTMLElement>('.ai-chat__list-tab')[1]?.click()
   }
@@ -162,7 +178,7 @@ export class Pane {
     return Array.from(this.el.querySelectorAll<HTMLElement>(tab), (el) => ({
       id: el.dataset['tab'] ?? el.dataset['chat'] ?? '',
       name: el.querySelector(`${tab}-name`)?.textContent ?? '',
-      isTerminal: el.querySelector('.ai-chat__open-tab-icon') !== null,
+      isTerminal: this.isMiddle ? !!this.world.shellOf(el.dataset['chat'] ?? '') : el.querySelector('.ai-chat__open-tab-icon') !== null,
       button: el.querySelector<HTMLElement>(button) ?? undefined,
       close: el.querySelector<HTMLElement>(`${tab}-close`) ?? undefined,
     }))
@@ -212,6 +228,9 @@ export class World {
   readonly processes: AgentProcess[] = []
   readonly sessions = new Map<string, Session>()
   readonly waits: Wait[] = []
+  readonly botUpdates = new Set<() => void>()
+  hasTerminalTabs: (id: string) => boolean = () => true
+  readonly botTerminals = new Set<string>()
   readonly copied: string[] = []
   /** The last of these is the one the person is at. */
   readonly panes: Pane[] = []
@@ -221,6 +240,11 @@ export class World {
   isNarrow = false
   /** What was said in the past chats can be read from the agents' files. */
   canRead = false
+  oldRoomOccupied = true
+  rename!: (file: { path: string }, old: string) => void
+  reopenBotThread(): void {
+    this.storage.set('taskchute-plus.bot-chat-tabs.v1', { [this.bot.id]: { ids: ['bot-run'], active: 'bot-run' } })
+  }
   /** The action whose waits are kept until they are answered. */
   holding: string | null = null
   private readonly storage = new Map<string, unknown>()
@@ -237,7 +261,9 @@ export class World {
     outputs: [],
   }
 
-  constructor() {
+  bot = { id: this.botId, room: BOT, createdAt: '2025-12-01' }
+
+  constructor(private readonly hosts = HOSTS, private readonly instructions = 'You are a coach.') {
     jest.clearAllTimers()
     jest.setSystemTime(NOW)
     // The shared mock of `setIcon` remembers every element it was given.
@@ -380,7 +406,7 @@ export class World {
 
   private host(): ChatViewHost {
     const { app } = this
-    const settings = { aiTaskEnabled: true, aiTaskEnabledHosts: HOSTS, aiTaskDefaultHost: 'claude' } as unknown as TaskChuteSettings
+    const settings = { aiTaskEnabled: true, aiTaskEnabledHosts: this.hosts, aiTaskDefaultHost: 'claude' } as unknown as TaskChuteSettings
     return {
       app,
       recordsFolder: () => 'TaskChute/Log',
@@ -400,7 +426,13 @@ export class World {
       createProject: () => undefined,
       openNote: () => undefined,
       editProject: () => undefined,
-      bots: () => ({ host: () => undefined, name: (room) => (room === BOT ? 'Coach' : undefined), lastRun: () => '', drawBlock: () => undefined }),
+      bots: () => ({
+        hasTerminalTabs: id => this.hasTerminalTabs(id),
+        onBotsChanged: listener => {
+          this.botUpdates.add(listener)
+          return () => this.botUpdates.delete(listener)
+        },
+        host: () => undefined, name: (room) => (room === BOT && this.oldRoomOccupied ? 'Coach' : undefined), lastRun: () => '', drawBlock: () => undefined }),
       sharedChats: () => ({ list: () => [this.far], onChange: () => () => undefined }) as unknown as SharedChatStore,
     }
   }
@@ -428,7 +460,14 @@ export class World {
     const unused = { start: () => { throw new Error('Not of this test') } }
     const deps: AiTaskManagerDeps = {
       app: {
-        vault: { cachedRead: () => Promise.resolve(''), adapter: { getBasePath: () => VAULT } },
+        vault: {
+          cachedRead: () => Promise.resolve(''), adapter: { getBasePath: () => VAULT },
+          on: (_event, callback) => {
+            this.rename = callback as typeof this.rename
+            return {}
+          },
+          offref: () => undefined,
+        },
         metadataCache: { getFileCache: () => null },
         // As in Obsidian, where it is one app: what was being written is read as the manager starts.
         ...storage,
@@ -464,7 +503,7 @@ export class World {
         getShellPath: () => '/bin/zsh',
         probeShellForeground: this.broker.probe,
       },
-      sessionHistory: new AgentSessionHistory(this.disk(), new Map(HOSTS.map((host) => [host, this.sourceOf(host)])), new SessionArchiveStore(storage)),
+      sessionHistory: new AgentSessionHistory(this.disk(), new Map(this.hosts.map((host) => [host, this.sourceOf(host)])), new SessionArchiveStore(storage)),
       sessionState: new AiRunSessionStateStore(storage),
       chatThreads: new ChatThreadStore(storage),
       chatOriginProvider: {
@@ -475,13 +514,19 @@ export class World {
         },
         getBotInstructions: async () => {
           await this.wait('instructions')
-          return 'You are a coach.'
+          return this.instructions
         },
       },
     }
     const manager = new AiTaskManager(deps)
+    const start = manager.startAgentSession.bind(manager)
+    // A delayed switch used to wait for the other pane's instructions.
+    // With an independent chat, hold its launch instead.
+    manager.startAgentSession = async (options) => {
+      if (options.bot && this.holding === 'new:codex' && !await this.wait('start')) throw new Error('No agent')
+      return start(options)
+    }
     const resume = manager.resumeAgentSession.bind(manager)
-    // Of a chat with a Bot nothing is waited for before.
     manager.resumeAgentSession = async (options) => {
       if (!(await this.wait('start'))) throw new Error('No agent')
       return resume(options)
@@ -490,21 +535,31 @@ export class World {
   }
 
   private disk(): SessionFileSystem {
+    const meta = (path: string) => {
+      const id = /^\/home\/person\/\.cursor\/acp-sessions\/([^/]+)\/meta\.json$/u.exec(path)?.[1]
+      const session = id && this.sessions.get(id)
+      return session && session.host === 'cursor' ? JSON.stringify({ schemaVersion: 1, cwd: session.cwd }) : ''
+    }
     return {
       homeDirectory: () => '/home/person',
       listEntries: () => Promise.resolve([]),
       stat: async (path) => {
+        if (path.endsWith('/meta.json')) {
+          const size = meta(path).length
+          return size ? { size, mtimeMs: 1, isDirectory: false } : null
+        }
         const isFile = path.endsWith('.jsonl')
         // Asked of a file only right before its chat is opened.
         if (isFile && !(await this.wait('file'))) return null
         const { said = [] } = this.sessions.get(path.slice('/sessions/'.length, -'.jsonl'.length)) ?? {}
         return { size: said.length + 1, mtimeMs: 1, isDirectory: !isFile }
       },
-      readRange: () => Promise.resolve(''),
+      readRange: (path, offset, length) => Promise.resolve(meta(path).slice(offset, offset + length)),
     }
   }
 
   private sourceOf(host: AiTaskHost): AgentSessionSource {
+    if (host === 'cursor') return cursorSessions
     const pathOf = (id: string): string => `/sessions/${id}.jsonl`
     return {
       listFiles: async () => {

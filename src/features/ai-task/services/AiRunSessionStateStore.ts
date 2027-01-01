@@ -385,6 +385,11 @@ function normalizeRecord(value: unknown): AiRunRecord | null {
     }
   }
 
+  const origin = source.origin
+  if (mode === 'chat' && !taskPath && origin && typeof origin === 'object' &&
+      'role' in origin && origin.role === 'coordinator' && 'project' in origin && typeof origin.project === 'string') {
+    record.origin = { role: 'coordinator', project: origin.project }
+  }
   const turns = mode === 'headless' ? normalizeTurns(source.turns) : undefined
   if (turns) record.turns = turns
   record.undelivered = normalizeUndelivered(source.undelivered)
@@ -420,6 +425,15 @@ function normalizeRecord(value: unknown): AiRunRecord | null {
     /^[A-Za-z0-9._:-]{1,256}$/u.test(terminalSessionId)
   ) {
     record.terminalSessionId = terminalSessionId
+    const bot = source.terminalBotId
+    // Never clip or trim an identifier into a match with another Bot.
+    if (
+      host === 'shell' && mode === 'terminal' && ACTIVE_STATUSES.has(status) &&
+      source.terminalSessionId === id &&
+      typeof bot === 'string' && bot.length > 0 && bot.length <= 256 && bot.trim() === bot
+    ) {
+      record.terminalBotId = bot
+    }
   }
   assignString('logNotePath')
   assignString('errorMessage', 8 * 1024)
@@ -880,10 +894,10 @@ export class AiRunSessionStateStore {
       saved.taskId === record.taskId && saved.startedAt === record.startedAt && !saved.viewClosed
   }
 
-  matchesThread(owner: Owner): boolean {
+  matchesThread(owner: Owner, role?: 'coordinator'): boolean {
     if (!owner.sessionId) return false
     const t = new ChatThreadStore(this.storage).find(owner.host, owner.sessionId)
-    return !!t && t.id === owner.runId && t.task === owner.taskPath &&
+    return !!t && (!role || t.role === role) && t.id === owner.runId && t.task === owner.taskPath &&
       t.project === owner.project && t.bot === owner.bot
   }
 

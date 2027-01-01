@@ -32,8 +32,8 @@ Preconditions: the license is stubbed, and AI tasks are turned on by code unless
 - **Turn AI off.** Press `Enable AI tasks` while a command runs in a [terminal](./terminal.md). Run `npm run test:e2e -- specs/ai-pane/terminal-tabs.spec.ts -g "turning AI off asks first"`. After `Cancel` AI is still on, and after `Stop and turn off` it is off.
 - **Hear about an old installer.** Partly by code: the spec tells the plugin which Electron it runs on. Press `Enable AI tasks`, press `Open the download page`, then turn AI off again. Run `npm run test:e2e -- specs/settings/show-old-installer.spec.ts`. In English and Japanese, with an old one the note comes right under the switch, is found by the settings search, and goes away with AI off. The button asks for `https://obsidian.md/download`; the spec opens no browser. With a new one there is no note.
 - **Not covered yet: `Default AI` itself, and going on after turning AI on.** The installer spec presses the switch, but no spec turns AI on that way and then uses it. `Default AI` is only read, after an agent was switched off.
-- **Not covered yet: `Default model` and `Default effort`.** No spec uses these lists. `specs/tree/browse-goal-tree.spec.ts` writes a default model by code and sees it reach the agent, see [Work on a goal or project with AI](./goal-sessions.md).
-- **Not covered yet: model and effort of one task or chat.** No spec saves a task with a picked model, sets `Reasoning mode:`, sees a list that cannot be fetched, or changes model or effort under the chat's box.
+- **Not covered yet: `Default model` and `Default effort`.** No spec uses these lists. `specs/tree/browse-goal-tree.spec.ts` writes a default model by code and sees it reach the agent, see [Work on a goal or project with AI](./goal-sessions.md). A new chat should start with them too. Only `tests/features/ai-task/chat/chat-model-picker.test.ts` checks that.
+- **Not covered yet: model and effort of one task.** No spec saves a task with a picked model, sets `Reasoning mode:`, or sees a list that cannot be fetched. Those of a chat are in [Chat with an AI](./ai-chat.md).
 - **Not covered yet: the rest of the setup window and the cards.** Its tabs, `Sign in`, `Cancel`, `How to install` and `Copy`, an agent that is too old, a sign-in that fails, `Check again` on the card, and `Choose its place` from the chat. No spec presses `Check` on Codex, or `Browse`.
 
 ## Gotchas
@@ -42,4 +42,4 @@ Preconditions: the license is stubbed, and AI tasks are turned on by code unless
 - `Check` starts the agent, so give it 30 seconds. It cannot be pressed while AI tasks are off.
 - `Start` and `Sign-in` stay without a word until the programs above them are all found.
 - Settings can open in a window of their own. Look for the page that opened before you look for the rows.
-- The default model and effort fill in a new AI task and the AI menu of goals. A `New chat` does not take them.
+- The default model and effort fill in a new AI task, the AI menu of goals and a new chat, also with a Bot. A default effort without a default model is not used in a chat.

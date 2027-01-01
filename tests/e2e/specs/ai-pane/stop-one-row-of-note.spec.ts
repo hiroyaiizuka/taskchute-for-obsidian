@@ -8,6 +8,8 @@ import { readJsonFile } from "../../helpers/readJsonFile"
 // The same note can be timed on two days, and its AI belongs to one of them.
 const NOTE = `${TASK_FOLDER}/Write plan.md`
 const YESTERDAY_ROW = "yesterday-row"
+// Without it the plugin gives the note an ID after ▶, and cannot tell that yesterday's timer is of this note.
+const TASK_ID = "tc-task-write-plan"
 
 const runningTaskFile = (vaultDir: string) => path.join(vaultDir, "TaskChute", "Logs", "running-task.json")
 
@@ -19,7 +21,7 @@ async function timerIds(vaultDir: string): Promise<string[]> {
 async function createNote(page: Page): Promise<void> {
   const note = [
     "---", "tags:", "  - task", `target_date: "${await todayKey(page)}"`,
-    "ai_task: true", "ai_task_host: claude", "---", "", "## Prompt", "", "Write it.", "",
+    `taskId: ${TASK_ID}`, "ai_task: true", "ai_task_host: claude", "---", "", "## Prompt", "", "Write it.", "",
   ].join("\n")
   await page.evaluate(
     async ([folder, file, data]) => {
@@ -46,7 +48,7 @@ async function addYesterdayTimer(page: Page, vaultDir: string): Promise<void> {
   const start = new Date(Date.now() - 24 * 60 * 60 * 1000)
   const date = `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, "0")}-${String(start.getDate()).padStart(2, "0")}`
   const timers = await readJsonFile<unknown[]>(runningTaskFile(vaultDir))
-  const timer = { date, taskTitle: "Write plan", taskPath: NOTE, startTime: start.toISOString(), slotKey: "none", instanceId: YESTERDAY_ROW }
+  const timer = { date, taskTitle: "Write plan", taskPath: NOTE, taskId: TASK_ID, startTime: start.toISOString(), slotKey: "none", instanceId: YESTERDAY_ROW }
   const data = JSON.stringify([...timers, timer])
   await page.evaluate((text) => {
     const { vault } = window.app as unknown as { vault: { adapter: { write(path: string, data: string): Promise<void> } } }

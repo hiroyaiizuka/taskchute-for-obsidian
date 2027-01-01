@@ -7,7 +7,7 @@ import { botView } from "../../helpers/bots"
 import { writeFakeAgent } from "../../helpers/fakeAgent"
 import { createNotes } from "../../helpers/vault"
 
-// LEV-816: Command center's project rows have a More menu (View details,
+// LEV-816: Command center's project rows have a More menu (Project details,
 // Open rules, Open memory, Pin/Unpin, Delete), and the project screen brings
 // Tasks, Outputs, Rules & memory (Pro), and Goal together in four tabs without
 // creating missing AI room files just by looking at them.
@@ -31,11 +31,12 @@ async function seedProjectsAndGoal(page: Page): Promise<void> {
   await createNotes(page, {
     "Goals/Open the school.md":
       "---\nstatus: in-progress\n---\n## Purpose\nTeach practical skills\n\n## Success line\n100 students enrolled\n",
+    // A new project goes to the top of the list, so the one made first is below.
+    [`${PROJECTS}/Newsletter.md`]: "---\nstatus: todo\n---\n",
     [`${PROJECTS}/Course site.md`]:
       `---\nstatus: todo\ngoal: "[[Goals/Open the school]]"\nai_instructions: "[[${ROOM_COURSE}/AGENTS]]"\n---\n`,
     [`${ROOM_COURSE}/AGENTS.md`]: "---\ntitle: Rules\n---\nWrite in clear plain sentences.\n",
     [`${ROOM_COURSE}/MEMORY.md`]: "---\ntitle: Memory\n---\n## Added by AI\n- Short examples work best.\n",
-    [`${PROJECTS}/Newsletter.md`]: "---\nstatus: todo\n---\n",
     [`${TASK_FOLDER}/Draft welcome post.md`]: '---\ntags:\n  - task\nproject: "[[Course site]]"\n---\n[[Welcome outline]]\n',
     "Notes/Welcome outline.md": "---\ntitle: Welcome outline\n---\nCourse introduction.\n",
   })
@@ -107,15 +108,15 @@ test.describe("Open project tabs and pin projects from the menu", () => {
     await expect(screen.locator('[data-goal-part="purpose"]')).toContainText("Teach practical skills")
     await expect(screen.locator('[data-goal-part="success-line"]')).toContainText("100 students enrolled")
 
-    // View details switches back to the four-column Tasks board.
-    await chooseProjectMenu(page, "Course site", "View details")
+    // Project details switches back to the four-column Tasks board.
+    await chooseProjectMenu(page, "Course site", "Project details")
     await expect(screen.locator('.project-screen__tabs [data-tab="tasks"]')).toHaveClass(/is-active/)
     await expect(screen.locator(".project-screen__column")).toHaveCount(4)
     await expect(screen.locator(".project-screen__card", { hasText: "Draft welcome post" })).toBeVisible()
 
     await screen.locator('.project-screen__tabs [data-tab="materials"]').click()
     await expect(screen.locator(".project-materials__row", { hasText: "Welcome outline" })).toBeVisible()
-    await chooseProjectMenu(page, "Newsletter", "View details")
+    await chooseProjectMenu(page, "Newsletter", "Project details")
     await expect(screen.locator(".project-screen__title")).toContainText("Newsletter")
     expect(fs.existsSync(path.join(vaultDir, ROOM_NEWSLETTER))).toBe(false)
 

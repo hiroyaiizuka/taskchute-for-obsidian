@@ -19,7 +19,8 @@ Both are kept in `TaskChute/AI/Projects/<project>/`: the instructions in `AGENTS
 - With a project note or its `AGENTS.md` open, run the command `Edit project AI instructions`. The note's `More options` menu and a right-click in the file explorer have the same item.
 - In a new [chat](./ai-chat.md) about a project that has none, press `Write` beside `No instructions yet`. This needs `Enable AI tasks` on.
 - To see whether a task gets them, open `Edit AI task` on its row and unfold `Project AI instructions`.
-- The memory has no button. It grows when an AI task of the project is stopped or its chat is closed. Click the notice, or open `MEMORY.md`.
+- On the left of `Command center`, use `More` on a project and choose `Open rules` or `Open memory`. Both lead to `Rules & memory` on the [project screen](./project-screen.md). Use `Edit rules` to change the instructions or `Open note` to open either existing note. For a missing memory, use `Edit in note` when available.
+- The memory grows when an AI task of the project stops or its chat closes. Click the notice to open `MEMORY.md`.
 
 ## Driving it with Playwright
 

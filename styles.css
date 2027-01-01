@@ -14299,6 +14299,47 @@ body:not(.is-mobile) .ai-chat__composer {
   margin-top: 0;
 }
 
+.bot-view__row > button.bot-view__fold {
+  order: -1;
+  flex: none;
+  width: 22px;
+  height: 24px;
+  padding: 2px;
+}
+
+.bot-view__row.has-chats > .bot-view__open {
+  padding-inline-start: 0;
+}
+
+.bot-view__chats > button {
+  display: flex;
+  gap: var(--size-4-1);
+  justify-content: space-between;
+  width: 100%;
+  height: 26px;
+  padding-block: 0;
+  padding-inline: 32px 8px;
+  background: none;
+  box-shadow: none;
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.bot-view__chats > button:hover {
+  background: var(--background-modifier-hover);
+}
+
+.bot-view__chats > button[aria-current] {
+  background: var(--background-modifier-active-hover);
+  color: var(--text-normal);
+}
+
+.bot-view__time {
+  flex: none;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+
 .bot-view__row {
   display: flex;
   align-items: center;
@@ -14483,13 +14524,13 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
 }
 
 /* A Bot: the chat with it, and beside it what it does. Each scrolls by itself. */
-.bot-view__main.is-bot {
+.bot-view__main:is(.is-bot, .has-threads) {
   gap: 0;
   overflow: hidden;
   padding: 0;
 }
 
-.bot-view__main.is-bot > .bot-view__columns {
+.bot-view__main:is(.is-bot, .has-threads) > .bot-view__columns {
   position: relative;
   display: flex;
   flex: 1 1 auto;
@@ -14504,7 +14545,7 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
 
 .bot-view__columns > .workspace-leaf-content > .view-header,
 .bot-view__columns > .bot-view__shade,
-.bot-view__main.is-bot:not(.is-side-open) > .bot-view__columns > .bot-view__side,
+.bot-view__main:is(.is-bot, .has-threads):not(.is-side-open) > .bot-view__columns > .bot-view__side,
 .bot-view__main.is-bot:not(.is-wide.is-side-open) > .bot-view__columns > .taskchute-resize-handle {
   display: none;
 }
@@ -14530,8 +14571,41 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   background: var(--background-primary);
 }
 
+.bot-view__main.has-threads .project-conversation {
+  min-width: 0;
+  padding: 16px;
+  overflow-wrap: anywhere;
+}
+
+.bot-view__main.has-threads .bot-view__side {
+  flex: 0 0 min(350px, 48%);
+  min-width: 0;
+  border-inline-start: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+}
+
+.bot-view__main.has-threads:not(.is-wide) > .bot-view__bar {
+  display: flex;
+  align-items: center;
+  padding: 8px 16px 0;
+}
+
+.bot-view__threads-toggle {
+  margin-inline-start: auto;
+}
+
+.bot-view__main.is-wide .bot-view__threads-toggle {
+  display: none;
+}
+
+.bot-view__main.has-threads .bot-view__close-side {
+  position: absolute;
+  inset-block-start: 12px;
+  inset-inline-end: 12px;
+}
+
 /* No room beside the chat: a drawer over it. */
-.bot-view__main.is-bot:not(.is-wide) .bot-view__side {
+.bot-view__main:is(.is-bot, .has-threads):not(.is-wide) .bot-view__side {
   position: absolute;
   z-index: 4;
   inset-block: 0;
@@ -14540,7 +14614,7 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   box-shadow: var(--shadow-l);
 }
 
-.bot-view__main.is-bot:not(.is-wide).is-side-open > .bot-view__columns > .bot-view__shade {
+.bot-view__main:is(.is-bot, .has-threads):not(.is-wide).is-side-open > .bot-view__columns > .bot-view__shade {
   position: absolute;
   z-index: 3;
   display: block;
@@ -14548,7 +14622,7 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   background: var(--background-modifier-cover);
 }
 
-.bot-view__main:not(.is-bot:not(.is-wide)) .bot-view__close-side {
+.bot-view__main:not(:is(.is-bot, .has-threads):not(.is-wide)) .bot-view__close-side {
   display: none;
 }
 
@@ -15329,6 +15403,7 @@ body:not(.is-mobile) .bot-view__side .bot-section__fold {
 
   /* As high as the screen, so that its own button stays at the bottom of it. */
   .bot-view__main.is-project,
+  .bot-view__main.has-threads,
   .bot-view__main.is-bot {
     flex: 0 0 100%;
   }
@@ -15574,4 +15649,290 @@ body:not(.is-mobile) .bot-view__side .bot-section__fold {
 
 .ai-chat-model-picker__footer .mod-cta {
   margin-inline-start: auto;
+}
+
+.tc-threads {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  background: var(--background-secondary);
+  color: var(--text-normal);
+  font-size: var(--font-ui-small);
+  line-height: 1.5;
+}
+
+.tc-threads__header {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.tc-threads__header > span {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  height: auto;
+  max-width: 100%;
+  padding: 6px 12px;
+  border-radius: var(--radius-m);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  background: var(--background-modifier-hover);
+  border: 1px solid var(--background-modifier-border);
+  font-weight: var(--font-semibold);
+}
+
+.tc-threads__bar > button,
+.tc-threads__choices > button {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  height: auto;
+  max-width: 100%;
+  padding: 6px 12px;
+  border-radius: var(--radius-m);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.tc-threads__row > button.tc-threads__resolve {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  height: auto;
+  max-width: 100%;
+  padding: 6px 9px;
+  border-radius: var(--radius-m);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  background: transparent;
+  border: 1px solid var(--background-modifier-border);
+  box-shadow: none;
+}
+
+.tc-threads__list {
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 12px 16px;
+  container: tc-threads / inline-size;
+}
+
+.tc-threads__detail {
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 12px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.tc-threads__slot {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.tc-threads__message,
+.tc-threads__feedback:not(:empty) {
+  padding: 8px 12px;
+  overflow-wrap: anywhere;
+}
+
+.tc-threads__requests > div {
+  margin-block-start: 10px;
+}
+
+.tc-threads__permission pre {
+  margin: 6px 0;
+  padding: 8px;
+  background: var(--background-primary);
+  white-space: pre-wrap;
+  user-select: text;
+}
+
+.tc-threads__requests .tc-threads__question,
+.tc-threads__requests .tc-threads__choices {
+  margin-inline-start: 0;
+}
+
+.tc-threads__history {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  white-space: pre-wrap;
+  user-select: text;
+}
+
+.tc-threads__entry {
+  background: var(--background-primary);
+  border-radius: var(--radius-m);
+  padding: 8px 10px;
+}
+
+.tc-threads__activity {
+  grid-column: 2 / -1;
+  color: var(--text-accent);
+  font-size: var(--font-ui-smaller);
+}
+
+.tc-threads__bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tc-threads__choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  grid-column: 1 / -1;
+  margin-inline-start: 24px;
+  overflow-wrap: anywhere;
+  margin-block: 4px;
+}
+
+.tc-threads__bar > button.tc-threads__pin {
+  flex-direction: row-reverse;
+  gap: 6px;
+  --icon-size: 14px;
+}
+
+.tc-threads__pin > span {
+  display: flex;
+}
+
+.tc-threads__title {
+  font-size: var(--font-ui-medium);
+  font-weight: var(--font-semibold);
+}
+
+.tc-threads__status,
+.tc-threads__time,
+.tc-threads__empty {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.tc-threads__summary {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  grid-column: 2 / -1;
+}
+
+.tc-threads__list > details + details {
+  margin-top: 14px;
+}
+
+.tc-threads__list > details > summary {
+  display: flex;
+  gap: 12px;
+  padding: 4px;
+  color: var(--text-muted);
+  font-weight: var(--font-semibold);
+  cursor: var(--cursor);
+  list-style: none;
+}
+
+.tc-threads__list > details > summary:hover {
+  color: var(--text-normal);
+}
+
+.tc-threads__closed[open] .tc-threads__expand,
+.tc-threads__closed:not([open]) .tc-threads__collapse {
+  display: none;
+}
+
+.tc-threads__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 3px 8px;
+  padding: 4px 6px 4px 8px;
+}
+
+.tc-threads__row > button.tc-threads__open {
+  display: grid;
+  grid-template-columns: 12px minmax(0, 1fr) auto;
+  gap: 2px 12px;
+  height: auto;
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+  color: inherit;
+  text-align: start;
+  font: inherit;
+}
+
+.tc-threads__open:hover .tc-threads__name {
+  text-decoration: underline;
+}
+
+.tc-threads__open::before {
+  content: "";
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: var(--color-green);
+  align-self: center;
+}
+
+.tc-threads__working .tc-threads__open::before {
+  box-sizing: border-box;
+  border: 2px solid var(--color-blue);
+  border-bottom-color: transparent;
+  background: transparent;
+}
+
+.tc-threads__closed .tc-threads__open::before {
+  background: var(--text-faint);
+}
+
+.tc-threads__waiting .tc-threads__open::before {
+  background: var(--color-red);
+}
+
+.tc-threads__list > .tc-threads__waiting > summary {
+  color: var(--text-error);
+}
+
+.tc-threads__question {
+  color: var(--text-error);
+  grid-column: 1 / -1;
+  margin-inline-start: 24px;
+  overflow-wrap: anywhere;
+}
+
+.tc-threads__name {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.tc-threads__row > button.tc-threads__resolve:hover {
+  background: var(--background-modifier-hover);
+}
+
+@container tc-threads (max-width: 265px) {
+  .tc-threads__row > button.tc-threads__open {
+    grid-template-columns: 12px minmax(0, 1fr);
+    gap: 2px 6px;
+  }
+
+  .tc-threads__time {
+    grid-column: 2;
+    grid-row: 3;
+  }
+
+  .tc-threads__question,
+  .tc-threads__choices {
+    margin-inline-start: 18px;
+  }
 }

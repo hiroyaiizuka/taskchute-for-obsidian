@@ -58,6 +58,13 @@ export class OpenChatTabs {
     this.set({ ids, active: id })
   }
 
+  /** Keep a blank's position when it gets a run or changes agent. */
+  replace(before: string, after: string): void {
+    if (!this.ids.includes(before) || before === after) return
+    const ids = this.ids.filter(id => id !== after).map(id => id === before ? after : id)
+    this.set({ ids, active: this.active === before ? after : this.active })
+  }
+
   /** The one beside it comes to the front when it was there; after the last one there is a new one. */
   close(id: string): void {
     const at = this.ids.indexOf(id)
@@ -101,8 +108,24 @@ export class OpenChatTabs {
       this.tabs = tabs
       return
     }
+    // Each pane has its own selection. Only apply membership changes to the latest list.
+    const all = this.all()
+    const latest = readTabs(all[this.owner], false)
+    if (latest) {
+      const removed = this.ids.filter(id => !tabs.ids.includes(id))
+      const added = tabs.ids.filter(id => !this.ids.includes(id) && id !== NEW_CHAT)
+      const at = latest.ids.findIndex(id => removed.includes(id))
+      const ids = latest.ids.filter(id => id !== NEW_CHAT && !removed.includes(id) && !added.includes(id))
+      ids.splice(at < 0 ? ids.length : at, 0, ...added)
+      if (!ids.length) ids.push(NEW_CHAT)
+      const active = this.active !== tabs.active && ids.includes(tabs.active) ? tabs.active :
+        ids.includes(latest.active) ? latest.active : ids[Math.max(0, Math.min(at, ids.length - 1))]
+      const blanks = latest.blanks
+      if (blanks) for (const id of removed) delete blanks[id]
+      all[this.owner] = { ids, active, blanks }
+    } else all[this.owner] = tabs
+    this.app.saveLocalStorage(STORAGE_KEY, all)
     this.tabs = tabs
-    this.app.saveLocalStorage(STORAGE_KEY, { ...this.all(), [this.owner]: tabs })
   }
 
   private all(): Record<string, unknown> {

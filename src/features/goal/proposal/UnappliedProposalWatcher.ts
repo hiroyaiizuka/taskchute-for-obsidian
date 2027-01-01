@@ -1,4 +1,5 @@
 import { t } from '@/i18n'
+import { isAmbiguousFolderError } from '@/services/folderNames'
 import { includeSessionWrites, proposalStateFor } from './proposalState'
 import { parseAiProposal } from './AiProposal'
 import {
@@ -58,6 +59,9 @@ export function watchUnappliedProposals(plugin: ProposalHost): () => void {
       if (!(await adapter.exists(path))) throw new ReviewError(t('goals.proposal.changed'))
       preview = await importer.preview()
     } catch (error) {
+      if (isAmbiguousFolderError(error) && error.kind === 'task' && plugin.pathManager.hasConflictingFolders('task')) {
+        return finish()
+      }
       preview = error instanceof ReviewError ? error.message
         : error instanceof InstructionsNotReplaceableError ? t('goals.proposalConfirm.notReplaceable', undefined, { path: error.path })
         : t('goals.proposal.unreadable')
