@@ -733,3 +733,57 @@ test('switching a running blank Home in two panes starts only one replacement', 
   expect(world.processes.map(agent => [agent.host, agent.isAlive])).toEqual([['claude', false], ['codex', true]])
   expect(sent()).toEqual([])
 })
+
+async function useBotAi(p: Pane, ai: typeof AI_TASK_HOSTS[number]) {
+  const host = p.view['host']
+  const bots = { ...host.bots!()!, host: () => ai }
+  host.bots = () => bots
+  for (const update of world.botUpdates) update()
+  await pass()
+}
+
+test('Home follows a change of the Bot AI before the first message, keeping its attachments', async () => {
+  const p = await open()
+  await picture(p)
+  await useBotAi(p, 'codex')
+  expect(p.find('.ai-chat-model-picker__trigger')!.getAttribute('aria-label')).toContain('Codex')
+  expect(images(p)).toBe(1)
+  expect(world.processes).toHaveLength(0)
+  await send(p, 'with picture')
+  expect(world.processes.map(a => a.host)).toEqual(['codex'])
+  expect(sent()).toEqual(['with picture'])
+})
+
+test('a Home AI picked in the composer takes precedence over the Bot setting', async () => {
+  const p = await open()
+  await pickAi(p, 'codex')
+  write(p, '/plan')
+  await useBotAi(p, 'cursor')
+  expect(p.input?.value).toBe('/plan')
+  await send(p, 'chosen')
+  expect(world.processes.map(a => a.host)).toEqual(['codex'])
+})
+
+test('a Bot AI change leaves an unsent draft once and starts the new AI on the next edit', async () => {
+  const p = await open()
+  write(p, 'first')
+  await pass()
+  await useBotAi(p, 'codex')
+  expect(p.input?.value).toBe('first')
+  expect(world.processes.filter(a => a.isAlive)).toHaveLength(0)
+  write(p, 'first edit')
+  await pass()
+  expect(world.processes.filter(a => a.isAlive).map(a => a.host)).toEqual(['codex'])
+  expect(sent()).toEqual([])
+})
+
+test('a Bot AI change while Home is in the background applies on return', async () => {
+  const p = await open()
+  write(p, '/plan')
+  await add(p)
+  await useBotAi(p, 'codex')
+  await toHome(p)
+  expect(p.input?.value).toBe('/plan')
+  expect(p.find('.ai-chat-model-picker__trigger')!.getAttribute('aria-label')).toContain('Codex')
+  expect(world.processes).toHaveLength(0)
+})

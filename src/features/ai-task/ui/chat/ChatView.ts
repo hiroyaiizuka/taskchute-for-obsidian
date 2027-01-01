@@ -335,7 +335,7 @@ function shareLaunch(manager: AiTaskManager, tab: PaneChat, host: AiTaskHost, se
 /** By the Bot's id: another Bot can be looked at in between. */
 const draftsOf = new Map<string, Map<string, ChatDraft>>()
 /** The last Home launch can end before the manager has a thread for it. */
-const homeLaunch = new WeakMap<Map<string, ChatDraft>, { id: string; host: AiTaskHost }>()
+const homeLaunch = new WeakMap<Map<string, ChatDraft>, { id: string; host: AiTaskHost; picked: boolean }>()
 
 function joinInputs(first?: ChatDraft, second?: ChatDraft): ChatDraft | undefined {
   if (!first || !second) return first ?? second
@@ -484,6 +484,7 @@ export class ChatView extends ItemView {
     const unwatchBots = this.host.bots?.()?.onBotsChanged?.(() => {
       if (!openViews.has(this)) return
       this.followTerminals()
+      this.refreshHomeAi()
       this.drawTabs()
     })
     if (unwatchBots) this.register(unwatchBots)
@@ -1540,6 +1541,21 @@ export class ChatView extends ItemView {
     return (this.onlyBot && this.host.bots?.()?.host(this.onlyBot.room)) ?? resolveDefaultAiHost(this.host.settings())
   }
 
+  private refreshHomeAi(): void {
+    const id = this.home?.id
+    const tab = this.chatTab
+    const chat = this.conversation
+    if (!id || this.openTabs?.active !== id || !tab || !chat || this.terminal || !this.manager) return
+    const launch = homeLaunch.get(this.drafts)
+    if (!tab.local && launch?.id !== id) return
+    if (launch?.id === id && launch.picked) return
+    const host = this.defaultBotHost()
+    if (host === tab.host || hasMessages(chat) || chat.undelivered || chat.phase.kind === 'working' ||
+        tab.resuming || tab.local?.starting || tab.local?.submitted.length ||
+        this.manager.getChatThreads()?.list().some(thread => thread.id === id)) return
+    this.replaceInput(id, this.newHomeId(), { host, runId: tab.runId })
+  }
+
   private showTabs(room: string): void {
     const { ids } = this.coordinators()
     for (const id of this.openTabs?.ids ?? []) if (ids.has(id)) this.openTabs?.close(id)
@@ -1596,11 +1612,17 @@ export class ChatView extends ItemView {
     }
     if (id.startsWith('new:') && this.onlyBot) {
       const host = AI_TASK_HOSTS.find(agent => id.startsWith(`new:${agent}:`))
-      if (host) return this.showBotInput(id, host)
+      if (host) {
+        this.showBotInput(id, host)
+        if (!this.isFollowing) this.refreshHomeAi()
+        return
+      }
     }
     const run = this.runOf(id)
-    if (run) this.openRun(run.id)
-    else {
+    if (run) {
+      this.openRun(run.id)
+      if (!this.isFollowing) this.refreshHomeAi()
+    } else {
       this.leaveChat()
       this.closeViewed()
       this.openTabs?.show(id)
@@ -1695,6 +1717,11 @@ export class ChatView extends ItemView {
     if (wasHome && !this.home.replace(before, after)) {
       new Notice(t('aiChat.unsent.readFailed'))
       return
+    }
+    if (wasHome && blank) {
+      const launch = homeLaunch.get(this.drafts)
+      const picked = !!blank.selection || (launch?.id === before && launch.picked)
+      homeLaunch.set(this.drafts, { id: after, host: blank.host, picked })
     }
     const parked = this.takeInput(before)
     const views = wasHome ? this.botViews() : [this]
@@ -2190,7 +2217,10 @@ export class ChatView extends ItemView {
     tab.replaces = undefined
     if (local.pendingSettings) chat.setWantedSettings(local.pendingSettings)
     if (pane.onlyBot) {
-      if (tab.id === pane.home?.id) homeLaunch.set(pane.drafts, { id: record.id, host: tab.host })
+      if (tab.id === pane.home?.id) {
+        const launch = homeLaunch.get(pane.drafts)
+        homeLaunch.set(pane.drafts, { id: record.id, host: tab.host, picked: launch?.id === tab.id && launch.picked })
+      }
       pane.replaceInput(tab.id, record.id)
     }
     tab.local = undefined
