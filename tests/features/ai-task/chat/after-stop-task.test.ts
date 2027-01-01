@@ -1226,4 +1226,64 @@ describe('after checking a task connection', () => {
     expect(kept.filter(text => text === 'Waiting')).toHaveLength(opens ? 0 : 1)
     expect(sent()).toEqual([])
   })
+
+  async function chooseFullAccess() {
+    const preview = days.app.agents.at(-1)!
+    preview.configOptions = [{
+      id: 'mode', name: 'Mode', type: 'select', category: 'mode', currentValue: 'default',
+      options: [{ value: 'default', name: 'Manual' }, { value: 'bypassPermissions', name: 'Bypass permissions' }],
+    }]
+    preview.events.onConfig?.(preview.configOptions)
+    await drawn()
+    await press('Manual')
+    document.querySelector<HTMLButtonElement>('.ai-chat-mode__row:last-child')!.click()
+    await press('Allow everything', document.body)
+  }
+
+  test.each(['empty', 'start', 'open', 'sign in', 'permission'])('a failed restart returns one draft and revokes full access without recording work (%s)', async reason => {
+    const resume = await check()
+    await chooseFullAccess()
+    const before = work()
+    const original = rowsAndNote()
+    expect(el().querySelector('.ai-chat-mode__trigger')?.textContent).toBe('Bypass permissions')
+    if (reason === 'empty') resume.mockResolvedValueOnce(undefined)
+    if (reason === 'start') jest.spyOn(FakeAcpClient.prototype, 'start').mockRejectedValueOnce(new Error('offline'))
+    if (reason === 'open') jest.spyOn(FakeAcpClient.prototype, 'resumeSession').mockRejectedValueOnce(new Error('gone'))
+    if (reason === 'sign in') jest.spyOn(FakeAcpClient.prototype, 'resumeSession').mockRejectedValueOnce(new AcpAuthRequiredError('sign in', []))
+    await write('Keep this once')
+    expect(resume).toHaveBeenCalledTimes(1)
+    expect(rowsAndNote()).toEqual(original)
+    expect(work()).toEqual(before)
+    expect(sent()).toEqual([REQUEST])
+    expect(pane.input.value).toBe('Keep this once')
+    expect(waiting()).toEqual([])
+    expect(el().querySelector('.ai-chat-mode__trigger')?.textContent).toBe('Permissions: Unconfirmed — select again')
+  })
+
+  test('stopping Send now during a permission change keeps the selected copy only in the queue', async () => {
+    Object.defineProperty(FakeAcpClient.prototype, 'currentSessionId', { configurable: true, get: () => 'session-1' })
+    const resume = await check(true)
+    const before = work()
+    const queued = rows().map(textOf)
+    expect(queued).toEqual(['First', 'Waiting'])
+    let release!: () => void
+    const wait = new Promise<void>(resolve => { release = resolve })
+    const apply = FakeAcpClient.prototype.setConfigOption
+    jest.spyOn(FakeAcpClient.prototype, 'setConfigOption').mockImplementationOnce(async function (this: FakeAcpClient, id, value) {
+      await wait
+      await apply.call(this, id, value)
+    })
+    await chooseFullAccess()
+    await sendNow('Waiting')
+    el().querySelector<HTMLButtonElement>('.ai-chat__send[aria-label="Stop"]')!.click()
+    release()
+    await drawn()
+    expect(resume).not.toHaveBeenCalled()
+    expect(sent()).toEqual([REQUEST, 'First'])
+    expect(rows().map(textOf)).toEqual(queued)
+    expect(pane.input.value).toBe('')
+    expect(el().querySelector('.ai-chat-mode__trigger')?.textContent).toBe('Permissions: Unconfirmed — select again')
+    expect(days.timers()).toEqual([])
+    expect(work()).toEqual(before)
+  })
 })
