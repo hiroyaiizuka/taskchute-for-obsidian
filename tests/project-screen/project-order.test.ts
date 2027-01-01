@@ -353,6 +353,7 @@ type Fixture = ReturnType<typeof fixture>
 async function open(f: Fixture) {
   const service = {
     store: { loaded: true, bots: [], waiting: () => 0, onChange: () => () => undefined },
+    runner: { waitingCount: () => 0 },
     chats: { canOpen: false },
   }
   const view = new BotView({ app: f.app } as never, f.plugin, service as never, jest.fn())
@@ -1084,6 +1085,7 @@ const conflictVault =
 
     const service = {
       store: { loaded: true, bots: [], waiting: () => 0, onChange: () => () => undefined },
+      runner: { waitingCount: () => 0 },
       chats: { canOpen: false },
     }
     const view = new BotView({ app } as never, plugin, service as never, jest.fn())

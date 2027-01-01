@@ -38,7 +38,7 @@ export function createScreenButtons(
     const button = add('bots', 'tower-control', t('bot.screen', 'Command center'), () => openBotScreen(plugin))
     if (button) {
       const badge = button.createSpan({ cls: 'bot-badge' })
-      const draw = (): void => drawBadge(badge, bots.store.waiting())
+      const draw = (): void => drawBadge(badge, bots.runner.waitingCount())
       draw()
       onRemove(bots.store.onChange(draw))
     }
