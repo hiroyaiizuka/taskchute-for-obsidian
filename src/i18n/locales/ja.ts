@@ -1978,6 +1978,7 @@ export const ja = {
     readTool: "「{name}」を読む",
     message: "{agent} にメッセージ",
     messageBot: "Bot に話しかける",
+    botGreeting: "何から始めますか？",
     messageLater: "{agent} の処理が終わったら送ります",
     send: "送信",
     stop: "停止",
@@ -2138,7 +2139,11 @@ export const ja = {
     copy: "コピー",
     copied: "コピーしました",
   },
+  projectConversation: {
+    greeting: "何を進めますか？",
+  },
   threadPanel: {
+    noActive: "進行中のスレッドはありません。",
     title: "スレッド",
     working: "作業中",
     resting: "ひと区切り",
@@ -2266,6 +2271,7 @@ export const ja = {
     runs: "前回の実行",
     saveFailed: "保存できませんでした。",
     schedule: {
+      heading: "予定",
       add: "スケジュールを追加",
       addTime: "時刻を追加",
       days: "曜日",
