@@ -858,8 +858,8 @@ export class ChatConversation {
   }
 
   /** A replay can show the picker while the stopped run still owns the queue. */
-  takeQueue(from: ChatConversation, selectionFrom = from): void {
-    this.takeResumePick(selectionFrom)
+  takeQueue(from: ChatConversation, selectionFrom: ChatConversation | null = from): void {
+    if (selectionFrom) this.takeResumePick(selectionFrom)
     if (from === this) return
     const sameSession = this.sessionId_ !== undefined && from.sessionId === this.sessionId_ && from.host === this.host
     // A task that was started anew asks its request by itself.
@@ -1043,6 +1043,9 @@ export class ChatConversation {
       fromDefaults,
     }
     if (this.phase.kind === 'ended') {
+      if (model === '') {
+        this.modelPending = thought_level ? { thought_level, effortSource: this.modelPending.effortSource } : undefined
+      }
       this.changed()
       return
     }

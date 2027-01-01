@@ -409,7 +409,7 @@ describe('ChatModelPicker (LEV-818)', () => {
     pane.contentEl.querySelector<HTMLButtonElement>('.ai-chat-model-picker__trigger')!.click()
     expect(modelTitles()[0]).toBe('Keep this conversation’s model')
     press('[data-model-id=""]')
-    expect(local.pendingSettings?.model).toBe('')
+    expect(local.pendingSettings).toBeUndefined()
   })
 
   test('keeps focus and the scrolled model list when resizing the window', async () => {
@@ -443,6 +443,39 @@ describe('ChatModelPicker (LEV-818)', () => {
     catalog = new AiModelCatalog(app)
     await openHistory()
     expect(modelTitles()).toEqual(['Default model', 'Saved model'])
+  })
+
+  test('opening a live run takes the held message without applying its former owner’s pick', async () => {
+    const { pane, local } = await openHistory()
+    local.showEvents([], undefined, false, [
+      { id: 'old', attempt: 0, text: 'Held', evidence: 'queued', intent: 'stopped' },
+    ])
+    press('[data-effort="high"]')
+    press('[data-model-id="opus"]')
+    await settle()
+    const { chat, clients } = fakeConversation({
+      sessionId: 'past',
+      setUp: client => {
+        client.resumeSession = async () => {
+          client.configOptions = defaultOptionsFor('claude')
+          client.events.onConfig?.(client.configOptions)
+          return { replayed: true }
+        }
+      },
+    })
+    const record: AiRunRecord = {
+      id: 'live', host: 'claude', sessionId: 'past', mode: 'chat', status: 'running',
+      taskPath: '', taskName: '', events: [], startedAt: 1,
+    }
+    runs.set(record.id, { record, chat, clients, calls: [], releaseSession: null })
+    chat.start()
+    await settle()
+    const write = jest.spyOn(clients[0], 'setConfigOption')
+    pane.openRun(record.id)
+    await settle()
+    expect(write).not.toHaveBeenCalled()
+    expect(clients[0].prompts).toHaveLength(0)
+    expect(chat.queue).toMatchObject([{ text: 'Held', isHeld: true }])
   })
 
   test.each(['opening', 'idle', 'refused', 'held'])('applies the past chat pick before its first resumed message (%s)', async (state) => {

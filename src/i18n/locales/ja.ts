@@ -2096,6 +2096,7 @@ export const ja = {
       ask: "続けて",
     },
     applyModel: "適用",
+    keepConversationModel: "この会話のモデルのまま",
     modelsUnavailable: "この AI からモデルの候補が届いていません。別の AI を選べます。",
     modelsLoading: "モデルを取得中…",
     modelsFailed: "モデルの一覧を取得できませんでした。",
