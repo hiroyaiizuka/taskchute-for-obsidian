@@ -14767,6 +14767,7 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   display: none;
 }
 
+.bot-section__title > .tc-section-heading,
 .tc-section-heading {
   display: flex;
   align-items: center;
