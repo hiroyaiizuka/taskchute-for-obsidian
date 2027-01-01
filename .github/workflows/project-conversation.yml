@@ -2,7 +2,7 @@ name: Project conversation in isolated Obsidian
 on:
   push:
     branches: [verify/project-conversation]
-    paths: ['.github/workflows/project-conversation.yml', 'tests/e2e/specs/bots/project-conversation.spec.ts']
+    paths: ['.github/workflows/project-conversation.yml', 'tests/e2e/specs/bots/project-conversation.spec.ts', 'tests/e2e/specs/bots/project-stream.spec.ts']
 permissions:
   contents: read
 env:

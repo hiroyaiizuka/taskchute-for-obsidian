@@ -59,7 +59,6 @@ test("central project stream keeps formatted blocks visible through the last lin
   const turns = chunks.flatMap((chunk, i) => i ? [{ waitMs: 650 }, reply(chunk)] : [reply(chunk)])
   const agent = writeFakeAgent(home!, { turns: [turns] })
   await enableAiTasks(page, agent.cli)
-  await page.setViewportSize({ width: 1440, height: 900 })
   await openTaskChute(page)
   await page.locator('.taskchute-view-root [data-screen="bots"]').click()
   const view = botView(page)
