@@ -1,6 +1,7 @@
 import fs from "node:fs"
 import path from "node:path"
 import type { Page } from "@playwright/test"
+import { parse } from "yaml"
 import { expect, test } from "../../fixtures"
 import {
   PLUGIN_ID,
@@ -75,7 +76,14 @@ test("a task of another day starts, stops, goes on and is undone with no TaskChu
 
   expect(await changeTimer(page, taskPath, { kind: "start" })).toBe("changed")
   expect(await readRunningTaskPaths(vaultDir)).toEqual([taskPath])
-  expect(fs.readFileSync(path.join(vaultDir, taskPath), "utf8")).toContain(today)
+  await expect.poll((): unknown => {
+    const note = fs.readFileSync(path.join(vaultDir, taskPath), "utf8")
+    const parts = note.split(/^---\r?$/m)
+    return parts.length >= 3 ? parse(parts[1]) : null
+  }).toMatchObject({
+    target_date: today,
+    tags: ["task"],
+  })
   expect(await changeTimer(page, taskPath, { kind: "start" })).toBe("unchanged")
 
   expect(await changeTimer(page, taskPath, { kind: "stop" })).toBe("changed")
