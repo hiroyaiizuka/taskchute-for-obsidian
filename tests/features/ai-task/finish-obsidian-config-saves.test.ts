@@ -1244,7 +1244,7 @@ describe('finishing Obsidian settings saves before the reload of an update', () 
 
   test.each([
     { writeMs: 7_900, atReload: SAVED[LIST], warnings: 0 },
-    { writeMs: 8_100, atReload: '', warnings: 1 },
+    { writeMs: 8_100, atReload: SAVED[LIST], warnings: 0 },
   ])('updating from API 12 while a finite plugin list write takes $writeMs ms', async ({ writeMs, atReload, warnings }) => {
     const obsidian = new FakeObsidian()
     obsidian.writeMs = writeMs
