@@ -409,7 +409,7 @@ export class ChatView extends ItemView {
   private restoringTabs?: OpenChatTabs
   private nextLocal = 0
   private readonly home?: BotHomeChat
-  private homeDefault?: AiTaskHost
+  private get homeDefault(): AiTaskHost | undefined { return this.home?.defaultHost }
   private readonly openTabs: OpenChatTabs | null
   /** What was written in the tabs that are not on screen. */
   private readonly drafts: Map<string, ChatDraft>
@@ -427,8 +427,7 @@ export class ChatView extends ItemView {
     if (owner) draftsOf.set(owner, this.drafts)
     this.currentScreen = new CurrentChatScreen(host.app)
     if (onlyBot) {
-      this.homeDefault = this.defaultBotHost()
-      this.home = this.botViews()[0]?.home ?? new BotHomeChat(host.app, onlyBot, this.newHomeId())
+      this.home = this.botViews()[0]?.home ?? new BotHomeChat(host.app, onlyBot, this.newHomeId(), this.defaultBotHost())
     }
     const kind = onlyBot || thread ? this.drafts : host.app
     this.closed = closedTabs.get(kind) ?? new Set()
@@ -1553,12 +1552,17 @@ export class ChatView extends ItemView {
     if (!tab.local && launch?.id !== id) return
     const host = this.defaultBotHost()
     if (this.homeDefault === host) return
-    this.homeDefault = host
-    if (chat.hasPickedSettings || (launch?.id === id && launch.picked)) return
-    if (host === tab.host || hasMessages(chat) || chat.undelivered || chat.phase.kind === 'working' ||
+    const previous = this.home.defaultHost
+    this.home.defaultHost = host
+    if (chat.hasPickedSettings || (launch?.id === id && launch.picked) ||
+        host === tab.host || hasMessages(chat) || chat.undelivered || chat.phase.kind === 'working' ||
         tab.resuming || tab.local?.starting || tab.local?.submitted.length ||
-        this.manager.getChatThreads()?.list().some(thread => thread.id === id)) return
+        this.manager.getChatThreads()?.list().some(thread => thread.id === id)) {
+      if (!this.home.replace(id, id)) this.home.defaultHost = previous
+      return
+    }
     this.replaceInput(id, this.newHomeId(), { host, runId: tab.runId })
+    if (this.home.id === id) this.home.defaultHost = previous
   }
 
   private showTabs(room: string): void {

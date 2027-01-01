@@ -1,8 +1,9 @@
 import type { App } from 'obsidian'
+import { AI_TASK_HOSTS, type AiTaskHost } from '@/features/ai-task/types'
 
 const KEY = 'taskchute-plus.bot-home-chat.v1'
 type Owner = { id: string; createdAt?: string }
-type Home = { botId: string; createdAt?: string; id: string }
+type Home = { botId: string; createdAt?: string; id: string; defaultHost?: AiTaskHost }
 
 function read(app: App): Home[] {
   const value: unknown = app.loadLocalStorage(KEY)
@@ -17,12 +18,14 @@ function read(app: App): Home[] {
 export class BotHomeChat {
   id: string
 
-  constructor(private readonly app: App, private readonly bot: Owner, blank: string) {
+  constructor(private readonly app: App, private readonly bot: Owner, blank: string, public defaultHost: AiTaskHost) {
     this.id = blank
     try {
       const saved = read(app).find(this.owns)
       if (saved) this.id = saved.id
       else this.write(undefined, blank)
+      if (saved?.defaultHost && AI_TASK_HOSTS.includes(saved.defaultHost)) this.defaultHost = saved.defaultHost
+      else if (saved) this.replace(this.id, this.id)
     } catch {
       this.available = false
     }
@@ -46,7 +49,7 @@ export class BotHomeChat {
   private write(before: string | undefined, id: string): void {
     const all = read(this.app)
     if (all.find(this.owns)?.id !== before) throw Error('Home chat changed')
-    const next = { botId: this.bot.id, createdAt: this.bot.createdAt, id }
+    const next = { botId: this.bot.id, createdAt: this.bot.createdAt, id, defaultHost: this.defaultHost }
     this.app.saveLocalStorage(KEY, [...all.filter(home => !this.owns(home)), next])
     if (read(this.app).find(this.owns)?.id !== id) throw Error('Home chat not saved')
   }
