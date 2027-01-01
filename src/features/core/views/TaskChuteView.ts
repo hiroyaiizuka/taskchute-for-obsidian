@@ -201,6 +201,8 @@ interface ActiveHumanStart {
   readonly matchesRow: (row: TaskInstance) => boolean
   dispatchedTimer: string
   movedRow?: TaskInstance
+  /** The start time as edited while the start waits, and the timers it replaced. */
+  edit?: { readonly row: TaskInstance; readonly replaced: readonly string[] }
   cancelled: boolean
 }
 
@@ -2501,8 +2503,11 @@ export class TaskChuteView
   }
 
   private async completeLinkedAiRunOnExit(record: AiRunRecord): Promise<void> {
-    if (this.beforeTimers) await this.waitForRows()
+    const waited = this.beforeTimers && record.instanceId
+    if (waited) await this.waitForRows()
     const target = this.findRunningInstanceForAiRun(record)
+    // Another row of the note may have started its own run during the wait.
+    if (waited && target?.instanceId !== record.instanceId) return
     if (!target || !this.aiTaskLinkSync.partnerOf(target)) return
     // Every mounted leaf hears the same exit; the first that sees each timer
     // finishes it (two leaves on the same day share instanceId; two leaves on
@@ -4368,6 +4373,12 @@ export class TaskChuteView
           )
         } else if (current?.state === 'running' && timerKey(current) === snapshot.dispatchedTimer) {
           startedInstance = current
+        } else if (current?.state === 'running' && activeStart.edit?.replaced.includes(timerKey(current))) {
+          // The list read the timers before the edit was saved.
+          current.startTime = activeStart.edit.row.startTime
+          current.slotKey = activeStart.edit.row.slotKey
+          this.renderTaskList()
+          startedInstance = current
         } else if (
           current?.state === initialState &&
           startSecond(current) === initialStart &&
@@ -4590,6 +4601,7 @@ export class TaskChuteView
             for (const active of this.activeHumanStarts) {
               if (active.dispatchedTimer === previousKey && active.matchesRow(previous)) {
                 active.dispatchedTimer = nextKey
+                active.edit = { row: started, replaced: [...active.edit?.replaced ?? [], previousKey] }
               }
             }
           }

@@ -744,3 +744,147 @@ test('unlinking or moving the task while waiting preserves one timer without lau
     expect.objectContaining({ date: '2026-12-17', startTime: planPressed }),
   )
 })
+
+describe('an AI that ends during a reload leaves the next round of its note alone', () => {
+  let aiPath: string
+
+  /** Robot and Write are at work; a reload then waits before it reads the timers. */
+  async function endDuringReload(ended?: (run: { instanceId?: string }) => void) {
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const restore = view.restoreRunningTaskState.bind(view)
+    jest.spyOn(view, 'restoreRunningTaskState').mockImplementationOnce(async () => {
+      await gate
+      await restore()
+    })
+    const reload = view.reloadTasksAndRestore()
+    await flush()
+    ended?.(app.manager.getActiveRunForTask(aiPath)!)
+    app.children[0].exit(0, null)
+    await flush()
+    app.wait(1)
+    return async () => {
+      release()
+      await reload
+      await flush()
+    }
+  }
+
+  beforeEach(async () => {
+    aiPath = app.linkedRoutine('Robot', 'tc-robot', 'Write')
+    await view.reloadTasksAndRestore()
+  })
+
+  function expectSecondRoundAtWork(instanceId: string) {
+    expect(app.ais().map(([, status]) => status).sort()).toEqual(['running', 'succeeded'])
+    expect(app.children.map(child => child.killed)).toEqual([[], []])
+    expect(app.timers().map(timer => timer.instanceId)).toContain(instanceId)
+    expect(app.log().filter(entry => entry.taskPath === aiPath)).toEqual([
+      expect.objectContaining({ durationSec: 60 }),
+    ])
+  }
+
+  test('played again in the other list', async () => {
+    const other = await app.openView()
+    await app.play(aiPath)
+    await other.reloadTasksAndRestore()
+    app.wait(1)
+    const finish = await endDuringReload()
+    expect(app.row(aiPath, other).state).toBe('done')
+    await (other as unknown as {
+      duplicateAndStartInstance(row: TaskInstance): Promise<void>
+    }).duplicateAndStartInstance(app.row(aiPath, other))
+    await flush()
+    const second = other.taskInstances.find(row => row.task.path === aiPath && row.state === 'running')!
+    await finish()
+    expectSecondRoundAtWork(second.instanceId)
+  })
+
+  test('the first row is stopped and its copy played', async () => {
+    const copy = await app.duplicate(aiPath)
+    await app.play(aiPath)
+    const first = view.taskInstances.find(row => row.task.path === aiPath && row.state === 'running')!
+    const finish = await endDuringReload()
+    const stop = view.stopInstance(first)
+    await flush()
+    const play = view.startInstance(view.taskInstances.find(row => row.instanceId === copy.instanceId)!)
+    await flush()
+    await finish()
+    await Promise.all([stop, play])
+    await flush()
+    expectSecondRoundAtWork(copy.instanceId)
+  })
+
+  test('a run saved without its row number ends no timer after the wait', async () => {
+    await app.play(aiPath)
+    const finish = await endDuringReload(run => { delete run.instanceId })
+    await finish()
+    expect(app.ais()).toEqual([['Robot', 'succeeded']])
+    expect(app.timers().map(timer => timer.taskPath).sort()).toEqual([aiPath, path])
+    expect(app.log()).toEqual([])
+  })
+})
+
+describe('the start time is edited after the reload has read the timers', () => {
+  const timersPath = 'TaskChute/Log/running-task.json'
+  const editStart = (row: TaskInstance, time: string) => (view as unknown as {
+    taskTimeController: { updateRunningInstanceStartTime(inst: TaskInstance, time: string): Promise<void> }
+  }).taskTimeController.updateRunningInstanceStartTime(row, time)
+
+  /** A start pressed while the reload has emptied the list, and that reload held once it has read the timers. */
+  async function startAndReadTimers(beforeRead?: () => Promise<void>) {
+    const log = 'TaskChute/Log/2026-12-tasks.json'
+    app.vault.put(log, '{}')
+    const { vault } = app.vault.app
+    const readFile = vault.read.bind(vault)
+    let read!: () => void
+    const reading = new Promise<void>(resolve => { read = resolve })
+    jest.spyOn(vault, 'read').mockImplementation(async file => {
+      if (file.path === log && !view.taskInstances.length) await reading
+      return readFile(file)
+    })
+    const { ready, finish } = pauseReload()
+    await flush()
+    expect(view.taskInstances).toHaveLength(0)
+    const start = view.startInstance(old)
+    await flush()
+    await beforeRead?.()
+    read()
+    await ready
+    return async () => {
+      await finish()
+      await start
+      await flush()
+    }
+  }
+
+  test('the timer goes on from the edited time and counts as started', async () => {
+    const finish = await startAndReadTimers()
+    expect(app.row(path)).not.toBe(old)
+    await editStart(old, '08:30')
+    await editStart(old, '08:20')
+    await finish()
+    const edited = new Date(2026, 11, 16, 8, 20).toISOString()
+    expect(app.timers().map(timer => timer.startTime)).toEqual([edited])
+    expect(notices()).not.toContain('Failed to start task')
+    expect(notices()).toContain('Started Write')
+    expect(actions).toHaveBeenCalledTimes(1)
+    expect(app.row(path).state).toBe('running')
+    expect(app.row(path).startTime!.toISOString()).toBe(edited)
+    await app.stop(path)
+    expect(app.timers()).toEqual([])
+    expect(app.log()).toEqual([expect.objectContaining({ taskPath: path, durationSec: 2400 })])
+  })
+
+  test('a timer another device put in its place is neither taken over nor removed', async () => {
+    const elsewhere = new Date(2026, 11, 16, 7, 0).toISOString()
+    const finish = await startAndReadTimers(async () => {
+      await editStart(old, '08:30')
+      app.vault.put(timersPath, JSON.stringify([{ ...app.timers()[0], startTime: elsewhere }]))
+    })
+    await finish()
+    expect(app.timers().map(timer => timer.startTime)).toEqual([elsewhere])
+    expect(notices()).not.toContain('Started Write')
+    expect(actions).not.toHaveBeenCalled()
+  })
+})
