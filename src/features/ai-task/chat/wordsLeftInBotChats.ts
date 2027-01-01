@@ -1,16 +1,29 @@
-import type { ChatConversation } from './ChatConversation'
+import type { ChatDraft } from './ChatConversation'
 
-/** By the Bot's id. The chats are gone from every list, and no pane may have been open to take the words. */
-const left = new Map<string, Set<ChatConversation>>()
-
-/** A chat with a Bot is ended for the user, with something in it that they wrote and its agent never got. */
-export function leaveWordsIn(botId: string, conversation: ChatConversation): void {
-  left.set(botId, (left.get(botId) ?? new Set()).add(conversation))
+/** A chat that a schedule opened and ended again before its agent was given anything. */
+export interface UnstartedChat {
+  runId: string
+  /** What the user wrote in it meanwhile. */
+  words?: ChatDraft
 }
 
-/** Those since the last time, for the pane that opens now. A chat gives its words once, so that those a pane took are not among them. */
-export function takeChatsWithWords(botId: string): ChatConversation[] {
-  const chats = [...(left.get(botId) ?? [])]
+/** By the Bot's id, until a pane of that Bot takes them. */
+const left = new Map<string, UnstartedChat[]>()
+const listeners = new Set<() => void>()
+
+export function leaveUnstarted(botId: string, chat: UnstartedChat): void {
+  left.set(botId, [...(left.get(botId) ?? []), chat])
+  for (const listener of [...listeners]) listener()
+}
+
+/** Each is given once. */
+export function takeUnstarted(botId: string): UnstartedChat[] {
+  const chats = left.get(botId) ?? []
   left.delete(botId)
   return chats
+}
+
+export function onUnstarted(listener: () => void): () => void {
+  listeners.add(listener)
+  return () => listeners.delete(listener)
 }

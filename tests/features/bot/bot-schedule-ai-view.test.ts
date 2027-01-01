@@ -79,8 +79,7 @@ const modeOf = (process: AgentProcess): unknown => {
 describe('while a schedule opens its chat', () => {
   test.each(['manual', 'auto', 'skip-permissions'] as const)('the user who talks to the Bot gets a chat of their own (%s)', async (permission) => {
     const { world: w, pane, scheduled, run, goOn } = await opening(permission, true)
-    pane.view['createTab']()
-    await w.pass(300)
+    expect(pane.shown).toBe(pane.view['home']!.id)
     expect(pane.shown).not.toBe(run().chatRunId)
     send(pane.input, 'My own question')
     await w.pass(200)
@@ -114,7 +113,7 @@ describe('while a schedule opens its chat', () => {
     await w.pass(300)
     expect(pane.shown).toBe(run().chatRunId)
     write(pane.input, 'Half a thought')
-    pane.view['createTab']()
+    pane.view['openTab'](pane.view['home']!.id)
     await w.pass(300)
     expect(pane.shown).not.toBe(run().chatRunId)
     expect(pane.input?.value).toBe('')
@@ -142,15 +141,15 @@ describe('while a schedule opens its chat', () => {
   })
 })
 
-describe('who presses "Talk to the bot" never writes in the chat of a schedule', () => {
+describe('who talks to the Bot never writes in the chat of a schedule', () => {
   test.each([
-    ['opening', 'start'],
-    ['opening', 'plus'],
-    ['waiting', 'start'],
-    ['waiting', 'plus'],
-    ['over', 'start'],
-    ['over', 'plus'],
-  ] as const)('while it is %s (%s)', async (stage, button) => {
+    ['opening', 'home'],
+    ['opening', 'new chat'],
+    ['waiting', 'home'],
+    ['waiting', 'new chat'],
+    ['over', 'home'],
+    ['over', 'new chat'],
+  ] as const)('while it is %s (%s)', async (stage, where) => {
     const { world: w, scheduled, run, goOn } = await opening('manual', false)
     // The Bots' screen, which has shown nothing yet.
     w.closePane()
@@ -172,9 +171,8 @@ describe('who presses "Talk to the bot" never writes in the chat of a schedule',
     await w.pass(500)
     const pane = w.pane!
     expect(pane.shown).not.toBe(run().chatRunId)
-    if (button === 'start') pane.view.contentEl.querySelector<HTMLElement>('.ai-chat__start-button')!.click()
     // What "New chat" of the menu does.
-    else pane.view['createTab']()
+    if (where === 'new chat') pane.view['addBotInput']('claude')
     await w.pass(300)
     expect(pane.shown).not.toBe(run().chatRunId)
     send(pane.input, 'My own question')

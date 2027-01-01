@@ -1,6 +1,6 @@
 import { t } from '@/i18n'
 import { agentLabel } from '@/features/ai-task/chat/chatWording'
-import { leaveWordsIn } from '@/features/ai-task/chat/wordsLeftInBotChats'
+import { leaveUnstarted } from '@/features/ai-task/chat/wordsLeftInBotChats'
 import { getEnabledAiHosts } from '@/features/ai-task/config/enabledAgents'
 import { getAiQuotas } from '@/features/ai-task/quota/AiQuotas'
 import { isUsedUp } from '@/features/ai-task/quota/aiQuota'
@@ -84,7 +84,7 @@ export class BotTaskRunner {
       task.isOver = true
       letGo(task)
       // The chats can outlive this, and nothing would check the schedule any more.
-      if (task.chat && !isHandedOver(task.chat.conversation, task.message)) this.holdBack(task.botId, task.chat, task.message)
+      if (task.chat && !isHandedOver(task.chat.conversation, task.message)) this.holdBack(null, task.chat, task.message)
     }
     this.tasks.clear()
   }
@@ -352,12 +352,17 @@ export class BotTaskRunner {
     } else if (conversation.phase.kind === 'idle' || !activeChat(this.plugin.aiTaskManager, chat.record.id)) void this.end(task, 'failed', openingFailureText(conversation))
   }
 
-  /** The schedule's message never reaches the agent. Its chat ends, unless the agent has words of the user: what they wrote stays there to be sent by them. */
-  private holdBack(botId: string, { record, conversation }: TaskChat, message: symbol | undefined): void {
+  /** The schedule's message never reaches the agent. Its chat ends, and what the user wrote there waits in the home chat; where the agent has words of the user, it goes on as theirs. Without a Bot, as the plugin is let go of, they stay in the chat, which is saved. */
+  private holdBack(botId: string | null, { record, conversation }: TaskChat, message: symbol | undefined): void {
     if (message) conversation.withdraw(message)
     if (hasUserWords(conversation, message)) return
-    if (userTookOver(conversation, message)) leaveWordsIn(botId, conversation)
-    this.plugin.aiTaskManager?.stopRun(record.id)
+    if (botId === null) {
+      this.plugin.aiTaskManager?.stopRun(record.id)
+      return
+    }
+    const words = conversation.takeUndelivered()
+    this.plugin.aiTaskManager?.dropUnstarted(record.id)
+    leaveUnstarted(botId, { runId: record.id, words })
   }
 
   /** Writes how it went, and ends its agent unless the user went on with the chat. */
@@ -372,8 +377,8 @@ export class BotTaskRunner {
       const bot = this.store.bot(botId)
       if (bot && botRunId) {
         const said = wasHandedOver && task.isDowngraded ? withDowngradeNote(text) : text
-        // One in which no agent was asked is not kept, unless the user wrote in it.
-        const isKept = wasHandedOver || (!!chat && userTookOver(chat.conversation, message))
+        // One in which no agent was asked anything is gone.
+        const isKept = wasHandedOver || (!!chat && hasUserWords(chat.conversation, message))
         this.unwritten.set(botRunId, { status, text: said, chatRunId: isKept ? chat?.record.id : null })
         await this.writeEnd(bot, botRunId)
       }
@@ -418,7 +423,7 @@ export class BotTaskRunner {
           if (chat && !message) this.plugin.aiTaskManager?.stopRun(chat.record.id)
           if (!this.unwritten.has(run.runId)) {
             // Without its chat nobody knows whether its agent was asked.
-            const isKept = !chat || isHandedOver(chat.conversation, message) || userTookOver(chat.conversation, message)
+            const isKept = !chat || isHandedOver(chat.conversation, message) || hasUserWords(chat.conversation, message)
             this.unwritten.set(run.runId, { status: 'failed', text: '', chatRunId: isKept ? undefined : null })
           }
           await this.writeEnd(bot, run.runId)

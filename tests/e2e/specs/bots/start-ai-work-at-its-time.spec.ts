@@ -92,7 +92,7 @@ test.describe("A Bot does the work of a schedule at its time", () => {
     expect(await task.lookAt(DUE + 1)).toBe("running")
     await expect.poll(() => agent.received().filter(({ method }) => method === "initialize").length, { timeout: 20_000 }).toBe(1)
 
-    await botView(page).getByRole("button", { name: "Talk to the bot" }).click()
+    await botView(page).locator(".ai-chat__input").click()
     const chat = botView(page).locator(".ai-chat")
     await chat.locator("textarea").fill(QUESTION)
     await chat.locator("textarea").press("Enter")

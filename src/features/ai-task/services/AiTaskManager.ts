@@ -1987,6 +1987,9 @@ export class AiTaskManager {
     const { host, sessionId, items } = conversation
     if (!chatThreads || sessionId === undefined || chatThreads.find(host, sessionId)) return
     if (!items.some(({ kind }) => kind === 'user')) return
+    // A schedule can still be held back while its message is prepared, and then leaves no chat. What the user wrote meanwhile is not to be lost with it.
+    if (this.scheduledRuns.has(record) && conversation.queue.length === 0 &&
+        !conversation.deliveries.some(({ handed, evidence }) => handed && evidence !== 'authRefused')) return
     const thread: ChatThread = {
       ...record.origin,
       id: record.id,
@@ -2011,6 +2014,14 @@ export class AiTaskManager {
   isScheduledChat(runId: string): boolean {
     const record = this.runs.get(runId)?.record
     return record !== undefined && this.scheduledRuns.has(record)
+  }
+
+  /** Ends the chat of a schedule whose agent was given nothing. Nothing leads to it any more; what the user wrote there was taken out before. */
+  dropUnstarted(runId: string): void {
+    const run = this.runs.get(runId)
+    const thread = run && this.deps.chatThreads?.find(run.record.host, run.chat?.sessionId)
+    this.stopRun(runId)
+    if (thread?.id === runId) this.deps.chatThreads?.forget(thread)
   }
 
   /** A history send can start a timed run, or continue on its own after ■ released the run. */

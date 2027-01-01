@@ -60,6 +60,10 @@ export class BotChats implements ChatBots {
     return !!bot && !bot.archived
   }
 
+  isOfSchedule(botId: string, chatRunId: string): boolean {
+    return this.store.runs(botId).some((run) => run.aiTask === true && run.chatRunId === chatRunId)
+  }
+
   onBotsChanged(update: () => void): () => void {
     return this.store.onChange(update)
   }

@@ -1,9 +1,8 @@
-import { isDeepStrictEqual } from 'util'
 import { AcpAuthRequiredError } from '@/features/ai-task/acp/AcpClient'
 import type { ChatDraft } from '@/features/ai-task/chat/ChatConversation'
 import type { BotDigest } from '@/features/bot/botDigest'
 import { BotRunner } from '@/features/bot/BotRunner'
-import { AgentProcess } from '@tests/features/ai-task/chatTabs/chatTabsWorld'
+import { AgentProcess, World } from '@tests/features/ai-task/chatTabs/chatTabsWorld'
 import { FakeLocks, MODES, TASK, createHarness, leaveWorld } from './scheduleHarness'
 
 jest.mock('obsidian', () =>
@@ -89,7 +88,7 @@ async function reachesFirst({ world, conversation }: Awaited<ReturnType<typeof p
   return (isTaken: boolean) => take(isTaken)
 }
 
-/** Nothing of the schedule is left to be sent, and what the user wrote is in the box of the next chat with the Bot. */
+/** Nothing of the schedule is left to be sent, and what the user wrote is in the box of the home chat. */
 async function expectOnlyTheirs({ world, chatRunId, conversation }: Harness & Awaited<ReturnType<typeof begin>>): Promise<void> {
   expect(world.processes.some(({ isAlive }) => isAlive)).toBe(false)
   const record = world.manager!.getRun(chatRunId)
@@ -97,10 +96,7 @@ async function expectOnlyTheirs({ world, chatRunId, conversation }: Harness & Aw
   if (!world.pane) world.openPane(true)
   await world.pass(500)
   const { view } = world.pane!
-  if (!isDeepStrictEqual(view['screen']?.composer.draft, WRITTEN)) {
-    view['createTab']()
-    await world.pass(500)
-  }
+  expect(world.pane!.shown).toBe(view['home']!.id)
   expect(view['screen']?.composer.draft).toEqual(WRITTEN)
   expect(world.processes.flatMap(({ messages }) => messages)).not.toContain(WRITTEN.text)
 }
@@ -111,7 +107,7 @@ describe('the user wrote in the chat of a schedule, whose message waits for them
     ['auto', ['default', 'bypassPermissions']],
   ] as const)('the agent that starts then cannot take %s, and begins with everything allowed', async (permission, offered) => {
     const begun = await signedOut(permission)
-    const { world, conversation, run, chatRunId } = begun
+    const { world, conversation, run } = begun
     conversation.send(WRITTEN, 'user')
     jest.spyOn(AgentProcess.prototype, 'start').mockImplementation(async function (this: AgentProcess) {
       this.configOptions = MODES('bypassPermissions', offered) as never
@@ -121,13 +117,14 @@ describe('the user wrote in the chat of a schedule, whose message waits for them
     await world.pass(500)
 
     expect(world.processes[1].messages).toEqual([])
-    expect(run()).toMatchObject({ status: 'failed', text: NO_PERMISSION, chatRunId })
+    expect(run()).toMatchObject({ status: 'failed', text: NO_PERMISSION })
+    expect(run().chatRunId).toBeUndefined()
     await expectOnlyTheirs(begun)
   })
 
   test.each(['turned off', 'deleted', 'edited'] as const)('the schedule was %s meanwhile', async (how) => {
     const begun = await signedOut()
-    const { world, store, bot, job, conversation, run, chatRunId } = begun
+    const { world, store, bot, job, conversation, run } = begun
     conversation.send(WRITTEN, 'user')
     const now = store.bot(bot.id)!
     if (how === 'turned off') await store.changeJob(now, job, { on: false })
@@ -138,7 +135,8 @@ describe('the user wrote in the chat of a schedule, whose message waits for them
     await world.pass(500)
 
     expect(world.processes.slice(1).flatMap(({ messages }) => messages)).toEqual([])
-    expect(run()).toMatchObject({ status: 'failed', text: CHANGED, chatRunId })
+    expect(run()).toMatchObject({ status: 'failed', text: CHANGED })
+    expect(run().chatRunId).toBeUndefined()
     await expectOnlyTheirs(begun)
   })
 
@@ -169,7 +167,7 @@ describe('the user wrote in the chat of a schedule, whose message waits for them
 describe('the user wrote in the chat of a schedule, whose message is prepared', () => {
   test('the agent goes on to another permission', async () => {
     const begun = await preparing()
-    const { world, conversation, run, chatRunId, letGo } = begun
+    const { world, conversation, run, letGo } = begun
     conversation.send(WRITTEN, 'user')
     await world.processes[0].setConfigOption('mode', 'bypassPermissions')
     await world.pass(100)
@@ -177,11 +175,12 @@ describe('the user wrote in the chat of a schedule, whose message is prepared', 
     await world.pass(500)
 
     expect(world.processes[0].messages).toEqual([])
-    expect(run()).toMatchObject({ status: 'failed', text: NO_PERMISSION, chatRunId })
+    expect(run()).toMatchObject({ status: 'failed', text: NO_PERMISSION })
+    expect(run().chatRunId).toBeUndefined()
     await expectOnlyTheirs(begun)
   })
 
-  test('the plugin is reloaded', async () => {
+  test('the plugin is let go of', async () => {
     const begun = await preparing()
     const { world, runner, conversation, letGo } = begun
     conversation.send(WRITTEN, 'user')
@@ -189,8 +188,25 @@ describe('the user wrote in the chat of a schedule, whose message is prepared', 
     letGo()
     await world.pass(500)
     expect(world.processes[0].messages).toEqual([])
-    await expectOnlyTheirs(begun)
+    expect(conversation.undelivered).toEqual(WRITTEN)
   })
+})
+
+test('after Obsidian was killed and opened again, what the user wrote is still in the chat of the schedule that waited for them to sign in', async () => {
+  const { world, store, plugin, bot, conversation, chatRunId } = await signedOut()
+  world.openPane(true)
+  await world.pass(200)
+  conversation.send(WRITTEN, 'user')
+  await world.pass(1500)
+  World.leave = 'killed'
+  world.reload()
+  await world.pass(500)
+  ;(plugin as { aiTaskManager: unknown }).aiTaskManager = world.manager
+  await new BotRunner(plugin, store)['tasks'].settle(store.bot(bot.id)!)
+  expect(world.pane!.view.openBotRun(chatRunId)).toBe(true)
+  await world.pass(500)
+  expect(world.pane!.el.textContent).toContain(WRITTEN.text)
+  expect(world.processes.slice(1).flatMap(({ messages }) => messages)).toEqual([])
 })
 
 test('a schedule that was turned off while it was prepared leaves nothing to be sent, also where nobody wrote', async () => {
@@ -245,7 +261,7 @@ describe('a run that could not be written when it ended says the same once it ca
   test('what the user wrote waited', async () => {
     const begun = await signedOut()
     begun.conversation.send(WRITTEN, 'user')
-    await expectSame(begun, begun.chatRunId)
+    await expectSame(begun, undefined)
   })
 
   test('what the user wrote reached the agent', async () => {
@@ -278,7 +294,7 @@ describe('what the user wrote is not lost when the schedule ends its chat', () =
       world.pane!.input!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
       await world.pass(300)
       expect(conversation.queue).toMatchObject([WRITTEN])
-      if (where === 'other') view['createTab']()
+      if (where === 'other') view['openTab'](view['home']!.id)
       if (where === 'closed') world.closePane()
       await world.pass(300)
 
@@ -293,13 +309,7 @@ describe('what the user wrote is not lost when the schedule ends its chat', () =
       if (where === 'closed') world.openPane(true)
       await world.pass(500)
       const pane = world.pane!.view
-      if (where === 'shown') {
-        expect(pane.contentEl.querySelector('.ai-chat__queued')?.textContent).toContain(`Not sent${WRITTEN.text}`)
-        pane.openBotRun(chatRunId)
-        await world.pass(500)
-      }
-      if (!pane['screen']?.composer.draft.text) pane['createTab']()
-      await world.pass(500)
+      expect(world.pane!.shown).toBe(pane['home']!.id)
       expect(pane['screen']?.composer.draft).toEqual(WRITTEN)
       leaveWorld()
       mockHeld = null
@@ -357,7 +367,7 @@ test.each(['signed out', 'prepared'] as const)('after a run that was not started
   await world.pass(500)
   await press()
   await say('And here?')
-  world.pane!.view['createTab']()
+  world.pane!.view['addBotInput']('claude')
   await world.pass(300)
   await say('And there?')
   expect(asked()).toBe(before)

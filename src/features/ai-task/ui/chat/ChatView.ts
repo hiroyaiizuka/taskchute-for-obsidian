@@ -12,7 +12,7 @@ import { chatName } from '@/features/ai-task/chat/chatName'
 import type { ChatItem } from '@/features/ai-task/chat/ChatTranscript'
 import { BotHomeChat } from '@/features/bot/BotHomeChat'
 import { NEW_CHAT, OpenChatTabs, type BlankChat } from '@/features/ai-task/chat/openChatTabs'
-import { takeChatsWithWords } from '@/features/ai-task/chat/wordsLeftInBotChats'
+import { onUnstarted, takeUnstarted } from '@/features/ai-task/chat/wordsLeftInBotChats'
 import { CurrentChatScreen } from '@/features/ai-task/chat/chatScreen'
 import { moveOrigin, threadKey, type ChatOrigin, type ChatThread } from '@/features/ai-task/chat/ChatThreadStore'
 import type { SharedChat, SharedChatStore } from '@/features/ai-task/chat/SharedChatStore'
@@ -492,7 +492,8 @@ export class ChatView extends ItemView {
     })
     if (unwatchBots) this.register(unwatchBots)
     if (this.onlyBot !== undefined) {
-      this.takeWordsLeft(this.onlyBot.id)
+      this.takeUnstarted()
+      this.register(onUnstarted(() => this.takeUnstarted()))
       this.contentEl.addClass('is-only-chat')
       this.tabs = new ChatTabs(this.contentEl, {
         tabs: () => this.chatTabs(),
@@ -1585,7 +1586,7 @@ export class ChatView extends ItemView {
       if (id === this.home?.id) return { id, home: true, title: t('bot.homeChat.title', 'Home chat'),
         state: record && conversation ? stateOf(record, conversation) : 'none' }
       if (!record || !conversation) return { id, title: threads.find((thread) => thread.id === id)?.name || fresh, state: 'none' }
-      const isNew = !hasMessages(conversation)
+      const isNew = !hasMessages(conversation) && !this.isOfSchedule(record)
       return { id, title: isNew ? fresh : titleOf(record.taskName, conversation), state: isNew ? 'none' : stateOf(record, conversation) }
     })
     for (const tab of this.paneTabs) {
@@ -1765,12 +1766,34 @@ export class ChatView extends ItemView {
     for (const view of views) view.renderBotTabs()
   }
 
-  /** What was written in a chat that a schedule ended while no pane was there waits for the next new chat. */
-  private takeWordsLeft(botId: string): void {
-    const isOnScreen = (chat: ChatConversation): boolean => [...openViews].some((view) => view.conversation === chat)
-    const chats = takeChatsWithWords(botId).filter((chat) => !isOnScreen(chat))
-    const words = joinDrafts([this.drafts.get(NEW_CHAT), ...chats.map((chat) => chat.takeUndelivered())])
-    if (words) this.drafts.set(NEW_CHAT, words)
+  /** The chat of a schedule that did not start leaves no tab. What the user wrote in it waits in the home chat, in one pane. */
+  private takeUnstarted(): void {
+    const { home, onlyBot } = this
+    if (!home || !onlyBot || !openViews.has(this)) return
+    for (const { runId, words } of takeUnstarted(onlyBot.id)) {
+      const views = this.botViews()
+      const shown = views.filter((view) => view.openTabs?.active === runId && !view.terminal)
+      // The pane that opens now has drawn nothing yet.
+      for (const view of shown) if (view.tabs) view.leaveChat()
+      const written = joinInputs(words, this.takeInput(runId))
+      for (const view of views) {
+        view.paneTabs = view.paneTabs.filter((tab) => tab.kind !== 'chat' || tab.runId !== runId)
+        view.openTabs?.close(runId)
+      }
+      // Who closed it was asked about what they wrote.
+      if (written && ![...openViews].some((view) => view.closedRun === runId)) this.writeAtHome(home.id, written)
+      for (const view of shown) {
+        if (view.tabs) view.openTab(home.id)
+        else view.openTabs?.show(home.id)
+      }
+      this.renderBotTabs()
+    }
+  }
+
+  private writeAtHome(id: string, words: ChatDraft): void {
+    const composer = this.botViews().find((view) => view.openTabs?.active === id && !view.terminal && view.screen)?.screen?.composer
+    if (!composer) this.drafts.set(id, joinInputs(this.drafts.get(id), words)!)
+    else composer.replaceDraft(joinInputs(isWritten(composer.draft) ? composer.draft : undefined, words)!)
   }
 
   /** Only an explicit new chat may take a message from a session the AI never kept. */
@@ -1995,7 +2018,8 @@ export class ChatView extends ItemView {
       const chat = run && this.manager?.getConversation(run.id)
       return {
         id, home, working: !!chat && chatActivity(chat) === 'working',
-        title: home ? t('bot.homeChat.title', 'Home chat') : thread?.name || shared.get(id)?.name || t('aiChat.newChat', 'New chat'),
+        title: home ? t('bot.homeChat.title', 'Home chat') : thread?.name || shared.get(id)?.name ||
+          (this.isOfSchedule(run) && run?.taskName) || t('aiChat.newChat', 'New chat'),
         at: Math.max(thread?.startedAt ?? 0, latest.get(id) ?? 0, shared.get(id)?.updatedAt ?? 0),
         selected: !this.terminal && id === this.openTabs?.active,
       }
@@ -2069,6 +2093,7 @@ export class ChatView extends ItemView {
         const conversation = record.mode === 'chat' && isShown(record.status) ? this.manager?.getConversation(record.id) : undefined
         // Of a run from before a restart only the store of the chats knows the Bot.
         return conversation !== undefined && !this.manager?.isScheduledChat?.(record.id) &&
+          !(this.onlyBot && this.host.bots?.()?.isOfSchedule?.(this.onlyBot.id, this.chatIdOf(record, conversation))) &&
           !this.isCoordinator(record, conversation.sessionId) && this.originOf(record, conversation).bot === room
       })
       .sort((left, right) => right.startedAt - left.startedAt)[0]
@@ -2880,6 +2905,10 @@ export class ChatView extends ItemView {
     if (this.shown?.kind === 'new') return { tab: this.shown.tab.listIdentity }
     if (this.shown?.kind === 'run') return { tab: this.chatTab?.listIdentity, runId: this.shown.runId, sessionId: this.conversation?.sessionId }
     return { sessionId: this.shown?.kind === 'past' ? this.shown.chat.sessionId : undefined }
+  }
+
+  private isOfSchedule(record: AiRunRecord | undefined): boolean {
+    return record !== undefined && !!this.manager?.isScheduledChat?.(record.id)
   }
 
   /** The empty chats, to be used again or let go of. That of a schedule only looks like one until its message is sent. */
@@ -4370,7 +4399,7 @@ export class ChatView extends ItemView {
       onOpenNewTab: (host, settings) => {
         if (this.thread) return
         if (this.conversation !== conversation || !getEnabledAiHosts(this.host.settings()).includes(host)) return
-        const newTab = !fresh || hasMessages(conversation)
+        const newTab = !fresh || hasMessages(conversation) || this.isOfSchedule(this.shownRecord())
         const home = this.onlyBot && this.openTabs?.active === this.home?.id
         const origin = this.shownOrigin()
         if (this.onlyBot && (newTab || this.chatTab?.local || home)) {

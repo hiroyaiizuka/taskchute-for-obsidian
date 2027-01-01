@@ -94,6 +94,7 @@ export async function createHarness(now = new Date(2027, 0, 4, 9, 5), opening?: 
   const runner = new BotRunner(plugin, store)
   const chats = new BotChats(plugin, store)
   plugin.bots = { store, runner, chats } as unknown as BotService
+  world.isOfSchedule = (botId, chatRunId) => chats.isOfSchedule(botId, chatRunId)
   runner['machineId'] = 'here'
 
   const managerDeps = world.manager!['deps']
