@@ -4104,3 +4104,38 @@ describe('closing a returned message after changing its contents or destination'
     expect(sent()).toEqual([])
   })
 })
+
+test.each(['project', 'automatic', 'task'])('× after checking retains returned text once (%s)', async source => {
+  if (source === 'automatic') {
+    share()
+    await openRight()
+    const run = await w.manager!.startAgentSession({ host: 'claude', cwd: '/vault', name: 'Goal', prompt: 'automatic request' })
+    await w.pass(500)
+    w.pane!.view.openRun(run.id)
+    await answer()
+  } else await start(source === 'project' ? 'a past chat of a project' : 'a past chat of a task')
+  if (source === 'task') {
+    await type('/')
+    await press(button('Connect to check'), 'check')
+    jest.spyOn(w.pane!.view['host'], 'resumeTask').mockResolvedValueOnce(null)
+    await say('Return this')
+  } else {
+    await say('Working')
+    await say('Return this')
+    w.reload()
+    share()
+    await w.pass(1500)
+    await type('/')
+    await press(button('Connect to check'), 'check')
+  }
+  const before = sent()
+  expect(w.pane!.input!.value).toContain('Return this')
+  expect(before).not.toContain('Return this')
+  await close()
+  await restart()
+  expect(copies()).toHaveLength(1)
+  await openRow()
+  expect(w.pane!.input!.value.split('Return this')).toHaveLength(2)
+  expect(waiting().join()).not.toContain('Return this')
+  expect(sent()).toEqual(before)
+})

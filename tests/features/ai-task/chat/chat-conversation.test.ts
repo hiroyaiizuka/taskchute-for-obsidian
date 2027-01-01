@@ -506,14 +506,14 @@ describe('ChatConversation', () => {
     expect(events.filter(({ kind }) => kind === 'user-text')).toHaveLength(1)
   })
 
-  test('a command goes out alone, also when it is chosen before the agent has named its commands', async () => {
+  test('a command goes out alone before the list arrives without borrowing another chat’s commands', async () => {
     const commands = [{ name: 'review', description: 'Review' }]
     const { clients: [other] } = await started()
     other.events.onUpdate({ sessionUpdate: 'available_commands_update', availableCommands: commands })
 
     const { chat, clients } = fakeConversation({ instructions: async () => 'Rules' })
     chat.start()
-    expect(chat.commands).toEqual(commands)
+    expect(chat.commands).toEqual([])
     chat.send(text('/review'))
     await flush()
     expect(clients[0].prompts).toEqual([[{ type: 'text', text: '/review' }]])
@@ -1085,4 +1085,26 @@ describe('transferred delivery ownership', () => {
       expect(next.chat.deliveries).toEqual([])
       expect(chat.deliveries[1]).toBe(row)
     })
+})
+
+test('a failed task handoff spends its full-access confirmation before another attempt', async () => {
+  const setUp = (client: FakeAcpClient) => {
+    client.configOptions = [{
+      id: 'mode', category: 'mode', name: 'Mode', type: 'select', currentValue: 'default',
+      options: [{ value: 'default', name: 'Manual' }, { value: 'bypassPermissions', name: 'Full access' }],
+    }]
+  }
+  const preview = fakeConversation({ setUp })
+  const task = fakeConversation({ setUp })
+  preview.chat.start()
+  task.chat.start()
+  await flush()
+  await preview.chat.setOption('mode', 'bypassPermissions', 'picker')
+  const request = jest.spyOn(task.clients[0], 'setConfigOption').mockRejectedValueOnce(new AcpRequestError(-32602, 'Refused'))
+  expect(await task.chat.matchCheckedSettings(preview.chat)).toBe('mode')
+  expect(request).toHaveBeenCalledTimes(1)
+  expect(preview.chat['modeForTask']).toBeUndefined()
+  const again = await task.chat.matchCheckedSettings(preview.chat)
+  expect(request).toHaveBeenCalledTimes(1)
+  expect(again).not.toBe('matched')
 })

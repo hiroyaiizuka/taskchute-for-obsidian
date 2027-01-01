@@ -902,3 +902,21 @@ test('only a Bot chat gets the question in the right sidebar', async () => {
   await world.pass(500)
   expect(pane.find('.ai-chat__start')?.textContent).toContain('Where shall we start?')
 })
+
+test('a failed slash check returns the first Bot message and restores the greeting', async () => {
+  const pane = await open()
+  await add(pane)
+  world.holding = 'new:codex'
+  write(pane, '/')
+  pane.find('.ai-chat__slash-check')!.click()
+  await world.pass(500)
+  expect(pane.el.textContent).toContain('Where shall we start?')
+  await send(pane, 'Ready')
+  expect(pane.el.textContent).not.toContain('Where shall we start?')
+  world.holding = null
+  world.waits.find(wait => wait.what === 'start')!.answer(false)
+  await world.pass(500)
+  expect(pane.el.textContent).toContain('Where shall we start?')
+  expect(pane.input!.value).toBe('Ready')
+  expect(world.processes.flatMap(agent => agent.messages)).toEqual([])
+})

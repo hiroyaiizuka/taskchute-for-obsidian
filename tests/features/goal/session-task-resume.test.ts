@@ -76,11 +76,11 @@ const findable = (h: Awaited<ReturnType<typeof resumable>>['h'], file: { path: s
   void Object.assign(h.plugin.app.vault, { getFileByPath: (path: string) => (path === file.path ? file : null) })
 
 test.each(['the history', 'the chat'])('a conversation with an id is started from %s with that id and no message', async (from) => {
-  const { h, file } = await resumable()
+  const { h, file, firstRun } = await resumable()
   findable(h, file)
   try {
     if (from === 'the history') await resumeSessionTask(h.plugin as never, item())
-    else await resumeChatTask(h.plugin as never, { host: 'codex', sessionId: item().id, cwd: VAULT, title: 'Brainstorm', taskPath: file.path, firstMessage: 'Hello', record: { id: 'run-before', taskId: 'tc-other' } })
+    else await resumeChatTask(h.plugin as never, { host: 'codex', sessionId: item().id, cwd: VAULT, title: 'Brainstorm', taskPath: file.path, firstMessage: 'Hello', record: { id: 'run-before', taskId: firstRun.taskId } })
     expect(h.startPickedAiTask.mock.calls[1][3]).toEqual({
       host: 'codex', modelId: '', effort: 'automatic', mode: 'brainstorm', session: { prompt: '', cwd: VAULT, resumeSessionId: item().id },
     })
@@ -356,6 +356,43 @@ test('another conversation of a task that is running is not mixed up with the on
 
     firstRun.sessionId = item().id
     await expect(resumeChatTask(h.plugin as never, { ...past, sessionId: item().id })).resolves.toBe(firstRun.id)
+  } finally {
+    h.manager.dispose()
+  }
+})
+
+test('a session id does not start another task at the original path', async () => {
+  const { h, file } = await resumable()
+  findable(h, file)
+  try {
+    const resumed = await resumeChatTask(h.plugin as never, {
+      host: 'codex', sessionId: item().id, cwd: VAULT, title: 'Brainstorm', taskPath: file.path,
+      record: { id: 'run-before', taskId: 'tc-other' },
+    })
+    expect(resumed).toBeUndefined()
+    expect(h.startPickedAiTask).toHaveBeenCalledTimes(1)
+  } finally {
+    h.manager.dispose()
+  }
+})
+
+test.each(['history', 'chat', 'row'])('a renamed session task resumes from its %s', async from => {
+  let prompt: string | null = null
+  const { h, firstRun, file } = await startedSession(() => prompt, { findStartedWith: () => item() })
+  prompt = (h.start.mock.calls[0][0] as { prompt: string }).prompt
+  const note = h.files.get(file.path)!
+  h.files.delete(file.path)
+  file.path = 'Tasks/Renamed.md'
+  h.files.set(file.path, note)
+  findable(h, file)
+  try {
+    const plugin = h.plugin as never
+    const id = await (from === 'history' ? resumeSessionTask(plugin, item()) :
+      from === 'row' ? resumeSessionOfTask(plugin, file) : resumeChatTask(plugin, {
+        host: 'codex', sessionId: item().id, cwd: VAULT, title: 'Brainstorm', taskPath: file.path, record: firstRun,
+      }))
+    expect(h.manager.getRun(id!)).toMatchObject({ taskId: firstRun.taskId, taskPath: file.path })
+    expect(h.startPickedAiTask.mock.calls[1][3].session).toMatchObject({ resumeSessionId: item().id, prompt: '' })
   } finally {
     h.manager.dispose()
   }

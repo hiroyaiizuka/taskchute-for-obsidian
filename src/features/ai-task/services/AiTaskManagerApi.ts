@@ -20,8 +20,9 @@
  * 10: What waits in a closed chat is kept (chatRecoveries, registerDraftSurface).
  * 11: Project conversations (openCoordinator, sendCoordinator).
  * 12: Project thread actions and confirmed follow-ups after resume.
+ * 13: Chat commands, connection checks and permission changes (commandList, whenOpened).
  */
-export const AI_TASK_MANAGER_API_VERSION = 12
+export const AI_TASK_MANAGER_API_VERSION = 13
 
 /** Whether a retained manager satisfies this bundle's execution contract. */
 export function speaksCurrentManagerApi(manager: object): boolean {

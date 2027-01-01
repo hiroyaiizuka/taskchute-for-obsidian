@@ -1,4 +1,4 @@
-import { TFile } from 'obsidian'
+import { Notice, TFile } from 'obsidian'
 import { AcpRequestError } from '@/features/ai-task/acp/AcpConnection'
 import { ACTIONS } from '../chatTabs/chatTabsActions'
 import { AgentProcess, COURSE, World, type Pane } from '../chatTabs/chatTabsWorld'
@@ -347,4 +347,1324 @@ test.each([false, true])('keeping the conversation model retains only the effort
     : { display: 'Claude · High', calls: ['thought_level=high', 'prompt sonnet/high'] })
   expect(trigger(pane).textContent).toContain(applied ? 'Sonnet · Low' : 'Sonnet · High')
   expect(world.processes.flatMap(agent => agent.messages)).toEqual(['Go on.'])
+})
+
+function writeCommand(pane: Pane, value: string) {
+  const input = pane.input!
+  input.focus()
+  input.value = value
+  input.dispatchEvent(new Event('input'))
+}
+
+function enterCommand(pane: Pane, isComposing = false) {
+  pane.input!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, isComposing }))
+}
+
+const checkButton = (pane: Pane) => pane.find<HTMLButtonElement>('.ai-chat__slash-check')
+const menuText = (pane: Pane) => pane.find('.ai-chat__slash:not(.is-hidden)')?.textContent
+const announce = (agent: AgentProcess) => agent.events.onUpdate({
+  sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'review', description: 'Check a branch' }],
+})
+
+test.each(['/', '／'])('looking up %s and dismissing it never starts a new chat', async slash => {
+  const pane = await open()
+  pane.view.openNew({ host: 'claude' })
+  await pass()
+  writeCommand(pane, slash)
+  writeCommand(pane, slash + 're')
+  pane.input!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+  await pass()
+  expect(world.processes).toHaveLength(0)
+  expect(pane.input!.value).toBe(slash + 're')
+  writeCommand(pane, 'ordinary words')
+  await pass()
+  expect(world.processes).toHaveLength(1)
+  expect(calls).toEqual([])
+})
+
+test('readable history connects once without sending and completes before the first prompt', async () => {
+  const pane = await open()
+  await history(pane, 'row:a')
+  await pick(pane)
+  writeCommand(pane, '/re')
+  await pass()
+  expect(world.processes).toHaveLength(0)
+  const button = checkButton(pane)
+  expect(button).toBeTruthy()
+  button!.click()
+  button!.click()
+  await pass()
+  expect(world.processes).toHaveLength(1)
+  const [agent] = world.processes
+  expect(agent.sessions).toEqual(['past-a'])
+  expect(agent.prompts).toEqual([])
+  expect(agent.steered).toEqual([])
+  expect(pane.input!.value).toBe('/re')
+  expect(menuText(pane)).toContain('Connected.')
+  announce(agent)
+  await pass()
+  expect(menuText(pane)).toContain('Check a branch')
+  enterCommand(pane, true)
+  expect(pane.input!.value).toBe('/re')
+  enterCommand(pane)
+  expect(pane.input!.value).toBe('/review ')
+  expect(agent.prompts).toEqual([])
+  writeCommand(pane, '/review main')
+  enterCommand(pane)
+  await pass()
+  expect(calls).toEqual(expected)
+  expect(agent.prompts).toEqual([[{ type: 'text', text: '/review main' }]])
+})
+
+test('an old tab cannot connect or supply suggestions in a different chat', async () => {
+  const pane = await open()
+  await history(pane, 'row:a')
+  writeCommand(pane, '/')
+  const button = checkButton(pane)
+  expect(button).toBeTruthy()
+  button!.click()
+  await pass()
+  await history(pane, 'row:b')
+  writeCommand(pane, '/')
+  button!.click()
+  announce(world.processes[0])
+  await pass()
+  expect(world.processes).toHaveLength(1)
+  expect(menuText(pane)).not.toContain('Check a branch')
+  expect(checkButton(pane)).toBeTruthy()
+  expect(calls).toEqual([])
+})
+
+test('checking from both controls keeps attachments and input through a failed launch, retry and sign-in', async () => {
+  const pane = await open()
+  await history(pane, 'row:a')
+  const draft = { text: '/', attachments: [{ kind: 'image', name: 'sample.png', data: 'AA', mimeType: 'image/png' }] } as const
+  pane.view['screen']!.composer.restore({ ...draft, attachments: [...draft.attachments] })
+  writeCommand(pane, draft.text)
+  const shared = pane.view['screen']!.composer['options'].connection
+  expect(shared?.kind).toBe('disconnected')
+  world.holding = 'connect'
+  checkButton(pane)!.click()
+  if (shared && 'connect' in shared) shared.connect()
+  await pass()
+  expect(menuText(pane)).toContain('Connecting to the AI')
+  const launches = world.waits.filter(wait => wait.what === 'start')
+  expect(launches).toHaveLength(1)
+  world.holding = null
+  launches[0].answer(false)
+  await pass()
+  expect(menuText(pane)).toContain('Could not connect')
+  jest.spyOn(FakeAcpClient.prototype, 'authState').mockResolvedValueOnce('unauthenticated')
+  checkButton(pane)!.click()
+  await pass()
+  expect(menuText(pane)).toContain('Waiting for sign-in')
+  expect(pane.view['screen']!.composer.draft).toEqual(draft)
+  expect(calls).toEqual([])
+})
+
+test('checking in one tab and switching during launch leaves the other conversation alone', async () => {
+  const pane = await open()
+  await history(pane, 'row:a')
+  writeCommand(pane, '/')
+  world.holding = 'connect'
+  checkButton(pane)!.click()
+  await pass()
+  world.holding = null
+  await history(pane, 'row:b')
+  writeCommand(pane, '/')
+  world.waits.find(wait => wait.what === 'start')!.answer(true)
+  await pass()
+  expect(world.processes).toHaveLength(1)
+  announce(world.processes[0])
+  await pass()
+  expect(pane.view['conversation']?.sessionId).toBe('past-b')
+  expect(menuText(pane)).not.toContain('Check a branch')
+  expect(checkButton(pane)).toBeTruthy()
+  expect(calls).toEqual([])
+})
+
+test('a Bot checks without sending, then sends only the completed command once', async () => {
+  world.openPane(true)
+  await pass()
+  const pane = world.pane!
+  expect(ACTIONS.new(world, pane)).not.toBeNull()
+  await pass()
+  writeCommand(pane, '/')
+  await pass()
+  expect(world.processes).toHaveLength(0)
+  checkButton(pane)!.click()
+  await pass()
+  expect(world.processes).toHaveLength(1)
+  announce(world.processes[0])
+  await pass()
+  enterCommand(pane)
+  expect(pane.input!.value).toBe('/review ')
+  expect(calls).toEqual([])
+  enterCommand(pane)
+  await pass()
+  expect(world.processes[0].prompts).toEqual([[{ type: 'text', text: '/review' }]])
+})
+
+test.each(['history', 'bot'])('explicit %s launch reports progress, failure and sign-in without sending the draft', async source => {
+  world.canRead = false
+  let reject!: (error: Error) => void
+  jest.spyOn(FakeAcpClient.prototype, 'start').mockImplementationOnce(() => new Promise((_, fail) => { reject = fail }))
+  world.openPane(source === 'bot')
+  await pass()
+  const pane = world.pane!
+  if (source === 'bot') pane.find('.ai-chat__start-button')!.click()
+  else await history(pane, 'row:a')
+  await pass()
+  expect(world.processes).toHaveLength(1)
+  const note = { kind: 'note', name: 'Draft', path: 'Draft.md' } as const
+  pane.view['screen']!.composer.restore({ text: '', attachments: [note] })
+  writeCommand(pane, '/re')
+  expect(menuText(pane)).toContain('Connecting to the AI')
+  reject(new Error('offline'))
+  await pass()
+  expect(menuText(pane)).toContain('Could not connect')
+  jest.spyOn(FakeAcpClient.prototype, 'authState').mockResolvedValueOnce('unauthenticated')
+  checkButton(pane)!.click()
+  await pass()
+  expect(menuText(pane)).toContain('Waiting for sign-in')
+  expect(pane.view['screen']!.composer.draft).toEqual({ text: '/re', attachments: [note] })
+  expect(world.processes.flatMap(agent => [...agent.prompts, ...agent.steered])).toEqual([])
+})
+
+test('restoring the last Bot tab and refreshing its list do not replay missing history', async () => {
+  world.canRead = false
+  world.reopenBotThread()
+  world.openPane(true)
+  await pass()
+  const pane = world.pane!
+  expect(pane.shown).toBe('bot-run')
+  expect(world.processes).toHaveLength(0)
+  pane.settingsChanged()
+  await pass()
+  expect(world.processes).toHaveLength(0)
+  writeCommand(pane, '/re')
+  expect(checkButton(pane)).toBeTruthy()
+  world.reload()
+  await pass()
+  expect(world.pane!.shown).toBe('bot-run')
+  expect(world.processes).toHaveLength(0)
+  expect(calls).toEqual([])
+})
+
+test('restoring the sidebar and refreshing the list do not replay missing history', async () => {
+  const pane = await open()
+  await history(pane, 'row:b')
+  writeCommand(pane, '/')
+  world.canRead = false
+  world.reload()
+  await pass()
+  expect(world.pane!.view['conversation']?.sessionId).toBe('past-b')
+  expect(world.processes).toHaveLength(0)
+  await world.pane!.view['list']!.refresh()
+  await pass()
+  expect(world.processes).toHaveLength(0)
+  expect(calls).toEqual([])
+})
+
+test('a command submitted while the check is starting uses that connection only once', async () => {
+  const pane = await open()
+  await history(pane, 'row:a')
+  writeCommand(pane, '/')
+  world.holding = 'connect'
+  checkButton(pane)!.click()
+  await pass()
+  writeCommand(pane, '/review main')
+  enterCommand(pane)
+  await pass()
+  world.holding = null
+  expect(world.waits.map(wait => wait.what)).toEqual(['start'])
+  world.waits[0].answer(true)
+  await pass()
+  expect(world.processes).toHaveLength(1)
+  expect(world.processes[0].prompts).toEqual([[{ type: 'text', text: '/review main' }]])
+})
+
+test.each(['failed', 'sign-in'])('a %s replay keeps the selected Bot row and its draft', async state => {
+  world.canRead = false
+  world.openPane(true)
+  await pass()
+  const pane = world.pane!
+  if (state === 'failed') jest.spyOn(FakeAcpClient.prototype, 'start').mockRejectedValueOnce(new Error('offline'))
+  else jest.spyOn(FakeAcpClient.prototype, 'authState').mockResolvedValueOnce('unauthenticated')
+  const row = () => pane.list.querySelector<HTMLButtonElement>('.bot-view__chat')
+  row()!.click()
+  await pass()
+  writeCommand(pane, '/review')
+  expect(menuText(pane)).toContain(state === 'failed' ? 'Could not connect' : 'Waiting for sign-in')
+  expect(row()?.getAttribute('aria-current')).toBe('true')
+  expect(pane.shown).toBe('bot-run')
+  expect(pane.input!.value).toBe('/review')
+  expect(world.processes.flatMap(agent => [...agent.prompts, ...agent.steered])).toEqual([])
+})
+
+test('a connection check leaves held and unconfirmed messages in the same chat without sending', async () => {
+  const pane = await open()
+  await history(pane, 'row:a')
+  pane.view['conversation']!.showEvents([], undefined, false, [
+    { id: 'one', attempt: 1, intent: 'stopped', evidence: 'queued', text: '/review main' },
+    { id: 'two', attempt: 1, intent: 'stopped', evidence: 'unknown', text: '/compact' },
+  ])
+  await pass()
+  writeCommand(pane, '/')
+  checkButton(pane)!.click()
+  await pass()
+  expect(world.processes).toHaveLength(1)
+  expect(world.processes[0].prompts).toEqual([])
+  expect(world.processes[0].steered).toEqual([])
+  expect(pane.view['conversation']?.queue).toMatchObject([
+    { text: '/review main', isHeld: true },
+    { text: '/compact', isHeld: true, deliveryWarning: expect.stringMatching(/duplicate/i) },
+  ])
+  expect(pane.input!.value).toBe('/')
+})
+
+test.each(['new', 'history', 'bot'])('checking commands in a %s chat leads to the sign-in card without sending', async source => {
+  world.isNarrow = true
+  if (source === 'bot') world.reopenBotThread()
+  world.openPane(source === 'bot')
+  await pass()
+  const pane = world.pane!
+  if (source === 'new') pane.view.openNew({ host: 'claude' })
+  if (source === 'history') await history(pane, 'row:a')
+  await pass()
+  jest.spyOn(FakeAcpClient.prototype, 'authState').mockImplementationOnce(async function (this: FakeAcpClient) {
+    this.signInMethods = [{ id: 'browser', name: 'In the browser' }]
+    return 'unauthenticated'
+  })
+  const signIn = jest.spyOn(FakeAcpClient.prototype, 'signIn')
+  writeCommand(pane, '/')
+  expect(world.processes).toHaveLength(0)
+  checkButton(pane)!.click()
+  await pass()
+  const button = pane.find<HTMLButtonElement>('.ai-chat__end .is-sign-in .mod-cta')
+  expect(button?.textContent).toBe('Sign in')
+  expect(menuText(pane)).toContain('Close this list with ×')
+  pane.find('.ai-chat__slash-close')!.click()
+  expect(menuText(pane)).toBeUndefined()
+  button!.click()
+  await pass()
+  expect(signIn).toHaveBeenCalledTimes(1)
+  expect(pane.view['screen']!.composer['options'].connection?.kind).toBe('connected')
+  expect(pane.find('.is-sign-in')).toBeUndefined()
+  expect(pane.input!.value).toBe('/')
+  expect(world.processes.flatMap(agent => [...agent.prompts, ...agent.steered])).toEqual([])
+})
+
+test.each(['opening', 'replying', 'bot', 'disabled', 'stopped', 'another tab'])('a connection check keeps the unsent text once after %s', async when => {
+  world.openPane(when === 'bot')
+  await pass()
+  const pane = world.pane!
+  if (when === 'bot') pane.find('.ai-chat__start-button')!.click()
+  else await history(pane, 'row:a')
+  await pass()
+  const opening = when !== 'replying' && when !== 'bot'
+  if (opening) jest.spyOn(FakeAcpClient.prototype, 'start').mockImplementationOnce(() => new Promise(() => undefined))
+  await send(pane, 'Opening words')
+  if (when !== 'stopped') await send(pane, 'Waiting words')
+  if (when === 'disabled') {
+    world.turnOff()
+    await pass()
+    await world.turnOn()
+  } else if (when === 'stopped') {
+    world.manager!.stopRun(pane.view['chatTab']!.runId!)
+  } else world.reload()
+  await world.pass(1500)
+  const next = world.pane!
+  if (next.shown === 'list') await history(next, 'row:a')
+  const previousTab = next.shown
+  const start = world.processes.length
+  const note = { kind: 'note', path: 'Draft.md', name: 'Draft' } as const
+  const image = { kind: 'image', name: 'sample.png', data: 'AA', mimeType: 'image/png' } as const
+  next.view['screen']!.composer.restore({ text: '', attachments: [image, note] })
+  writeCommand(next, '/rev')
+  if (when === 'another tab') world.holding = 'connect'
+  checkButton(next)!.click()
+  await pass()
+  if (when === 'another tab') {
+    world.holding = null
+    await history(next, 'row:b')
+    writeCommand(next, 'Other draft')
+    world.waits[0].answer(true)
+    await pass()
+    expect(next.input!.value).toBe('Other draft')
+    next.tabs.find(tab => tab.id === previousTab)!.button!.click()
+    await pass()
+  }
+  await world.pass(1500)
+  const draft = next.view['screen']!.composer.draft
+  expect(draft.attachments).toEqual([image, note])
+  expect(draft.text).toContain('/rev')
+  expect(world.processes.slice(start).flatMap(agent => [...agent.prompts, ...agent.steered])).toEqual([])
+  const words = opening ? ['Opening words'] : []
+  if (when !== 'stopped') words.push('Waiting words')
+  for (const text of words) {
+    expect(draft.text.split(text)).toHaveLength(2)
+    expect(next.view['conversation']?.queue.some(row => row.text === text)).toBe(false)
+    expect([...world['storage'].values()].some(value => JSON.stringify(value)?.includes(text))).toBe(true)
+  }
+  if (when === 'bot') {
+    await reloadBotModule()
+    expect(world.pane!.input!.value.split('Waiting words')).toHaveLength(2)
+  }
+})
+
+async function namedTask() {
+  const file = Object.assign(new TFile(), { path: 'Tasks/T.md', basename: 'T', stat: { mtime: 10, size: 20, ctime: 1 } })
+  const manager = world.manager!
+  const deps = manager['deps']
+  const app = world['app']
+  const find = (path: string) => path === file.path ? file : null
+  Object.assign(app.vault, deps.app.vault, { getAbstractFileByPath: find, getFileByPath: find, cachedRead: async () => '' })
+  Object.assign(app.metadataCache, { getFileCache: (note: unknown) => note === file
+    ? { frontmatter: { taskId: '00000000-0000-4000-8000-000000000001', ai_task: true, ai_task_host: 'claude' } } : null })
+  deps.app = app
+  deps.listTaskNotes = () => [file]
+  deps.chatOriginProvider!.getOrigin = () => ({ project: COURSE })
+  const pane = await open()
+  const resume = jest.spyOn(pane.view['host'], 'resumeTask').mockImplementation(async chat => {
+    if (chat.taskPath !== file.path) return undefined
+    const session = { prompt: '', cwd: chat.cwd, resumeSessionId: chat.sessionId }
+    const prepared = await manager.prepareSessionRun(file, { host: chat.host, modelId: '', effort: 'automatic', mode: 'brainstorm', session })
+    return (await manager.startPreparedRun(prepared, {})).id
+  })
+  const run = await manager.startRun(file, { mode: 'chat' })
+  await pass()
+  pane.view.openRun(run.id)
+  await pass()
+  await send(pane, 'First request')
+  world.processes[0].reply()
+  await pass()
+  manager.stopRun(run.id)
+  await pass()
+  expect(pane.view['conversation']?.sessionId).toBeTruthy()
+  calls.length = 0
+  return { pane, manager, resume, file }
+}
+
+test.each(['normal', 'command', 'loading', 'second pane', 'held'])('the first %s send after checking resumes the task exactly once', async kind => {
+  const { pane, manager, resume, file } = await namedTask()
+  if (kind === 'held') pane.view['conversation']!.showEvents([], undefined, false, [
+    { id: 'one', attempt: 1, intent: 'stopped', evidence: 'queued', text: 'Continue' },
+    { id: 'two', attempt: 1, intent: 'stopped', evidence: 'queued', text: 'Later' },
+  ])
+  writeCommand(pane, '/')
+  if (kind === 'loading') world.holding = 'connect'
+  checkButton(pane)!.click()
+  await pass()
+  expect(resume).not.toHaveBeenCalled()
+  expect(calls).toEqual([])
+  let sender = pane
+  if (kind === 'second pane') {
+    sender = await open()
+    sender.view['host'].resumeTask = pane.view['host'].resumeTask
+    sender.view.openRun(pane.view['chatTab']!.runId!)
+    await pass()
+  }
+  if (kind === 'command') {
+    await pick(sender)
+    announce(world.processes[1])
+    await pass()
+    writeCommand(sender, '/re')
+    enterCommand(sender)
+    expect(sender.input!.value).toBe('/review ')
+    expect(resume).not.toHaveBeenCalled()
+  }
+  const text = kind === 'command' ? '/review main' : 'Continue'
+  if (kind === 'held') sender.find('.ai-chat__queued-send')!.click()
+  else await send(sender, text)
+  if (kind === 'loading') {
+    world.holding = null
+    world.waits[0].answer(true)
+  }
+  await pass()
+  expect(resume).toHaveBeenCalledTimes(1)
+  expect(manager.getRun(sender.view['chatTab']!.runId!)?.taskPath).toBe(file.path)
+  expect(world.processes.slice(1).flatMap(agent => agent.messages)).toEqual([text])
+  if (kind === 'command') expect(calls.at(-1)).toBe('prompt opus/high')
+  world.processes.at(-1)!.reply()
+  await pass()
+  await send(sender, 'Next')
+  expect(resume).toHaveBeenCalledTimes(1)
+  expect(world.processes.slice(1).flatMap(agent => agent.messages)).toEqual([text, 'Next'])
+  if (kind === 'held') expect(sender.view['conversation']?.queue.map(row => row.text)).toEqual(['Later'])
+})
+
+test.each(['denied', 'agent failed', 'model refused'])('a task that cannot resume after checking returns the message (%s)', async reason => {
+  const { pane, manager, resume, file } = await namedTask()
+  writeCommand(pane, '/')
+  checkButton(pane)!.click()
+  await pass()
+  const stop = jest.spyOn(pane.view['host'], 'stop')
+  if (reason === 'denied') resume.mockResolvedValueOnce(null)
+  if (reason === 'agent failed') jest.spyOn(FakeAcpClient.prototype, 'start').mockRejectedValueOnce(new Error('offline'))
+  if (reason === 'model refused') {
+    await pick(pane)
+    jest.spyOn(FakeAcpClient.prototype, 'setConfigOption').mockRejectedValueOnce(new Error('unavailable'))
+  }
+  await send(pane, 'Return this message')
+  expect(pane.input!.value).toBe('Return this message')
+  expect(world.processes.slice(1).flatMap(agent => agent.prompts)).toEqual([])
+  expect(manager.getActiveRunForTask(file.path)).toBeUndefined()
+  if (reason !== 'denied') expect(stop).toHaveBeenCalledWith(expect.objectContaining({ taskPath: file.path }))
+})
+
+test.each(['plan', 'bypassPermissions'])('the checked permission %s is verified before a task send', async mode => {
+  const { pane, manager, file } = await namedTask()
+  const resume = FakeAcpClient.prototype.resumeSession
+  jest.spyOn(FakeAcpClient.prototype, 'resumeSession').mockImplementation(async function (this: FakeAcpClient, id) {
+    const result = await resume.call(this, id)
+    this.configOptions.push({
+      id: 'mode', name: 'Mode', type: 'select', category: 'mode', currentValue: 'default',
+      options: ['default', 'plan', 'bypassPermissions'].map(value => ({ value, name: value })),
+    })
+    this.events.onConfig?.(this.configOptions)
+    return result
+  })
+  writeCommand(pane, '/')
+  checkButton(pane)!.click()
+  await pass()
+  await pane.view['conversation']!.setOption('mode', mode)
+  calls.length = 0
+  await send(pane, 'Keep the selected permissions')
+  if (mode === 'plan') {
+    expect(calls).toEqual(['mode=plan', 'prompt sonnet/low/plan'])
+  } else {
+    expect(calls).toEqual([])
+    expect(manager.getActiveRunForTask(file.path)).toBeUndefined()
+    expect(pane.input!.value).toBe('Keep the selected permissions')
+  }
+})
+
+test.each(['off', 'no session'])('an unavailable connection explains why instead of offering a button (%s)', async reason => {
+  const pane = reason === 'off' ? await open() : await stoppedTask(true)
+  if (reason === 'off') {
+    await history(pane, 'row:a')
+    const settings = pane.view['host'].settings() as { aiTaskEnabledHosts: readonly string[] }
+    settings.aiTaskEnabledHosts = ['codex']
+    pane.settingsChanged()
+    await pass()
+  }
+  const count = world.processes.length
+  writeCommand(pane, '/')
+  expect(menuText(pane)).toContain(reason === 'off' ? 'This AI is turned off' : "Commands can't be listed before you send in this chat. Sending a message starts the task again.")
+  expect(checkButton(pane)).toBeUndefined()
+  expect(world.processes).toHaveLength(count)
+})
+
+test('a reply leaves the scrolled list and its close button in place until the commands change', async () => {
+  const pane = await open()
+  pane.view.openNew({ host: 'claude' })
+  await pass()
+  await send(pane, 'Working')
+  const agent = world.processes[0]
+  agent.events.onUpdate({
+    sessionUpdate: 'available_commands_update',
+    availableCommands: Array.from({ length: 40 }, (_, i) => ({ name: 'command-' + i, description: '' })),
+  })
+  writeCommand(pane, '/')
+  await pass()
+  const close = pane.find('.ai-chat__slash-close')
+  const list = pane.find('.ai-chat__slash-list')!
+  list.scrollTop = 200
+  agent.say('Another word')
+  await pass()
+  expect(pane.find('.ai-chat__slash-list')?.scrollTop).toBe(200)
+  expect(pane.find('.ai-chat__slash-list') === list).toBe(true)
+  expect(pane.find('.ai-chat__slash-close') === close).toBe(true)
+  announce(agent)
+  await pass()
+  expect(menuText(pane)).toContain('Check a branch')
+  expect(menuText(pane)).not.toContain('command-1')
+})
+
+test('Back to the list in a restored Bot chat without a transcript opens the Bot history without starting the AI', async () => {
+  world.canRead = false
+  world.reopenBotThread()
+  world.openPane(true)
+  await pass()
+  const pane = world.pane!
+  const history = jest.spyOn(pane.view, 'choosePast')
+  const back = Array.from(pane.el.querySelectorAll('button')).find(button => button.textContent === 'Back to the list')
+  back!.click()
+  await pass()
+  expect(history).toHaveBeenCalledTimes(1)
+  expect(world.processes).toHaveLength(0)
+})
+
+test('clicking the same slash opens the list again only after leaving sign-in', async () => {
+  const pane = await open()
+  await history(pane, 'row:a')
+  jest.spyOn(FakeAcpClient.prototype, 'authState').mockImplementationOnce(async function (this: FakeAcpClient) {
+    this.signInMethods = [{ id: 'browser', name: 'In the browser' }]
+    return 'unauthenticated'
+  })
+  writeCommand(pane, '/')
+  checkButton(pane)!.click()
+  await pass()
+  pane.find('.ai-chat__slash-close')!.click()
+  pane.input!.click()
+  expect(menuText(pane)).toBeUndefined()
+  pane.find('.is-sign-in .mod-cta')!.click()
+  await pass()
+  announce(world.processes.at(-1)!)
+  await pass()
+  pane.input!.click()
+  expect(menuText(pane)).toContain('Check a branch')
+  pane.find('.ai-chat__slash-close')!.click()
+  pane.input!.click()
+  expect(menuText(pane)).toBeUndefined()
+  expect(calls).toEqual([])
+})
+
+test('a failed connection check gives the draft submitted while waiting back to the input', async () => {
+  const pane = await open()
+  await history(pane, 'row:a')
+  writeCommand(pane, '/')
+  world.holding = 'connect'
+  checkButton(pane)!.click()
+  await pass()
+  await send(pane, 'Keep this text')
+  world.holding = null
+  world.waits.find(wait => wait.what === 'start')!.answer(false)
+  await pass()
+  expect(pane.input!.value).toBe('Keep this text')
+  expect(pane.view['chatTab']!.resuming).toBeUndefined()
+  expect(calls).toEqual([])
+})
+
+test.each([
+  ['cursor', '--force', true],
+  ['cursor', '--force', false],
+  ['antigravity', '--dangerously-skip-permissions', true],
+  ['antigravity', '--dangerously-skip-permissions', false],
+] as const)('%s resumes a task launched with %s without reapplying it (check first: %s)', async (host, flag, check) => {
+  world.manager?.dispose()
+  world = new World([host])
+  world.canRead = true
+  const file = Object.assign(new TFile(), { path: 'Tasks/T.md', basename: 'T', stat: { mtime: 10, size: 20, ctime: 1 } })
+  const manager = world.manager!
+  const deps = manager['deps']
+  const app = world['app']
+  const find = (path: string) => path === file.path ? file : null
+  Object.assign(app.vault, deps.app.vault, { getAbstractFileByPath: find, getFileByPath: find, cachedRead: async () => '' })
+  Object.assign(app.metadataCache, { getFileCache: (note: unknown) => note === file
+    ? { frontmatter: { taskId: '00000000-0000-4000-8000-000000000001', ai_task: true, ai_task_host: host, ai_task_args: flag } } : null })
+  deps.app = app
+  deps.listTaskNotes = () => [file]
+  deps.chatOriginProvider!.getOrigin = () => ({ project: COURSE })
+  const conversations = jest.spyOn(deps.chat!, 'createConversation')
+  const pane = await open()
+  const resume = jest.spyOn(pane.view['host'], 'resumeTask').mockImplementation(async chat => {
+    if (chat.taskPath !== file.path) return undefined
+    const session = { prompt: '', cwd: chat.cwd, resumeSessionId: chat.sessionId }
+    const prepared = await manager.prepareSessionRun(file, { host: chat.host, modelId: '', effort: 'automatic', mode: 'brainstorm', session })
+    return (await manager.startPreparedRun(prepared, {})).id
+  })
+  const run = await manager.startRun(file, { mode: 'chat', allowSkipPermissions: true })
+  await pass()
+  pane.view.openRun(run.id)
+  await pass()
+  await send(pane, 'First request')
+  world.processes[0].reply()
+  await pass()
+  manager.stopRun(run.id)
+  await pass()
+  expect(pane.view['conversation']?.sessionId).toBeTruthy()
+  if (check) {
+    writeCommand(pane, '/')
+    checkButton(pane)!.click()
+    await pass()
+    expect(resume).not.toHaveBeenCalled()
+    expect(world.processes.slice(1).flatMap(agent => agent.messages)).toEqual([])
+  }
+  await send(pane, '/review main')
+  expect(resume).toHaveBeenCalledTimes(1)
+  expect(conversations.mock.calls.map(([options]) => options.allowsEverything)).toEqual(check ? [true, false, false] : [true, false])
+  expect(world.processes.slice(1).flatMap(agent => agent.messages)).toEqual(['/review main'])
+  expect(manager.getActiveRunForTask(file.path)?.id).toBe(pane.view['chatTab']!.runId)
+})
+
+test.each(['missing', 'replaced', 'no longer an AI task'])('an unavailable task does not promise a restart (%s)', async reason => {
+  const pane = await stoppedTask(true)
+  const app = pane.view['host'].app
+  if (reason === 'missing') jest.spyOn(app.vault, 'getFileByPath').mockReturnValue(null)
+  else Object.assign(app.metadataCache, { getFileCache: () => ({ frontmatter: {
+    ai_task: reason === 'replaced',
+    taskId: reason === 'replaced' ? '00000000-0000-4000-8000-000000000002' : '00000000-0000-4000-8000-000000000001',
+  } }) })
+  writeCommand(pane, '/')
+  expect(menuText(pane)).toContain("This chat can't be continued. Start a new chat.")
+  expect(checkButton(pane)).toBeUndefined()
+  expect(pane.view['screen']!.composer['options'].connection).toEqual({ kind: 'disconnected', reason: 'noSession' })
+})
+
+test.each(['history', 'bot'])('permission and slash buttons share one connection and send nothing on %s', async source => {
+  world.openPane(source === 'bot')
+  await pass()
+  const pane = world.pane!
+  if (source === 'bot') expect(ACTIONS.new(world, pane)).not.toBeNull()
+  else await history(pane, 'row:a')
+  await pass()
+  const image = { kind: 'image', name: 'sample.png', data: 'AA', mimeType: 'image/png' } as const
+  pane.view['screen']!.composer.restore({ text: '/re', attachments: [image] })
+  writeCommand(pane, '/re')
+  await pass()
+  const slash = checkButton(pane)!
+  const mode = pane.find<HTMLButtonElement>('.ai-chat-mode__trigger')
+  expect(mode?.textContent).toBe('Permissions: Not connected')
+  mode!.click()
+  expect(world.processes).toHaveLength(0)
+  const connect = document.querySelector<HTMLButtonElement>('.ai-chat-mode__actions button')!
+  connect.click()
+  slash.click()
+  connect.click()
+  await pass()
+  expect(world.processes).toHaveLength(1)
+  expect(world.processes[0].prompts).toEqual([])
+  expect(world.processes[0].steered).toEqual([])
+  expect(pane.view['screen']!.composer.draft).toEqual({ text: '/re', attachments: [image] })
+  expect(pane.find('.ai-chat-mode__trigger')?.textContent).toBe('Permissions: Unknown')
+})
+
+test('checking permissions shows retry and sign-in guidance without covering the card or submitting a draft', async () => {
+  world.isNarrow = true
+  const pane = await open()
+  await history(pane, 'row:a')
+  writeCommand(pane, 'Keep this draft')
+  const mode = () => pane.find<HTMLButtonElement>('.ai-chat-mode__trigger')!
+  const connect = () => {
+    mode().click()
+    document.querySelector<HTMLButtonElement>('.ai-chat-mode__actions button')!.click()
+  }
+  world.holding = 'connect'
+  connect()
+  await pass()
+  expect(mode().textContent).toBe('Permissions: Connecting…')
+  world.holding = null
+  world.waits.find(wait => wait.what === 'start')!.answer(false)
+  await pass()
+  expect(mode().textContent).toBe('Permissions: Connection failed')
+  jest.spyOn(FakeAcpClient.prototype, 'authState').mockImplementationOnce(async function (this: FakeAcpClient) {
+    this.signInMethods = [{ id: 'browser', name: 'In the browser' }]
+    return 'unauthenticated'
+  })
+  const signIn = jest.spyOn(FakeAcpClient.prototype, 'signIn')
+  connect()
+  await pass()
+  expect(mode().textContent).toBe('Permissions: Waiting for sign-in')
+  expect(pane.find('.ai-chat-mode__hint')?.textContent).toContain('end of the chat')
+  expect(document.querySelector('.ai-chat-mode')).toBeNull()
+  pane.find('.ai-chat__end .is-sign-in .mod-cta')!.click()
+  await pass()
+  expect(signIn).toHaveBeenCalledTimes(1)
+  expect(pane.input!.value).toBe('Keep this draft')
+  expect(mode().textContent).toBe('Permissions: Unknown')
+  expect(world.processes.flatMap(agent => [...agent.prompts, ...agent.steered])).toEqual([])
+})
+
+test('a full-access confirmation belongs to the open tab and cannot grant permissions in a second pane', async () => {
+  const first = await open()
+  await history(first, 'row:a')
+  const second = await open()
+  await history(second, 'row:b')
+  for (const pane of [first, second]) {
+    pane.find('.ai-chat-mode__trigger')!.click()
+    document.querySelector<HTMLButtonElement>('.ai-chat-mode__actions button')!.click()
+    await pass()
+    const agent = world.processes.at(-1)!
+    agent.configOptions.push({
+      id: 'mode', category: 'mode', type: 'select', name: 'Mode', currentValue: 'default',
+      options: [{ name: 'Manual', value: 'default' }, { name: 'Bypass permissions', value: 'bypassPermissions' }],
+    })
+    agent.events.onConfig?.(agent.configOptions)
+    await pass()
+    expect(pane.find('.ai-chat-mode__trigger')!.textContent).toBe('Manual')
+  }
+  const confirm = () => {
+    first.find('.ai-chat-mode__trigger')!.click()
+    document.querySelector<HTMLButtonElement>('.ai-chat-mode__row[aria-pressed="false"]')!.click()
+    return document.querySelector<HTMLButtonElement>('.ai-chat-mode__actions .mod-warning')!
+  }
+  const tab = first.shown
+  const stale = confirm()
+  expect(ACTIONS.new(world, first)).not.toBeNull()
+  await pass()
+  expect(first.shown).not.toBe(tab)
+  stale.click()
+  await pass()
+  expect(calls).toEqual([])
+  first.tabs.find(each => each.id === tab)!.button!.click()
+  await pass()
+  confirm().click()
+  await pass()
+  expect(calls).toEqual(['mode=bypassPermissions'])
+  expect(first.find('.ai-chat-mode__trigger')!.textContent).toBe('Bypass permissions')
+  expect(second.find('.ai-chat-mode__trigger')!.textContent).toBe('Manual')
+  expect(world.processes.flatMap(agent => agent.prompts)).toEqual([])
+})
+
+test('a past chat without a live agent never offers a permission change through either control', async () => {
+  const pane = await open()
+  await history(pane, 'row:a')
+  const check = (status: string, canConnect: boolean) => {
+    writeCommand(pane, '/mode')
+    expect(Array.from(pane.view.contentEl.querySelectorAll('.ai-chat__slash-row'), row => row.textContent)).not.toContain('Mode')
+    writeCommand(pane, '')
+    const button = pane.find<HTMLButtonElement>('.ai-chat-mode__trigger')!
+    expect(button.textContent).toBe('Permissions: ' + status)
+    button.click()
+    expect(document.querySelectorAll('.ai-chat-mode__row')).toHaveLength(0)
+    const connect = document.querySelector<HTMLButtonElement>('.ai-chat-mode__actions button')
+    expect(!!connect).toBe(canConnect)
+    connect?.click()
+  }
+  world.holding = 'connect'
+  check('Not connected', true)
+  await pass()
+  check('Connecting…', false)
+  world.holding = null
+  world.waits.find(wait => wait.what === 'start')!.answer(false)
+  await pass()
+  jest.spyOn(FakeAcpClient.prototype, 'authState').mockResolvedValueOnce('unauthenticated')
+  check('Connection failed', true)
+  await pass()
+  check('Waiting for sign-in', false)
+  expect(calls).toEqual([])
+})
+
+test.each(['model', 'thought_level', 'refused', 'mismatch', 'disconnect', 'stop', 'another tab', 'close', 'off'])(
+  'a checked task waits for settings before restarting (%s)', async action => {
+    const { pane, manager, resume, file } = await namedTask()
+    pane.find('.ai-chat-mode__trigger')!.click()
+    document.querySelector<HTMLButtonElement>('.ai-chat-mode__actions button')!.click()
+    await pass()
+    const id = pane.shown
+    const preview = world.processes[1]
+    jest.mocked(Notice).mockClear()
+    const set = preview.setConfigOption.bind(preview)
+    let finish!: () => void
+    const waiting = new Promise<void>(resolve => { finish = resolve })
+    const delayed = action === 'thought_level' ? 'thought_level' : 'model'
+    preview.setConfigOption = jest.fn(async (option: string, value: string) => {
+      if (option === delayed) await waiting
+      if (action === 'refused') throw new AcpRequestError(-32602, 'Unavailable')
+      if (action !== 'mismatch') await set(option, value)
+    })
+    await pick(pane)
+    expect(preview.setConfigOption).toHaveBeenCalledWith(delayed, delayed === 'model' ? 'opus' : 'high', expect.any(Function))
+    await send(pane, 'Keep this draft')
+    if (action === 'model' || action === 'thought_level') {
+      expect(resume).not.toHaveBeenCalled()
+      expect(manager.getActiveRunForTask(file.path)).toBeUndefined()
+      expect(pane.el.textContent).toContain('Keep this draft')
+      await send(pane, 'Keep the second draft')
+      expect(pane.input!.value).toBe('Keep the second draft')
+    }
+    if (action === 'stop') {
+      await world.pass(30000)
+      expect(pane.el.textContent).toContain('Pending')
+      pane.find('.ai-chat__send[aria-label="Stop"]')!.click()
+    }
+    if (action === 'disconnect') preview.die()
+    if (action === 'another tab') await history(pane, 'row:b')
+    if (action === 'off') world.turnOff()
+    if (action === 'close') {
+      pane.tabs.find(tab => tab.id === id)!.close!.click()
+      await pass()
+      expect(ACTIONS.yes(world, pane)).not.toBeNull()
+    }
+    await pass()
+    finish()
+    await pass()
+    expect(preview.prompts).toEqual([])
+    if (action === 'model' || action === 'thought_level') {
+      expect(resume).toHaveBeenCalledTimes(1)
+      expect(calls.slice(-3)).toEqual(expected)
+      expect(pane.input!.value).toBe('Keep the second draft')
+      expect(world.processes.slice(1).flatMap(agent => agent.messages)).toEqual(['Keep this draft'])
+      return
+    }
+    expect(resume).not.toHaveBeenCalled()
+    expect(world.processes.slice(1).flatMap(agent => agent.prompts)).toEqual([])
+    if (['refused', 'mismatch', 'disconnect'].includes(action)) {
+      expect(Notice).toHaveBeenCalledWith(expect.stringContaining('Settings · Could not confirm the result.'))
+    }
+    expect(Notice).not.toHaveBeenCalledWith(expect.stringContaining('The task could not be started again'))
+    if (action === 'another tab') {
+      expect(pane.input!.value).toBe('')
+      pane.tabs.find(tab => tab.id === id)!.button!.click()
+      await pass()
+    }
+    if (action === 'off' || action === 'close') {
+      expect([...world['storage'].values()].some(value => JSON.stringify(value)?.includes('Keep this draft'))).toBe(true)
+    } else expect(pane.input!.value).toBe('Keep this draft')
+  },
+)
+
+test.each([
+  ['aiOff', 'This AI is turned off. Choose an enabled AI.'],
+  ['startsTask', "Permissions can't be checked before you send in this chat. Sending a message starts the task again."],
+  ['noSession', "This chat can't be continued. Start a new chat."],
+])('the permissions dialog explains %s without offering a connection', async (reason, text) => {
+  const pane = reason === 'aiOff' ? await open() : await stoppedTask(true)
+  if (reason === 'aiOff') {
+    await history(pane, 'row:a')
+    Object.assign(pane.view['host'].settings(), { aiTaskEnabledHosts: ['codex'] })
+    pane.settingsChanged()
+    await pass()
+  } else if (reason === 'noSession') {
+    jest.spyOn(pane.view['host'].app.vault, 'getFileByPath').mockReturnValue(null)
+  }
+  const before = world.processes.length
+  const trigger = pane.find('.ai-chat-mode__trigger')!
+  trigger.click()
+  const dialog = document.querySelector<HTMLElement>('.ai-chat-mode')
+  expect(dialog?.textContent).toContain(text)
+  expect(dialog!.querySelector('.ai-chat-mode__actions, .ai-chat-mode__row')).toBeNull()
+  expect(document.activeElement).toBe(dialog!.querySelector('button'))
+  dialog!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+  expect(document.activeElement).toBe(trigger)
+  expect(world.processes).toHaveLength(before)
+  expect(calls).toEqual([])
+})
+
+const fullAccess = 'bypassPermissions'
+const unconfirmedPermission = 'Permissions: Unconfirmed — select again'
+const permissionButton = (pane: Pane) => pane.find('.ai-chat-mode__trigger')!
+
+async function choosePermission(pane: Pane, value: string) {
+  permissionButton(pane).click()
+  const rows = Array.from(document.querySelectorAll<HTMLButtonElement>('.ai-chat-mode__row'))
+  rows.find(row => row.textContent?.startsWith(value))!.click()
+  if (value === fullAccess) {
+    const allow = document.querySelector<HTMLButtonElement>('.ai-chat-mode__actions .mod-warning')
+    expect(allow?.textContent).toBe('Allow everything')
+    allow!.click()
+  }
+  await pass()
+  expect(permissionButton(pane).textContent).toBe(value)
+}
+
+async function checkedPermission(value = fullAccess) {
+  const task = await namedTask()
+  const load = FakeAcpClient.prototype.resumeSession
+  jest.spyOn(FakeAcpClient.prototype, 'resumeSession').mockImplementation(async function (this: FakeAcpClient, id) {
+    const result = await load.call(this, id)
+    this.configOptions.push({
+      id: 'mode', name: 'Mode', type: 'select', category: 'mode', currentValue: value === 'default' ? 'auto' : 'default',
+      options: ['default', 'plan', 'auto', 'acceptEdits', fullAccess].map(mode => ({ name: mode, value: mode })),
+    })
+    this.events.onConfig?.(this.configOptions)
+    return result
+  })
+  permissionButton(task.pane).click()
+  document.querySelector<HTMLButtonElement>('.ai-chat-mode__actions button')!.click()
+  await pass()
+  await choosePermission(task.pane, value)
+  const set = jest.mocked(FakeAcpClient.prototype.setConfigOption)
+  set.mockClear()
+  calls.length = 0
+  return { ...task, set }
+}
+
+test.each([
+  [fullAccess, 'refused'], [fullAccess, 'mismatch'], [fullAccess, 'disconnected'], [fullAccess, 'sign-in'],
+  [fullAccess, 'exception'], [fullAccess, 'empty'], ['auto', 'refused'], ['acceptEdits', 'mismatch'],
+])('a failed restart requires a fresh pick of the same permission (%s, %s)', async (value, reason) => {
+  const { pane, resume, set } = await checkedPermission(value)
+  if (reason === 'exception') resume.mockRejectedValueOnce(new Error('No restart'))
+  if (reason === 'empty') resume.mockResolvedValueOnce(undefined)
+  if (reason === 'sign-in') jest.spyOn(FakeAcpClient.prototype, 'authState').mockResolvedValueOnce('unauthenticated')
+  if (reason === 'refused') set.mockRejectedValueOnce(new AcpRequestError(-32602, 'Refused'))
+  if (reason === 'mismatch') set.mockResolvedValueOnce(undefined)
+  if (reason === 'disconnected') set.mockImplementationOnce(async function (this: FakeAcpClient) { this.die() })
+  await send(pane, 'Try this')
+  expect(pane.input!.value).toBe('Try this')
+  const label = permissionButton(pane).textContent
+  const requests = set.mock.calls.length
+  expect(requests).toBe(['refused', 'mismatch', 'disconnected'].includes(reason) ? 1 : 0)
+  await send(pane, 'Try this')
+  expect(set).toHaveBeenCalledTimes(requests)
+  expect(world.processes.slice(1).flatMap(agent => agent.messages)).toEqual([])
+  expect(pane.input!.value).toBe('Try this')
+  expect(label).toBe(unconfirmedPermission)
+  await choosePermission(pane, value)
+  await send(pane, 'Try this')
+  expect(set.mock.calls.slice(requests).map(([id, mode]) => [id, mode])).toEqual([['mode', value], ['mode', value]])
+  expect(world.processes.slice(1).flatMap(agent => agent.messages)).toEqual(['Try this'])
+  expect(calls.at(-1)).toBe('prompt sonnet/low/' + value)
+})
+
+test.each(['stop', 'another tab', 'cancel close', 'close pane'])('cancelling a checked send revokes full access (%s)', async action => {
+  const task = await checkedPermission()
+  let { pane } = task
+  const id = pane.shown
+  const preview = world.processes[1]
+  const set = preview.setConfigOption.bind(preview)
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  preview.setConfigOption = async (key, value) => {
+    await pending
+    await set(key, value)
+  }
+  await pick(pane)
+  await send(pane, 'Keep me')
+  if (action === 'stop') pane.find('.ai-chat__send[aria-label="Stop"]')!.click()
+  if (action === 'another tab') await history(pane, 'row:b')
+  if (action === 'cancel close') {
+    pane.tabs.find(tab => tab.id === id)!.close!.click()
+    await pass()
+    expect(ACTIONS.no(world, pane)).not.toBeNull()
+  }
+  if (action === 'close pane') world.closePane()
+  await pass()
+  release()
+  await pass()
+  if (action === 'another tab') pane.tabs.find(tab => tab.id === id)!.button!.click()
+  if (action === 'close pane') {
+    pane = await open()
+    pane.view['host'].resumeTask = task.pane.view['host'].resumeTask
+  }
+  await pass()
+  expect(task.resume).not.toHaveBeenCalled()
+  expect(pane.input!.value).toBe('Keep me')
+  const label = permissionButton(pane).textContent
+  await send(pane, 'Keep me')
+  expect(task.set.mock.calls.filter(([, value]) => value === fullAccess)).toEqual([])
+  expect(world.processes.slice(1).flatMap(agent => agent.messages)).toEqual([])
+  expect(label).toBe(unconfirmedPermission)
+})
+
+test('a superseded model refusal keeps the checked send waiting for the last selection', async () => {
+  const { pane, resume } = await namedTask()
+  permissionButton(pane).click()
+  document.querySelector<HTMLButtonElement>('.ai-chat-mode__actions button')!.click()
+  await pass()
+  const preview = world.processes[1]
+  const set = preview.setConfigOption.bind(preview)
+  let refuse!: () => void
+  let accept!: () => void
+  const first = new Promise<void>((_, reject) => { refuse = () => reject(new AcpRequestError(-32602, 'Refused')) })
+  const last = new Promise<void>(resolve => { accept = resolve })
+  preview.setConfigOption = async (id, value) => {
+    if (value === 'opus') await first
+    if (value === 'haiku') await last
+    await set(id, value)
+  }
+  await pick(pane)
+  await send(pane, 'Use the latest model')
+  trigger(pane).click()
+  document.querySelector<HTMLButtonElement>('[data-model-id="haiku"]')!.click()
+  await pass()
+  refuse()
+  await pass()
+  expect(resume).not.toHaveBeenCalled()
+  expect(pane.input!.value).toBe('')
+  accept()
+  await pass()
+  expect(resume).toHaveBeenCalledTimes(1)
+  expect(calls.at(-1)).toMatch(/^prompt haiku\//)
+  expect(world.processes.slice(1).flatMap(agent => agent.messages)).toEqual(['Use the latest model'])
+})
+
+test('a late permission response cannot restore full access after Stop', async () => {
+  const { pane, resume, set } = await checkedPermission('auto')
+  const preview = world.processes[1]
+  const apply = preview.setConfigOption.bind(preview)
+  let release!: () => void
+  const wait = new Promise<void>(resolve => { release = resolve })
+  preview.setConfigOption = async (key, value) => {
+    await wait
+    await apply(key, value)
+  }
+  permissionButton(pane).click()
+  const rows = Array.from(document.querySelectorAll<HTMLButtonElement>('.ai-chat-mode__row'))
+  rows.find(row => row.textContent?.startsWith(fullAccess))!.click()
+  document.querySelector<HTMLButtonElement>('.ai-chat-mode__actions .mod-warning')!.click()
+  await pass()
+  await send(pane, 'Wait')
+  pane.find('.ai-chat__send[aria-label="Stop"]')!.click()
+  release()
+  await pass()
+  expect(resume).not.toHaveBeenCalled()
+  expect(pane.input!.value).toBe('Wait')
+  expect(permissionButton(pane).textContent).toBe(unconfirmedPermission)
+  await send(pane, 'Wait')
+  expect(set.mock.calls.filter(([, value]) => value === fullAccess)).toHaveLength(1)
+  expect(world.processes.slice(1).flatMap(agent => agent.messages)).toEqual([])
+})
+
+test.each(['model change', 'reply'])('a window reload preserves the draft and the message waiting for a %s', async stage => {
+  const pane = await open()
+  await history(pane, 'row:a')
+  await send(pane, 'First question')
+  if (stage === 'model change') {
+    ACTIONS.reply(world)
+    await pass()
+    jest.spyOn(FakeAcpClient.prototype, 'setConfigOption').mockImplementationOnce(() => new Promise(() => undefined))
+    await pick(pane)
+  }
+  await send(pane, 'Waiting question')
+  writeCommand(pane, 'Half written')
+  await pass()
+  const messages = () => world.processes.flatMap(agent => agent.messages)
+  expect(messages()).toEqual(['First question'])
+  world.reload()
+  await world.pass(1500)
+  const reopened = world.pane!
+  if (reopened.shown === 'list') await history(reopened, 'row:a')
+  const kept = [reopened.input!.value, ...reopened.view['conversation']!.queue.map(draft => draft.text),
+    reopened.view['conversation']!.undelivered?.text].join(' ')
+  expect(kept.split('Half written')).toHaveLength(2)
+  expect(kept.split('Waiting question')).toHaveLength(2)
+  expect(messages()).toEqual(['First question'])
+})
+
+async function reloadBotModule() {
+  const before = world.pane!.view['drafts']
+  const open = jest.spyOn(world, 'openPane').mockImplementationOnce(() => {
+    jest.isolateModules(() => {
+      const fresh = jest.requireActual<typeof import('../chatTabs/chatTabsWorld')>('../chatTabs/chatTabsWorld')
+      world.panes.push(new fresh.Pane(world, world['host'](), true))
+    })
+  })
+  world.reload()
+  open.mockRestore()
+  expect(world.pane!.view['drafts']).not.toBe(before)
+  await world.pass(1500)
+  return world.pane!
+}
+
+async function returnedBotMessage() {
+  world.openPane(true)
+  await pass()
+  const pane = world.pane!
+  pane.find('.ai-chat__start-button')!.click()
+  await pass()
+  await send(pane, 'First question')
+  await send(pane, 'Waiting question')
+  world.reload()
+  await world.pass(1500)
+  const next = world.pane!
+  writeCommand(next, '/')
+  checkButton(next)!.click()
+  await world.pass(1500)
+  expect(next.input!.value).toBe('Waiting question\n/')
+  return next
+}
+
+const storedBotDraft = () => world['storage'].get('taskchute-plus.ai-chat-drafts.v1')
+
+test.each(['send', 'erase', 'failure'])('a returned Bot draft survives a fresh module until receipt or deletion (%s)', async action => {
+  await returnedBotMessage()
+  const saved = storedBotDraft()
+  const next = await reloadBotModule()
+  expect(next.input!.value).toBe('Waiting question\n/')
+  expect(storedBotDraft()).toEqual(saved)
+  expect(world.processes.flatMap(a => a.messages)).toEqual(['First question'])
+  if (action === 'erase') writeCommand(next, '')
+  else {
+    if (action === 'failure') jest.spyOn(world.manager!, 'resumeAgentSession').mockRejectedValueOnce(new Error('Offline'))
+    enterCommand(next)
+    await pass()
+    if (action === 'send') {
+      expect(storedBotDraft()).toBeNull()
+      world.processes.at(-1)!.reply()
+    }
+  }
+  await pass()
+  const again = await reloadBotModule()
+  expect(again.input!.value).toBe(action === 'failure' ? 'Waiting question\n/' : '')
+  expect(storedBotDraft()).toEqual(action === 'failure' ? saved : null)
+  expect(world.processes.flatMap(a => a.messages)).toEqual(action === 'send' ? ['First question', 'Waiting question\n/'] : ['First question'])
+})
+
+test('a returned Bot draft belongs only to the original Bot, creation date and chat', async () => {
+  await returnedBotMessage()
+  const saved = storedBotDraft()
+  const original = world.bot
+  for (const bot of [{ ...original, id: 'another' }, { ...original, createdAt: '2026-01-05' }]) {
+    world.bot = bot
+    const next = await reloadBotModule()
+    expect(next.input?.value ?? '').toBe('')
+    expect(storedBotDraft()).toEqual(saved)
+  }
+  world.bot = original
+  const next = await reloadBotModule()
+  next.view.openBotChat('bot-run')
+  await pass()
+  expect(next.shown).toBe('bot-run')
+  expect(next.input!.value).toBe('')
+  expect(storedBotDraft()).toEqual(saved)
+})
+
+test('an existing Bot tab can restore a returned draft without the in-memory text', async () => {
+  const next = await returnedBotMessage()
+  const saved = storedBotDraft()
+  const open = world.openPane.bind(world)
+  jest.spyOn(world, 'openPane').mockImplementationOnce(() => {
+    next.view['drafts'].clear()
+    open(true)
+  })
+  world.reload()
+  await world.pass(1500)
+  expect(world.pane!.input!.value).toBe('Waiting question\n/')
+  expect(storedBotDraft()).toEqual(saved)
+  expect(world.processes.flatMap(agent => agent.messages)).toEqual(['First question'])
+})
+
+describe.each(['plan', 'default', 'auto', 'acceptEdits', fullAccess])('retry with %s', value => {
+  test.each(['restart error', 'model refusal', 'stop', 'model refusal on the new run'])('only full access expires after %s', async reason => {
+    const { pane, resume, set } = await checkedPermission(value)
+    let finish: (() => void) | undefined
+    if (reason === 'restart error') resume.mockRejectedValueOnce(new Error('No restart'))
+    else if (reason === 'model refusal on the new run') {
+      await pick(pane)
+      set.mockRejectedValueOnce(new AcpRequestError(-32602, 'Unavailable'))
+    } else {
+      const wait = new Promise<void>(resolve => { finish = resolve })
+      const preview = world.processes[1]
+      const apply = preview.setConfigOption.bind(preview)
+      preview.setConfigOption = async (id, value) => {
+        await wait
+        if (reason === 'model refusal') throw new AcpRequestError(-32602, 'Unavailable')
+        await apply(id, value)
+      }
+      await pick(pane)
+    }
+    await send(pane, 'Try again')
+    if (reason === 'stop') pane.find('.ai-chat__send[aria-label="Stop"]')!.click()
+    finish?.()
+    await pass()
+    expect(pane.input!.value).toBe('Try again')
+    expect(world.processes.slice(1).flatMap(agent => agent.messages)).toEqual([])
+    const label = permissionButton(pane).textContent
+    set.mockClear()
+    await send(pane, 'Try again')
+    const full = value === fullAccess
+    expect(label).toBe(full ? unconfirmedPermission : value)
+    expect(world.processes.slice(1).flatMap(agent => agent.messages)).toEqual(full ? [] : ['Try again'])
+    expect(set.mock.calls.filter(([id]) => id === 'mode').map(([, mode]) => mode)).toEqual(full ? [] : [value])
+    if (full) expect(pane.input!.value).toBe('Try again')
+    else expect(calls.at(-1)?.split('/').at(-1)).toBe(value)
+  })
+})
+
+test('a newer permission picked in a second pane survives a failed restart', async () => {
+  const { pane, resume } = await checkedPermission()
+  const other = await open()
+  other.view.openRun(pane.view['chatTab']!.runId!)
+  await pass()
+  let fail!: () => void
+  resume.mockImplementationOnce(() => new Promise(resolve => { fail = () => resolve(null) }))
+  await send(pane, 'Use the second choice')
+  await choosePermission(other, 'auto')
+  fail()
+  await pass()
+  expect(pane.input!.value).toBe('Use the second choice')
+  expect(permissionButton(pane).textContent).toBe('auto')
+  await send(pane, 'Use the second choice')
+  expect(world.processes.slice(1).flatMap(agent => agent.messages)).toEqual(['Use the second choice'])
+  expect(calls.at(-1)).toBe('prompt sonnet/low/auto')
+})
+
+const returnedText = 'Waiting question'
+const botRows = (pane: Pane) => Array.from(pane.el.querySelectorAll('.ai-chat__queued-text, .ai-chat__user-text'))
+  .filter(row => row.textContent === returnedText)
+
+test.each(['pane', 'reload', 'crash', 'queue'])('a submitted Bot draft appears only once after %s', async action => {
+  const pane = await returnedBotMessage()
+  writeCommand(pane, returnedText)
+  await pass()
+  if (action === 'queue') {
+    pane.view['conversation']!.send({ text: 'Another', attachments: [] }, 'user')
+    await pass()
+  }
+  enterCommand(pane)
+  await pass()
+  const agent = world.processes.at(-1)!
+  const expected = ['First question', action === 'queue' ? 'Another' : returnedText]
+  expect(world.processes.flatMap(a => a.messages)).toEqual(expected)
+  if (action === 'crash') {
+    agent.die()
+    await pass()
+  }
+  if (action === 'pane') {
+    world.closePane()
+    await pass()
+    world.openPane(true)
+    await pass()
+  } else await reloadBotModule()
+  const next = world.pane!
+  expect(botRows(next)).toHaveLength(1)
+  if (action !== 'pane') expect(next.find('.ai-chat__items')!.textContent).toContain(
+    returnedText + (action === 'queue' ? 'Not sent' : 'Delivery unconfirmed'))
+  expect(next.input!.value).toBe('')
+  if (action === 'pane') {
+    agent.reply()
+    await pass()
+    expect(botRows(next)).toHaveLength(1)
+    expect(next.input!.value).toBe('')
+  }
+  expect(world.processes.flatMap(a => a.messages)).toEqual(expected)
+})
+
+test.each(['start', 'sign in'])('a returned Bot message stays in the input on failure before handoff (%s)', async action => {
+  await returnedBotMessage()
+  const pane = await reloadBotModule()
+  if (action === 'start') jest.spyOn(FakeAcpClient.prototype, 'start').mockRejectedValueOnce(new Error('offline'))
+  else jest.spyOn(FakeAcpClient.prototype, 'authState').mockResolvedValueOnce('unauthenticated')
+  writeCommand(pane, returnedText)
+  enterCommand(pane)
+  await pass()
+  if (action === 'sign in') {
+    expect(pane.view['conversation']!.phase.kind).toBe('signIn')
+    pane.view['conversation']!.cancelSignIn()
+    await pass()
+  }
+  function check(next: Pane) {
+    expect(next.input!.value).toBe(returnedText)
+    expect(botRows(next)).toHaveLength(0)
+  }
+  check(pane)
+  check(await reloadBotModule())
+  expect(world.processes.flatMap(a => a.messages)).toEqual(['First question'])
+})
+
+test.each(['prompt', 'queue'])('a failed Bot %s save retains the device draft', async action => {
+  const pane = await returnedBotMessage()
+  writeCommand(pane, returnedText)
+  await pass()
+  if (action === 'queue') {
+    pane.view['conversation']!.send({ text: 'Another', attachments: [] }, 'user')
+    await pass()
+  }
+  const before = storedBotDraft()
+  expect(before).toBeTruthy()
+  jest.spyOn(world.manager!['deps'].sessionState!, 'saveNow').mockReturnValue(false)
+  enterCommand(pane)
+  await pass()
+  expect(storedBotDraft()).toEqual(before)
+  expect(world.processes.flatMap(a => a.messages)).toEqual(['First question', action === 'queue' ? 'Another' : returnedText])
+})
+
+test('a returned Bot draft does not reappear while its conversation opens', async () => {
+  await returnedBotMessage()
+  const pane = await reloadBotModule()
+  let ready!: () => void
+  jest.spyOn(FakeAcpClient.prototype, 'start').mockImplementationOnce(function (this: FakeAcpClient) {
+    return new Promise<void>(resolve => { ready = () => { this.isRunning = true; resolve() } })
+  })
+  enterCommand(pane)
+  await pass()
+  expect(pane.view['conversation']!.phase.kind).toBe('opening')
+  expect(pane.input!.value).toBe('')
+  ready()
+  await pass()
+  expect(world.processes.flatMap(a => a.messages)).toEqual(['First question', 'Waiting question\n/'])
 })

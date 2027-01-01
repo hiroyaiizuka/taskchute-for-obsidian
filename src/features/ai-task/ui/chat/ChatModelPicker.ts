@@ -115,12 +115,15 @@ export class ChatModelPicker {
     this.drawn = drawn
     const { selected, level, models, efforts } = choices(options, conversation.host)
     const name = (list: ChatChoice[], id: string) => agentText(list.find(({ value }) => value === id)?.name ?? id)
-    const modelName = conversation.phase.kind === 'ended' && !selected ? '' : name(models, selected)
-    const title = [chatAgentName(conversation.host), modelName, name(efforts, level)].filter(Boolean).join(' · ')
+    const agent = chatAgentName(conversation.host)
+    const model = selected ? name(models, selected) : ''
+    const effort = name(efforts, level)
+    const title = [agent, model, effort].filter(Boolean).join(' · ')
+    const text = [model || agent, effort].filter(Boolean).join(' · ')
     this.trigger.empty()
     this.trigger.setAttr('aria-label', title)
     createIconSpan(this.trigger, aiAgentIconId(conversation.host))
-    this.trigger.createSpan({ cls: 'ai-chat-model-picker__title', text: title })
+    this.trigger.createSpan({ cls: 'ai-chat-model-picker__title', text })
     createIconSpan(this.trigger, 'chevron-down')
     this.draw()
   }
