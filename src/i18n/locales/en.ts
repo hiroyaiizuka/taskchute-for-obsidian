@@ -2102,6 +2102,12 @@ export const en = {
       ask: "Continue",
     },
     applyModel: "Apply",
+    modelsUnavailable: "This AI did not offer any models. Try another AI.",
+    modelsLoading: "Getting models…",
+    modelsFailed: "Could not get the model list.",
+    modelsEmpty: "No models listed. Use the default or choose another AI.",
+    modelsBuiltIn: "Built-in models. Availability depends on the AI.",
+    modelsSaved: "Saved models. Availability depends on the AI.",
     notice: {
       stopped: "Stopped.",
       refused: "{agent} declined to answer this.",

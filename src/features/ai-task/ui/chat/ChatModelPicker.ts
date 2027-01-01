@@ -7,7 +7,7 @@ import { agentText, chatAgentName } from '@/features/ai-task/chat/chatWording'
 import { choicesOf, type ChatChoice } from '@/features/ai-task/chat/chatLaunchSettings'
 import { agentDefaults, modelEfforts } from '@/features/ai-task/config/aiLaunchChoice'
 import { getAvailableReasoningModes } from '@/features/ai-task/config/AiTaskAdvancedOptions'
-import { AiModelCatalog } from '@/features/ai-task/models/AiModelCatalog'
+import { AiModelCatalog, type AiModelCatalogState } from '@/features/ai-task/models/AiModelCatalog'
 import type { AiTaskHost } from '@/features/ai-task/types'
 import { aiAgentIconId } from '../agentIcons'
 import { effortLabel } from '../effortLabel'
@@ -52,9 +52,12 @@ function choices({ conversation, settings, catalog = builtIn }: ChatModelPickerO
   const canSetEffort = acceptsEffort(host, selected)
   const level = canSetEffort ? pending?.thought_level ?? String(effort?.currentValue ?? '') : ''
   const noSettings = options.length === 0 || (host === 'cursor' && options.length === 1 && options[0] === MANUAL_MODE_OPTION)
-  const cached = !current || (noSettings && (conversation.phase.kind === 'opening' || conversation.needsUser))
-  const listed = catalog.state(host).models
-  const models: ChatChoice[] = model ? choicesOf(model) : !cached ? [] : [
+  const live = model ? choicesOf(model) : []
+  const cached = !live.length && (!current || conversation.phase.kind === 'ended' ||
+    (noSettings && (conversation.phase.kind === 'opening' || conversation.needsUser)))
+  const state = catalog.state(host)
+  const listed = state.models
+  const models: ChatChoice[] = !cached ? live : [
     { value: '', name: defaultModel() },
     ...listed.map(({ id, label }) => ({ value: id, name: label })),
   ]
@@ -62,7 +65,23 @@ function choices({ conversation, settings, catalog = builtIn }: ChatModelPickerO
   const efforts: ChatChoice[] = effort && canSetEffort ? choicesOf(effort) : cached
     ? Array.from(levels, (value) => ({ value, name: effortLabel(value) }))
     : []
-  return { selected, level, models, efforts, pending }
+  return { selected, level, models, efforts, pending, provisional: cached ? state : undefined }
+}
+
+function showCatalogStatus(list: HTMLElement, state: AiModelCatalogState, refresh: () => void): void {
+  const { fetching, failed, canFetch, fetchedAt, models } = state
+  const status = list.createDiv({ attr: { role: 'status' } })
+  if (fetching) status.createDiv({ text: t('aiChat.modelsLoading', 'Getting models…') })
+  else if (failed) status.createDiv({ text: t('aiChat.modelsFailed', 'Could not get the model list.') })
+  else if (!models.length) status.createDiv({ text: t('aiChat.modelsEmpty', 'No models listed. Use the default or choose another AI.') })
+  if (models.length) {
+    status.createDiv({ text: fetchedAt === null
+      ? t('aiChat.modelsBuiltIn', 'Built-in models. Availability depends on the AI.')
+      : t('aiChat.modelsSaved', 'Saved models. Availability depends on the AI.') })
+  }
+  if (!fetching && canFetch && (failed || !models.length)) {
+    textButton(list, t('taskChuteView.addTask.aiModelRefresh', 'Get the latest models'), refresh, 'ai-chat-model-picker__refresh')
+  }
 }
 
 /** Keep the search box and the trigger alive while ACP replaces the provisional lists. */
@@ -89,7 +108,8 @@ export class ChatModelPicker {
     this.drawn = drawn
     const { selected, level, models, efforts } = choices(options, conversation.host)
     const name = (list: ChatChoice[], id: string) => agentText(list.find(({ value }) => value === id)?.name ?? id)
-    const title = [chatAgentName(conversation.host), name(models, selected), name(efforts, level)].filter(Boolean).join(' · ')
+    const modelName = conversation.phase.kind === 'ended' && !selected ? '' : name(models, selected)
+    const title = [chatAgentName(conversation.host), modelName, name(efforts, level)].filter(Boolean).join(' · ')
     this.trigger.empty()
     this.trigger.setAttr('aria-label', title)
     createIconSpan(this.trigger, aiAgentIconId(conversation.host))
@@ -141,7 +161,7 @@ export class ChatModelPicker {
     if (!popup) return
     const { body, search, host } = popup
     const { hosts, conversation, catalog = builtIn } = this.options
-    const { selected, level, models, efforts, pending } = choices(this.options, host)
+    const { selected, level, models, efforts, pending, provisional } = choices(this.options, host)
     const focused = body.contains(body.ownerDocument.activeElement)
     body.empty()
     const agents = body.createDiv({ cls: 'ai-chat-model-picker__agents' })
@@ -180,16 +200,23 @@ export class ChatModelPicker {
       if (host !== conversation.host) this.options.onOpenNewTab(host, changed ? settings : pending ?? {})
       else if (changed) conversation.setWantedSettings(settings)
     }
+    if (provisional) showCatalogStatus(list, provisional, () => void catalog.refresh(host))
+    let matches = 0
     for (const { value, name } of models) {
       const title = agentText(name)
       if (![value, title].some((part) => part.toLowerCase().includes(query))) continue
+      matches++
       const button = textButton(list, '', () => choose(value), 'ai-chat-model-picker__model')
       button.dataset['modelId'] = value
       button.setAttr('aria-pressed', String(selected === value))
       button.createSpan({ cls: 'ai-chat-model-picker__model-title', text: title })
       if (selected === value) createIconSpan(button, 'check')
     }
-    if (!list.childElementCount) list.createSpan({ text: t('aiChat.noCommands', 'Nothing matches') })
+    if (!models.length) {
+      list.createSpan({ text: t('aiChat.modelsUnavailable', 'This AI did not offer any models. Try another AI.') })
+    } else if (!matches && (!provisional || provisional.models.length)) {
+      list.createSpan({ text: t('aiChat.noCommands', 'Nothing matches') })
+    }
     const footer = body.createDiv({ cls: 'ai-chat-model-picker__footer' })
     if (efforts.length) footer.createSpan({ text: t('goals.aiPicker.effortItem', 'Effort') })
     const warning = popup.effort && !efforts.some(({ value }) => value === popup.effort)
