@@ -1,0 +1,101 @@
+import type { ChatAttachment } from '@/features/ai-task/chat/ChatTranscript'
+import { AI_TASK_HOSTS, type AiTaskHost } from '@/features/ai-task/types'
+
+type Note = Extract<ChatAttachment, { kind: 'note' }>
+
+/** `by` is who has it now: an input on screen, or the run that sends it. See BotWords.enter. */
+export type BotWordState =
+  | { kind: 'draft'; by?: string }
+  /** It goes out in its turn only while `by` is there, otherwise when the person says so. */
+  | { kind: 'waiting'; by?: string }
+  /** `back`: where it is again when it could not be handed over. */
+  | { kind: 'preparing'; by: string; back: { kind: 'draft'; by: string } | { kind: 'waiting' } }
+  /** The AI was given it, and nothing says yet that it arrived. */
+  | { kind: 'handed'; by: string }
+  | { kind: 'unconfirmed' }
+  /** Over, while the place it was taken from still has it. */
+  | { kind: 'done' }
+
+export interface BotWordChat {
+  /** The number of its tab. */
+  id: string
+  host: AiTaskHost
+  sessionId?: string
+}
+
+/** One message to a Bot, from the first letter until its AI has it. */
+export interface BotWord {
+  id: string
+  rev: number
+  /** The start of Obsidian that wrote it last. */
+  writer: string
+  order: number
+  chat: BotWordChat
+  bot?: { id: string; createdAt: string }
+  text: string
+  notes?: readonly Note[]
+  /** How many pictures it had. They are in memory only. A release before this one kept only that there were some. */
+  images?: number | 'unknown'
+  /** The person chose to send it without them. */
+  withoutImages?: true
+  /** How often it was handed over. */
+  attempt: number
+  state: BotWordState
+  /** Where a release before this one had it. */
+  from?: { kind: 'waiting' | 'undelivered' | 'copies'; runId: string; rowId?: string }
+}
+
+/** The one place on screen that shows it. */
+export type BotWordPlace = { at: 'input'; by: string } | { at: 'queue' } | { at: 'chat' } | { at: 'unsent' } | { at: 'nowhere' }
+
+const isText = (value: unknown): value is string => typeof value === 'string' && value !== ''
+const isCount = (value: unknown, least: number): boolean => Number.isSafeInteger(value) && (value as number) >= least
+const isMaybe = (value: unknown, isIt: (value: unknown) => boolean): boolean => value === undefined || isIt(value)
+type Loose<T> = { [key in keyof T]?: unknown }
+const fieldsOf = <T>(value: unknown): Loose<T> => (value && typeof value === 'object' ? value : {})
+
+function isState(value: unknown): boolean {
+  const { kind, by, back } = fieldsOf<{ kind: 1; by: 1; back: 1 }>(value)
+  if (kind === 'draft' || kind === 'waiting') return isMaybe(by, isText)
+  if (kind === 'handed') return isText(by)
+  if (kind !== 'preparing') return kind === 'unconfirmed' || kind === 'done'
+  const was = fieldsOf<{ kind: 1; by: 1 }>(back)
+  return isText(by) && (was.kind === 'waiting' || (was.kind === 'draft' && isText(was.by)))
+}
+
+/** What it has beside these is of a later release, and stays with it. */
+export function isBotWord(value: unknown): value is BotWord {
+  const word = fieldsOf<BotWord>(value)
+  const chat = fieldsOf<BotWordChat>(word.chat)
+  return isText(word.id) && isCount(word.rev, 1) && isText(word.writer) && typeof word.order === 'number' && typeof word.text === 'string' && isCount(word.attempt, 0) &&
+    isText(chat.id) && AI_TASK_HOSTS.some((host) => host === chat.host) && isMaybe(chat.sessionId, isText) &&
+    isMaybe(word.bot, (bot) => isText(fieldsOf<{ id: 1 }>(bot).id) && typeof fieldsOf<{ createdAt: 1 }>(bot).createdAt === 'string') &&
+    isMaybe(word.notes, (notes) => Array.isArray(notes) && notes.every((note) => {
+      const { kind, path, name } = fieldsOf<Note>(note)
+      return kind === 'note' && isText(path) && typeof name === 'string'
+    })) &&
+    isMaybe(word.images, (images) => images === 'unknown' || isCount(images, 1)) && isMaybe(word.withoutImages, (is) => is === true) &&
+    isMaybe(word.from, (from) => {
+      const { kind, runId, rowId } = fieldsOf<NonNullable<BotWord['from']>>(from)
+      return (kind === 'waiting' || kind === 'undelivered' || kind === 'copies') && isText(runId) && isMaybe(rowId, isText)
+    }) &&
+    isState(word.state)
+}
+
+/** Who had it may be gone: its pane closed, its run ended, or Obsidian did. Nothing goes out by itself after that. */
+export function withoutOwner(word: BotWord, isHere: (by: string) => boolean): BotWord {
+  const { state } = word
+  if (!('by' in state) || state.by === undefined || isHere(state.by)) return word
+  const left: Record<'draft' | 'waiting' | 'preparing' | 'handed', BotWordState> = {
+    draft: { kind: 'draft' }, waiting: { kind: 'waiting' }, preparing: { kind: 'waiting' }, handed: { kind: 'unconfirmed' },
+  }
+  return { ...word, state: left[state.kind] }
+}
+
+/** `isOpen`: whether the chat has a tab. */
+export function placeOf({ chat, state }: BotWord, isOpen: (chatId: string) => boolean): BotWordPlace {
+  if (state.kind === 'done') return { at: 'nowhere' }
+  if (state.kind === 'handed') return { at: 'chat' }
+  if (state.kind === 'draft' && state.by !== undefined) return { at: 'input', by: state.by }
+  return { at: isOpen(chat.id) ? 'queue' : 'unsent' }
+}
