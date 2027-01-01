@@ -25,9 +25,10 @@ function drawHistory(slot: HTMLElement, row: ThreadRow, items: readonly ChatItem
     }
   }
   if (!items || !log.childElementCount) {
-    log.createDiv({ cls: 'tc-threads__empty', text: t('threadPanel.historyUnavailable') })
+    log.createDiv({ cls: 'tc-threads__empty', text: t('aiChat.unsent.readFailed') })
   }
   for (const pending of row.pendingQuestions) log.createDiv({ cls: 'tc-threads__question', text: pending.question })
+  if (slot.firstElementChild?.isEqualNode(log)) return
   slot.replaceChildren(log)
   if (follow) slot.scrollTop = slot.scrollHeight
 }
@@ -42,8 +43,8 @@ export function mountProjectThreadPanel(slot: HTMLElement, plugin: TaskChutePlug
     mountConversation(target, row) {
       let current = true
       const loading = !target.hasChildNodes() && target.createDiv({ text: t('aiChat.loading') })
-      function show(items?: readonly ChatItem[]): void {
-        if (current) drawHistory(target, row, items)
+      function show(items?: readonly ChatItem[] | null): void {
+        if (current && items !== null) drawHistory(target, row, items)
       }
       void readThreadItems(plugin, project, row).then(show, () => show())
       return () => {

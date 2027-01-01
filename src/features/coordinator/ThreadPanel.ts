@@ -118,14 +118,14 @@ export function mountThreadPanel<T extends PanelThread>(
     list.hidden = false
   }
 
-  function focusRow(key: string): void {
+  function focusRow(key: string, options?: FocusOptions): void {
     const row = rows.get(key)
     if (row) {
       const section = sections.get(row.group)
       if (section) section.open = true
-      row.open.focus()
+      row.open.focus(options)
     } else {
-      list.focus()
+      list.focus(options)
     }
   }
 
@@ -135,7 +135,7 @@ export function mountThreadPanel<T extends PanelThread>(
     if (!row) {
       const focused = selected.detail.contains(panel.ownerDocument.activeElement)
       close()
-      if (focused) list.focus()
+      if (focused) list.focus({ preventScroll: true })
       return
     }
     const { thread, group } = row
@@ -213,8 +213,8 @@ export function mountThreadPanel<T extends PanelThread>(
     }
     if (!rows.size) list.createDiv({ cls: 'tc-threads__empty', text: t('threadPanel.empty') })
     list.scrollTop = scroll
-    if (focused) focusRow(focused)
-    if (heading) (sections.get(heading)?.querySelector('summary') ?? list).focus()
+    if (focused) focusRow(focused, { preventScroll: true })
+    if (heading) (sections.get(heading)?.querySelector('summary') ?? list).focus({ preventScroll: true })
     refreshDetail()
   }
 
