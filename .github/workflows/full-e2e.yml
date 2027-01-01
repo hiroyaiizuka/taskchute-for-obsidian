@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: cd845ad7742c14c109d8a9fbb372a67affc1a1da
+  PRODUCT_SHA: acfd5356a14c1a098385bc79591a25759676d5f2
 jobs:
   full:
     name: full-${{ matrix.part }}
@@ -62,7 +62,7 @@ jobs:
           code=0
           xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:e2e -- --shard="$PART/6" --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
           mkdir -p proof/screens
-          find e2e-results/output -type f -name markdown.png -exec cp {} proof/screens/ \; || true
+          find e2e-results/output -type f -name '*markdown.png' -exec cp {} proof/screens/ \; || true
           if [ "$code" != 0 ]; then
             mkdir -p proof/failed
             cp -R e2e-results/output proof/failed/ || true
