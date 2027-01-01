@@ -14091,6 +14091,7 @@ body:not(.is-mobile) .ai-chat__composer {
   color: var(--text-normal);
 }
 
+.ai-chat__composer-tools > .ai-chat__icon-button[data-icon="square"] svg,
 .ai-chat__send[data-icon="square"] svg {
   width: 10px;
   height: 10px;

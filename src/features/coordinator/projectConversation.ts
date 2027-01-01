@@ -155,23 +155,19 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
       conversation: chat ?? local, connection: connection(), isOver: false, readOnly, manualQueue: true,
       recordsFolder: () => plugin.pathManager.getLogDataPath?.() ?? '',
       onOpenNewTab: () => {}, onDraft: edit, onSend: submit,
-      beforeStop: () => { pending = undefined },
+      canStopWithDraft: canStopHere,
+      beforeStop: () => { pending = undefined; updateApplying() },
     }
   }
   const composer = new ChatComposer(containerEl, options())
   function canStopHere() {
     if (disposed || !attached()) return false
+    if (!chat?.canStop && (!shownApplying || shownApplying !== applyingRow())) return false
     if (!readOnly) return true
     return stopAfterFailure && chat?.phase.kind === 'working' && !!link && manager?.getConversation(link.id) === chat
   }
   function renderComposer() {
     composer.setOptions(options())
-    const stop = status.querySelector('button')
-    if (stop && busy) {
-      const { text, attachments } = composer.draft
-      stop.hidden = !text.trim() && !attachments.length && !stopAfterFailure
-      stop.disabled = !canStopHere()
-    }
   }
   function restoredDraft() {
     const image = images.get('')
@@ -311,7 +307,10 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     return chat?.phase.kind === 'idle' && !readOnly ? pending : undefined
   }
   function updateApplying() {
-    if (shownApplying !== applyingRow()) renderRows()
+    if (shownApplying !== applyingRow()) {
+      renderRows()
+      renderComposer()
+    }
   }
   function drawRows() {
     if (chat?.phase.kind === 'working' && warning.textContent === t('aiChat.unsent.projectOnHold')) warning.empty()
@@ -525,7 +524,11 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     }
   }
   function draw() {
-    if (!mounted() || disposed) return
+    if (disposed) return
+    if (!mounted()) {
+      if (stopAfterFailure && attached()) renderComposer()
+      return
+    }
     renderComposer()
     const follow = nearEnd()
     const items = (chat?.items.length ? chat.items : past).filter(item =>
@@ -582,12 +585,6 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     if (phase.kind === 'opening' || phase.kind === 'working') {
       busy = { chat, kind: phase.kind }
       status.createSpan({ text: t(phase.kind === 'opening' ? 'aiChat.opening' : 'aiChat.working', '', { agent: chatAgentName(host) }) })
-      const stop = textButton(status, t('aiChat.stop'), () => {
-        if (!canStopHere() || !status.contains(stop)) return
-        pending = undefined
-        chat?.stopReply()
-      })
-      renderComposer()
     } else {
       const row = phase.kind === 'idle' && pending === discarding ? undefined : pending
       if (row) pending = undefined

@@ -2520,14 +2520,14 @@ test.each(['role', 'project', 'host'])('starting fresh never stops a run with a 
 test('the stop button survives reply chunks between press and release', async () => {
   const { root, submit, items, phase, chat, view } = await center('claude')
   submit('long answer')
-  const stop = Array.from(root.querySelectorAll('button')).find(button => button.textContent === 'Stop')!
+  const stop = root.querySelector<HTMLButtonElement>('.ai-chat__composer [aria-label="Stop"]')!
   stop.dispatchEvent(new MouseEvent('mousedown'))
   items.push({ id: 2, kind: 'reply', text: 'word' })
   phase({ kind: 'working' })
   expect(root.contains(stop)).toBe(true)
   stop.click()
   expect(chat.stopReply).toHaveBeenCalledTimes(1)
-  expect(root.contains(stop)).toBe(false)
+  expect(root.querySelector('.ai-chat__composer [aria-label="Stop"]')).toBeNull()
   await view.onClose()
 })
 
@@ -3318,6 +3318,24 @@ describe('project composer', () => {
     return { ...screen, mount, chat, client, prepare, receipt, send, writes, releases, held }
   }
 
+  test('composer Stop cancels a settings wait without losing the row or the draft', async () => {
+    const { root, chat, submit, write, input, releases, held, view, manager } = await running()
+    chat.setWantedSettings({ model: 'high' })
+    submit('next')
+    write('draft')
+    const stop = root.querySelector<HTMLButtonElement>('.ai-chat__composer [aria-label="Stop"]')!
+    stop.click()
+    expect(document.activeElement).toBe(input())
+    expect(root.textContent).not.toContain('Applying settings')
+    releases[0]()
+    await flush()
+    held()
+    expect(input().value).toBe('draft')
+    expect(root.querySelector('[aria-label="Stop"]')).toBeNull()
+    await view.onClose()
+    manager.dispose()
+  })
+
   test.each(['model', 'thought_level', 'mode', 'slash'] as const)('waits for %s before marking delivery unconfirmed', async category => {
     const { chat, submit, client, prepare, send, releases, held, view, manager } = await running()
     if (category === 'mode') void chat.setOption('mode', 'plan')
@@ -4050,5 +4068,52 @@ describe('project settings across turns', () => {
     expect(root.querySelector('[role=alert]')?.textContent).toContain('model')
     expect(root.querySelector('.ai-chat__queued')?.textContent).toContain('Delivery unconfirmed')
     await view.onClose()
+  })
+})
+
+describe('project composer Stop', () => {
+  const stop = '.ai-chat__composer button[aria-label="Stop"]'
+  test.each(['empty', 'draft', 'disabled AI', 'disabled feature', 'save failure', 'opening'])('stops once with %s', async reason => {
+    const { root, phase, chat, view, write, submit, input, plugin, app } = await center('claude')
+    if (reason === 'opening') phase({ kind: 'opening' })
+    submit('first')
+    if (reason === 'disabled AI') plugin.settings.aiTaskEnabledHosts = ['codex']
+    if (reason === 'disabled feature') plugin.settings.aiTaskEnabled = false
+    if (reason === 'save failure') Object.assign(app, { saveLocalStorage: () => { throw new Error('full') } })
+    const draft = reason === 'empty' ? '' : 'next draft'
+    if (draft) write(draft)
+    expect(root.querySelectorAll(stop)).toHaveLength(1)
+    expect(root.querySelector('.ai-chat__end:not(.ai-chat__queue) button')).toBeNull()
+    const button = root.querySelector<HTMLButtonElement>(stop)!
+    expect(button.dataset.icon).toBe('square')
+    expect(button.disabled).toBe(false)
+    expect((draft ? button.nextElementSibling : button)?.classList.contains('ai-chat__send')).toBe(true)
+    if (reason.startsWith('disabled') || reason === 'save failure') expect(input().readOnly).toBe(true)
+    button.focus()
+    button.click()
+    expect(document.activeElement).toBe(input())
+    expect(chat.stopReply).toHaveBeenCalledTimes(1)
+    expect(root.querySelector(stop)).toBeNull()
+    phase({ kind: 'idle' })
+    expect(chat.sendCoordinator).toHaveBeenCalledTimes(reason === 'opening' ? 0 : 1)
+    expect(input().value).toBe(draft)
+    expect(root.textContent).toContain('first')
+    await view.onClose()
+  })
+
+  test('only the editing window can stop, and completion removes Stop', async () => {
+    const first = await center('claude')
+    first.submit('first')
+    first.write('mine')
+    const other = await first.mount()
+    expect(other.input().readOnly).toBe(true)
+    expect(other.root.querySelector(stop + ':enabled')).toBeNull()
+    expect(first.root.querySelector(stop + ':enabled')).not.toBeNull()
+    first.phase({ kind: 'idle' })
+    expect(first.root.querySelector(stop)).toBeNull()
+    expect(first.input().value).toBe('mine')
+    expect(first.chat.stopReply).not.toHaveBeenCalled()
+    await other.view.onClose()
+    await first.view.onClose()
   })
 })

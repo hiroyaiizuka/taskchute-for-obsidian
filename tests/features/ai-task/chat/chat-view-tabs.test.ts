@@ -1483,3 +1483,20 @@ describe('the chats with a Bot, in the middle', () => {
     expect(document.activeElement).toBe(pane.input)
   })
 })
+
+test.each(['right pane', 'Bot'])('the %s composer still replaces Stop with Send when writing', async where => {
+  if (where === 'Bot') {
+    await pane.close()
+    pane.withBot.push('A')
+    await pane.open(['A'])
+  } else await pane.openPast('A')
+  await pane.send('first')
+  const talk = pane.talks.get('run of A')!
+  Object.assign(talk, { canStop: true, phase: { kind: 'working' } })
+  pane.write('')
+  const stop = '.ai-chat__composer [aria-label="Stop"]'
+  expect(pane.view.contentEl.querySelector(stop)).not.toBeNull()
+  pane.write('later')
+  expect(pane.view.contentEl.querySelector(stop)).toBeNull()
+  expect(pane.view.contentEl.querySelector<HTMLButtonElement>('.ai-chat__send')?.disabled).toBe(false)
+})

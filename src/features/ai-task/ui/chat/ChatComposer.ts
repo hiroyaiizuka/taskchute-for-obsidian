@@ -28,6 +28,8 @@ export interface ChatComposerOptions extends ChatModelPickerOptions {
   /** Project rows wait for an explicit send and have room for one image. */
   manualQueue?: boolean
   beforeStop?(): void
+  /** Keep Stop available alongside Send, including when editing is locked. */
+  canStopWithDraft?(): boolean
   /** With a manual queue, return true only after saving the draft as a row. */
   onSend(draft: ChatDraft): void | boolean
 }
@@ -48,6 +50,7 @@ export class ChatComposer {
   private readonly input: HTMLTextAreaElement
   private readonly fileInput: HTMLInputElement
   private readonly sendButton: HTMLButtonElement
+  private extraStop?: HTMLButtonElement
   private readonly modelPicker: ChatModelPicker
   private readonly modePicker: ChatModePicker
   private readonly signInHint: HTMLElement
@@ -144,10 +147,8 @@ export class ChatComposer {
     this.sendButton = toolbar.createEl('button', { cls: 'mod-cta ai-chat__send', attr: { type: 'button' } })
     this.sendButton.addEventListener('click', () => {
       if (this.locked) return
-      if (this.stops()) {
-        this.options.beforeStop?.()
-        this.options.conversation.stopReply()
-      } else this.submit()
+      if (this.stops()) this.stop()
+      else this.submit()
     })
     // The height follows the text, also when the pane gets narrower.
     this.resizing = new ResizeObserver(() => this.fitHeight())
@@ -233,7 +234,15 @@ export class ChatComposer {
 
   /** Whether the button stops the reply instead of sending. */
   private stops(): boolean {
-    return this.isEmpty && this.options.conversation.canStop
+    if (!this.isEmpty) return false
+    return this.options.canStopWithDraft ? !this.locked && this.options.canStopWithDraft() : this.options.conversation.canStop
+  }
+
+  private stop(): void {
+    if (this.destroyed || (this.options.canStopWithDraft && !this.options.canStopWithDraft())) return
+    this.options.beforeStop?.()
+    this.options.conversation.stopReply()
+    if (this.options.canStopWithDraft) this.focus()
   }
 
   private submit(): void {
@@ -266,6 +275,18 @@ export class ChatComposer {
       ? t('aiChat.messageLater', 'Sent when {agent} is done', { agent })
       : (this.options.placeholder ?? t('aiChat.message', 'Message {agent}', { agent }))
     const stops = this.stops()
+    if (!stops && this.options.canStopWithDraft?.()) {
+      if (!this.extraStop) {
+        this.extraStop = iconButton(this.sendButton.parentElement!, 'square', t('aiChat.stop', 'Stop'), button => {
+          if (button === this.extraStop) this.stop()
+        })
+        this.sendButton.before(this.extraStop)
+      }
+      this.extraStop.disabled = false
+    } else if (this.extraStop) {
+      this.extraStop.remove()
+      this.extraStop = undefined
+    }
     const label = stops ? t('aiChat.stop', 'Stop') : manual ? t('projectConversation.hold')
       : working ? t('aiChat.sendLater', 'Send later') : t('aiChat.send', 'Send')
     // A manual draft may still have a saved image marker after a reload.
