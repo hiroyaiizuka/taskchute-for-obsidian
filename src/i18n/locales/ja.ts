@@ -1983,6 +1983,7 @@ export const ja = {
     sendLater: "あとで送る",
     sendNow: "今すぐ送る",
     held: "未送信",
+    sending: "送信中",
     unsent: {
       draft: "下書き",
       unconfirmed: "送信未確認",
