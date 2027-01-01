@@ -1739,3 +1739,107 @@ test.each(['direct', 'automatic', 'Send now', 'stop preparing', 'Edit then send'
     expect(next.view['conversation']!.queue).toHaveLength(0)
     if (!unsent) expect(storedBotDraft()).toBeNull()
   })
+
+async function twoPastPanes(bot = false, different = false) {
+  const show = async (second: boolean) => {
+    world.openPane(bot)
+    await pass()
+    const pane = world.pane!
+    if (bot) pane.view.openBotChat('bot-run')
+    else await history(pane, different && second ? 'row:b' : 'row:a')
+    await pass()
+    return pane
+  }
+  return [await show(false), await show(true)]
+}
+
+async function startBoth(panes: Pane[]) {
+  world.holding = 'connect'
+  for (const [i, pane] of panes.entries()) {
+    writeCommand(pane, '/draft' + i)
+    checkButton(pane)!.click()
+  }
+  await pass()
+  return async (success = true) => {
+    world.holding = null
+    for (const wait of world.waits.splice(0)) wait.answer(success)
+    await pass()
+  }
+}
+
+test.each(['ordinary', 'Bot', 'waiting'])('two simultaneous checks share one launch (%s)', async kind => {
+  const panes = await twoPastPanes(kind === 'Bot')
+  const held = kind === 'waiting'
+  if (held) panes[0].view['conversation']!.showEvents([], undefined, false, [
+    { id: 'paused', attempt: 1, intent: 'stopped', evidence: 'queued', text: 'Later' },
+  ])
+  const finish = await startBoth(panes)
+  await finish()
+  const drafts = panes.map(p => p.input!.value)
+  const before = world.processes.flatMap(agent => agent.messages)
+  await send(panes[0], 'One')
+  await send(panes[1], 'Two')
+  const chats = () => [...new Set(panes.map(p => p.view['conversation']!))]
+  const queues = () => chats().flatMap(chat => chat.queue.map(d => d.text))
+  const pending = queues()
+  for (let i = 0; i < 2; i++) {
+    world.processes.forEach(agent => agent.reply())
+    await pass()
+  }
+  const measured = { starts: world.processes.length, live: world.processes.filter(a => a.isAlive).length,
+    messages: world.processes.flatMap(a => a.messages), conversations: chats().length, pending, left: queues(), before, drafts }
+  expect(world.manager!.getRuns().map(run => run.taskPath)).toEqual([''])
+  expect(measured).toEqual({ starts: 1, live: 1, messages: ['One', 'Two'], conversations: 1,
+    pending: held ? ['Later', 'Two'] : ['Two'], left: held ? ['Later'] : [], before: [], drafts: ['/draft0', '/draft1'] })
+})
+
+test.each(['failed', 'close first', 'close second', 'AI off'])('two simultaneous checks can recover from %s', async action => {
+  const panes = await twoPastPanes()
+  const finish = await startBoth(panes)
+  const other = panes[action === 'close first' ? 1 : 0]
+  if (action.startsWith('close')) {
+    const closing = panes.find(p => p !== other)!
+    const active = closing.shown
+    closing.tabs.find(tab => tab.id === active)!.close!.click()
+    await pass()
+    expect(closing.tabs.some(tab => tab.id === active)).toBe(false)
+  }
+  if (action === 'AI off') world.turnOff()
+  await finish(action !== 'failed')
+  if (action === 'AI off') await world.turnOn()
+  await pass()
+  if (action === 'failed') {
+    for (const p of panes) {
+      writeCommand(p, p.input!.value)
+      expect(menuText(p)).toContain('Could not connect')
+    }
+    await (await startBoth(panes))()
+  }
+  expect(other.input!.value).toBe('/draft' + panes.indexOf(other))
+  if (other.view['conversation']?.phase.kind === 'ended') {
+    writeCommand(other, other.input!.value)
+    if (action.startsWith('close')) expect(menuText(other)).toContain('Could not connect')
+    expect(checkButton(other)).toBeTruthy()
+    checkButton(other)!.click()
+    await pass()
+  }
+  expect(other.view['conversation']?.phase.kind).toBe('idle')
+  expect(world.processes.filter(a => a.isAlive)).toHaveLength(1)
+  expect(world.processes.flatMap(a => a.messages)).toEqual([])
+})
+
+test.each(['session', 'host', 'folder'])('two simultaneous checks separate a different %s', async difference => {
+  const panes = await twoPastPanes(false, difference === 'session')
+  const second = panes[1].view
+  if (difference === 'host') {
+    const own = world.manager!['deps'].chat!.createConversation({ host: 'codex', sessionId: 'past-a', cwd: '/vault' })
+    own.showItems([])
+    second['show']({ kind: 'past', chat: { host: 'codex', sessionId: 'past-a', cwd: '/vault', title: 'Other' } }, own)
+  }
+  const shown = second['shown']
+  if (difference === 'folder' && shown?.kind === 'past') shown.chat.cwd = '/other'
+  await (await startBoth(panes))()
+  expect(world.processes.filter(a => a.isAlive)).toHaveLength(2)
+  expect(second['conversation']).not.toBe(panes[0].view['conversation'])
+  expect(world.processes.flatMap(a => a.messages)).toEqual([])
+})

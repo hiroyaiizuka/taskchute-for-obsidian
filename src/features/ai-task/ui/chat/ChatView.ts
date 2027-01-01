@@ -295,6 +295,7 @@ interface CheckedTask {
   starting: boolean
 }
 const checkedTasks = new WeakMap<ChatConversation, CheckedTask>()
+const connecting = new WeakMap<AiTaskManager, Map<string, Promise<AiRunRecord>>>()
 /** By the Bot's id: another Bot can be looked at in between. */
 const draftsOf = new Map<string, Map<string, ChatDraft>>()
 
@@ -2599,10 +2600,10 @@ export class ChatView extends ItemView {
     return true
   }
 
-  private liveRun(host: AiTaskHost, sessionId: string): AiRunRecord | undefined {
+  private liveRun(host: AiTaskHost, sessionId: string, cwd?: string): AiRunRecord | undefined {
     return this.manager?.getRuns().find((run) => {
       const conversation = run.mode === 'chat' && LIVE.has(run.status) && run.host === host ? this.manager?.getConversation(run.id) : undefined
-      return conversation?.sessionId === sessionId && conversation.phase.kind !== 'ended'
+      return conversation?.sessionId === sessionId && conversation.phase.kind !== 'ended' && (cwd === undefined || run.cwd === cwd)
     })
   }
 
@@ -3777,8 +3778,15 @@ export class ChatView extends ItemView {
     tab.checking = 'pending'
     this.draw()
     try {
-      const live = this.liveRun(host, sessionId)
-      const run = live ?? await manager.resumeAgentSession({ host, sessionId, cwd, name: tab.title })
+      const key = JSON.stringify([host, sessionId, cwd])
+      const pending = connecting.get(manager) ?? new Map<string, Promise<AiRunRecord>>()
+      const live = this.liveRun(host, sessionId, cwd) ?? pending.get(key)
+      let launch = live
+      if (!launch) {
+        launch = manager.resumeAgentSession({ host, sessionId, cwd, name: tab.title }).finally(() => pending.delete(key))
+        connecting.set(manager, pending.set(key, launch))
+      }
+      const run = await launch
       const pane = this.paneOf(tab)
       const chat = manager.getConversation(run.id)
       if (pane.manager !== manager || !pane.paneTabs.includes(tab) || tab.isEnded || !chat || chat.phase.kind === 'ended' ||
