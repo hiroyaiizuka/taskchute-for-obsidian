@@ -2130,7 +2130,11 @@ export const ja = {
     copy: "コピー",
     copied: "コピーしました",
   },
+  projectConversation: {
+    empty: "このプロジェクトの進め方を相談できます。",
+  },
   threadPanel: {
+    noActive: "進行中のスレッドはありません。",
     title: "スレッド",
     working: "作業中",
     resting: "ひと区切り",

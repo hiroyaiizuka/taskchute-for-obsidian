@@ -14620,10 +14620,6 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   text-align: center;
 }
 
-.project-conversation:has(.ai-chat__end:not(:empty), [role="alert"]:not(:empty), details) .project-conversation__empty {
-  display: none;
-}
-
 .bot-view__main.has-threads .bot-view__side {
   flex: 0 0 min(350px, 48%);
   min-width: 0;
@@ -15733,7 +15729,8 @@ body:not(.is-mobile) .bot-view__side .bot-section__fold {
   width: 1px;
   height: 1px;
   overflow: hidden;
-  clip-path: inset(50%);
+  opacity: 0;
+  pointer-events: none;
   white-space: nowrap;
 }
 
@@ -15751,8 +15748,8 @@ body:not(.is-mobile) .bot-view__side .bot-section__fold {
 }
 
 .tc-threads__row > button.tc-threads__resolve {
-  grid-area: 1 / 2;
-  height: 26px;
+  grid-area: 1 / 3;
+  height: var(--input-height);
   margin-inline-start: 8px;
   padding: 0 7px;
   border: 1px solid var(--background-modifier-border);
@@ -15763,8 +15760,21 @@ body:not(.is-mobile) .bot-view__side .bot-section__fold {
 }
 
 @media (hover: hover) and (pointer: fine) {
-  body:not(.is-mobile) .tc-threads__row:not(:hover):not(:focus-within) > button.tc-threads__open {
-    grid-column: 1 / -1;
+  body:not(.is-mobile) .tc-threads__choices > button {
+    min-height: 30px;
+    padding-block: 3px;
+  }
+
+  body:not(.is-mobile) .tc-threads__row > button.tc-threads__open {
+    height: 30px;
+  }
+
+  body:not(.is-mobile) .tc-threads__row > button.tc-threads__resolve {
+    height: 26px;
+  }
+
+  body:not(.is-mobile) .tc-threads__row:not(:hover):not(:focus-within) .tc-threads__name {
+    grid-column: 2 / 4;
   }
 
   body:not(.is-mobile) .tc-threads__row:not(:hover):not(:focus-within) > button.tc-threads__resolve {
@@ -15774,6 +15784,7 @@ body:not(.is-mobile) .bot-view__side .bot-section__fold {
 }
 
 .tc-threads__list {
+  position: relative;
   min-height: 0;
   overflow-y: auto;
   padding: 10px 8px 16px;
@@ -15813,7 +15824,7 @@ body:not(.is-mobile) .bot-view__side .bot-section__fold {
 .tc-threads__permission pre {
   margin: 6px 0;
   padding: 8px;
-  background: var(--background-primary);
+  background: var(--background-secondary);
   white-space: pre-wrap;
   user-select: text;
 }
@@ -15832,7 +15843,7 @@ body:not(.is-mobile) .bot-view__side .bot-section__fold {
 }
 
 .tc-threads__entry {
-  background: var(--background-primary);
+  background: var(--background-secondary);
   border-radius: var(--radius-m);
   padding: 8px 10px;
 }
@@ -15938,7 +15949,7 @@ body:not(.is-mobile) .bot-view__side .bot-section__fold {
 
 .tc-threads__row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: 15px minmax(0, 1fr) auto auto;
   align-items: center;
   padding-inline: 8px;
   border-radius: var(--radius-s);
@@ -15950,12 +15961,12 @@ body:not(.is-mobile) .bot-view__side .bot-section__fold {
 }
 
 .tc-threads__row > button.tc-threads__open {
-  grid-area: 1 / 1;
-  display: flex;
+  grid-area: 1 / 1 / 2 / -1;
+  display: grid;
+  grid-template-columns: subgrid;
   align-items: center;
-  gap: 9px;
   min-width: 0;
-  height: 30px;
+  height: var(--input-height);
   padding: 0;
   border: 0;
   box-shadow: none;
@@ -15969,7 +15980,6 @@ body:not(.is-mobile) .bot-view__side .bot-section__fold {
   --icon-size: 15px;
 
   display: flex;
-  flex: none;
   color: var(--text-muted);
 }
 
@@ -15997,14 +16007,15 @@ body:not(.is-mobile) .bot-view__side .bot-section__fold {
 }
 
 .tc-threads__name {
-  flex: 1;
+  margin-inline-start: 9px;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 
 .tc-threads__time {
-  flex: none;
+  grid-column: 4;
+  margin-inline-start: 9px;
   color: var(--text-muted);
   font-size: var(--font-ui-smaller);
   white-space: nowrap;

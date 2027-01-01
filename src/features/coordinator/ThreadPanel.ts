@@ -1,5 +1,5 @@
 import { setIcon } from 'obsidian'
-import { getCurrentLocale, t, type TranslationKey } from '@/i18n'
+import { getCurrentLocale, t } from '@/i18n'
 import { THREAD_GROUPS as groups, type ThreadGroup as Group } from './projectThreads'
 import type { ThreadRow } from './threadList'
 import type { ThreadQuestion as Question } from './threadQuestions'
@@ -188,7 +188,8 @@ export function mountThreadPanel<T extends PanelThread>(
     if (restore) (focusedPin && pin && !busy ? pin : back).focus({ preventScroll: true })
     selected.title.textContent = thread.chat.name
     selected.status.textContent = statusLabel(group, thread)
-    selected.summary.textContent = thread.summary ?? ''
+    const summary = thread.summary ?? ''
+    if (selected.summary.textContent !== summary) selected.summary.textContent = summary
     unmount?.()
     unmount = actions.mountConversation(selected.slot, thread)
     if (busy) syncButtons()
@@ -238,7 +239,7 @@ export function mountThreadPanel<T extends PanelThread>(
       if (group === 'closed' && !rows.size) {
         list.createDiv({
           cls: 'tc-threads__empty',
-          text: t('threadPanel.noActive' as TranslationKey, 'There are no threads in progress.'),
+          text: t('threadPanel.noActive', 'There are no threads in progress.'),
         })
       }
       const section = list.createEl('details', { cls: `tc-threads__${group}` })

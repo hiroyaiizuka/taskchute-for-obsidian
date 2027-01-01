@@ -191,3 +191,16 @@ test('keeps resolved threads available below the no-active-threads hint', () => 
   button('Archive').click()
   expect(document.querySelector('.tc-threads__title')?.textContent).toBe('Archive')
 })
+
+test('keeps the selected summary when only another thread changes', () => {
+  const { dispose } = render()
+  button('Beta').click()
+  const summary = document.querySelector('.tc-threads__detail .tc-threads__summary')!
+  const selection = window.getSelection()!
+  selection.selectAllChildren(summary)
+  expect(selection.toString()).toBe('Two fixes left')
+  dispose.update({ groups: { ...groups, resting: [thread('Another task')] }, waiting: 2 })
+  expect(selection.toString()).toBe('Two fixes left')
+  dispose.update({ groups: { ...groups, pinned: [{ ...pinned, summary: undefined }] }, waiting: 2 })
+  expect(summary.textContent).toBe('')
+})
