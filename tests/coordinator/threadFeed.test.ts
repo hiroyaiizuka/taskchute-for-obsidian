@@ -518,6 +518,119 @@ test.each(['released', 'retained', 'foreign', 'replacement'] as const)('a resume
   expect((await answer).outcome).toBe('selected')
 })
 
+test.each(['recover timer', 'during follow-up', 'after reply', 'different task', 'different task id'] as const)(
+  'a restarted task keeps the original chat without granting control over its timer: %s', async state => {
+    const file = files.add(task, '')
+    const marks = new ThreadMarkStore(files.app.vault, () => chats, files.paths.ensureFolderExists)
+    function connect() {
+      const manager = world.manager!
+      plugin.aiTaskManager = manager
+      const deps = manager['deps']
+      deps.threadMarks = marks
+      deps.chatOriginProvider!.getOrigin = () => ({ project })
+      Object.assign(deps.app.vault, { getAbstractFileByPath: files.app.vault.getAbstractFileByPath })
+      deps.app.metadataCache.getFileCache = note => note === file
+        ? { frontmatter: { taskId, ai_task: true, ai_task_host: host } } : null
+      return manager
+    }
+    let manager = connect()
+    const choice = { host, modelId: '', effort: 'automatic', mode: 'brainstorm' } as const
+    const cwd = '/vault'
+    const first = await manager.startPreparedRun(await manager.prepareSessionRun(file, {
+      ...choice, session: { cwd, prompt: 'First' },
+    }), { instanceId: 'first' })
+    await world.pass(300)
+    world.processes[0].reply()
+    await world.pass(300)
+    const session = first.sessionId!
+    const recoveringTimer = state === 'recover timer'
+    if (recoveringTimer) {
+      world.reload()
+      manager = connect()
+      expect(manager.getRun(first.id)?.status).toBe('interrupted')
+    } else {
+      manager.stopRun(first.id)
+      await world.pass(100)
+      await marks.complete(first.id, Date.now())
+      await world.pass(100)
+    }
+    const run = await manager.startPreparedRun(await manager.prepareSessionRun(file, {
+      ...choice, session: { cwd, prompt: '', resumeSessionId: session },
+    }), { instanceId: recoveringTimer ? 'first' : 'second', recoveringTimer })
+    const live = manager.getConversation(run.id)!
+    if (recoveringTimer) live.takeQueue(manager.getConversation(first.id)!)
+    live.send({ text: 'Follow-up', attachments: [] }, 'user')
+    if (recoveringTimer) manager.releaseRun(first.id)
+    await world.pass(300)
+    expect(manager.getRun(first.id)).toBeUndefined()
+    expect(manager.isResumedChat(run.id)).toBe(!recoveringTimer)
+    expect(manager.liveRunOf(first.id, session)).toBe(run)
+    expect(manager.getChatThreads()!.find(host, session)).toMatchObject({ id: first.id, project, task })
+    const agent = world.processes[1]
+    expect(agent.messages).toEqual(['Follow-up'])
+    if (!recoveringTimer) {
+      if (state === 'during follow-up') {
+        expect(live.phase.kind).toBe('working')
+        expect((await marks.read(first.id)).reopenedAt).toBeUndefined()
+      } else {
+        agent.reply()
+        await world.pass(300)
+        expect((await marks.read(first.id)).reopenedAt).toBeGreaterThan(first.startedAt)
+      }
+      world.reload()
+      manager = connect()
+      expect(manager.getRuns()).toMatchObject([{ id: run.id, status: 'interrupted', sessionId: session, taskPath: task, taskId }])
+      expect(manager.liveRunOf(first.id)).toBeUndefined()
+      expect(manager.getConversation(run.id)!.items).toContainEqual(expect.objectContaining({ kind: 'user', text: 'Follow-up' }))
+      if (state === 'different task') manager.getRun(run.id)!.taskPath = 'Tasks/Other.md'
+      if (state === 'different task id') manager.getRun(run.id)!.taskId = 'tc-task-2'
+    }
+    const halt = jest.spyOn(manager, 'stopRun')
+    const stopTimer = jest.fn()
+    Object.assign(plugin, { taskChuteViews: { getViews: () => [{
+      hasRunningTimerOnScreen: () => true, stopTaskTimersForRequest: stopTimer, stopTaskOfRun: stopTimer,
+    }] } })
+    watch()
+    await world.pass(300)
+    const row = () => Object.values(latest().groups).flat().find(r => r.chat.id === first.id)!
+    const resolution = await applyThreadAction(plugin, project, row(), { kind: 'resolve' })
+    if (state === 'during follow-up') expect(['unverified', 'stale']).toContain(resolution)
+    else expect(resolution).toBe('unverified')
+    await world.pass(100)
+    expect(halt).not.toHaveBeenCalled()
+    expect(stopTimer).not.toHaveBeenCalled()
+    expect((await marks.read(first.id)).closedAt).toBeUndefined()
+    const items = await readThreadItems(plugin, project, row())
+    const pin = await applyThreadAction(plugin, project, row(), { kind: 'pin', pinned: true })
+    await world.pass(100)
+    const pinned = (await marks.read(first.id)).pinnedAt !== undefined
+    const text = items?.some(item => item.kind === 'user' && item.text === 'Follow-up')
+    expect(world.processes).toHaveLength(2)
+    expect(agent.messages).toEqual(['Follow-up'])
+    if (state === 'different task' || state === 'different task id') {
+      expect(items).toBeUndefined()
+      expect(pin).toBe('unverified')
+      expect(pinned).toBe(false)
+      return
+    }
+    if (recoveringTimer) {
+      const abort = new AbortController()
+      const pending = agent.events.onPermission({ sessionId: session, toolCall: { toolCallId: 'one', title: 'Publish' },
+        options: [{ optionId: 'no', kind: 'reject_once', name: 'Reject' }] }, abort.signal)
+      await world.pass(100)
+      expect(live.needsUser).toBe(true)
+      const waiting = latest().groups.waiting[0]
+      const item = (await readThreadItems(plugin, project, row()))?.find(i => i.kind === 'permission')
+      const result = item && await applyThreadAction(plugin, project, row(), { kind: 'permission', item, optionId: 'no' })
+      abort.abort()
+      expect({ text, pin, pinned, waiting: waiting?.chat.id, result, outcome: (await pending).outcome }).toEqual({
+        text: true, pin: 'saved', pinned: true, waiting: first.id, result: 'saved', outcome: 'selected',
+      })
+    } else {
+      expect({ text, pin, pinned }).toEqual({ text: true, pin: 'saved', pinned: true })
+    }
+  })
+
 test.each(['exact', 'sibling', 'later', 'changed', 'not stopped', 'no evidence', 'draft', 'uncaptured',
   'old completion', 'unknown start', 'unverified copy'] as const)(
   'resolves only the timer of the shown run: %s', async state => {
