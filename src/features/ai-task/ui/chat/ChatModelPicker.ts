@@ -199,9 +199,10 @@ export class ChatModelPicker {
     }
     const list = body.createDiv({ cls: 'ai-chat-model-picker__models' })
     const query = search.value.trim().toLowerCase()
+    const past = provisional !== undefined && host === conversation.host && conversation.phase.kind === 'ended'
     const choose = (pickedModel?: string) => {
       const model = pickedModel ?? selected
-      const thought = popup.effort ?? level
+      const thought = popup.effort ?? (past && pickedModel === '' ? undefined : level)
       // ACP can offer levels outside the CLI presets. Check the list again after changing models.
       const settings: ChatModelSelection = {
         model: pickedModel ?? pending?.model ?? (selected || undefined),
@@ -221,7 +222,7 @@ export class ChatModelPicker {
     if (provisional) showCatalogStatus(list, provisional, () => void catalog.refresh(host))
     let matches = 0
     for (const { value, name } of models) {
-      const pastDefault = provisional !== undefined && host === conversation.host && conversation.phase.kind === 'ended' && value === ''
+      const pastDefault = past && value === ''
       const title = pastDefault && pending?.model
         ? t('aiChat.keepConversationModel', 'Keep this conversation’s model')
         : agentText(name)

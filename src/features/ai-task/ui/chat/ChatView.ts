@@ -3359,7 +3359,8 @@ export class ChatView extends ItemView {
       const held = shown.kind === 'past' && tab.conversation?.queue.length ? tab.conversation : undefined
       const unsent = shown.kind === 'past' && !held ? this.unsentOf(conversation) : undefined
       if (!held && tab.conversation) conversation.takeQueue(tab.conversation, null)
-      if (tab.modelSource && conversation.phase.kind === 'ended') conversation.takeResumePick(tab.modelSource)
+      const modelSource = tab.modelSource ?? tab.conversation
+      if (modelSource && conversation.phase.kind === 'ended') conversation.takeResumePick(modelSource)
       tab.modelSource = undefined
       if (!held) tab.conversation = conversation
       this.unwatchConversation = conversation.onChange(changed)
