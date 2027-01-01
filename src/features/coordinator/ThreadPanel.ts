@@ -42,20 +42,32 @@ function button(parent: HTMLElement, cls: string, text: string): HTMLButtonEleme
   return parent.createEl('button', { cls: `tc-threads__${cls}`, text, attr: { type: 'button' } })
 }
 
-function showQuestion(parent: HTMLElement, question: Question, choose?: (option: string) => void): void {
+export function actionButton(parent: HTMLElement, cls: string, text: string, run: () => void): HTMLButtonElement {
+  const control = button(parent, cls, text)
+  control.onclick = event => {
+    if (event.detail > 1 || control.disabled || !control.isConnected || control.closest('[hidden]')) return
+    if (control === control.ownerDocument.activeElement) {
+      const context = control.closest('.tc-threads__row, .tc-threads__detail')
+      context?.querySelector<HTMLElement>('.tc-threads__open, .tc-threads__back')?.focus({ preventScroll: true })
+    }
+    control.disabled = true
+    run()
+  }
+  return control
+}
+
+export function showQuestion(parent: HTMLElement, question: Question, choose?: (option: string) => void): void {
   parent.createDiv({ cls: 'tc-threads__question', text: question.question })
   if (!choose) return
   const choices = parent.createDiv({
     cls: 'tc-threads__choices', attr: { role: 'group', 'aria-label': question.question },
   })
   for (const option of question.options) {
-    const choice = button(choices, 'choice', option)
-    if (option === question.recommend) choice.classList.add('mod-cta')
-    choice.onclick = () => {
-      if (choice.disabled || !choice.isConnected || choice.closest('[hidden]')) return
+    const choice = actionButton(choices, 'choice', option, () => {
       choices.querySelectorAll('button').forEach(el => { el.disabled = true })
       choose(option)
-    }
+    })
+    if (option === question.recommend) choice.classList.add('mod-cta')
   }
 }
 
@@ -81,13 +93,8 @@ function drawRow<T extends PanelThread>(
     showQuestion(row, question, answer && (option => answer(thread, question, option)))
   }
   if (onResolve && (group === 'pinned' || group === 'resting')) {
-    const resolve = button(row, 'resolve', t('threadPanel.resolve'))
+    const resolve = actionButton(row, 'resolve', t('threadPanel.resolve'), () => onResolve(thread))
     resolve.setAttribute('aria-label', `${resolve.textContent} · ${name}`)
-    resolve.onclick = () => {
-      if (resolve.disabled || !resolve.isConnected || resolve.closest('[hidden]')) return
-      resolve.disabled = true
-      onResolve(thread)
-    }
   }
   return open
 }
@@ -102,13 +109,28 @@ export function mountThreadPanel<T extends PanelThread>(
   const panel = parent.createDiv('tc-threads')
   panel.createDiv('tc-threads__header').createSpan({ text: t('threadPanel.title') })
   const message = panel.createDiv({ cls: 'tc-threads__message', attr: { role: 'status' } })
+  const feedback = panel.createDiv({ cls: 'tc-threads__feedback', attr: { role: 'status' } })
   const list = panel.createDiv('tc-threads__list')
   const sections = new Map<Group, HTMLDetailsElement>()
   const rows = new Map<string, { open: HTMLButtonElement; group: Group; thread: T }>()
   let selected: {
-    key: string; detail: HTMLElement; title: HTMLElement; status: HTMLElement; slot: HTMLElement
+    key: string; detail: HTMLElement; bar: HTMLElement; back: HTMLButtonElement
+    title: HTMLElement; status: HTMLElement; slot: HTMLElement
   } | undefined
   let unmount: (() => void) | undefined
+  let busy = false
+
+  function syncButtons(): void {
+    panel.querySelectorAll<HTMLButtonElement>('.tc-threads__choice, .tc-threads__pin, .tc-threads__resolve').forEach(el => {
+      el.disabled = busy || !message.hidden
+    })
+  }
+
+  function actionStatus(text: string, pending: boolean): void {
+    feedback.textContent = text
+    busy = pending
+    syncButtons()
+  }
 
   function close(): void {
     unmount?.()
@@ -139,18 +161,35 @@ export function mountThreadPanel<T extends PanelThread>(
       return
     }
     const { thread, group } = row
+    const { bar, back } = selected
+    const active = panel.ownerDocument.activeElement
+    const restore = active !== back && selected.detail.contains(active)
+    const focusedPin = active?.classList.contains('tc-threads__pin')
+    for (const el of Array.from(bar.children)) if (el !== back) el.remove()
+    const { pin: onPin, resolve: onResolve } = actions
+    let pin: HTMLButtonElement | undefined
+    if (onPin && group !== 'closed') {
+      const pinned = thread.pinnedAt !== undefined
+      const text = t(pinned ? 'projectScreen.menu.unpin' : 'projectScreen.menu.pin')
+      pin = actionButton(bar, 'pin', text, () => onPin(thread, !pinned))
+      setIcon(pin.createSpan(), pinned ? 'pin-off' : 'pin')
+    }
+    if (onResolve && group !== 'closed' && group !== 'waiting') {
+      actionButton(bar, 'resolve', t('threadPanel.resolve'), () => onResolve(thread))
+    }
+    if (restore) (focusedPin && pin && !busy ? pin : back).focus({ preventScroll: true })
     selected.title.textContent = thread.chat.name
     selected.status.textContent = group === 'pinned' && thread.activity === 'working'
       ? `${label(group)} · ${label('working')}` : label(group)
     unmount?.()
     unmount = actions.mountConversation(selected.slot, thread)
+    if (busy) syncButtons()
   }
 
   function addThread(section: HTMLElement, group: Group, thread: T, now: number): void {
     const open = drawRow(section, group, thread, now, actions)
     const key = keyOf(thread)
     rows.set(key, { open, thread, group })
-    let pinRequested = false
     open.onclick = () => {
       if (!open.isConnected || list.hidden || !message.hidden) return
       list.hidden = true
@@ -162,21 +201,8 @@ export function mountThreadPanel<T extends PanelThread>(
         close()
         focusRow(key)
       }
-      const onPin = actions.pin
-      if (onPin && group !== 'closed') {
-        const pinned = thread.pinnedAt !== undefined
-        const pin = button(bar, 'pin', pinned ? t('projectScreen.menu.unpin') : t('projectScreen.menu.pin'))
-        setIcon(pin.createSpan(), pinned ? 'pin-off' : 'pin')
-        pin.disabled = pinRequested
-        pin.onclick = () => {
-          if (pinRequested || !pin.isConnected) return
-          pinRequested = true
-          pin.disabled = true
-          onPin(thread, !pinned)
-        }
-      }
       selected = {
-        key, detail, title: detail.createDiv('tc-threads__title'),
+        key, detail, bar, back, title: detail.createDiv('tc-threads__title'),
         status: detail.createDiv('tc-threads__status'), slot: detail.createDiv('tc-threads__slot'),
       }
       back.focus()
@@ -188,7 +214,7 @@ export function mountThreadPanel<T extends PanelThread>(
     message.hidden = true
     message.textContent = ''
     const active = panel.ownerDocument.activeElement
-    const focused = Array.from(rows).find(([, row]) => row.open === active)?.[0]
+    const focused = Array.from(rows).find(([, row]) => row.open.parentElement?.contains(active))?.[0]
     const heading = Array.from(sections).find(([, section]) => section.firstElementChild === active)?.[0]
     const scroll = list.scrollTop
     list.replaceChildren()
@@ -216,6 +242,7 @@ export function mountThreadPanel<T extends PanelThread>(
     if (focused) focusRow(focused, { preventScroll: true })
     if (heading) (sections.get(heading)?.querySelector('summary') ?? list).focus({ preventScroll: true })
     refreshDetail()
+    if (busy) syncButtons()
   }
 
   function fail(): void {
@@ -224,6 +251,7 @@ export function mountThreadPanel<T extends PanelThread>(
     message.hidden = false
     message.textContent = t('threadPanel.loadFailed')
     for (const { open } of rows.values()) open.setAttribute('aria-disabled', 'true')
+    syncButtons()
   }
 
   list.tabIndex = -1
@@ -232,5 +260,5 @@ export function mountThreadPanel<T extends PanelThread>(
   return Object.assign(() => {
     close()
     panel.remove()
-  }, { update, fail })
+  }, { update, fail, actionStatus, syncButtons })
 }

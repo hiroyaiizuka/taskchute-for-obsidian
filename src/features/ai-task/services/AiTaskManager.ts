@@ -31,6 +31,8 @@ import { defaultChatSessionArgs } from '../acp/acpAgents'
 import { getEnabledAiHosts } from '../config/enabledAgents'
 import { advanceCodexModes, codexReplayPrefix, requestCodexRedraw } from './CodexTerminalReplay'
 import { Notice, TFile, type App, type EventRef, type Vault } from 'obsidian'
+import type { ThreadMarkStore } from '@/features/coordinator/threadMarks'
+import { prepareThreadReopen } from '@/features/coordinator/threadReopen'
 import { t } from '@/i18n'
 import { allowPlayWithPastChats } from '../ui/chat/showAiChat'
 import { VIEW_TYPE_AI_CHAT } from '@/types'
@@ -462,6 +464,7 @@ export interface AiTaskManagerDeps {
   }
   /** What the chats of this device were started from. */
   chatThreads?: ChatThreadStore
+  threadMarks?: ThreadMarkStore
   /** Writes down a chat for the other devices of the vault. */
   recordChat?(conversation: ChatConversation, thread: () => ChatThread | undefined): Pick<ChatRecorder, 'look'> | undefined
   /** Optional Recipe v2 preflight. Disabled/missing recipes return null. */
@@ -489,7 +492,7 @@ export type ChatSetupCheck = (
 /** What a conversation is made from; the rest of its deps are the same for all. */
 export type ChatConversationOptions = Pick<
   ChatConversationDeps,
-  'host' | 'cwd' | 'env' | 'settings' | 'allowsEverything' | 'isReplyOnly' | 'isOnce' | 'instructions' | 'sessionId' | 'shown' | 'recheckShown' | 'onEvent' | 'onUsed' | 'onWaiting' | 'coordinatorCurrent'
+  'host' | 'cwd' | 'env' | 'settings' | 'allowsEverything' | 'isReplyOnly' | 'isOnce' | 'instructions' | 'sessionId' | 'shown' | 'recheckShown' | 'onEvent' | 'onUsed' | 'onWaiting' | 'coordinatorCurrent' | 'onUserPrompt'
 >
 
 /**
@@ -1867,6 +1870,16 @@ export class AiTaskManager {
         this.handleEvent(internal, event)
       },
       onUsed: () => (internal.record.usedAt = Date.now()),
+      onUserPrompt: () => {
+        const { threadMarks, chatThreads } = this.deps
+        const thread = chatThreads?.find(host, conversation.sessionId)
+        if (!threadMarks || !thread || (sessionId ? thread !== resumed : thread.id !== id)) return
+        return prepareThreadReopen(this.deps.app as App, threadMarks, thread, internal.record, () =>
+          !this.disposed && !this.isLeaving && this.runs.get(id) === internal && !internal.exited &&
+          internal.chat === conversation && this.deps.chatThreads?.find(host, conversation.sessionId) === thread &&
+          ![...this.runs.values()].some(other => other !== internal && !other.exited &&
+            other.chat?.host === host && other.chat.sessionId === thread.sessionId))
+      },
       onWaiting: () => this.keepWaiting(internal),
     })
     if (sessionId !== undefined) internal.record.sessionId = sessionId
@@ -1996,6 +2009,26 @@ export class AiTaskManager {
   isResumedChat(runId: string): boolean {
     const run = this.runs.get(runId)
     return run?.resumedChat === true && !run.hasOwnTimer
+  }
+
+  /** Verify the conversation independently of which run owns the timer. */
+  isResumedFromThread(runId: string, chat: ChatConversation, thread: ChatThread): boolean {
+    const run = this.runs.get(runId)
+    if (!run || run.chat !== chat) return false
+    const { record } = run
+    if (!run.exited) {
+      const past = this.resumedOrigins.get(chat)
+      if (!run.resumedChat || past?.thread !== thread) return false
+      return !past.file || !record.taskPath || (this.deps.app.vault.getAbstractFileByPath?.(record.taskPath) === past.file &&
+        this.readTaskId(past.file) === record.taskId)
+    }
+
+    // Reload loses the live card reference. Check both persisted records and the task note.
+    return record.status === 'interrupted' && !record.viewClosed && chat.phase.kind === 'ended' &&
+      !!thread.task && record.taskPath === thread.task && record.host === thread.host &&
+      record.sessionId === thread.sessionId && this.deps.chatThreads?.find(record.host, record.sessionId) === thread &&
+      this.deps.sessionState?.matchesRun?.(record) === true &&
+      this.original({ ...this.ownerOf(run), runId: thread.id, tabId: thread.id, project: thread.project })
   }
 
   canPlayWithPastChats(app: App, path: string, name: string, options: { close?: boolean; earlier?: string } = {}): boolean {
@@ -2653,6 +2686,11 @@ export class AiTaskManager {
   // The task index may finish after the manager starts. A deferred lookup
   // must still prove the original file, even if a copy has the same task id.
   private readonly deferredCards = new Map<string, ChatThread>()
+
+  /** Check the prompt's owner before stopping the task timer for a thread close. */
+  canKeepThreadPrompt(owner: Owner): boolean {
+    return this.original(owner)
+  }
 
   private original(owner: Owner, closed = false): boolean {
     if (owner.surface !== 'right' || owner.bot !== undefined) return false
@@ -3536,7 +3574,7 @@ export class AiTaskManager {
         check: () => boolean): ReturnType<ChatConversation['prepareResend']>
     }
     const choice = holding && row ? holding.prepareResend(row, target, owns) :
-      restored.prepareRestoredResend?.({ id, attempt, text: stored.text, notes: stored.notes,
+      restored.prepareRestoredResend?.({ id, attempt, text: stored.text, notes: stored.notes, source: edit ? 'user' : undefined,
         evidence: stored.evidence === 'queued' ? 'notDelivered' : stored.evidence }, owns)
     if (!choice || (stored.evidence === 'unknown' ? !choice.confirmDuplicate || !choice.warning || typeof choice.send !== 'undefined' :
       !choice.send || typeof choice.confirmDuplicate !== 'undefined')) return

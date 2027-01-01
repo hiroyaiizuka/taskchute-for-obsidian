@@ -9,6 +9,7 @@
  */
 
 import { buildTaskGoalPath } from '@/features/goal/GoalPath'
+import { ThreadMarkStore } from '@/features/coordinator/threadMarks'
 import { goalFolderForUi } from '@/features/goal/GoalLinks'
 import { readLinkedGoal } from '@/features/goal/EffectiveGoal'
 import { ProjectInstructionsProvider, resolveTaskProjectFile } from '@/features/project/instructions/ProjectInstructionsProvider'
@@ -312,6 +313,7 @@ export function createAiTaskManager(plugin: AiTaskPluginLike): AiTaskManager | u
   const setupDeps = acpDeps(plugin, gateway, binaryLocator, vaultBasePath(plugin.app) ?? '')
   const projectInstructionsProvider = new ProjectInstructionsProvider(plugin.app, () => plugin.settings.projectTitlePrefix ?? '')
   const chatThreads = chatThreadStoreOf(plugin.app)
+  const aiPath = plugin.pathManager.getAiPath?.bind(plugin.pathManager)
   const learn = memoryLearner(plugin, projectInstructionsProvider)
   const deps: AiTaskManagerDeps = {
     app: plugin.app,
@@ -400,6 +402,8 @@ export function createAiTaskManager(plugin: AiTaskPluginLike): AiTaskManager | u
       getBotInstructions: async (room) => plugin.bots?.chats.instructions(room),
     },
     chatThreads,
+    threadMarks: aiPath && new ThreadMarkStore(plugin.app.vault,
+      () => `${aiPath()}/Chats`, path => plugin.pathManager.ensureFolderExists(path)),
     recordChat: (conversation, thread) => {
       const recorder =
         plugin.sharedChats &&

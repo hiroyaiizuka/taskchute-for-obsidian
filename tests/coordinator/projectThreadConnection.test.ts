@@ -1,6 +1,8 @@
 import { TFile } from 'obsidian'
 import { BotView } from '@/features/bot/ui/BotView'
 import { projectConversation } from '@/features/coordinator/projectConversation'
+import { ThreadMarkStore } from '@/features/coordinator/threadMarks'
+import * as modal from '@/ui/modals/ConfirmModal'
 import type { TaskChutePluginLike } from '@/types'
 import { World } from '@tests/features/ai-task/chatTabs/chatTabsWorld'
 import { resized } from '@tests/features/ai-task/chatTabs/fakeObsidian'
@@ -36,6 +38,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  jest.restoreAllMocks()
   world.turnOff()
   jest.useRealTimers()
   document.body.empty()
@@ -112,19 +115,166 @@ test('opens a local history beside the central draft and returns without startin
   input.dispatchEvent(new Event('input'))
   const panel = main.querySelector<HTMLElement>('.tc-threads')!
   expect(panel).not.toBeNull()
-  expect(panel.querySelectorAll('button')).toHaveLength(1)
+  expect(panel.querySelectorAll('.tc-threads__open')).toHaveLength(1)
   const row = panel.querySelector('button')!
   expect(row.textContent).toContain('npm test')
   row.click()
   await world.pass(100)
   expect(panel.querySelector('.tc-threads__detail')?.textContent).toContain('Question of past-a')
   const buttons = panel.querySelectorAll<HTMLButtonElement>('.tc-threads__detail button')
-  expect(Array.from(buttons, button => button.textContent)).toEqual(['Back to list'])
+  expect(Array.from(buttons, button => button.textContent)).toEqual(['Back to list', 'Pin', 'Resolve'])
   buttons[0].click()
   expect(document.activeElement).toBe(row)
   expect(main.querySelector('.project-conversation textarea')).toBe(input)
   expect(input.value).toBe('Still editing')
   expect(world.processes).toHaveLength(0)
+  await view.onClose()
+})
+
+test('pins and unpins the selected chat in the vault without losing its history or a central draft', async () => {
+  const { app, view, main } = await openCenter()
+  const marks = new ThreadMarkStore(app.vault, () => 'TaskChute/AI/Chats', async () => {})
+  const draft = main.querySelector<HTMLTextAreaElement>('.project-conversation textarea')!
+  draft.value = 'Keep this'
+  draft.dispatchEvent(new Event('input'))
+  const panel = main.querySelector<HTMLElement>('.tc-threads')!
+  panel.querySelector<HTMLButtonElement>('.tc-threads__open')!.click()
+  await world.pass(100)
+  const history = panel.querySelector('.tc-threads__history')!
+  expect(history.textContent).toContain('Question of past-a')
+  const pin = () => panel.querySelector<HTMLButtonElement>('.tc-threads__pin')!
+  pin().click()
+  await world.pass(300)
+  expect((await marks.read('ai-run-1-1')).pinnedAt).toEqual(expect.any(Number))
+  expect(pin().textContent).toBe('Unpin')
+  expect(panel.querySelector('.tc-threads__history')).toBe(history)
+  pin().click()
+  await world.pass(300)
+  expect((await marks.read('ai-run-1-1')).pinnedAt).toBeUndefined()
+  expect(pin().textContent).toBe('Pin')
+  expect(panel.querySelector('.tc-threads__history')).toBe(history)
+  expect(main.querySelector('.project-conversation textarea')).toBe(draft)
+  expect(draft.value).toBe('Keep this')
+  expect(world.processes).toHaveLength(0)
+  await view.onClose()
+})
+
+async function startTwoProjects() {
+  const manager = world.manager!
+  const start = (path: string) => manager.startAgentSession({
+    project: path, host: 'claude', name: 'Review', cwd: '/vault', prompt: 'Check',
+  })
+  const record = await start(project)
+  await world.pass(300)
+  await start(other)
+  await world.pass(300)
+  const [agent, unrelated] = world.processes
+  return { manager, record, agent, unrelated }
+}
+
+test.each(['unchanged', 'other project', 'new turn', 'permission', 'new subscription'])(
+  'rechecks a resolution started from the list: %s', async change => {
+    const { app, view, main, select } = await openCenter()
+    const { manager, record, agent, unrelated } = await startTwoProjects()
+    agent.reply()
+    await world.pass(300)
+    const panel = main.querySelector<HTMLElement>('.tc-threads')!
+    const selector = '.tc-threads__list [aria-label="Resolve · Review"]'
+    const resolve = panel.querySelector<HTMLButtonElement>(selector)!
+    const stop = jest.spyOn(manager, 'stopRun')
+    const answer = jest.spyOn(manager.getConversation(record.id)!, 'answer')
+    let accept!: (value: boolean) => void
+    const confirm = jest.spyOn(modal, 'showConfirmModal').mockReturnValue(new Promise(resolve => { accept = resolve }))
+    resolve.click()
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(panel.querySelector('.tc-threads__detail')).toBeNull()
+    const abort = new AbortController()
+    const request = change === 'permission' ? agent.events.onPermission({
+      sessionId: record.sessionId!, toolCall: { toolCallId: 'write', title: 'Write',
+        content: [{ type: 'content', content: { type: 'text', text: 'Update index.md' } }] },
+      options: [{ optionId: 'once', name: 'Allow', kind: 'allow_once' }],
+    }, abort.signal) : undefined
+    if (change === 'new turn') record.turns = { runId: 'ai-run-9-9', earlierRunIds: [record.id], startedAt: Date.now() }
+    if (change === 'new subscription') {
+      await select(other)
+      await select(project)
+      expect(panel.isConnected).toBe(false)
+    }
+    if (change !== 'unchanged') {
+      unrelated.reply()
+      await world.pass(300)
+      expect(resolve.isConnected).toBe(false)
+    }
+    if (change === 'other project') expect(panel.querySelector<HTMLButtonElement>(selector)?.disabled).toBe(true)
+    if (request) expect(panel.querySelector('.tc-threads__waiting')?.textContent).toContain('Review')
+    accept(true)
+    await world.pass(300)
+    abort.abort()
+    if (request) expect((await request).outcome).toBe('cancelled')
+    const marks = new ThreadMarkStore(app.vault, () => 'TaskChute/AI/Chats', async () => {})
+    const saved = await marks.read(record.id)
+    expect(answer).not.toHaveBeenCalled()
+    if (change === 'unchanged' || change === 'other project') {
+      const feedback = panel.querySelector('.tc-threads__feedback')?.textContent
+      expect({ feedback, stops: stop.mock.calls, closedAt: saved.closedAt }).toEqual({
+        feedback: '', stops: [[record.id]], closedAt: expect.any(Number),
+      })
+      expect(panel.querySelector('.tc-threads__closed')?.textContent).toContain('Review')
+    } else {
+      expect(stop).not.toHaveBeenCalled()
+      expect(saved.closedAt).toBeUndefined()
+    }
+    await view.onClose()
+  })
+
+test.each(['permission', 'resolve', 'changed option'])('rechecks %s after an unrelated project reply', async kind => {
+  const { view, main } = await openCenter()
+  const { manager, record, agent, unrelated } = await startTwoProjects()
+  const abort = new AbortController()
+  const option = { optionId: 'once', name: 'Allow', kind: 'allow_once' as const }
+  const permission = kind !== 'resolve' ? agent.events.onPermission({
+    sessionId: record.sessionId!, toolCall: { toolCallId: 'write', title: 'Write',
+      content: [{ type: 'content', content: { type: 'text', text: 'Update index.md' } }] },
+    options: [option],
+  }, abort.signal) : undefined
+  if (!permission) agent.reply()
+  await world.pass(300)
+  const panel = main.querySelector<HTMLElement>('.tc-threads')!
+  const open = Array.from(panel.querySelectorAll<HTMLButtonElement>('.tc-threads__open'))
+    .find(el => el.title === 'Review')!
+  open.click()
+  await world.pass(100)
+  const answer = jest.spyOn(manager.getConversation(record.id)!, 'answer')
+  const stop = jest.spyOn(manager, 'stopRun')
+  let accept!: (value: boolean) => void
+  const confirm = jest.spyOn(modal, 'showConfirmModal').mockReturnValue(new Promise(resolve => { accept = resolve }))
+  const action = permission ? '.tc-threads__permission button' : '.tc-threads__bar .tc-threads__resolve'
+  panel.querySelector<HTMLButtonElement>(action)!.click()
+  expect(confirm).toHaveBeenCalledTimes(1)
+  if (kind === 'changed option') option.optionId = 'different'
+  unrelated.reply()
+  await world.pass(300)
+  expect(open.isConnected).toBe(false)
+  expect(panel.querySelector<HTMLButtonElement>(action)?.disabled).toBe(true)
+  accept(true)
+  await world.pass(300)
+  const feedback = panel.querySelector('.tc-threads__feedback')?.textContent
+  abort.abort()
+  if (kind === 'changed option') {
+    expect(feedback).toContain('changed')
+    expect(answer).not.toHaveBeenCalled()
+    expect(stop).not.toHaveBeenCalled()
+  } else if (permission) {
+    expect(feedback).toBe('')
+    expect(await permission).toEqual({ outcome: 'selected', optionId: 'once' })
+    expect(answer).toHaveBeenCalledTimes(1)
+    expect(stop).not.toHaveBeenCalled()
+  } else {
+    expect(feedback).toBe('')
+    expect(stop).toHaveBeenCalledTimes(1)
+    expect(stop).toHaveBeenCalledWith(record.id)
+    expect(panel.querySelector('.tc-threads__status')?.textContent).toBe('Resolved')
+  }
   await view.onClose()
 })
 

@@ -8,6 +8,9 @@ export interface ThreadFacts {
   questions: number
   pinnedAt?: number
   closedAt?: number
+  /** The id checked by the mark reader. An unscoped close is not evidence for a task. */
+  markedChatId?: string
+  completedAt?: number
   /** Latest confirmed user send in this chat after resolution. Omit if unverified. Non-task chats clear closedAt. */
   reopenedAt?: number
   /**
@@ -29,12 +32,15 @@ function isTimestamp(value: number | undefined): value is number {
   return value !== undefined && Number.isSafeInteger(value) && value >= 0 && value <= 8.64e15
 }
 
-function isClosed({ chat, closedAt, reopenedAt, completion }: ThreadFacts): boolean {
+function isClosed({ chat, closedAt, reopenedAt, completion, completedAt, markedChatId }: ThreadFacts): boolean {
   if (chat.task === undefined) return isTimestamp(closedAt)
-  if (!completion || completion.chatId !== chat.id || completion.taskPath !== chat.task) return false
-  const { endedAt } = completion
-  if (!isTimestamp(chat.startedAt) || !isTimestamp(endedAt) || endedAt <= chat.startedAt) return false
-  const resolvedAt = isTimestamp(closedAt) ? Math.max(endedAt, closedAt) : endedAt
+  if (!isTimestamp(chat.startedAt)) return false
+  const endedAt = completion?.chatId === chat.id && completion.taskPath === chat.task &&
+    isTimestamp(completion.endedAt) && completion.endedAt > chat.startedAt ? completion.endedAt : -1
+  const ended = Math.max(endedAt, isTimestamp(completedAt) ? completedAt : -1)
+  const resolvedAt = (markedChatId === chat.id || ended >= chat.startedAt) && isTimestamp(closedAt)
+    ? Math.max(ended, closedAt) : ended
+  if (resolvedAt < chat.startedAt) return false
   return !isTimestamp(reopenedAt) || reopenedAt <= resolvedAt
 }
 

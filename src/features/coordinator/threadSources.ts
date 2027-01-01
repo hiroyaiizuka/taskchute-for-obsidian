@@ -23,6 +23,8 @@ export interface ThreadRun {
   record: Run
   role?: Chat['role']
   previous?: boolean
+  resumed?: boolean
+  restored?: boolean
   live?: Pick<ChatConversation, 'host' | 'sessionId' | 'items' | 'needsUser' | 'phase'>
 }
 
@@ -35,6 +37,8 @@ export interface ThreadInput {
 }
 
 export interface ThreadSource extends Pick<ThreadFacts, 'chat' | 'activity' | 'completion'> {
+  record?: Run
+  ambiguous?: boolean
   sessionId?: string
   live?: ThreadRun['live']
   summary?: string
@@ -58,7 +62,7 @@ function sessionIds(local: Local): readonly string[] {
 function matches(chat: Chat, local: Local | undefined, { record, live, role }: ThreadRun): boolean {
   const { origin, sessionId } = record
   if (record.mode !== 'chat' || record.host !== chat.host || role === 'coordinator') return false
-  if (origin && (origin.bot !== undefined || origin.goal !== undefined ||
+  if (origin && (origin.bot !== undefined || origin.goal !== undefined || origin.role !== chat.role ||
       origin.project !== chat.project || origin.task !== chat.task)) return false
   if (record.taskPath && record.taskPath !== chat.task) return false
   if (!record.taskPath && (record.taskId !== undefined || record.instanceId !== undefined)) return false
@@ -133,7 +137,7 @@ export function threadSources(input: ThreadInput): ThreadSource[] {
         (local.startedAt !== undefined && local.startedAt !== chat.startedAt))) continue
     if (!shared && local?.startedAt === undefined && (!current || !matches(chat, local, current))) continue
 
-    const source: ThreadSource = { chat: { ...chat }, questions: [] }
+    const source: ThreadSource = { chat: { ...chat }, questions: [], ambiguous: true }
     const stop = input.stops?.get(id)
     if (stop) source.completion = threadCompletion(chat, stop.execution, stop.month)
     result.push(source)
@@ -145,10 +149,17 @@ export function threadSources(input: ThreadInput): ThreadSource[] {
     const first = (source.completion && stop?.execution.run) ?? (original.length === 1 ? original[0].record : undefined)
     const sameTask = (r: Run) => !!first && r.taskPath === first.taskPath && r.taskId === first.taskId &&
       r.instanceId === first.instanceId
+    // A verified resume can own the conversation without owning the original timer or its reports.
+    const continuation = current && local?.startedAt === chat.startedAt &&
+      (current.restored ? runs.length === 1 : current.resumed && current.record.origin?.task === chat.task) &&
+      !!current.record.instanceId && !!current.record.taskId &&
+      (first ? first.taskId === current.record.taskId : !runs.some(run => run.record.id === id))
     const verified = !local?.sessions && current && valid.includes(current) && owners.get(currentRunId(current.record)) === id &&
-      (!current.record.taskPath || sameTask(current.record)) ? current : undefined
+      (!current.record.taskPath || sameTask(current.record) || continuation) ? current : undefined
+    source.ambiguous = !!runs.length && !verified
     if (verified) {
       const { record, live } = verified
+      source.record = record
       source.chat.updatedAt = Math.max(chat.updatedAt, record.startedAt, record.turns?.startedAt ?? 0,
         record.replyEndedAt ?? 0, record.resumedAt ?? 0, record.usedAt ?? 0)
       source.live = live

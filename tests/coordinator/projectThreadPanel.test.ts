@@ -1,13 +1,18 @@
 import type { TaskChutePluginLike } from '@/types'
 import type { ChatItem } from '@/features/ai-task/chat/ChatTranscript'
 import { mountProjectThreadPanel } from '@/features/coordinator/projectThreadPanel'
-import { readThreadItems, watchProjectThreads } from '@/features/coordinator/threadFeed'
+import { applyThreadAction, readThreadItems, sameThreadAction, watchProjectThreads } from '@/features/coordinator/threadFeed'
+import { showConfirmModal } from '@/ui/modals/ConfirmModal'
 import type { ThreadList, ThreadRow } from '@/features/coordinator/threadList'
 
 jest.mock('@/features/coordinator/threadFeed', () => ({
-  readThreadItems: jest.fn(), watchProjectThreads: jest.fn(),
+  readThreadItems: jest.fn(), watchProjectThreads: jest.fn(), applyThreadAction: jest.fn(), sameThreadAction: jest.fn(),
 }))
+jest.mock('@/ui/modals/ConfirmModal', () => ({ showConfirmModal: jest.fn() }))
 
+const apply = jest.mocked(applyThreadAction)
+const same = jest.mocked(sameThreadAction)
+const confirm = jest.mocked(showConfirmModal)
 const watch = jest.mocked(watchProjectThreads)
 type Read = (...args: Parameters<typeof readThreadItems>) => Promise<readonly ChatItem[] | undefined | null>
 const read = jest.mocked<Read>(readThreadItems)
@@ -56,6 +61,9 @@ function delayedRead() {
 }
 
 beforeEach(() => {
+  same.mockReset().mockImplementation((_plugin, _project, before, after) => before === after)
+  apply.mockReset().mockResolvedValue('saved')
+  confirm.mockReset().mockResolvedValue(false)
   watch.mockReset()
   read.mockReset().mockResolvedValue(undefined)
 })
@@ -77,7 +85,7 @@ test('skips the feed when unavailable and distinguishes loading, failure and an 
   expect(read).not.toHaveBeenCalled()
 })
 
-test('opens only the selected row read-only, updates the same detail and returns to its new group', async () => {
+test('opens only the selected row, removes actions on closure and returns to its new group', async () => {
   const draft = document.body.createEl('textarea', { value: 'Central draft' })
   const { update } = mount()
   const chosen = { ...row('one'), activity: 'working' as const, pinnedAt: 1, summary: 'First reply' }
@@ -123,7 +131,7 @@ test.each([{ project: 'Another/News.md' }, { bot: 'Bot' }, { role: 'coordinator'
   },
 )
 
-test('keeps questions, permission requests, attachments and replies as text only', async () => {
+test('renders untrusted text literally and offers only the pending question options', async () => {
   const { update } = mount()
   const thread = { ...row('one'), questions: 1, pendingQuestions: [
     { runId: 'a', taskId: 'task', itemId: 'q', question: 'Publish?', options: ['Yes'] },
@@ -141,7 +149,286 @@ test('keeps questions, permission requests, attachments and replies as text only
   const detail = document.querySelector('.tc-threads__detail')!
   expect(detail.textContent).toMatch(/You.*Review.*A.md.*Cursor.*<button>reply<\/button>.*Allow access\?.*Publish\?/)
   expect(detail.textContent).not.toContain('Old permission')
-  expect(detail.querySelectorAll('button')).toHaveLength(1)
+  expect(detail.querySelectorAll('.tc-threads__choice')).toHaveLength(1)
+  button('Yes').click()
+  expect(apply).toHaveBeenCalledWith(plugin, project, thread,
+    { kind: 'question', question: thread.pendingQuestions[0], option: 'Yes' })
+})
+
+const question = { runId: 'a', taskId: 'task', itemId: 'q', question: 'Publish?', options: ['Yes', 'No'] }
+const permission: Extract<ChatItem, { kind: 'permission' }> = {
+  kind: 'permission', id: 3, title: 'Write index.md',
+  content: [{ type: 'diff', path: 'index.md', oldText: 'before', newText: 'after' }],
+  options: [
+    { kind: 'allow_once', name: 'Allow', optionId: 'yes' },
+    { kind: 'allow_always', name: 'Always', optionId: 'always' },
+    { kind: 'reject_once', name: 'Reject', optionId: 'no' },
+  ],
+}
+
+test('locks a question through redraws, keeps its exact source and blocks actions after a failed read', async () => {
+  const { update, fail } = mount()
+  const thread = { ...row('one'), questions: 1, pendingQuestions: [question] }
+  const snapshot = list({ waiting: [thread] })
+  update(snapshot)
+  let finish!: (value: 'failed') => void
+  const pending = new Promise<'failed'>(resolve => { finish = resolve })
+  apply.mockReturnValueOnce(pending)
+  button('Yes').click()
+  button('No').click()
+  update(snapshot)
+  expect(document.body.textContent).toContain('Applying')
+  button('No').click()
+  expect(apply).toHaveBeenCalledTimes(1)
+  const [, , source, action] = apply.mock.calls[0]
+  expect(source).toBe(thread)
+  expect(action.kind === 'question' && action.question).toBe(question)
+  finish('failed')
+  await pending
+  expect(document.body.textContent).toContain('before trying again')
+  fail()
+  button('No').click()
+  expect(apply).toHaveBeenCalledTimes(1)
+  update(snapshot)
+  button('No').click()
+  expect(apply).toHaveBeenCalledTimes(2)
+})
+
+test.each(['unchanged', 'replaced', 'options changed', 'left and returned', 'failed read'] as const)(
+  'checks the exact operation after a redraw during confirmation: %s', async change => {
+    const { update, fail } = mount()
+    const thread = { ...row('one'), activity: 'waiting' as const }
+    const next = { ...thread }
+    const item = { ...permission, options: permission.options.map(option => ({ ...option })) }
+    same.mockReturnValue(true)
+    read.mockResolvedValue([item])
+    update(list({ waiting: [thread] }))
+    button('Release').click()
+    await read.mock.results[0].value
+    let accept!: (value: boolean) => void
+    confirm.mockReturnValueOnce(new Promise(resolve => { accept = resolve }))
+    button('Allow once').click()
+    if (change === 'replaced') read.mockResolvedValueOnce([{ ...item }])
+    if (change === 'options changed') item.options[0].optionId = 'different'
+    if (change === 'left and returned') button('Back').click()
+    if (change === 'failed read') fail()
+    update(list({ waiting: [next] }))
+    if (change === 'left and returned') button('Release').click()
+    await read.mock.results[1].value
+    button('Allow once').click()
+    expect(confirm).toHaveBeenCalledTimes(1)
+    accept(true)
+    await confirm.mock.results[0].value
+    if (change !== 'unchanged') {
+      expect(apply).not.toHaveBeenCalled()
+      return
+    }
+    expect(same).toHaveBeenCalledWith(plugin, project, thread, next)
+    expect(apply).toHaveBeenCalledTimes(1)
+    const [, , source, action] = apply.mock.calls[0]
+    expect(source).toBe(next)
+    expect(action.kind === 'permission' && action.item).toBe(item)
+    expect(action).toMatchObject({ kind: 'permission', optionId: 'yes' })
+  })
+
+test('does not turn a displayed rejection into a grant when its option changes before the click', async () => {
+  const { update } = mount()
+  const thread = { ...row('one'), activity: 'waiting' as const }
+  const option = { ...permission.options[2] }
+  read.mockResolvedValueOnce([{ ...permission, options: [option] }])
+  update(list({ waiting: [thread] }))
+  button('Release').click()
+  await read.mock.results[0].value
+  option.kind = 'allow_once'
+  button('Do not allow').click()
+  expect(apply).not.toHaveBeenCalled()
+  expect(confirm).not.toHaveBeenCalled()
+})
+
+test('checks a one-time grant again after confirmation, even when the new request looks identical', async () => {
+  const { update } = mount()
+  const thread = { ...row('one'), activity: 'waiting' as const }
+  const next = { ...thread }
+  const fresh = { ...permission, id: 4 }
+  read.mockResolvedValueOnce([permission]).mockResolvedValueOnce([fresh])
+  update(list({ waiting: [thread] }))
+  button('Release').click()
+  await read.mock.results[0].value
+  expect(document.body.textContent).toContain('index.md\nbefore\n→\nafter')
+  expect(document.body.textContent).not.toContain('Always')
+  expect(document.querySelector('.tc-threads__detail .tc-threads__resolve')).toBeNull()
+  const old = button('Allow once')
+  confirm.mockResolvedValue(true)
+  old.click()
+  update(list({ waiting: [next] }))
+  await read.mock.results[1].value
+  old.click()
+  expect(apply).not.toHaveBeenCalled()
+  button('Allow once').click()
+  await confirm.mock.results[1].value
+  expect(apply).toHaveBeenCalledTimes(1)
+  const [, , source, action] = apply.mock.calls[0]
+  expect(source).toBe(next)
+  expect(action).toEqual({ kind: 'permission', item: fresh, optionId: 'yes' })
+  expect(action.kind === 'permission' && action.item).toBe(fresh)
+})
+
+test.each([
+  { title: ' ' },
+  { content: [] },
+  { content: [{ type: 'content' as const, content: { type: 'text' as const, text: ' \t\n' } }] },
+  { content: [{ type: 'diff' as const, path: 'index.md', oldText: ' ', newText: '' }] },
+  { content: [{ type: 'terminal' as const, terminalId: 'unshown' }] },
+  { options: [...permission.options, { ...permission.options[1], optionId: 'yes' }] },
+])('only allows rejection for an unclear grant %o', async extra => {
+  const { update } = mount()
+  const thread = { ...row('one'), activity: 'waiting' as const }
+  const item = { ...permission, ...extra }
+  read.mockResolvedValueOnce([item])
+  update(list({ waiting: [thread] }))
+  button('Release').click()
+  await read.mock.results[0].value
+  expect(document.body.textContent).not.toMatch(/Allow once|Always/)
+  button('Do not allow').click()
+  expect(apply).toHaveBeenCalledWith(plugin, project, thread, { kind: 'permission', item, optionId: 'no' })
+})
+
+test('never grants a request after leaving the detail or changing the displayed operation', async () => {
+  const { update } = mount()
+  const thread = { ...row('one'), activity: 'waiting' as const }
+  const item = { ...permission }
+  read.mockResolvedValue([item])
+  update(list({ waiting: [thread] }))
+  confirm.mockResolvedValue(true)
+  button('Release').click()
+  await read.mock.results[0].value
+  button('Allow once').click()
+  button('Back').click()
+  await confirm.mock.results[0].value
+  button('Release').click()
+  await read.mock.results[1].value
+  item.title = 'Write other.md'
+  button('Allow once').click()
+  await Promise.resolve()
+  expect(apply).not.toHaveBeenCalled()
+})
+
+test('superseded reads, failed refreshes and disposal invalidate the old controls without clearing the log', async () => {
+  const { update, fail, dispose } = mount()
+  const thread = { ...row('one'), activity: 'waiting' as const }
+  const snapshot = list({ waiting: [thread] })
+  read.mockResolvedValue([{ kind: 'reply', id: 1, text: 'Keep this' }, permission])
+  update(snapshot)
+  button('Release').click()
+  await read.mock.results[0].value
+  const old = button('Allow once')
+  old.focus()
+  read.mockResolvedValueOnce(null)
+  update(snapshot)
+  await read.mock.results[1].value
+  old.click()
+  expect(document.activeElement).toBe(button('Back'))
+  expect(document.querySelector('.tc-threads__detail')?.textContent).toContain('Keep this')
+  expect(document.querySelector('.tc-threads__choice')).toBeNull()
+  update(snapshot)
+  await read.mock.results[2].value
+  const reject = button('Do not allow')
+  fail()
+  reject.click()
+  button('Pin').click()
+  expect(confirm).not.toHaveBeenCalled()
+  update(snapshot)
+  await read.mock.results[3].value
+  confirm.mockResolvedValue(true)
+  button('Allow once').click()
+  dispose()
+  await confirm.mock.results[0].value
+  expect(apply).not.toHaveBeenCalled()
+})
+
+test('requires explicit confirmation to stop the selected task and handles an unverified outcome', async () => {
+  const { update } = mount()
+  const current = row('one')
+  const thread = { ...current, chat: { ...current.chat, task: 'Tasks/Review.md' }, activity: 'working' as const }
+  update(list({ working: [thread] }))
+  button('Release').click()
+  button('Resolve').click()
+  await confirm.mock.results[0].value
+  expect(confirm.mock.calls[0][1]).toMatchObject({ destructive: true, message: expect.stringMatching(/stop.*end.*task/i) })
+  expect(apply).not.toHaveBeenCalled()
+  confirm.mockResolvedValue(true)
+  button('Resolve').click()
+  update(list({ working: [{ ...thread }] }))
+  await confirm.mock.results[1].value
+  expect(apply).not.toHaveBeenCalled()
+  apply.mockResolvedValueOnce('unverified')
+  button('Resolve').click()
+  await confirm.mock.results[2].value
+  await apply.mock.results[0].value
+  expect(apply).toHaveBeenCalledWith(plugin, project, thread, { kind: 'resolve' })
+  expect(document.body.textContent).toContain('original chat')
+  expect(button('Back')).toBe(document.activeElement)
+})
+
+test.each(['unchanged', 'refreshed', 'reordered'])('a list confirmation resolves only the current matching row: %s', async change => {
+  const { update } = mount()
+  const thread = row('one')
+  const namesake = row('two')
+  const latest = change === 'reordered' ? { ...thread } : thread
+  update(list({ resting: [thread, namesake] }))
+  same.mockImplementation((_plugin, _project, before, after) => before.chat.id === after.chat.id)
+  confirm.mockResolvedValue(true)
+  button('Resolve').click()
+  if (change === 'refreshed') update(list({ resting: [thread, namesake] }))
+  if (change === 'reordered') update(list({ resting: [namesake, latest] }))
+  await confirm.mock.results[0].value
+  expect(apply).toHaveBeenCalledTimes(1)
+  expect(apply).toHaveBeenCalledWith(plugin, project, latest, { kind: 'resolve' })
+  expect(apply.mock.calls[0][2]).toBe(latest)
+})
+
+test.each(['namesake', 'renamed', 'removed', 'failed read', 'visited detail'])('cancels a list confirmation: %s', async change => {
+  const { update, fail } = mount()
+  const thread = row('one')
+  const snapshot = list({ resting: [thread] })
+  update(snapshot)
+  confirm.mockResolvedValue(true)
+  button('Resolve').click()
+  if (change === 'namesake') update(list({ resting: [row('two')] }))
+  if (change === 'renamed') update(list({ resting: [{ ...thread, chat: { ...thread.chat, name: 'Changed' } }] }))
+  if (change === 'removed') update(list({}))
+  if (change === 'failed read') fail()
+  if (change === 'visited detail') {
+    button('Release').click()
+    button('Back').click()
+  }
+  if (change === 'failed read' || change === 'renamed') update(snapshot)
+  await confirm.mock.results[0].value
+  expect(apply).not.toHaveBeenCalled()
+})
+
+test('uses the refreshed pin state and reports a changed target or an unexpected failure without retry', async () => {
+  const { update } = mount()
+  const thread = row('one')
+  update(list({ resting: [thread] }))
+  button('Release').click()
+  const pin = button('Pin')
+  pin.focus()
+  const pinned = { ...thread, pinnedAt: 1 }
+  update(list({ pinned: [pinned] }))
+  pin.click()
+  expect(document.activeElement).toBe(button('Unpin'))
+  apply.mockResolvedValueOnce('stale')
+  button('Unpin').click()
+  await apply.mock.results[0].value
+  expect(apply.mock.calls).toEqual([[plugin, project, pinned, { kind: 'pin', pinned: false }]])
+  expect(document.body.textContent).toContain('changed')
+  update(list({ resting: [thread] }))
+  apply.mockRejectedValueOnce(new Error('lost'))
+  button('Pin').click()
+  await expect(apply.mock.results[1].value).rejects.toThrow('lost')
+  expect(document.body.textContent).toContain('before trying again')
+  expect(apply).toHaveBeenCalledTimes(2)
 })
 
 test('a superseded read keeps the current history, but never carries it to another row', async () => {

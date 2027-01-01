@@ -115,6 +115,7 @@ import {
 import { AiBinaryNotFoundError } from "@/features/ai-task/services/BinaryLocator"
 import { readAiTaskConfig } from "@/features/ai-task/services/AiTaskFrontmatterReader"
 import { holdsTask, isTimerOfRun, isTimerTakenOver, whileStarting } from "@/features/ai-task/services/taskRunOwner"
+import { captureThreadTimer, followThreadTimerEdit } from "@/features/coordinator/threadStops"
 import {
   isSkipPermissionsAllowedOnThisDevice,
   resolveSkipPermissionsForRun,
@@ -1234,6 +1235,7 @@ export class TaskChuteView
       return null
     }
     try {
+      const bindTimer = prepared?.resumeSessionId ? undefined : captureThreadTimer(inst)
       // instanceId retains the originating task instance for timer/run ownership.
       const record = prepared
         ? await manager.startPreparedRun(prepared, { instanceId: inst.instanceId, recoveringTimer: options.recoveringTimer }, reservation)
@@ -1242,6 +1244,7 @@ export class TaskChuteView
             allowSkipPermissions: isSkipPermissionsAllowedOnThisDevice(this.app),
             instanceId: inst.instanceId,
           })
+      bindTimer?.(record)
       // One that starts by itself in a background view leaves the screen as it is.
       if (options.show || this.app.workspace.getMostRecentLeaf?.() === this.leaf) void showAiChatRun(this.app, record.id)
       this.renderTaskList()
@@ -4430,10 +4433,12 @@ export class TaskChuteView
           await this.runningTasksService.updateTimer(previous, board, {
             startTime: started.startTime?.toISOString(), slotKey: started.slotKey,
           })
+          followThreadTimerEdit(this.plugin, previous, started)
         } else {
           const selector = timerSelector(previous, board)
           if (detached) selector.resetRow = previous
           if (!await this.removeRunningTaskRecord(selector)) throw new Error('Timer changed before reset')
+          followThreadTimerEdit(this.plugin, previous)
         }
       } else if (started?.state === 'running') {
         if (detached) await this.runningTasksService.save([started], board, 'start', previous)

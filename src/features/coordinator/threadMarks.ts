@@ -2,6 +2,7 @@ import { normalizePath, TFile, type Vault } from 'obsidian'
 
 export interface ThreadMarks {
   pinnedAt?: number
+  completedAt?: number
   closedAt?: number
   reopenedAt?: number
 }
@@ -24,12 +25,13 @@ function parseMarks(text: string, chatId: string): ThreadMarks {
     typeof data !== 'object' || data === null ||
     !('version' in data) || data.version !== 1 ||
     !('chatId' in data) || data.chatId !== chatId ||
-    Object.keys(data).some((key) => !['version', 'chatId', 'pinnedAt', 'closedAt', 'reopenedAt'].includes(key))
+    Object.keys(data).some((key) => !['version', 'chatId', 'pinnedAt', 'completedAt', 'closedAt', 'reopenedAt'].includes(key))
   ) {
     throw new Error('Invalid thread marks')
   }
   const marks: ThreadMarks = {}
   if ('pinnedAt' in data) marks.pinnedAt = timestamp(data.pinnedAt)
+  if ('completedAt' in data) marks.completedAt = timestamp(data.completedAt)
   if ('closedAt' in data) marks.closedAt = timestamp(data.closedAt)
   if ('reopenedAt' in data) marks.reopenedAt = timestamp(data.reopenedAt)
   return marks
@@ -90,6 +92,12 @@ export class ThreadMarkStore {
     return this.update(chatId, (marks) => {
       if (at === null) delete marks.pinnedAt
       else marks.pinnedAt = timestamp(at)
+    })
+  }
+
+  complete(chatId: string, at: number): Promise<void> {
+    return this.update(chatId, (marks) => {
+      marks.completedAt ??= timestamp(at)
     })
   }
 

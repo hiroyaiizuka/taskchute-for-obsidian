@@ -1,9 +1,12 @@
 import { createHash } from 'node:crypto'
 import { stringify } from 'yaml'
 import { SharedChatStore } from '@/features/ai-task/chat/SharedChatStore'
-import { readThreadItems, watchProjectThreads } from '@/features/coordinator/threadFeed'
+import type { OnlyTimer } from '@/features/ai-task/uri/AiRequestHandler'
+import { RunningTasksService } from '@/features/core/services/RunningTasksService'
+import { applyThreadAction, readThreadItems, sameThreadAction, watchProjectThreads } from '@/features/coordinator/threadFeed'
 import type { ThreadList } from '@/features/coordinator/threadList'
 import { ThreadMarkStore } from '@/features/coordinator/threadMarks'
+import { captureThreadTimer } from '@/features/coordinator/threadStops'
 import type { TaskChutePluginLike } from '@/types'
 import { World } from '@tests/features/ai-task/chatTabs/chatTabsWorld'
 import { BotVault } from '@tests/features/bot/botVault'
@@ -38,6 +41,7 @@ beforeEach(() => {
   world = new World()
   world.canRead = true
   files = new BotVault()
+  files.app.loadLocalStorage = () => null
   files.add(project, '')
   files.add(other, '')
   files.app.vault.readBinary = async file => new TextEncoder().encode(files.text(file.path)).buffer
@@ -52,6 +56,7 @@ beforeEach(() => {
 
 afterEach(() => {
   stop()
+  jest.restoreAllMocks()
   world.turnOff()
   jest.useRealTimers()
 })
@@ -232,6 +237,465 @@ function addQuestion() {
   files.add(path, text)
   return { question, path, text }
 }
+
+test('pins a row with a history preview, rereads a failed unpin and rejects detached rows', async () => {
+  world.manager!.getChatThreads()!.keep({ ...chat, sessionId })
+  watch()
+  await world.pass(100)
+  const row = latest().groups.resting[0]
+  expect(row.summary).toContain('npm test')
+  expect(await applyThreadAction(plugin, project, row, { kind: 'pin', pinned: true })).toBe('saved')
+  await world.settle()
+  const pinned = latest().groups.pinned[0]
+  const process = jest.spyOn(files.app.vault, 'process').mockRejectedValueOnce(new Error('No write'))
+  const unpin = { kind: 'pin', pinned: false } as const
+  expect(await applyThreadAction(plugin, project, pinned, unpin)).toBe('failed')
+  await world.settle()
+  expect(latest().groups.pinned[0]).not.toBe(pinned)
+  expect(await applyThreadAction(plugin, project, latest().groups.pinned[0], unpin)).toBe('saved')
+  await world.settle()
+  stop()
+  expect(await applyThreadAction(plugin, project, latest().groups.resting[0], unpin)).toBe('stale')
+  expect(process).toHaveBeenCalledTimes(2)
+})
+
+test.each(['saved', 'changed', 'disposed', 'copied'] as const)('answers only the shown question inside Vault.process: %s', async state => {
+  const manager = world.manager!
+  manager.getChatThreads()!.keep({ ...chat, task, sessionId })
+  const record = { ...original, events: [] }
+  jest.spyOn(manager, 'getRuns').mockReturnValue([record])
+  const { path, text } = addQuestion()
+  watch()
+  await world.pass(100)
+  const row = latest().groups.waiting[0]
+  const [question] = row.pendingQuestions
+  const process = files.app.vault.process
+  jest.spyOn(files.app.vault, 'process').mockImplementationOnce(async (file, change) => {
+    if (state === 'disposed') stop()
+    if (state === 'changed') manager.getChatThreads()!.rename(project, other)
+    return process(file, change)
+  })
+  const result = await applyThreadAction(plugin, project, row, {
+    kind: 'question', question: state === 'copied' ? { ...question } : question, option: 'A',
+  })
+  expect(result).toBe(state === 'saved' ? 'saved' : 'stale')
+  if (state !== 'saved') return expect(files.text(path)).toBe(text)
+  expect(files.text(path)).toContain('answer: "A"')
+  await world.settle()
+  expect(latest().waiting).toBe(0)
+  expect(await applyThreadAction(plugin, project, row, { kind: 'question', question, option: 'B' })).toBe('stale')
+  expect(files.app.vault.process).toHaveBeenCalledTimes(1)
+})
+
+test.each(['allow_once', 'reject_once', 'allow_always', 'changed', 'duplicate', 'old turn', 'empty', 'blank'] as const)(
+  'selects only a unique one-time option in the same live permission: %s', async choice => {
+    watch()
+    const manager = world.manager!
+    const record = await manager.startAgentSession({ host, name: 'Chat', project, cwd: '/vault', prompt: 'Hello' })
+    await world.pass(300)
+    const agent = world.processes[0]
+    const abort = new AbortController()
+    const option = { optionId: 'ok', name: 'Choice', kind: choice === 'reject_once' || choice === 'allow_always' ? choice : 'allow_once' as const }
+    const content = choice === 'empty' || choice === 'reject_once' ? [] : [
+      { type: 'content', content: { type: 'text', text: choice === 'blank' ? '  ' : 'Publish report' } } as const,
+    ]
+    const pending = agent.events.onPermission({ sessionId: record.sessionId!, toolCall: { toolCallId: 'one', title: 'Publish', content },
+      options: choice === 'duplicate' ? [option, option] : [option] }, abort.signal)
+    await world.pass(100)
+    const row = latest().groups.waiting[0]
+    const item = (await readThreadItems(plugin, project, row))!.find(i => i.kind === 'permission')!
+    const answer = jest.spyOn(manager.getConversation(record.id)!, 'answer')
+    if (choice === 'changed') option.name = 'Different choice'
+    if (choice === 'old turn') record.turns = { runId: id, startedAt: 50, earlierRunIds: [record.id] }
+    const action = { kind: 'permission', item, optionId: 'ok' } as const
+    const result = await applyThreadAction(plugin, project, row, action)
+    abort.abort()
+    const outcome = await pending
+    const saved = choice === 'allow_once' || choice === 'reject_once'
+    expect(result).toBe(saved ? 'saved' : 'stale')
+    expect(outcome.outcome).toBe(saved ? 'selected' : 'cancelled')
+    expect(await applyThreadAction(plugin, project, row, action)).toBe('stale')
+    expect(answer).toHaveBeenCalledTimes(saved ? 1 : 0)
+  })
+
+test.each(['other project', 'turn', 'option', 'mark', 'subscription'] as const)(
+  'rechecks a confirmation against the new publication: %s', async change => {
+    watch()
+    const manager = world.manager!
+    const run = await manager.startAgentSession({ host, name: 'Chat', project, cwd: '/vault', prompt: 'Hello' })
+    await world.pass(300)
+    const abort = new AbortController()
+    const option = { optionId: 'yes', name: 'Approve', kind: 'allow_once' as const }
+    const pending = world.processes[0].events.onPermission({ sessionId: run.sessionId!, options: [option],
+      toolCall: { toolCallId: 'tool', title: 'Publish', content: [{ type: 'content', content: { type: 'text', text: 'Publish report' } }] },
+    }, abort.signal)
+    await world.pass(100)
+    const before = latest().groups.waiting[0]
+    const item = (await readThreadItems(plugin, project, before))!.find(i => i.kind === 'permission')!
+    if (change === 'subscription') { stop(); watch() }
+    if (change === 'turn') run.turns = { runId: 'ai-run-9-9', earlierRunIds: [run.id], startedAt: Date.now() }
+    if (change === 'option') option.name = 'Different'
+    if (change === 'mark') await new ThreadMarkStore(files.app.vault, () => chats, files.paths.ensureFolderExists).setPinned(run.id, 1)
+    await shared.change(id, () => ({ ...chat, project: other }))
+    await world.pass(100)
+    const after = latest().groups.waiting[0]
+    expect(before).not.toBe(after)
+    expect(sameThreadAction(plugin, project, before, after)).toBe(change === 'other project')
+    if (change === 'other project') {
+      const action = { kind: 'permission', item, optionId: 'yes' } as const
+      expect(await applyThreadAction(plugin, project, after, action)).toBe('saved')
+      expect(await applyThreadAction(plugin, project, before, action)).toBe('stale')
+    }
+    abort.abort()
+    expect((await pending).outcome).toBe(change === 'other project' ? 'selected' : 'cancelled')
+  })
+
+test('a concurrent refusal refreshes the other subscription even when the first write fails', async () => {
+  await shared.change(id, () => chat)
+  watch()
+  const second: ThreadList[] = []
+  const off = watchProjectThreads(plugin, project, list => second.push(list), error)
+  try {
+    await world.pass(100)
+    jest.spyOn(files.app.vault, 'create').mockRejectedValueOnce(new Error('Disk full'))
+    const pin = { kind: 'pin', pinned: true } as const
+    const first = applyThreadAction(plugin, project, latest().groups.resting[0], pin)
+    const row = second[0].groups.resting[0]
+    expect(await applyThreadAction(plugin, project, row, pin)).toBe('stale')
+    expect(await first).toBe('failed')
+    await world.settle()
+    expect(second[second.length - 1].groups.resting[0]).not.toBe(row)
+  } finally { off() }
+})
+
+test.each(['copy', 'failed copy', 'missing copy', 'queued'] as const)('resolving during a reply protects the one outstanding message: %s', async state => {
+  watch()
+  const manager = world.manager!
+  const run = await manager.startAgentSession({ host, name: 'Chat', project, cwd: '/vault', prompt: 'Hello' })
+  await world.pass(300)
+  const live = manager.getConversation(run.id)!
+  const [message] = live.deliveries
+  expect(message).toMatchObject({ text: 'Hello', handed: true, attempt: 1, evidence: 'unknown' })
+  if (state === 'queued') live.send({ text: 'Not yet', attachments: [] }, 'user')
+  if (state === 'failed copy') jest.spyOn(manager, 'prepareChatClose').mockReturnValue('unsaved')
+  if (state === 'missing copy') jest.spyOn(manager, 'prepareChatClose').mockReturnValue('saved')
+  await world.pass(100)
+  const halt = jest.spyOn(manager, 'stopRun')
+  const result = await applyThreadAction(plugin, project, latest().groups.working[0], { kind: 'resolve' })
+  expect(result).toBe(state === 'copy' ? 'saved' : 'unverified')
+  expect(halt).toHaveBeenCalledTimes(state === 'copy' ? 1 : 0)
+  expect(world.processes[0].messages).toEqual(['Hello'])
+  if (state === 'copy') {
+    expect(manager.chatRecoveries(true)[0].rows).toMatchObject([
+      { id: message.id, text: 'Hello', attempt: 1, evidence: 'unknown', intent: 'stopped' },
+    ])
+    await world.pass(100)
+    expect(latest().groups.closed[0].chat.id).toBe(run.id)
+  } else expect(live.deliveries.map(d => d.text)).toEqual(state === 'queued' ? ['Hello', 'Not yet'] : ['Hello'])
+})
+
+test.each(['stopped', 'no-op', 'exception'] as const)('requires a confirmed stop before closing a live chat: %s', async state => {
+  watch()
+  const manager = world.manager!
+  const record = await manager.startAgentSession({ host, name: 'Chat', project, cwd: '/vault', prompt: 'Hello' })
+  await world.pass(300)
+  world.processes[0].reply()
+  await world.pass(300)
+  const row = latest().groups.resting[0]
+  const halt = jest.spyOn(manager, 'stopRun')
+  if (state === 'no-op') halt.mockImplementationOnce(() => undefined)
+  if (state === 'exception') halt.mockImplementationOnce(() => { throw new Error('Stop failed') })
+  const resolve = () => applyThreadAction(plugin, project, row, { kind: 'resolve' })
+  const first = resolve()
+  expect(await resolve()).toBe('stale')
+  expect(await first).toBe(state === 'stopped' ? 'saved' : state === 'exception' ? 'failed' : 'unverified')
+  await world.pass(100)
+  expect(halt).toHaveBeenCalledTimes(1)
+  expect(halt).toHaveBeenCalledWith(record.id)
+  expect(latest().groups.closed).toHaveLength(state === 'stopped' ? 1 : 0)
+  expect(world.processes[0].messages).toEqual(['Hello'])
+})
+
+test.each(['completedAt', 'closedAt'] as const)('reopens only after a later confirmed send and recloses without a second stop: %s', async field => {
+  const manager = world.manager!
+  manager.getChatThreads()!.keep({ ...chat, task, sessionId })
+  const path = chats + '/marks/' + id + '.json'
+  const mark = { version: 1, chatId: id, [field]: 30 }
+  files.add(path, JSON.stringify({ ...mark, reopenedAt: 30 }))
+  watch()
+  await world.pass(100)
+  expect(latest().groups.closed[0].chat.id).toBe(id)
+  files.write(path, JSON.stringify({ ...mark, reopenedAt: 31 }))
+  await world.pass(100)
+  const halt = jest.spyOn(manager, 'stopRun')
+  const row = latest().groups.resting[0]
+  expect(await applyThreadAction(plugin, project, row, { kind: 'resolve' })).toBe('saved')
+  await world.pass(100)
+  expect(latest().groups.closed[0]).toMatchObject({ [field]: field === 'completedAt' ? 30 : expect.any(Number), reopenedAt: 31 })
+  expect(halt).not.toHaveBeenCalled()
+  expect(world.processes).toHaveLength(0)
+})
+
+test('reclosing a resumed task stops its new conversation only, even if the original record is retained', async () => {
+  const manager = world.manager!
+  manager.getChatThreads()!.keep({ ...chat, task, sessionId })
+  const resumed = await manager.resumeAgentSession({ host, sessionId, name: 'Resumed', cwd: '/vault' })
+  const records = manager.getRuns()
+  const first = { ...original, events: [] }
+  jest.spyOn(manager, 'getRuns').mockReturnValue([first, ...records])
+  const path = chats + '/marks/' + id + '.json'
+  files.add(path, JSON.stringify({ version: 1, chatId: id, completedAt: 30, reopenedAt: 31 }))
+  watch()
+  await world.pass(300)
+  const halt = jest.spyOn(manager, 'stopRun')
+  const timers = jest.spyOn(RunningTasksService.prototype, 'loadAll')
+  const row = latest().groups.resting[0]
+  expect(await applyThreadAction(plugin, project, row, { kind: 'resolve' })).toBe('saved')
+  await world.pass(100)
+  expect(latest().groups.closed[0].chat.id).toBe(id)
+  expect(halt).toHaveBeenCalledTimes(1)
+  expect(halt).toHaveBeenCalledWith(resumed.id)
+  expect(timers).not.toHaveBeenCalled()
+})
+
+test.each(['stopped', 'timer', 'unknown end', 'pending', 'interrupted', 'reply only', 'unreadable'] as const)(
+  'manual resolution without a completion mark requires a verified ended task run: %s', async state => {
+    const manager = world.manager!
+    manager.getChatThreads()!.keep({ ...chat, task, sessionId })
+    const record = { ...original, events: [], endedAt: state === 'unknown end' ? undefined : 50,
+      status: state === 'interrupted' ? 'interrupted' as const : 'stopped' as const }
+    if (state !== 'reply only') {
+      jest.spyOn(manager, 'getRuns').mockReturnValue([record])
+      jest.spyOn(manager, 'getRun').mockReturnValue(record)
+    }
+    await shared.change(id, () => ({ ...chat, task, status: 'succeeded' }))
+    const timer = { taskPath: task, taskId, taskTitle: 'Task', date: '2026-12-31',
+      instanceId: record.instanceId, startTime: new Date(0).toISOString() }
+    const probe = jest.spyOn(RunningTasksService.prototype, 'findByInstanceOrPathStrict')
+      .mockResolvedValue(state === 'timer' ? timer : undefined)
+    if (state === 'unreadable') probe.mockRejectedValueOnce(new Error('Cannot read timers'))
+    if (state === 'pending') files.app.loadLocalStorage = () => ({ [host + ':' + sessionId]: 'pending' })
+    const halt = jest.spyOn(manager, 'stopRun')
+    watch()
+    await world.pass(100)
+    const result = await applyThreadAction(plugin, project, latest().groups.resting[0], { kind: 'resolve' })
+    expect(result).toBe(state === 'stopped' ? 'saved' : 'unverified')
+    expect(halt).not.toHaveBeenCalled()
+    const marks = await new ThreadMarkStore(files.app.vault, () => chats, files.paths.ensureFolderExists).read(id)
+    expect(marks).toEqual(state === 'stopped' ? { closedAt: expect.any(Number) } : {})
+  })
+
+test.each(['released', 'retained', 'foreign', 'replacement'] as const)('a resumed task has its own timer and keeps only its chat: %s', async state => {
+  const manager = world.manager!
+  manager.getChatThreads()!.keep({ ...chat, task, sessionId })
+  const run = await manager.resumeAgentSession({ host, sessionId, name: 'Resumed', cwd: '/vault' })
+  Object.assign(run, { taskPath: task, taskId, instanceId: 'new row', origin: { project: state === 'foreign' ? other : project, task } })
+  if (state === 'replacement') jest.spyOn(manager.getChatThreads()!, 'find').mockReturnValue({ ...chat, task, sessionId })
+  if (state === 'retained') jest.spyOn(manager, 'getRuns').mockReturnValue([{ ...original, events: [] }, run])
+  files.add(chats + '/marks/' + id + '.json', JSON.stringify({ version: 1, chatId: id, completedAt: 30, reopenedAt: 31 }))
+  watch()
+  await world.pass(300)
+  const row = latest().groups.resting[0]
+  const items = await readThreadItems(plugin, project, row)
+  if (state === 'foreign' || state === 'replacement') return expect(items).toBeUndefined()
+  expect(items?.[0]).toMatchObject({ text: 'Question of past-a' })
+  expect(await applyThreadAction(plugin, project, row, { kind: 'pin', pinned: true })).toBe('saved')
+  await world.pass(100)
+  const halt = jest.spyOn(manager, 'stopRun')
+  expect(await applyThreadAction(plugin, project, latest().groups.pinned[0], { kind: 'resolve' })).toBe('unverified')
+  expect(halt).not.toHaveBeenCalled()
+  expect(JSON.parse(files.text(files.only(chats + '/marks')))).not.toHaveProperty('closedAt')
+  manager.getConversation(run.id)!.send({ text: 'Next', attachments: [] }, 'user')
+  await world.pass(200)
+  const abort = new AbortController()
+  const answer = world.processes[0].events.onPermission({ sessionId, toolCall: { toolCallId: 'one', title: 'Publish' },
+    options: [{ optionId: 'no', kind: 'reject_once', name: 'Reject' }] }, abort.signal)
+  await world.pass(100)
+  const waiting = latest().groups.waiting[0]
+  const item = (await readThreadItems(plugin, project, waiting))!.find(i => i.kind === 'permission')!
+  expect(await applyThreadAction(plugin, project, waiting, { kind: 'permission', item, optionId: 'no' })).toBe('saved')
+  abort.abort()
+  expect((await answer).outcome).toBe('selected')
+})
+
+test.each(['recover timer', 'during follow-up', 'after reply', 'different task', 'different task id',
+  'no saved run', 'no saved thread', 'other run', 'replaced card', 'missing note', 'replaced live task'] as const)(
+  'a restarted task keeps the original chat without granting control over its timer: %s', async state => {
+    const file = files.add(task, '')
+    const marks = new ThreadMarkStore(files.app.vault, () => chats, files.paths.ensureFolderExists)
+    function connect() {
+      const manager = world.manager!
+      plugin.aiTaskManager = manager
+      const deps = manager['deps']
+      deps.threadMarks = marks
+      deps.chatOriginProvider!.getOrigin = () => ({ project })
+      Object.assign(deps.app.vault, { getAbstractFileByPath: files.app.vault.getAbstractFileByPath })
+      deps.app.metadataCache.getFileCache = note => note === file
+        ? { frontmatter: { taskId, ai_task: true, ai_task_host: host } } : null
+      return manager
+    }
+    let manager = connect()
+    const choice = { host, modelId: '', effort: 'automatic', mode: 'brainstorm' } as const
+    const cwd = '/vault'
+    const first = await manager.startPreparedRun(await manager.prepareSessionRun(file, {
+      ...choice, session: { cwd, prompt: 'First' },
+    }), { instanceId: 'first' })
+    await world.pass(300)
+    world.processes[0].reply()
+    await world.pass(300)
+    const session = first.sessionId!
+    const recoveringTimer = state === 'recover timer' || state === 'replaced card' || state === 'replaced live task'
+    if (recoveringTimer) {
+      world.reload()
+      manager = connect()
+      expect(manager.getRun(first.id)?.status).toBe('interrupted')
+    } else {
+      manager.stopRun(first.id)
+      await world.pass(100)
+      await marks.complete(first.id, Date.now())
+      await world.pass(100)
+    }
+    const run = await manager.startPreparedRun(await manager.prepareSessionRun(file, {
+      ...choice, session: { cwd, prompt: '', resumeSessionId: session },
+    }), { instanceId: recoveringTimer ? 'first' : 'second', recoveringTimer })
+    const live = manager.getConversation(run.id)!
+    if (recoveringTimer) live.takeQueue(manager.getConversation(first.id)!)
+    live.send({ text: 'Follow-up', attachments: [] }, 'user')
+    if (recoveringTimer) manager.releaseRun(first.id)
+    await world.pass(300)
+    expect(manager.getRun(first.id)).toBeUndefined()
+    expect(manager.isResumedChat(run.id)).toBe(!recoveringTimer)
+    expect(manager.liveRunOf(first.id, session)).toBe(run)
+    expect(manager.getChatThreads()!.find(host, session)).toMatchObject({ id: first.id, project, task })
+    const agent = world.processes[1]
+    expect(agent.messages).toEqual(['Follow-up'])
+    if (!recoveringTimer) {
+      if (state === 'during follow-up') {
+        expect(live.phase.kind).toBe('working')
+        expect((await marks.read(first.id)).reopenedAt).toBeUndefined()
+      } else {
+        agent.reply()
+        await world.pass(300)
+        expect((await marks.read(first.id)).reopenedAt).toBeGreaterThan(first.startedAt)
+      }
+      world.reload()
+      manager = connect()
+      expect(manager.getRuns()).toMatchObject([{ id: run.id, status: 'interrupted', sessionId: session, taskPath: task, taskId }])
+      expect(manager.liveRunOf(first.id)).toBeUndefined()
+      expect(manager.getConversation(run.id)!.items).toContainEqual(expect.objectContaining({ kind: 'user', text: 'Follow-up' }))
+      if (state === 'different task') manager.getRun(run.id)!.taskPath = 'Tasks/Other.md'
+      if (state === 'different task id') manager.getRun(run.id)!.taskId = 'tc-task-2'
+      if (state === 'no saved run') manager['deps'].sessionState!.matchesRun = undefined
+      if (state === 'no saved thread') manager['deps'].sessionState!.matchesThread = () => false
+      if (state === 'missing note') await files.app.fileManager.trashFile(file)
+      if (state === 'other run') {
+        const [restored] = manager.getRuns()
+        jest.spyOn(manager, 'getRuns').mockReturnValue([restored, { ...restored, id: 'ai-run-2-2' }])
+      }
+    } else if (state === 'replaced card') {
+      const threads = manager.getChatThreads()!
+      jest.spyOn(threads, 'find').mockReturnValue({ ...threads.find(host, session)! })
+    } else if (state === 'replaced live task') {
+      await files.app.fileManager.trashFile(file)
+      files.add(task, '')
+    }
+    const halt = jest.spyOn(manager, 'stopRun')
+    const stopTimer = jest.fn()
+    Object.assign(plugin, { taskChuteViews: { getViews: () => [{
+      hasRunningTimerOnScreen: () => true, stopTaskTimersForRequest: stopTimer, stopTaskOfRun: stopTimer,
+    }] } })
+    watch()
+    await world.pass(300)
+    const row = () => Object.values(latest().groups).flat().find(r => r.chat.id === first.id)!
+    const resolution = await applyThreadAction(plugin, project, row(), { kind: 'resolve' })
+    if (state === 'during follow-up') expect(['unverified', 'stale']).toContain(resolution)
+    else expect(resolution).toBe('unverified')
+    await world.pass(100)
+    expect(halt).not.toHaveBeenCalled()
+    expect(stopTimer).not.toHaveBeenCalled()
+    expect((await marks.read(first.id)).closedAt).toBeUndefined()
+    const items = await readThreadItems(plugin, project, row())
+    const pin = await applyThreadAction(plugin, project, row(), { kind: 'pin', pinned: true })
+    await world.pass(100)
+    const pinned = (await marks.read(first.id)).pinnedAt !== undefined
+    const text = items?.some(item => item.kind === 'user' && item.text === 'Follow-up')
+    expect(world.processes).toHaveLength(2)
+    expect(agent.messages).toEqual(['Follow-up'])
+    if (state !== 'recover timer' && state !== 'during follow-up' && state !== 'after reply') {
+      expect(items).toBeUndefined()
+      expect(pin).toBe('unverified')
+      expect(pinned).toBe(false)
+      return
+    }
+    if (recoveringTimer) {
+      const abort = new AbortController()
+      const pending = agent.events.onPermission({ sessionId: session, toolCall: { toolCallId: 'one', title: 'Publish' },
+        options: [{ optionId: 'no', kind: 'reject_once', name: 'Reject' }] }, abort.signal)
+      await world.pass(100)
+      expect(live.needsUser).toBe(true)
+      const waiting = latest().groups.waiting[0]
+      const item = (await readThreadItems(plugin, project, row()))?.find(i => i.kind === 'permission')
+      const result = item && await applyThreadAction(plugin, project, row(), { kind: 'permission', item, optionId: 'no' })
+      abort.abort()
+      expect({ text, pin, pinned, waiting: waiting?.chat.id, result, outcome: (await pending).outcome }).toEqual({
+        text: true, pin: 'saved', pinned: true, waiting: first.id, result: 'saved', outcome: 'selected',
+      })
+    } else {
+      expect({ text, pin, pinned }).toEqual({ text: true, pin: 'saved', pinned: true })
+    }
+  })
+
+test.each(['exact', 'sibling', 'later', 'changed', 'not stopped', 'no evidence', 'draft', 'uncaptured',
+  'old completion', 'unknown start', 'unverified copy'] as const)(
+  'resolves only the timer of the shown run: %s', async state => {
+    const manager = world.manager!
+    const run = await manager.startAgentSession({ host, name: 'Chat', project, cwd: '/vault', prompt: 'Hello' })
+    await world.pass(300)
+    if (state !== 'unverified copy') world.processes[0].reply()
+    await world.pass(300)
+    const thread = manager.getChatThreads()!.find(host, run.sessionId)!
+    const instanceId = 'instance'
+    thread.task = task
+    if (state === 'unknown start') delete thread.startedAt
+    Object.assign(run, { taskPath: task, taskId, instanceId, origin: { project, task } })
+    const file = files.add(task, '')
+    const timer = { taskPath: task, taskId, taskTitle: 'Task', date: '2026-12-31',
+      instanceId: state === 'sibling' ? 'other' : instanceId,
+      startTime: new Date(run.startedAt + (state === 'later' ? 100 : -100)).toISOString() }
+    if (state !== 'uncaptured') captureThreadTimer({
+      state: 'running', date: timer.date, instanceId, startTime: new Date(run.startedAt - 100), slotKey: 'none',
+      task: { taskId, path: task, file, name: 'Task', frontmatter: {} },
+    })!(run)
+    if (state === 'old completion') files.add(chats + '/marks/' + run.id + '.json', JSON.stringify({
+      version: 1, chatId: run.id, completedAt: run.startedAt + 10, reopenedAt: run.startedAt + 20,
+    }))
+    await world.pass(1000)
+    jest.spyOn(RunningTasksService.prototype, 'loadAll').mockResolvedValue([timer])
+    const halt = jest.spyOn(manager, 'stopRun')
+    const marks = new ThreadMarkStore(files.app.vault, () => chats, files.paths.ensureFolderExists)
+    const stopTimer = jest.fn(async (_path: string, _end: Date | undefined, only: OnlyTimer) => {
+      if (state === 'changed') run.turns = { runId: id, startedAt: Date.now(), earlierRunIds: [run.id] }
+      if (!only.atWork() || state === 'not stopped') return
+      if (state !== 'no evidence') await marks.complete(run.id, Date.now())
+      only.stopped()
+    })
+    const fallback = jest.fn()
+    const view = { hasRunningTimerOnScreen: () => true, stopTaskTimersForRequest: stopTimer, stopTaskOfRun: fallback }
+    Object.assign(plugin, { taskChuteViews: { getViews: () => [view] } })
+    if (state === 'draft') files.app.loadLocalStorage = () => ({ ['run:' + run.id]: 'unsent' })
+    watch()
+    await world.pass(100)
+    const group = state === 'unverified copy' ? 'working' : 'resting'
+    const result = await applyThreadAction(plugin, project, latest().groups[group][0], { kind: 'resolve' })
+    expect(fallback).not.toHaveBeenCalled()
+    const unsafe = ['sibling', 'later', 'draft', 'uncaptured', 'old completion', 'unknown start', 'unverified copy']
+    expect(stopTimer).toHaveBeenCalledTimes(unsafe.includes(state) ? 0 : 1)
+    if (stopTimer.mock.calls.length) expect(stopTimer.mock.calls[0][2].timer).toEqual(timer)
+    expect(result).toBe(state === 'exact' ? 'saved' : state === 'changed' ? 'stale' : 'unverified')
+    expect(halt).toHaveBeenCalledTimes(state === 'exact' ? 1 : 0)
+    await world.pass(100)
+    expect(latest().groups.closed).toHaveLength(state === 'exact' ? 1 : 0)
+  })
 
 test('the question survives a reload with both sign-in sessions and a stopped task run', async () => {
   const threads = world.manager!.getChatThreads()!

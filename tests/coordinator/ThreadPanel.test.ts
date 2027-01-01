@@ -140,6 +140,16 @@ test('shows the empty message with no actionable rows', () => {
   expect(document.querySelector('button')).toBeNull()
 })
 
+test('returns focus to the row and ignores the second click of a double click after redraw', () => {
+  const { answer, dispose } = render()
+  button('Yes').focus()
+  button('Yes').click()
+  dispose.update({ groups, waiting: 2 })
+  expect(document.activeElement).toBe(button('News'))
+  button('Yes').dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 }))
+  expect(answer).toHaveBeenCalledTimes(1)
+})
+
 test('without action handlers only opens a thread and goes back, keeping the question visible', () => {
   mountThreadPanel(document.body, { groups, waiting: 2 }, { mountConversation: () => () => {} })
   expect(document.body.textContent).toContain(first.question)

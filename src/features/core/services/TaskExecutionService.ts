@@ -14,6 +14,7 @@ import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
 import { readTaskFrontmatter } from '@/utils/taskFrontmatter'
 import type { PathService } from '@/services/PathService'
 import type { StopDestination } from '@/features/log/services/ExecutionLogDeltaWriter'
+import { completeStoppedThread } from '@/features/coordinator/threadStops'
 import { isDetachedTimer, liveTimer, readStopNoteId, taskFromRunningRecord, timerSaveErrorMessage, timerSelector, TimerWriteUnconfirmedError, type RunningTaskDeletion } from './RunningTasksService'
 
 export interface CrossDayStartPayload {
@@ -362,6 +363,11 @@ export class TaskExecutionService {
       if (!completed) await finish()
 
       if (!detached) {
+        if (removed === 1) {
+          void completeStoppedThread(this.host.plugin, inst, selector).catch(() => {
+            console.warn('[TaskExecutionService] Could not save the chat completion')
+          })
+        }
         this.endReminder(inst)
         await this.countAfterPutBack(inst)
       }
