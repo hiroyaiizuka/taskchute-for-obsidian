@@ -76,16 +76,29 @@ type Binding = {
   source: ThreadSource
   current: () => boolean
   superseded: () => boolean
-  apply: ReturnType<typeof bindActions>
+  actions: ReturnType<typeof bindActions>
 }
 const bindings = new WeakMap<ThreadRow, Binding>()
+
+/** A modal may outlive a list revision, but cannot transfer consent to a different turn or choice. */
+export function sameThreadAction(
+  plugin: TaskChutePluginLike, project: string, before: ThreadRow, after: ThreadRow,
+): boolean {
+  const a = bindings.get(before)
+  const b = bindings.get(after)
+  if (!a || !b || a.plugin !== plugin || b.plugin !== plugin || before.chat.project !== project ||
+      after.chat.project !== project || a.actions.store !== b.actions.store || a.actions.shown !== b.actions.shown) return false
+  try {
+    return !!b.actions.current() && a.actions.unchanged()
+  } catch { return false }
+}
 
 export async function applyThreadAction(
   plugin: TaskChutePluginLike, project: string, row: ThreadRow, action: ThreadAction,
 ): Promise<ThreadActionResult> {
   const binding = bindings.get(row)
   if (!binding || binding.plugin !== plugin || row.chat.project !== project) return 'stale'
-  return binding.apply(action)
+  return binding.actions.apply(action)
 }
 
 /** Null means a newer list is taking over this same chat. Undefined means no verified history. */
@@ -167,12 +180,12 @@ export function watchProjectThreads(
             const summary = previews.get(key)
             if (summary) row = Object.freeze({ ...row, summary })
           }
-          const apply = bindActions(plugin, store, row, source, {
+          const actions = bindActions(plugin, store, row, source, {
             current: () => shown === publication && current(), refresh,
             latest: () => !disposed && available() && file
               ? threadSources(snapshot(plugin, project, manager, previous)).find(s => s.chat.id === id) : undefined,
           })
-          bindings.set(row, { plugin, source, current, superseded, apply })
+          bindings.set(row, { plugin, source, current, superseded, actions })
           return row
         })
       }

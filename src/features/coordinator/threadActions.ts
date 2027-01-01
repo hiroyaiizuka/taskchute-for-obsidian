@@ -25,10 +25,10 @@ export type ThreadActionResult = 'saved' | 'stale' | 'failed' | 'unverified'
 interface Subscription {
   current(): boolean
   latest(): ThreadSource | undefined
-  refresh(): void
+  refresh: () => void
 }
 
-const pending = new WeakMap<TaskChutePluginLike, Set<string>>()
+const pending = new WeakMap<TaskChutePluginLike, Map<string, Set<() => void>>>()
 
 /** A normal chat close can fall back to the note's other timer. Pin this stop to one persisted start. */
 async function stopTimer(
@@ -57,13 +57,15 @@ function selectable(item: Permission, optionId: string): boolean {
   const options = item.options.filter(o => o.optionId === optionId)
   if (options.length !== 1) return false
   return options[0].kind === 'reject_once' || (options[0].kind === 'allow_once' && !!item.title.trim() &&
-    item.content.every(part => part.type === 'diff' || (part.type === 'content' && part.content.type === 'text')))
+    item.content.length > 0 && item.content.every(part => part.type === 'diff'
+      ? !!part.path.trim() && !!(part.oldText?.trim() || part.newText?.trim())
+      : part.type === 'content' && part.content.type === 'text' && !!part.content.text.trim()))
 }
 
 /** Bind to the exact publication, including questions and mutable choices, before the UI sees it. */
 export function bindActions(
   plugin: TaskChutePluginLike, store: ThreadListStore, row: ThreadRow, source: ThreadSource, watch: Subscription,
-): (action: ThreadAction) => Promise<ThreadActionResult> {
+) {
   const { id, host, task, role, startedAt } = row.chat
   const { record, live, sessionId } = source
   const { taskId, instanceId, taskPath, id: runId, startedAt: runStart } = record ?? {}
@@ -87,6 +89,17 @@ export function bindActions(
     return fresh
   }
   const current = () => watch.current() ? sameRun() : undefined
+  const confirmation = () => JSON.stringify([id, host, task, role, startedAt, sessionId, row.chat.name, row.chat.status,
+    row.activity, row.pinnedAt, row.completedAt, row.closedAt, row.reopenedAt, row.pendingQuestions,
+    runId, turn, record?.turns?.startedAt, runId && plugin.aiTaskManager?.getRun(runId)?.status,
+    live?.phase.kind, live?.needsUser, [...permissions.values()]])
+  const shown = confirmation()
+  function unchanged() {
+    if (!sameRun() || shown !== confirmation()) return false
+    const open = live?.items.filter(item => item.kind === 'permission' && item.answer === undefined) ?? []
+    return open.length === permissions.size &&
+      open.every(item => item.kind === 'permission' && permissions.get(item) === JSON.stringify(item))
+  }
 
   async function perform(action: ThreadAction): Promise<ThreadActionResult> {
     const manager = plugin.aiTaskManager
@@ -182,18 +195,24 @@ export function bindActions(
     return saved.reopenedAt !== undefined && saved.reopenedAt > saved.closedAt ? 'stale' : 'saved'
   }
 
-  return async action => {
-    const busy = pending.get(plugin) ?? new Set<string>()
-    if (busy.has(id)) return 'stale'
+  async function apply(action: ThreadAction): Promise<ThreadActionResult> {
+    const busy = pending.get(plugin) ?? new Map<string, Set<() => void>>()
+    const running = busy.get(id)
+    if (running) {
+      running.add(watch.refresh)
+      return 'stale'
+    }
     pending.set(plugin, busy)
-    busy.add(id)
+    const listeners = new Set([watch.refresh])
+    busy.set(id, listeners)
     try {
       return await perform(action)
     } catch {
       return 'failed'
     } finally {
       busy.delete(id)
-      watch.refresh()
+      for (const refresh of listeners) refresh()
     }
   }
+  return { apply, store, shown, unchanged, current }
 }
