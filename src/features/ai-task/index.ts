@@ -23,6 +23,7 @@ import { resolveAcpLaunch } from './acp/acpAgents'
 import { checkAcpSetup, signInToAgent, type AcpSetupDeps } from './acp/acpSetup'
 import { getAiQuotas } from './quota/AiQuotas'
 import { chatThreadStoreOf } from './chat/ChatThreadStore'
+import { ChatCommandStore } from './chat/ChatCommandStore'
 import { ChatConversation, type ChatConversationDeps } from './chat/ChatConversation'
 import { BotNoteFollower } from './chat/BotNoteFollower'
 import { ChatLearner } from './chat/ChatLearner'
@@ -124,6 +125,7 @@ function chatDeps(
   const deps = acpDeps(plugin, gateway, locator, cwd)
   return {
     clientVersion: deps.clientVersion,
+    commandStore: new ChatCommandStore(plugin.app),
     gateway,
     resolveLaunch: () => resolveAcpLaunch(host, deps),
     checkSetup: (onChange) => checkAcpSetup(host, deps, onChange),

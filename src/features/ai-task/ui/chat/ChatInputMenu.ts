@@ -87,6 +87,7 @@ export abstract class ChatInputMenu {
     this.el.empty()
     this.el.removeClass('is-hidden')
     this.rows = []
+    this.el.toggleClass('has-slash-list', !!(sections[0]?.keys || sections[0]?.action))
     if (sections.length === 0) {
       this.el.createDiv({ cls: 'ai-chat__slash-heading', text: t('aiChat.noCommands', 'Nothing matches') })
       return
@@ -96,6 +97,7 @@ export abstract class ChatInputMenu {
     for (const { title, rows, message, dismissible } of sections) {
       const heading = list.createDiv({ cls: 'ai-chat__slash-heading', text: title })
       if (dismissible) {
+        heading.addClass('has-slash-close')
         const close = heading.createEl('button', {
           cls: 'clickable-icon ai-chat__slash-close', text: '×', attr: { type: 'button', 'aria-label': t('common.close', 'Close') },
         })

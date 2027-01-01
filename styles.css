@@ -14112,7 +14112,7 @@ body:not(.is-mobile) .ai-chat__composer {
   white-space: nowrap;
 }
 
-.ai-chat__slash:not(.is-hidden):has(.ai-chat__slash-list) {
+.ai-chat__slash:not(.is-hidden).has-slash-list {
   display: flex;
   flex-direction: column;
   max-height: min(320px, 50vh);
@@ -14124,7 +14124,7 @@ body:not(.is-mobile) .ai-chat__composer {
   overscroll-behavior: contain;
 }
 
-.ai-chat__slash-heading:has(.ai-chat__slash-close) {
+.ai-chat__slash-heading.has-slash-close {
   display: flex;
   align-items: center;
   justify-content: space-between;

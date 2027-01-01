@@ -1,3 +1,4 @@
+import type { ChatConnectionState } from '@/features/ai-task/chat/ChatCommandStore'
 import { Menu, Notice, type App } from 'obsidian'
 import { t } from '@/i18n'
 import { applyIcon } from '@/ui/icons'
@@ -19,6 +20,7 @@ export interface ChatComposerOptions extends ChatModelPickerOptions {
   isOver: boolean
   /** Instead of "Message Claude". */
   placeholder?: string
+  connection?: ChatConnectionState
   onInput?(): void
   /** The text may be another one, also when nothing was typed. */
   onDraft?(): void
@@ -56,7 +58,8 @@ export class ChatComposer {
   ) {
     this.boxEl = parent.createDiv({ cls: 'ai-chat__composer' })
     this.slash = new ChatSlashMenu(this.boxEl, {
-      commands: () => this.options.conversation.commands,
+      commands: () => this.options.conversation.commandList(this.options.connection ?? { kind: 'connected' }),
+      agent: () => chatAgentName(this.options.conversation.host),
       options: () => this.options.conversation.options,
       insert: (text) => this.replaceBeforeCursor(0, text),
       setOption: (id, value) => void this.options.conversation.setOption(id, value),
@@ -72,18 +75,22 @@ export class ChatComposer {
     })
     this.attachmentsEl = this.boxEl.createDiv({ cls: 'ai-chat__attachments is-hidden' })
     this.input = this.boxEl.createEl('textarea', { cls: 'ai-chat__input', attr: { rows: '1' } })
+    let composing = false
+    this.input.addEventListener('compositionstart', () => { composing = true })
+    this.input.addEventListener('compositionend', () => { composing = false })
     this.input.addEventListener('input', () => {
-      if (this.input.value) this.options.onInput?.()
+      if (this.input.value && !/^[/／][^\s/／]*(?:\s|$)/u.test(this.input.value)) this.options.onInput?.()
       this.changed()
       this.updateMenus()
     })
     this.input.addEventListener('click', () => this.updateMenus())
     this.input.addEventListener('blur', () => this.closeMenus())
     this.input.addEventListener('keydown', (event) => {
+      if (composing || event.isComposing) return
       if (this.slash.handleKey(event) || this.mention.handleKey(event)) {
         event.preventDefault()
         event.stopPropagation()
-      } else if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+      } else if (event.key === 'Enter' && !event.shiftKey) {
         event.preventDefault()
         this.submit()
       }
@@ -180,6 +187,7 @@ export class ChatComposer {
     this.closeMenus()
     const draft: ChatDraft = { text: this.input.value.trim(), attachments: this.attachments }
     this.input.value = ''
+    this.slash.update('')
     this.attachments = []
     this.renderAttachments()
     this.options.onSend(draft)
@@ -245,7 +253,8 @@ export class ChatComposer {
     )
     menu.addItem((item) =>
       item.setTitle(t('aiChat.addCommand', 'Commands')).setIcon('square-slash').onClick(() => {
-        if (!this.input.value.startsWith('/')) this.input.value = `/${this.input.value}`
+        this.slash.update('')
+        if (!/^[/／]/u.test(this.input.value)) this.input.value = `/${this.input.value}`
         this.focus()
         this.input.setSelectionRange(1, 1)
         this.changed()
