@@ -165,22 +165,21 @@ test('rejects unknown kinds and unsupported hosts, and falls back unknown permis
     '2027-01-02T00:00:00.000Z',
   )
   expect(defaultModel).not.toContain('aiModel')
-  expect(defaultModel).toContain('aiEffort: high\n')
-  const parsedDefault = readJobNote(defaultModel, 'schedules/Codex default.md')
-  expect(parsedDefault).toMatchObject({
+  expect(defaultModel).not.toContain('aiEffort')
+  expect(readJobNote(defaultModel, 'schedules/Codex default.md')).toMatchObject({
     kind: 'ai-task',
     aiHost: 'codex',
     aiModel: null,
-    aiEffort: 'high',
+    aiEffort: null,
     aiPermission: 'manual',
     problem: null,
   })
   const clearedModel = changeJobNote(SAMPLE_AI_JOB_NOTE, { aiModel: null })!
   expect(clearedModel).not.toContain('aiModel')
-  expect(clearedModel).toContain('aiEffort: high\n')
+  expect(clearedModel).not.toContain('aiEffort')
   expect(readJobNote(clearedModel, 'schedules/Cleanup.md')).toMatchObject({
     aiModel: null,
-    aiEffort: 'high',
+    aiEffort: null,
   })
 })
 
@@ -238,22 +237,21 @@ test('skip-permissions requires explicit kind and permission, device consent, an
   expect(maySkipPermissions(storage, 'bot-1', job)).toBe(false)
   expect(effectiveJobPermission(storage, 'bot-1', job)).toBe('auto')
 
-  // Default-model save with an explicit effort keeps that effort in the fingerprint.
-  const defaultWithEffort = readJobNote(
-    changeJobNote(SAMPLE_AI_JOB_NOTE, { aiModel: null, aiEffort: 'high', aiPermission: 'skip-permissions' })!,
+  // Default-model save from modal (`aiModel: ''`, `aiEffort: 'automatic'`) matches readJobNote (`null`, `null`).
+  const defaultJob = readJobNote(
+    changeJobNote(SAMPLE_AI_JOB_NOTE, { aiModel: null, aiPermission: 'skip-permissions' })!,
     'schedules/Cleanup.md',
   )
   allowSkipPermissions(storage, 'bot-1', {
-    id: defaultWithEffort.id,
+    id: defaultJob.id,
     kind: 'ai-task',
-    prompt: `  ${defaultWithEffort.prompt}  `,
-    aiHost: defaultWithEffort.aiHost,
+    prompt: `  ${defaultJob.prompt}  `,
+    aiHost: defaultJob.aiHost,
     aiModel: '',
-    aiEffort: 'high',
+    aiEffort: 'automatic',
     aiPermission: 'skip-permissions',
   })
-  expect(maySkipPermissions(storage, 'bot-1', defaultWithEffort)).toBe(true)
-  expect(maySkipPermissions(storage, 'bot-1', { ...defaultWithEffort, aiEffort: 'low' })).toBe(false)
+  expect(maySkipPermissions(storage, 'bot-1', defaultJob)).toBe(true)
 })
 
 test('skipped AI-task run texts use the new English and Japanese messages', () => {

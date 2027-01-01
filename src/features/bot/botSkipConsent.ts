@@ -73,7 +73,7 @@ export function effectiveJobPermission(
 function fingerprintOf(host: BotJobHost, job: BotSkipConsentTarget): string {
   const rawModel = typeof job.aiModel === 'string' ? job.aiModel.trim() : ''
   const model = rawModel !== '' && isSafeAiModelId(rawModel) ? rawModel : ''
-  const effort = typeof job.aiEffort === 'string' && VALID_EFFORTS.has(job.aiEffort) ? job.aiEffort : ''
+  const effort = model && typeof job.aiEffort === 'string' && VALID_EFFORTS.has(job.aiEffort) ? job.aiEffort : ''
   return JSON.stringify([host, model, effort, job.prompt.trim()])
 }
 
