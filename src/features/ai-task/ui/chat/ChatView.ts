@@ -240,6 +240,7 @@ interface PaneChat {
   item?: AgentSessionListItem
   /** What was being written when another tab was opened. */
   draft?: ChatDraft
+  returnedFrom?: Pick<AiRunRecord, 'id' | 'cwd'>
   /** Its text as this tab last read or wrote it on the device; absent until then. */
   saved?: SavedDraft
   /** The message a past chat is being started again with, and by whom. */
@@ -1065,6 +1066,19 @@ export class ChatView extends ItemView {
       // One that nothing was sent in is there again, with what is being written, for the next new chat.
       const isUnsent = this.unsentRuns().some((record) => record.id === tab.runId) && !tab.conversation?.undelivered
       const isDiscarded = isUnsent || (tab.local && !tab.local.submitted.length)
+      const failedStart = tab.local?.attempted && !tab.local.starting
+      if (isDiscarded && !failedStart && tab.returnedFrom && !this.onlyBot && !tab.origin?.bot) {
+        const draft = this.boxOf(tab)
+        if (draft && (draft.text.trim() || attachedTo(draft, 'note'))) {
+          const { id: runId, cwd } = tab.returnedFrom
+          const kept = this.manager?.keepWithoutNumber?.({ runId, cwd, host: tab.host, project: tab.origin?.project, isStopped: true }, draft)
+          if (kept === 'saved') notifyNotSent(tab)
+          else if (!await this.confirmLoss([draft.text])) return
+        }
+        if (attachedTo(draft, 'image')) new Notice(t('aiChat.unsent.imagesLost', 'Images were not saved. Attach them again before sending.'))
+        if (this.chatTab === tab) this.leaveChat()
+        tab.draft = undefined
+      }
       if (isUnsent) this.dropTab(tab)
       else await this.closeChat(tab.title, tab.runId, tab)
       if (isDiscarded && !this.paneTabs.includes(tab)) this.forgetDraft(tab)
@@ -1806,6 +1820,7 @@ export class ChatView extends ItemView {
     if (!existing && tab === this.currentDraftTab()) tab.initialTab = this.surface?.begin?.(tab)
     const draft = !occupied && ((transfer && previous.draft) || options?.draft)
     if (transfer) {
+      if (from) tab.returnedFrom = from.returnedFrom
       if (pick && previous.runId) tab.replaces = previous
       previous.draft = undefined
       this.dropTab(previous)
@@ -3468,6 +3483,7 @@ export class ChatView extends ItemView {
     const { unsentId } = this.conversation ?? {}
     // Another stop can replace the tab's queue while the first unsent message is still on screen.
     const returned = isGone && this.chatTab?.conversation && this.conversation ? this.takeDraft(this.conversation, keepQueue, goneRun) : null
+    if (returned && !keepQueue && this.chatTab?.record?.status === 'stopped') this.chatTab.returnedFrom = this.chatTab.record
     const draft = joinDrafts([returned, this.screen?.composer.draft])
     this.keepDraft(draft)
     if (this.chatTab && draft && (draft.text.trim() !== '' || draft.attachments.length > 0)) this.chatTab.draft = draft
@@ -4021,6 +4037,7 @@ export class ChatView extends ItemView {
     }
     if (!draft && this.isKeptApart(conversation)) return
     const tab = this.tabOf({ kind: 'run', runId: record.id, record }, conversation)
+    if (draft && !keepQueue && record.status === 'stopped') tab.returnedFrom = record
     tab.title ||= this.botOf(tab.origin ?? {})?.name ?? titleOf(record.taskName, conversation)
     if (keepQueue) {
       if (tab.conversation?.phase.kind === 'ended') conversation.takeQueue(tab.conversation)

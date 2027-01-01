@@ -3830,3 +3830,163 @@ test.each([false, true])('× keeps messages stopped before startup separate (vis
   expect(waiting()).toEqual(['Not sent: first', 'Not sent: next'])
   expect(sent()).toEqual([])
 })
+
+describe('words returned to the box before startup', () => {
+  const notices = () => jest.mocked(Notice).mock.calls.map(([text]) => typeof text === 'string' ? text : '')
+  type Host = 'claude' | 'codex'
+  const plan = { kind: 'note' as const, path: 'Notes/Plan.md', name: 'Plan' }
+  const image = { kind: 'image' as const, name: 'p.png', mimeType: 'image/png', data: 'AAAA' }
+
+  async function stop(host: Host, automatic: boolean, how: 'visit' | 'stay' | 'away' | 'attach' = 'visit'): Promise<void> {
+    jest.spyOn(FakeAcpClient.prototype, 'newSession').mockImplementationOnce(() => new Promise(() => undefined))
+    share()
+    await openRight()
+    if (automatic) {
+      const run = await w.manager!.startAgentSession({ host, cwd: '/vault', name: 'Goal', prompt: 'automatic request' })
+      await w.pass(500)
+      w.pane!.view.openRun(run.id)
+    } else w.pane!.view.openNew({ host, project })
+    await w.pass(500)
+    await say('first')
+    if (how === 'attach') w.pane!.view['screen']!.composer.restore({ text: '', attachments: [image, plan] })
+    await say('next')
+    const id = w.pane!.shown
+    const run = live()!
+    if (how === 'away') await pastRow('past-a')
+    w.manager!.stopRun(run.id)
+    await w.pass(2000)
+    if (how !== 'stay') {
+      if (how !== 'away') await pastRow('past-a')
+      expect(w.pane!.input?.value).toBe('')
+      await press(w.pane!.tabs.find(tab => tab.id === id)?.button, 'original tab')
+      expect(w.pane!.input?.value).toBe('first\nnext')
+    }
+    expect(sent()).toEqual([])
+    jest.mocked(Notice).mockClear()
+  }
+
+  describe.each(['claude', 'codex'] as const)('%s', host => {
+    test.each([false, true])('× keeps only my words in the original chat (automatic: %s)', async automatic => {
+      await stop(host, automatic)
+      await close()
+      expect(copies()).toHaveLength(1)
+      expect(notices().filter(text => text.includes('was not sent'))).toHaveLength(1)
+      await openRow()
+      expect(waiting()).toEqual(['Not sent: first\nnext'])
+      expect(sent()).toEqual([])
+      w.pane!.view.openNew({ host, project: automatic ? undefined : project })
+      await w.pass(500)
+      expect(seen()).toEqual({ rows: [], written: '' })
+      await restart()
+      await pastRow('past-b')
+      expect(seen()).toEqual({ rows: [], written: '' })
+      w.pane!.view.openNew({ host, project: 'Projects/Other.md' })
+      await w.pass(500)
+      expect(seen()).toEqual({ rows: [], written: '' })
+      w.pane!.view.openNew({ host: host === 'claude' ? 'codex' : 'claude', project })
+      await w.pass(500)
+      expect(seen()).toEqual({ rows: [], written: '' })
+      while (w.panes.length) w.closePane()
+      w.reload(true)
+      share()
+      await openRight()
+      expect(copies()).toHaveLength(1)
+      await openRow()
+      expect(waiting()).toEqual(['Not sent: first\nnext'])
+      expect(sent()).toEqual([])
+      await press(button('Send now'), 'Send now')
+      await press(button('Send', w.confirm), 'Send')
+      await w.pass(1000)
+      expect(sent()).toEqual(['first\nnext'])
+      expect(live()?.host).toBe(host)
+      expect(live()?.origin?.project).toBe(automatic ? undefined : project)
+    })
+  })
+
+  test.each([false, true])('× without a visit still keeps one copy (automatic: %s)', async automatic => {
+    await stop('claude', automatic, 'stay')
+    await close()
+    await restart()
+    expect(copies()).toHaveLength(1)
+    await openRow()
+    expect(waiting()).toEqual(['Not sent: first', 'Not sent: next'])
+    expect(sent()).toEqual([])
+  })
+
+  test.each(['visit', 'away'] as const)('× keeps the edited words once (%s)', async how => {
+    await stop('claude', false, how)
+    await type('edited')
+    await close()
+    expect(copies()).toHaveLength(1)
+    w.pane!.view.openNew({ host: 'claude', project })
+    await w.pass(500)
+    expect(seen()).toEqual({ rows: [], written: '' })
+    await restart()
+    expect(copies()).toHaveLength(1)
+    await openRow()
+    expect(waiting()).toEqual(['Not sent: edited'])
+    expect(sent()).toEqual([])
+  })
+
+  test('× keeps no copy after I clear the input', async () => {
+    await stop('claude', true)
+    await type('')
+    await close()
+    await restart()
+    expect(copies()).toHaveLength(0)
+    expect(sent()).toEqual([])
+  })
+
+  test('× after sending again leaves only the new attempt', async () => {
+    await stop('claude', false)
+    ACTIONS.send(w, w.pane!)
+    await w.pass(1000)
+    await close()
+    await restart()
+    expect(copies()).toHaveLength(1)
+    await openRow()
+    expect(waiting()).toEqual(['Delivery unconfirmed: first\nnext'])
+    expect(sent()).toEqual(['first\nnext'])
+  })
+
+  test('× on a draft that was never sent makes no copy', async () => {
+    await start('a new chat of a project')
+    await type('only written')
+    await close()
+    await restart()
+    expect(copies()).toHaveLength(0)
+    expect(sent()).toEqual([])
+  })
+
+  test('a failed save lets me cancel and try × again', async () => {
+    await stop('codex', false)
+    const storage = w['storage']
+    const set = storage.set.bind(storage)
+    const fail = jest.spyOn(storage, 'set').mockImplementation((...args) => {
+      if (args[0].endsWith('.before')) throw new Error('full')
+      return set(...args)
+    })
+    const { tabs, shown } = w.pane!
+    await press(tabs.find(tab => tab.id === shown)?.close, '×')
+    await press(button('Cancel', w.confirm), 'Cancel')
+    expect(w.pane!.input?.value).toBe('first\nnext')
+    fail.mockRestore()
+    await close()
+    await restart()
+    expect(copies()).toHaveLength(1)
+    await openRow()
+    expect(waiting()).toEqual(['Not sent: first\nnext'])
+    expect(sent()).toEqual([])
+  })
+
+  test('× keeps the note and warns about the lost image', async () => {
+    await stop('claude', false, 'attach')
+    await close()
+    expect(notices()).toContain('Images were not saved. Attach them again before sending.')
+    await restart()
+    await openRow()
+    expect(waiting()).toEqual(['Not sent: first\nnext\nPlan'])
+    expect(w.pane!.el.textContent).toContain('Attach the image again before sending.')
+    expect(sent()).toEqual([])
+  })
+})
