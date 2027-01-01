@@ -486,6 +486,7 @@ export class ChatView extends ItemView {
         open: (id) => this.openTab(id),
         close: (tab) => void this.closeTab(tab),
         add: (button) => this.openAddMenu(button),
+        restart: id => void this.finishBotChat(id, true),
         drawEnd: this.onlyBot.drawEnd?.bind(this.onlyBot),
       })
       const chat = this.contentEl.createDiv({ cls: 'ai-chat__chat' })
@@ -1740,8 +1741,14 @@ export class ChatView extends ItemView {
     return { record, total, working, revision, unknown, pictures }
   }
 
-  async closeBotChat(id: string): Promise<void> {
-    if (!this.onlyBot || !openViews.has(this) || this.home?.id === id || !this.openBotIds().has(id)) return
+  closeBotChat(id: string): Promise<void> {
+    return this.finishBotChat(id, false)
+  }
+
+  private async finishBotChat(id: string, restart: boolean): Promise<void> {
+    const valid = () => this.onlyBot && openViews.has(this) && this.botMatches(this.onlyBot.room) &&
+      (this.home?.id === id) === restart && this.openBotIds().has(id)
+    if (!valid()) return
     if (this.botViews().some(view => view.closing.has(id))) return
     this.closing.add(id)
     try {
@@ -1749,23 +1756,30 @@ export class ChatView extends ItemView {
       while (state.working || state.total) {
         const { total, working, pictures, unknown } = state
         const message = [
-          working && t('bot.homeChat.stop', 'AI is working. Closing this chat will stop the work. The chat will stay in history.'),
-          total > 0 && t(total === 1 ? 'bot.homeChat.unsentOne' : 'bot.homeChat.unsent', undefined, { total }),
+          working && t(restart ? 'bot.homeChat.restartStop' : 'bot.homeChat.stop'),
+          total > 0 && t(restart
+            ? (total === 1 ? 'bot.homeChat.restartOne' : 'bot.homeChat.restartMany')
+            : (total === 1 ? 'bot.homeChat.unsentOne' : 'bot.homeChat.unsent'), undefined, { total }),
           unknown.length > 0 && deliveryWarning(),
         ].filter(Boolean).join('\n')
         if (!await showConfirmModal(this.host.app, {
           title: this.botChats().find(row => row.id === id)?.title ?? t('aiChat.newChat'),
           message,
           description: pictures.map(row => row.text).join('\n'),
-          confirmText: working ? t('aiChat.close', 'Stop and close') : pictures.length
+          confirmText: restart ? t('bot.homeChat.restart') : working ? t('aiChat.close', 'Stop and close') : pictures.length
             ? t('aiChat.unsent.closeAnyway', 'Close without saving') : t('aiChat.closeTab', 'Close'),
           cancelText: t('bot.homeChat.cancel', 'Cancel'),
           destructive: true,
         })) return
-        if (!openViews.has(this) || !this.botMatches(this.onlyBot.room) || id === this.home?.id || !this.openBotIds().has(id)) return
+        if (!valid()) return
         const latest = this.botCloseState(id)
         if (latest.revision === state.revision) break
         state = latest
+      }
+      const next = restart ? this.newHomeId() : undefined
+      if (next && !this.home?.replace(id, next)) {
+        new Notice(t('aiChat.unsent.tabsNotSaved'))
+        return
       }
       const { record, pictures } = state
       const chat = record && this.manager?.getConversation(record.id)
@@ -1780,7 +1794,8 @@ export class ChatView extends ItemView {
         const wasShown = view.openTabs?.active === id && !view.terminal
         if (wasShown) view.leaveChat()
         view.paneTabs = view.paneTabs.filter(each => each.kind !== 'chat' || each.id !== id || !each.local)
-        view.openTabs?.close(id)
+        if (next) view.openTabs?.replace(id, next)
+        else view.openTabs?.close(id)
         if (wasShown) view.openTab(view.openTabs.active)
       }
       if (elsewhere && !id.startsWith('new:')) this.drafts.set(id, elsewhere)

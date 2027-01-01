@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: b6f78fcd1918ac79f84df9335e41aea6a31ffe66
+  PRODUCT_SHA: 5e505f6ecbcc50615251e91492b6b5ace7a8e4a1
 jobs:
   full:
     name: shots-${{ matrix.side }}
@@ -214,7 +214,7 @@ jobs:
             await capture("02-history-many")
           })
           SPEC
-          export SHOTS846_STAGE=2
+          export SHOTS846_STAGE=3
           mkdir -p proof
           [[ "$SIDE" == after ]] || export TC_BEFORE=1
           code=0
