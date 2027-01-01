@@ -303,5 +303,23 @@ test("a resolved thread returns to working after the reply reaches the agent", a
   await expect(state).toHaveText("作業中")
   await expect(thread.locator(".ai-chat__reply").last()).toContainText(continuation)
   await expect(state).toHaveText("ひと区切り")
-  expect(agent.messages()).toEqual([expect.stringContaining(question), expect.stringContaining(followUp)])
+  // The question is the only prompt before resolving. Learning from it starts a separate session.
+  const prompts = agent.received().filter(entry => entry.method === "session/prompt")
+  const threadId = prompts[0]?.params.sessionId
+  const memory = /^You look after the memory of the project/
+  const messages: string[] = []
+  for (const { params } of prompts) {
+    expect(params.sessionId).toMatch(/\S/)
+    const text = (params.prompt as { type: string; text?: string }[])
+      .filter(block => block.type === "text")
+      .map(block => block.text)
+      .join("\n")
+    if (params.sessionId === threadId) {
+      expect(text).not.toMatch(memory)
+      messages.push(text)
+    } else {
+      expect(text).toMatch(memory)
+    }
+  }
+  expect(messages).toEqual([expect.stringContaining(question), expect.stringContaining(followUp)])
 })
