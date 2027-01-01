@@ -2,7 +2,7 @@ import { t } from '@/i18n'
 import { createIconSpan } from '@/ui/icons'
 import type { ChatConnectionState } from '@/features/ai-task/chat/ChatCommandStore'
 import type { ChatConversation } from '@/features/ai-task/chat/ChatConversation'
-import { getAcpAgent } from '@/features/ai-task/acp/acpAgents'
+import { getAcpAgent, MANUAL_MODE_OPTION } from '@/features/ai-task/acp/acpAgents'
 import { agentText } from '@/features/ai-task/chat/chatWording'
 import { choicesOf } from '@/features/ai-task/chat/chatLaunchSettings'
 import { pickerButton } from './chatPicker'
@@ -27,7 +27,9 @@ export function modeState(chat: ChatConversation, connection: ChatConnectionStat
     } }
   }
   if (connection.kind === 'connected') {
-    if (chat.allowsEverything) return { kind: 'fixedFullAccess' }
+    if (chat.allowsEverything && !change && !chat.options.some(option => option.category === 'mode' && option !== MANUAL_MODE_OPTION)) {
+      return { kind: 'fixedFullAccess' }
+    }
     return change ?? { kind: 'current' }
   }
   const previous = chat.options.some(option => option.category === 'mode' && choicesOf(option).length > 1)

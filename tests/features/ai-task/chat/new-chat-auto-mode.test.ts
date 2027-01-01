@@ -1,5 +1,6 @@
 import { type App, Notice, type WorkspaceLeaf } from 'obsidian'
 import type { SessionConfigOption } from '@agentclientprotocol/sdk'
+import { AcpAuthRequiredError, AcpClient } from '@/features/ai-task/acp/AcpClient'
 import { resolveAcpLaunch } from '@/features/ai-task/acp/acpAgents'
 import { isSafeAiModelId } from '@/features/ai-task/config/AiTaskAdvancedOptions'
 import { decodeAiTaskArgs, leavesExecMode } from '@/features/ai-task/config/AiTaskArgsCodec'
@@ -3865,3 +3866,92 @@ test('the confirmed permission stays with one task handoff and expires when the 
   expect(peers[5].setConfigCalls).toEqual([{ configId: 'mode', value: 'auto' }])
   expect(peers[5].mode).toBe('auto')
 })
+
+test.each(['stopped', 'unknown'])('a task does not restore full access after sign-in when the first delivery is %s', async reason => {
+  const { manager, peers, device } = setup({ signIn: { ready: true }, replyText: 'Done.' })
+  const file = taskFile('TaskChute/Task/Welcome.md')
+  device.frontmatter.set(file.path, { ai_task: true, ai_task_host: 'claude', ai_task_args: '--dangerously-skip-permissions' })
+  let refuse!: () => void
+  const prompt = jest.spyOn(AcpClient.prototype, 'prompt').mockImplementationOnce(function (this: AcpClient) {
+    return new Promise((_, reject) => {
+      refuse = () => reject(new AcpAuthRequiredError('Sign in', this.signInMethods, reason === 'stopped'))
+    })
+  })
+  const run = await manager.startRun(file, { mode: 'chat', allowSkipPermissions: true })
+  await settle()
+  const chat = manager.getConversation(run.id)!
+  expect(peers[0].mode).toBe('bypassPermissions')
+  prompt.mockRestore()
+  if (reason === 'stopped') chat.stopReply()
+  refuse()
+  await settle()
+  if (chat.phase.kind !== 'signIn') throw new Error('Expected sign-in')
+  await chat.signIn(chat.phase.methods[0])
+  await settle()
+  expect(peers[1].prompts).toEqual([])
+  expect(peers[1].setConfigCalls).toEqual([])
+  expect(peers[1].mode).toBe('default')
+  expect(chat.queue).toHaveLength(1)
+  if (reason === 'stopped') await sendOne(chat, chat.queue[0].text)
+  else chat.send({ text: 'Next', attachments: [] })
+  await settle()
+  expect(peers[1].prompts).toEqual([expect.objectContaining({ mode: 'default' })])
+})
+
+test('full access confirmed again during sign-in waits for the new connection before sending', async () => {
+  const { chat, peer, peers, view } = await openChat('claude', 'right sidebar + menu', {
+    askPermissionOnPrompt: false, signIn: { ready: true }, replyText: 'Done.', holdReopen: 'session/load',
+  })
+  pickMode(view, 'Bypass permissions')
+  await drawPickers(view)
+  chat.send({ text: 'First', attachments: [] })
+  await drawPickers(view)
+  peer.requireSignIn = true
+  chat.send({ text: 'Second', attachments: [] })
+  await drawPickers(view)
+  if (chat.phase.kind !== 'signIn') throw new Error('Expected sign-in')
+  const before = peer.setConfigCalls.length
+  pickMode(view, 'Bypass permissions')
+  await drawPickers(view)
+  expect(peer.setConfigCalls).toHaveLength(before)
+  expect(pickerLabels(view)).toContain('Pending: Bypass permissions')
+  const signIn = chat.signIn(chat.phase.methods[0])
+  await drawPickers(view)
+  peers[1].holdNextConfig = true
+  peers[1].releaseOpening()
+  await drawPickers(view)
+  expect(peers[1].setConfigCalls).toEqual([{ configId: 'mode', value: 'bypassPermissions' }])
+  expect(peers[1].prompts).toEqual([])
+  peers[1].releaseConfig()
+  await signIn
+  await drawPickers(view)
+  expect(peers[1].prompts).toEqual([{ mode: 'bypassPermissions', prompt: [{ type: 'text', text: 'Second' }] }])
+})
+
+test.each([['cursor', '--force'], ['antigravity', '--dangerously-skip-permissions']] as const)(
+  'a real permission from %s takes precedence over fixed approval while changing and after a mismatch', async (host, args) => {
+    const { device, manager, peers, openView } = setup({ replyText: 'Done.' })
+    const file = taskFile('TaskChute/Task/List.md')
+    device.frontmatter.set(file.path, { ai_task: true, ai_task_host: host, ai_task_args: args })
+    const run = await manager.startRun(file, { mode: 'chat', allowSkipPermissions: true })
+    const view = await openView({ defaultHost: host })
+    view.openRun(run.id)
+    await drawPickers(view)
+    const peer = peers[0]
+    const chat = manager.getConversation(run.id)!
+    const label = () => view.contentEl.querySelector('.ai-chat-mode__trigger')!.textContent
+    expect(label()).toBe('Bypass permissions (fixed)')
+    peer.offerMode()
+    await drawPickers(view)
+    const reported = label()
+    peer.holdNextConfig = true
+    peer.ignoreMode = true
+    const change = chat.setOption('mode', 'manual')
+    await drawPickers(view)
+    const pending = label()
+    peer.releaseConfig()
+    await change
+    await drawPickers(view)
+    expect([reported, pending, label()]).toEqual(['Plan', 'Pending: Manual', 'Permissions: Unconfirmed — select again'])
+  },
+)

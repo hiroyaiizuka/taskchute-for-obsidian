@@ -672,7 +672,8 @@ export class ChatConversation {
       if (mode?.type !== 'select' || mode === MANUAL_MODE_OPTION || !choicesOf(mode).some((choice) => choice.value === value)) return false
       const sameSnapshot = this.generation === generation && mode.currentValue === drawn.currentValue
       const offline = !this.client?.currentSessionId && this.phase_.kind !== 'idle' && this.phase_.kind !== 'working'
-      if (sameSnapshot && offline && !this.openingMode?.explicit) return true
+      const signIn = this.phase_.kind === 'signIn' && this.phase_.state !== 'checking' && value === getAcpAgent(this.host).modes?.['skip-permissions']
+      if (sameSnapshot && (offline || signIn) && !this.openingMode?.explicit) return true
       if (value === 'plan' && drawn.currentValue === value) {
         return menu === this.modeMenu && mode.currentValue === value && notified !== undefined && notified === this.notifiedPlan()
       }
@@ -1239,13 +1240,14 @@ export class ChatConversation {
     const client = this.client
     // Sign-in requested by a prompt can still have a live session accepting settings.
     const signingInWithSession = this.phase_.kind === 'signIn' && this.phase_.state !== 'checking' && client?.currentSessionId
-    if (option?.category === 'mode' && this.phase_.kind !== 'idle' && this.phase_.kind !== 'working' && !signingInWithSession) {
+    const reselected = source === 'picker' && value === option?.currentValue && value === getAcpAgent(this.host).modes?.['skip-permissions']
+    if (option?.category === 'mode' && this.phase_.kind !== 'idle' && this.phase_.kind !== 'working' && (!signingInWithSession || reselected)) {
       if (this.ended) return
       // A model may still be loading. Replace the old choice before restoration can send it.
       const prior = this.openingMode?.result ?? this.restoringMode
       const pick: OpeningMode = { value, explicit: true }
       this.openingMode = pick
-      if (client?.currentSessionId) {
+      if (client?.currentSessionId && !signingInWithSession) {
         // Do not overlap permission writes while restoring a session. A superseded pick can be skipped.
         const apply = async () => {
           if (prior) await prior.catch(() => undefined)
@@ -2296,7 +2298,7 @@ export class ChatConversation {
     this.restoringMode = undefined
     const { client } = this
     const fullAccess = getAcpAgent(this.host).modes?.['skip-permissions']
-    const initialMode = this.isBlank && this.deps.settings?.mode === fullAccess
+    const initialMode = this.isBlank && !this.turn.stopped && !this.signInHold?.delivery && this.deps.settings?.mode === fullAccess
     if (client && this.sessionId && !initialMode && !this.deps.isReplyOnly && fullAccess && this.wantedSettings.mode === fullAccess) {
       delete this.wantedSettings.mode
     }
