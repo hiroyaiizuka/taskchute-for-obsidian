@@ -33,6 +33,12 @@ export class OpenChatTabs {
     this.tabs = owner === undefined ? readTabs(app.loadLocalStorage(RIGHT_TABS), true) : readTabs(this.all()[owner], false)
   }
 
+  /** Keep the selected ordinary chat on upgrade. An empty start screen becomes the home. */
+  pinHome(id: string): void {
+    const ids = [id, ...this.ids.filter(other => other !== NEW_CHAT && other !== id)]
+    this.remember(ids, this.active || id, this.tabs?.blanks)
+  }
+
   /** Nothing was opened or closed here yet. */
   get isUntouched(): boolean {
     return this.tabs === null

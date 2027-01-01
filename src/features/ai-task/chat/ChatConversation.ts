@@ -267,8 +267,6 @@ export class ChatConversation {
   /** What was handed over in the middle of this turn: after a stop nobody knows whether the agent read it. */
   private turn: {
     approvedMode?: string
-    /** Its message was taken back while it was prepared. */
-    withdrawn?: true
     injected: QueuedDraft[]; stopped?: true; failed?: true; isHeld?: true; noContinuation?: true
     received?: () => void
     userReceipt?: (attempt: Delivery) => void
@@ -961,21 +959,6 @@ export class ChatConversation {
     return draft
   }
 
-  /** Takes a message back wherever it waits, also while it is prepared; no longer once the agent may have it. Its line stays. */
-  withdraw(message: symbol): void {
-    const view = this.messages.get(message)?.view
-    if (!view || (view.handed && view.evidence !== 'authRefused')) return
-    const isIt = (draft: Tracked | null | undefined): boolean => draft?.[messageKey] === message
-    this.messages.delete(message)
-    this.queue_ = this.queue_.filter((queued) => !isIt(queued))
-    if (isIt(this.signInHold?.draft)) this.signInHold = undefined
-    if (isIt(this.unsent)) {
-      this.unsent = null
-      if (this.phase_.kind === 'working') this.turn.withdrawn = true
-    }
-    this.changed()
-  }
-
   /** An untargeted action cannot release individual holds. */
   sendQueued(): void {
     this.deps.onUsed?.()
@@ -1114,7 +1097,7 @@ export class ChatConversation {
     if (from.sessionId !== undefined && from.sessionId !== this.sessionId_) return
     const pick = from.modelPending
     from.modelPending = undefined
-    this.setWantedSettings(pick)
+    this.setWantedSettings(pick, from.hasPickedSettings)
     from.changed()
   }
 
@@ -1292,8 +1275,19 @@ export class ChatConversation {
     return typeof effort === 'string' && effort ? { model, thought_level: effort, effortSource: 'current' } : { model }
   }
 
+  private settingsPicked = false
+
+  /** A refused choice still expresses which AI the person intended to use. */
+  get hasPickedSettings(): boolean {
+    return this.settingsPicked
+  }
+
   /** An omitted model keeps the pending one. An empty model explicitly clears it. */
-  setWantedSettings({ model, thought_level, modelSource, effortSource, fromDefaults }: ChatModelSelection): void {
+  setWantedSettings({ model, thought_level, modelSource, effortSource, fromDefaults }: ChatModelSelection, picked?: boolean): void {
+    this.settingsPicked ||= picked ?? (!fromDefaults && (
+      (model !== undefined && (!modelSource || modelSource === 'explicit')) ||
+      (thought_level !== undefined && (!effortSource || effortSource === 'explicit'))
+    ))
     this.rememberCoordinatorModel({ model, thought_level, modelSource, effortSource, fromDefaults })
     const previous = this.pendingSettings
     const source = fromDefaults ? 'saved' : 'explicit'
@@ -1388,10 +1382,11 @@ export class ChatConversation {
     const option = this.options_.find((candidate) => candidate.id === id)
     if (option === MANUAL_MODE_OPTION || (option?.category === 'mode' && this.deps.isReplyOnly)) return
     if (option?.category === 'mode' || option?.category === 'model' || option?.category === 'thought_level') {
+      if (source === 'menu' || source === 'picker') this.settingsPicked = true
       this.chooseForCoordinator(option.category, value)
     }
     if (option?.category === 'model' && this.needsModelConfirmation) {
-      if (choicesOf(option).some((choice) => choice.value === value)) this.setWantedSettings(this.recoverySelection(value))
+      if (choicesOf(option).some((choice) => choice.value === value)) this.setWantedSettings(this.recoverySelection(value), false)
       return
     }
     if (option?.category === 'mode') {
@@ -1679,7 +1674,7 @@ export class ChatConversation {
     this.stopMessages('closed')
     this.finishReply()
     this.leaveClient()
-    this.transcript.failOpenTools()
+    this.transcript.failOpenTools(true)
     this.holdQueue(true)
     // An agent does not keep a conversation in which nothing was said.
     if (this.isBlank) this.sessionId_ = undefined
@@ -1896,8 +1891,7 @@ export class ChatConversation {
     return this.options_.some((option) => option.category === 'mode' && option !== MANUAL_MODE_OPTION && choicesOf(option).length > 0)
   }
 
-  /** Also why a chat is interrupted that could not take the permission it was to start with. */
-  get unconfirmedModeLabel(): string {
+  private get unconfirmedModeLabel(): string {
     return getCurrentLocale() === 'ja' ? 'モード: 未確定（選び直してください）' : 'Mode: Unconfirmed — select again'
   }
 
@@ -2167,6 +2161,7 @@ export class ChatConversation {
     }
     this.unsent = draft
     this.given = null
+    this.transcript.endText()
     this.transcript.endPlan()
     this.replyText = ''
     this.turn = { injected: [] }
@@ -2184,11 +2179,6 @@ export class ChatConversation {
       const prompt = retry ? retry.prompt : await this.toPrompt(draft, client)
       const instructions = retry ? retry.instructions : owed ? await this.deps.instructions?.() : undefined
       if (this.client !== client) return
-      if (this.turn.withdrawn) {
-        this.setPhase({ kind: 'idle' })
-        this.sendNext()
-        return
-      }
       if ((client.currentSessionId !== undefined && client.currentSessionId !== this.sessionId) || (retry && !retry.restored && !retry.check()) ||
           (this.deps.coordinatorCurrent && (this.turn.stopped || this.changingMode || this.modeUnconfirmed || this.unapprovedCoordinatorAccess ||
             this.turn.isHeld || !this.deps.coordinatorCurrent('handoff')))) {
@@ -2294,7 +2284,7 @@ export class ChatConversation {
       if (reason !== 'end_turn') this.turn.failed = true
     }
     this.finishReply()
-    this.transcript.failOpenTools()
+    this.transcript.failOpenTools(reason === 'cancelled' || this.turn.stopped)
     this.deps.onEvent?.({ kind: 'result', subtype: reason, isError: false })
     if (reason === 'cancelled') {
       this.addNotice('stopped')
@@ -2382,7 +2372,7 @@ export class ChatConversation {
     }
     if (this.muted) return
     if (this.phase_.kind === 'working') this.log(update)
-    if ((this.replay ?? this.transcript).apply(update)) this.changed()
+    if ((this.replay ?? this.transcript).apply(update, !this.replay && this.phase_.kind !== 'working')) this.changed()
   }
 
   private log(update: SessionUpdate): void {
@@ -2475,7 +2465,7 @@ export class ChatConversation {
     if (kind === 'working') this.interruptDelivery()
     this.finishReply()
     this.leaveClient()
-    this.transcript.failOpenTools()
+    this.transcript.failOpenTools(true)
     this.setPhase({ kind: 'interrupted', message: error.message })
   }
 
@@ -2566,6 +2556,7 @@ export class ChatConversation {
 
   private setPhase(phase: ChatPhase): void {
     if (phase.kind !== 'working') delete this.turn.approvedMode
+    if (this.phase_.kind === 'working' && phase.kind !== 'working') this.transcript.markFinalReply()
     this.phase_ = phase
     this.changed()
   }

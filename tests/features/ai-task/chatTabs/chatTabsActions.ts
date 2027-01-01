@@ -149,10 +149,12 @@ export const ACTIONS = {
     const fold = pane.list.querySelector<HTMLElement>('.bot-view__fold')
     if (!fold) return null
     if (fold.getAttribute('aria-expanded') === 'false') fold.click()
+    const history = pane.list.querySelector<HTMLElement>('.bot-view__all-chats')
+    if (history?.getAttribute('aria-expanded') === 'false') history.click()
     return nothing
   },
   'past:first': (_world, pane) =>
-    press(pane.list.querySelector<HTMLElement>('.bot-view__chat[title="past-bot"]') ?? undefined, { wanted: { tab: 'claude:past-bot' } }),
+    press(pane.list.querySelector<HTMLElement>('.bot-view__chat[title="past-bot"], .bot-view__history-chat[title="past-bot"]') ?? undefined, { wanted: { tab: 'claude:past-bot' } }),
   // The tabs.
   'tab:0': tab(0),
   'tab:1': tab(1),
@@ -160,7 +162,7 @@ export const ACTIONS = {
   'x:0': closeTab(0),
   'x:1': closeTab(1),
   'x:2': closeTab(2),
-  yes: answer('Stop and close'),
+  yes: (world, pane) => answer('Stop and close')(world, pane) ?? answer('Close')(world, pane),
   no: answer('Cancel'),
   // In a chat.
   write: (_world, { input }) => {

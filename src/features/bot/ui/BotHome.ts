@@ -11,10 +11,7 @@ import { JobNameTakenError, type BotStore } from '../BotStore'
 import type { Bot, BotItem, BotItemStatus, BotJob, BotRun, BotRunStatus, BotSuggestion } from '../botTypes'
 import { iconTextButton } from './botButton'
 import { BotItemCard, itemRowTimestamp } from './BotItemCard'
-import { dayAndClock, jobText, runHead, runText, taskResult, taskStateText, taskText } from './botText'
-import type { TaskWatch } from './taskWatch'
-import type { ScheduledWaitingItem } from '../botTaskRun'
-import { effectiveJobPermission } from '../botSkipConsent'
+import { dayAndClock, jobText, runText } from './botText'
 import { BotJobModal } from './BotJobModal'
 import { trashIsRecoverable } from '@/features/goal/ui/trashWording'
 import { showConfirmModal } from '@/ui/modals/ConfirmModal'
@@ -28,14 +25,6 @@ const RUN_ICONS: Record<BotRunStatus, string> = {
   done: 'check',
   failed: 'circle-x',
   skipped: 'circle-minus',
-}
-
-const TASK_RUN_ICONS: Record<BotRunStatus | 'waiting', string> = {
-  running: 'loader',
-  waiting: 'circle-help',
-  done: 'check',
-  failed: 'circle-alert',
-  skipped: 'circle-alert',
 }
 
 const ITEM_ICONS: Record<Exclude<BotItemStatus, 'canceled'>, string> = {
@@ -53,19 +42,13 @@ function itemKindLabel(status: Exclude<BotItemStatus, 'canceled'>): string {
 export interface BotHomeHost {
   app: App
   store: BotStore
-  runner: Pick<BotRunner, 'host' | 'canRun' | 'isAtWork' | 'run' | 'runHere' | 'lowQuota'> & TaskWatch
+  runner: Pick<BotRunner, 'host' | 'canRun' | 'isAtWork' | 'run' | 'runHere' | 'lowQuota'>
   /** The goals above the Bot's projects. */
   goals(bot: Bot): readonly TopGoal[]
   /** The top goal of what a question or a suggestion is about. */
   goalOf(about: BotItem | BotSuggestion): string | null
   makeTask(bot: Bot, suggestion: BotSuggestion): Promise<void>
   openNote: (path: string) => void
-  /** The chat of a run that did the work; says so when it cannot be opened. */
-  openChat: (chatRunId: string) => void
-}
-
-function buttonsOf(el: HTMLElement): HTMLButtonElement[] {
-  return [...(el.instanceOf(HTMLButtonElement) ? [el] : []), ...Array.from(el.querySelectorAll('button'))]
 }
 
 /** Whether it left a text to read. */
@@ -124,7 +107,6 @@ export class BotHome {
     const active = this.el.ownerDocument.activeElement
     const focusedRowId =
       active && this.el.contains(active) ? active.closest<HTMLElement>('.tc-bot-item-row')?.dataset.item : undefined
-    const refocus = focusedRowId === undefined ? this.focusedButton(active) : undefined
 
     this.card.unmount()
     this.el.empty()
@@ -137,22 +119,6 @@ export class BotHome {
     this.drawDoneItems(bot, now)
 
     if (focusedRowId) this.focusRow(focusedRowId)
-    refocus?.()
-  }
-
-  /** A task at work draws this again and again: the keyboard stays on the button it was on. */
-  private focusedButton(active: Element | null): (() => void) | undefined {
-    const placeOf = '[data-chat], [data-job], [data-run], [data-suggestion], [data-section]'
-    const place = active && this.el.contains(active) ? active.closest<HTMLElement>(placeOf) : null
-    if (!active || !place) return undefined
-    const keyOf = (el: HTMLElement): string => JSON.stringify(el.dataset)
-    const key = keyOf(place)
-    const index = buttonsOf(place).findIndex((button) => button === active)
-    return () => {
-      const same = Array.from(this.el.querySelectorAll<HTMLElement>(placeOf)).find((el) => keyOf(el) === key)
-      const button = same && buttonsOf(same)[index]
-      ;(button ?? this.el).focus({ preventScroll: true })
-    }
   }
 
   private openCard(bot: Bot, itemId: string): void {
@@ -220,8 +186,7 @@ export class BotHome {
 
   private drawItems(bot: Bot, now: Date): void {
     const items = this.host.store.items(bot.id)
-    const tasks = this.host.runner.waitingTasks(bot.id)
-    const count = items.filter((item) => item.status === 'needs_you').length + tasks.length
+    const count = items.filter((item) => item.status === 'needs_you').length
     const { head, body } = this.section('items', t('bot.waiting', 'Waiting for you'), count)
     const right = head.createDiv({ cls: 'bot-section__right' })
     const { runner } = this.host
@@ -233,13 +198,11 @@ export class BotHome {
     const waiting = shown.filter((item): item is BotItem & { status: 'needs_you' } => item.status === 'needs_you')
     const answered = shown.filter((item): item is BotItem & { status: 'in_progress' } => item.status === 'in_progress')
     const active = [...waiting, ...answered]
-    if (active.length + tasks.length === 0) {
+    if (active.length === 0) {
       this.none(body)
       return
     }
     body.addClass('tc-bot-item-list')
-    // Whatever goal is chosen: the work stands still until it is answered.
-    for (const task of tasks) this.drawTaskRow(body, task)
     for (const item of active) this.drawItemRow(body, bot, item, now)
   }
 
@@ -254,20 +217,6 @@ export class BotHome {
     }
     body.addClass('tc-bot-item-list')
     for (const item of done) this.drawItemRow(body, bot, item, now)
-  }
-
-  /** A task that stopped to ask. It is answered in its chat. */
-  private drawTaskRow(body: HTMLElement, { jobName, chatRunId, detail }: ScheduledWaitingItem): void {
-    const text = detail
-      ? t('bot.task.asks', '“{name}” is waiting for your permission: {detail}', { name: jobName, detail })
-      : t('bot.task.asksAny', '“{name}” is waiting for your answer', { name: jobName })
-    const row = body.createEl('button', {
-      cls: 'bot-section__row tc-bot-item-row is-needs_you',
-      attr: { type: 'button', 'data-chat': chatRunId, title: text },
-    })
-    createIconSpan(row, ITEM_ICONS.needs_you, 'tc-bot-item-row__kind').setAttr('aria-hidden', 'true')
-    row.createSpan({ cls: 'tc-bot-item-row__title', text })
-    row.addEventListener('click', () => this.host.openChat(chatRunId))
   }
 
   private drawItemRow(
@@ -366,24 +315,10 @@ export class BotHome {
       const when = jobText(job)
       createIconSpan(row, job.problem ? 'triangle-alert' : job.on ? 'clock' : 'circle-pause')
       const text = row.createDiv({ cls: 'bot-row__text' })
-      const name = text.createDiv({ cls: 'bot-row__name', text: job.name, attr: { title: job.name } })
+      text.createDiv({ cls: 'bot-row__name', text: job.name, attr: { title: job.name } })
       text.createDiv({ cls: `bot-row__when${job.problem ? ' is-wrong' : ''}`, text: when, attr: { title: when } })
-      if (job.kind === 'ai-task') {
-        row.addClass('is-task')
-        name.prepend(createIconSpan(name, 'play', 'bot-row__play'))
-        text.createDiv({ cls: 'bot-row__how', text: taskText(job, effectiveJobPermission(this.host.app, bot.id, job)) })
-        const state = this.host.runner.taskState(bot.id, job.id)
-        if (state) row.createSpan({ cls: `bot-row__state is-${state.status}`, text: taskStateText(state.status) })
-      }
       iconButton(row, 'more-horizontal', t('bot.more', 'More'), (button) => openMenuAt(this.jobMenu(bot, job), button))
     }
-  }
-
-  /** Whether it has to wait: a task only for its own last run, everything else for what the Bot is at. */
-  private isBusy(bot: Bot, job: BotJob | 'answer'): boolean {
-    const { runner } = this.host
-    if (job === 'answer' || job.kind !== 'ai-task') return runner.isAtWork(bot)
-    return !!runner.taskState(bot.id, job.id)
   }
 
   private jobMenu(bot: Bot, job: BotJob): Menu {
@@ -395,7 +330,7 @@ export class BotHome {
         item
           .setTitle(t('bot.runNow', 'Run now'))
           .setIcon('play')
-          .setDisabled(this.isBusy(bot, job))
+          .setDisabled(runner.isAtWork(bot))
           .onClick(() => void runner.run(bot, job)),
       )
     }
@@ -430,14 +365,12 @@ export class BotHome {
     const { app, store, openNote } = this.host
     new BotJobModal(app, {
       job,
-      botId: bot.id,
-      defaultHost: bot.host,
       openNote,
       save: async (input) => {
         try {
-          if (!job) return await store.addJob(bot, { ...input, on: true })
-          await store.changeJob(bot, job, input, true)
-          return store.bot(bot.id)?.jobs.find(({ id, name }) => id === job.id && name === input.name) ?? true
+          if (job) await store.changeJob(bot, job, input, true)
+          else await store.addJob(bot, { ...input, on: true })
+          return true
         } catch (error) {
           if (error instanceof JobNameTakenError) return false
           throw error
@@ -474,30 +407,7 @@ export class BotHome {
       run.kind === 'answer'
         ? store.items(bot.id).some((item) => item.status === 'in_progress') && 'answer'
         : bot.jobs.find(({ id, problem }) => id === run.kind && problem === null)
-    if (run.aiTask) this.drawTaskRun(body, bot, run, now, job || undefined)
-    else this.drawRun(body, bot, run, now, job || undefined)
-  }
-
-  /** A run that did the work: what came of it, and the way to its chat. */
-  private drawTaskRun(body: HTMLElement, bot: Bot, run: BotRun, now: Date, job: BotJob | 'answer' | undefined): void {
-    const { runner, openChat } = this.host
-    const { chatRunId } = run
-    const live = runner.taskState(bot.id, run.kind)
-    const isLive = !!live && live.chatRunId === (chatRunId ?? null)
-    const status = run.status === 'running' && isLive ? live.status : run.status
-    const row = body.createDiv({ cls: `bot-section__row bot-run is-task is-${status}`, attr: { 'data-run': run.runId } })
-    createIconSpan(row, TASK_RUN_ICONS[status], 'bot-run__icon').setAttr('aria-hidden', 'true')
-    const text = row.createDiv({ cls: 'bot-run__body' })
-    text.createDiv({ cls: 'bot-run__head', text: runHead(run, now) })
-    const result = status === 'running' || status === 'waiting' ? taskStateText(status) : taskResult(run)
-    text.createDiv({ cls: 'bot-run__text', text: result, attr: { title: result } })
-    if (chatRunId) {
-      const label =
-        run.status === 'skipped' && isLive ? t('bot.task.openRunning', 'Open the running chat ›') : t('bot.task.openChat', 'Open the chat ›')
-      textButton(text, label, () => openChat(chatRunId), 'bot-run__open')
-    }
-    if (run.status !== 'failed' || !job || !runner.canRun || this.isBusy(bot, job)) return
-    iconTextButton(text, 'rotate-ccw', t('bot.runAgain', 'Run again'), () => void runner.run(bot, job))
+    this.drawRun(body, bot, run, now, job || undefined)
   }
 
   /** `job` is what can be run again when this one failed. */
