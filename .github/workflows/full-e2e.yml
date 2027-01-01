@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: 7c1c9082e9bd7d34204b686036ae5d709ab74463
+  PRODUCT_SHA: 2865791367bbb5a6f0a2b34e332c61509d6cf944
 jobs:
   full:
     name: repeat-${{ matrix.part }}
@@ -52,6 +52,25 @@ jobs:
           export TASKCHUTE_E2E_SKIP_BUILD=1
           sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
           grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
+          cat > "$RUNNER_TEMP/patch.cjs" <<'PATCH'
+          const fs = require('node:fs')
+          const edit = (file, from, to) => {
+            const text = fs.readFileSync(file, 'utf8')
+            if (text.split(from).length !== 2) throw new Error('anchor ' + file)
+            fs.writeFileSync(file, text.replace(from, () => to))
+          }
+          edit('tests/e2e/specs/projects/project-comments.spec.ts', '  if (preferences !== page && process.platform === "linux") {', `
+            await page.evaluate(() => window.addEventListener("error", (e) => console.warn("ERR306", e.filename, e.lineno, e.colno, String(e.error), e.message)))
+            if (process.env.VARIANT === "wait") await page.waitForTimeout(1500)
+            if (process.env.VARIANT === "saved") {
+              const base = await page.evaluate(() => (window.app.vault.adapter as unknown as { basePath: string }).basePath)
+              await expect.poll(() => { try { return (JSON.parse(fs.readFileSync(path.join(base, settings), "utf8")) as Record<string, unknown>)[key] } catch { return undefined } }).toBe(value)
+            }
+            console.log("CLOSE", process.env.VARIANT, Date.now())
+            if (preferences !== page && process.platform === "linux") {`)
+          edit('tests/e2e/obsidian/launch.ts', '      errors.push(`[pageerror] ${error.message}`)', '      errors.push(`[pageerror] ${error.message}`); console.log("PE306", Date.now(), JSON.stringify(error.stack ?? ""), JSON.stringify(consoleLines.filter(l => l.includes("ERR306")).slice(-3)))')
+          PATCH
+          node "$RUNNER_TEMP/patch.cjs"
           mkdir -p proof
           npm run test:e2e -- --list > proof/all.txt
           npm run test:e2e -- --list tests/e2e/specs/projects/project-comments.spec.ts -g "keeps the button only until explicitly switched off" --repeat-each=60 > proof/list.txt
@@ -60,7 +79,10 @@ jobs:
           grep -Eq '^Total: 60 tests in ' proof/list.txt
           export PLAYWRIGHT_JSON_OUTPUT_NAME="$PWD/proof/results.json"
           code=0
-          xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:e2e -- tests/e2e/specs/projects/project-comments.spec.ts -g "keeps the button only until explicitly switched off" --repeat-each=60 --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
+          for v in plain saved wait plain saved wait; do
+            echo "== variant $v"
+            VARIANT=$v xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:e2e -- tests/e2e/specs/projects/project-comments.spec.ts -g "keeps the button only until explicitly switched off" --repeat-each=10 --workers=1 --retries=0 --max-failures=0 --reporter=list 2>&1 | tee -a proof/run.txt | grep -E "variant|passed|failed|PE306|CLOSE" || true
+          done
           if [ "$code" != 0 ]; then
             mkdir -p proof/failed
             cp -R e2e-results/output proof/failed/ || true

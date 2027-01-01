@@ -126,6 +126,7 @@ import {
   terminalInterruptedNotice,
 } from './TerminalNotices'
 import {
+  AI_RUN_SESSION_CHAT_TEXT_LIMIT,
   AI_RUN_SESSION_SAVE_IDLE_DELAY_MS,
   type AiRunSessionSnapshot,
   type Receipt,
@@ -930,6 +931,9 @@ const movedCopy = <T extends Pick<Recovery, 'owner' | 'rows'>>(copy: T, from: st
 const goneOf = ({ runId, sessionId }: { runId: string; sessionId?: string }, revision: number) => ({ runId, sessionId, revision })
 const rowOfWritten = (draft: ChatDraft & { id: string }, taskPath?: string): Row & { hasImage: boolean } => ({ id: draft.id, attempt: 1, evidence: 'notDelivered', intent: 'closed',
   text: draft.text, hasImage: draft.attachments.some(({ kind }) => kind === 'image'), ...notesOf(draft), ...(taskPath ? { taskPrompt: false } : {}) })
+
+// A transcript cannot carry a picture warning or the part of a pending message beyond its limit.
+const needsBotRows = (row: Waiting) => row.evidence === 'unknown' ? row.hasImage : row.text.length > AI_RUN_SESSION_CHAT_TEXT_LIMIT
 
 export class AiTaskManager {
   /**
@@ -3685,11 +3689,12 @@ export class AiTaskManager {
         onWaiting: () => this.keepWaiting(internal),
       })
       const { events, waiting, origin, undelivered, requestHeld, taskPath, host, sessionId } = internal.record
-      // A crash during preparation left a provisional line as well as the actionable Bot row.
+      // The waiting row holds the whole message, even if the provisional line was shortened.
       const last = events.at(-1)
       const row = waiting?.[0]
       const queued = !taskPath && !undelivered && row?.shown && row.evidence === 'notDelivered' &&
-        last?.kind === 'user-text' && !last.request && row.text === last.text &&
+        last?.kind === 'user-text' && !last.request && (row.text === last.text ||
+          (row.text.length > AI_RUN_SESSION_CHAT_TEXT_LIMIT && last.text === row.text.slice(0, AI_RUN_SESSION_CHAT_TEXT_LIMIT) + '…')) &&
         (origin?.bot ?? this.deps.chatThreads?.find(host, sessionId)?.bot)
       internal.chat.showEvents(queued ? events.slice(0, -1) : events, undelivered, requestHeld, waiting)
       internal.chat.onChange(() => this.keepWaiting(internal))
@@ -5110,11 +5115,11 @@ export class AiTaskManager {
   /** What a stopped chat left is kept now or never, also where another run goes on with that chat. */
   private isLastKeep = false
 
-  private keepBotPictures(): void {
+  private keepBotRows(): void {
     for (const run of this.runs.values()) {
       if (!run.chat || !run.record.origin?.bot) continue
       const rows = this.waitingOf(run)
-      run.record.waiting = rows?.some(r => r.hasImage && r.evidence === 'unknown') ? rows : undefined
+      run.record.waiting = rows?.some(needsBotRows) ? rows : undefined
     }
   }
 
@@ -5127,7 +5132,7 @@ export class AiTaskManager {
     }
     this.isLastKeep = true
     this.captureStopped(true)
-    this.keepBotPictures()
+    this.keepBotRows()
     this.isLeaving = true
     this.receiptCleanup.clear()
     this.closeViewedConversation()
@@ -5162,7 +5167,7 @@ export class AiTaskManager {
     this.captureStopped()
     for (const conversation of [...this.asking]) conversation.end()
     if (this.disposed) return
-    this.keepBotPictures()
+    this.keepBotRows()
     for (const { chat, record } of this.runs.values()) {
       if (chat && !this.closedRuns.has(record.id)) this.keepQueued(chat, record)
     }
@@ -6117,7 +6122,7 @@ export class AiTaskManager {
         }),
       }
       // Older snapshots omit origin. The Bot thread still identifies the chat.
-      const bot = record.mode === 'chat' && record.waiting?.some(r => r.hasImage && r.evidence === 'unknown') &&
+      const bot = record.mode === 'chat' && record.waiting?.some(needsBotRows) &&
         (record.origin?.bot ?? this.deps.chatThreads?.find(record.host, record.sessionId)?.bot)
       if (bot) record.origin = { ...record.origin, bot }
       // Only a picture that may already have arrived must stay out of the composer in a Bot chat.
