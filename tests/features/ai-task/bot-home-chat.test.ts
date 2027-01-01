@@ -1,6 +1,6 @@
 import { AI_TASK_HOSTS } from '@/features/ai-task/types'
 import { World, type Pane } from './chatTabs/chatTabsWorld'
-import { chooseFirst, itemsOfMenu } from './chatTabs/fakeObsidian'
+import { chooseFirst, itemsOfMenu, resized } from './chatTabs/fakeObsidian'
 
 jest.mock('obsidian', () =>
   jest.requireActual<typeof import('./chatTabs/fakeObsidian')>('./chatTabs/fakeObsidian').fakeObsidian(jest.requireActual('obsidian')),
@@ -15,6 +15,7 @@ beforeEach(() => {
 afterEach(() => {
   while (world.pane) world.closePane()
   world.turnOff()
+  jest.restoreAllMocks()
   jest.useRealTimers()
 })
 
@@ -87,11 +88,410 @@ test('the home follows its first run and is not shared with a recreated Bot', as
 
 test('a closed chat comes back from history without sending', async () => {
   const p = await open()
-  p.list.querySelector<HTMLElement>('.bot-view__all-chats')?.click()
-  await pass()
-  expect(chooseFirst()).toBe(true)
-  await pass()
+  await p.fromHistory('past-bot')
   expect(p.shown).toBe('bot-run')
   expect(p.list.querySelector('[title="past-bot"]')).not.toBeNull()
   expect(world.processes).toHaveLength(0)
+})
+
+const states = ['blank', 'draft', 'attachment', 'working', 'waiting', 'queued', 'unknown'] as const
+const locations = ['row', 'tab', 'middle', 'menu'] as const
+const scenarios = [1, 2].flatMap(size => states.map(state => ({ size, state })))
+
+function write(p: Pane, value: string) {
+  p.input!.value = value
+  p.input!.dispatchEvent(new Event('input'))
+}
+
+async function setup(size: number, state: typeof states[number], home = false) {
+  const a = await open()
+  if (!home) await add(a)
+  if (state !== 'blank') {
+    await send(a, 'Work')
+    if (state === 'queued' || state === 'working') world.processes[0].say('I am working')
+    else world.processes[0].reply()
+    await pass()
+  }
+  const b = size === 2 ? await open() : a
+  expect(b.shown).toBe(a.shown)
+  const chat = b.view['conversation']!
+  if (state === 'draft') write(b, 'My draft')
+  if (state === 'attachment') {
+    const file = { name: 'plan.png', type: 'image/png', size: 3, arrayBuffer: () => Promise.resolve(new Uint8Array([1, 2, 3]).buffer) }
+    b.input!.dispatchEvent(Object.assign(new Event('paste'), { clipboardData: { files: [file] } }))
+  }
+  if (state === 'waiting') jest.spyOn(chat, 'needsUser', 'get').mockReturnValue(true)
+  if (state === 'queued') await send(b, 'Later')
+  if (state === 'unknown') chat.showEvents([], undefined, false, [
+    { id: 'uncertain', attempt: 1, intent: 'stopped', evidence: 'unknown', text: 'Check before sending' },
+  ])
+  await pass()
+  if (a !== b) expect(a.input!.value).toBe('')
+  return { a, b }
+}
+
+function menu(p: Pane) {
+  Object.defineProperty(p.find('.ai-chat__tab-row')!, 'clientWidth', { value: 240, configurable: true })
+  resized(p.find('.ai-chat__tab-row')!)
+  p.find('.ai-chat__tab-one')!.click()
+  const items = itemsOfMenu()
+  expect(items[0].title).toBe('Home chat')
+  expect(items[0].dom.querySelector('button')).toBeNull()
+  return items
+}
+
+function closeAt(p: Pane, at: typeof locations[number]) {
+  if (at === 'row') p.list.querySelector<HTMLElement>('.bot-view__chat-close')!.click()
+  if (at === 'tab') p.tabs[1].close!.click()
+  if (at === 'middle') p.tabs[1].button!.dispatchEvent(new MouseEvent('auxclick', { bubbles: true, button: 1 }))
+  if (at === 'menu') menu(p)[1].dom.querySelector('button')!.click()
+}
+
+function snapshot(pane: Pane) {
+  return [pane.view['openTabs']?.ids, pane.input?.value, pane.view['screen']?.composer.draft.attachments.length,
+    pane.view['conversation']?.queue.map(q => [q.text, q.deliveryWarning])]
+}
+async function answer(label: string) {
+  Array.from(world.confirm!.querySelectorAll('button')).find(b => b.textContent === label)!.click()
+  await pass()
+}
+const sent = () => world.processes.flatMap(p => p.messages)
+
+function checkPrompt(state: typeof states[number]) {
+  const text = world.confirm?.textContent
+  if (state === 'working' || state === 'waiting' || state === 'queued') expect(text).toContain('AI is working')
+  if (['draft', 'attachment', 'queued', 'unknown'].includes(state)) expect(text).toContain('You have 1 unsent message.')
+  if (state === 'unknown') expect(text).toMatch(/duplicate/i)
+}
+
+test.each(scenarios.flatMap(s => locations.map(at => ({ ...s, at }))))(
+  'close $at with $size pane(s), $state checks every input and each shared queue once', async ({ size, state, at }) => {
+    const { a, b } = await setup(size, state)
+    const before = [snapshot(a), snapshot(b), sent()]
+    closeAt(a, at)
+    await pass()
+    if (state === 'blank') {
+      expect(world.confirm).toBeUndefined()
+      for (const p of [a, b]) expect(p.view['openTabs']?.ids).toHaveLength(1)
+    } else {
+      checkPrompt(state)
+      await answer('Cancel')
+      expect([snapshot(a), snapshot(b), sent()]).toEqual(before)
+    }
+    expect(sent()).toEqual(state === 'blank' ? [] : ['Work'])
+  })
+
+test('a second draft during confirmation requires another decision before closing all panes', async () => {
+  const { a, b } = await setup(2, 'draft')
+  closeAt(a, 'tab')
+  await pass()
+  write(a, 'Also mine')
+  await answer('Close')
+  expect(world.confirm?.textContent).toContain('You have 2 unsent messages.')
+  expect(b.input!.value).toBe('My draft')
+  await answer('Close')
+  for (const p of [a, b]) {
+    expect(p.tabs.map(t => t.name)).toEqual(['Home chat'])
+    expect(p.input!.value).toBe('')
+    expect(p.list.querySelector('.bot-view__all-chats')?.textContent).toContain('2')
+  }
+  await b.fromHistory('Work')
+  expect(b.el.textContent).toContain('Work')
+  expect(sent()).toEqual(['Work'])
+})
+
+const history = (p: Pane) => p.list.querySelector<HTMLButtonElement>('.bot-view__all-chats')!
+const pastRows = (p: Pane) => Array.from(p.list.querySelectorAll<HTMLButtonElement>('.bot-view__history-chat'))
+
+test.each([0, 10, 11])('history expands in place, newest first, with %i chats', async count => {
+  const original = world.sessions.get('past-bot')!
+  if (!count) world.bot = { ...world.bot, id: 'new', room: 'Bots/Other' }
+  for (let i = 1; i < count; i++) {
+    const id = 'lesson-' + i
+    const startedAt = original.at - i * 1000
+    world.sessions.set(id, { ...original, id, at: startedAt })
+    world.manager!.getChatThreads()!.keep({ id, host: 'claude', sessionId: id, name: id, bot: world.bot.room, startedAt })
+  }
+  const p = await open()
+  expect(history(p).getAttribute('aria-expanded')).toBe('false')
+  history(p).click()
+  await pass()
+  expect(history(p).getAttribute('aria-expanded')).toBe('true')
+  expect(pastRows(p).map(row => row.title)).toEqual(Array.from({ length: Math.min(count, 10) }, (_, i) => i ? 'lesson-' + i : 'past-bot'))
+  expect(p.list.querySelector('.bot-view__history .bot-view__chat-close')).toBeNull()
+  const more = p.list.querySelector<HTMLButtonElement>('.bot-view__history-more')
+  expect(!!more).toBe(count > 10)
+  history(p).click()
+  await pass()
+  expect(pastRows(p)).toHaveLength(0)
+  expect(history(p).getAttribute('aria-expanded')).toBe('false')
+  if (count > 10) {
+    history(p).click()
+    await pass()
+    p.list.querySelector<HTMLButtonElement>('.bot-view__history-more')!.click()
+    await pass()
+    expect(chooseFirst('lesson-10')).toBe(true)
+    await pass()
+    expect(p.shown).toBe('lesson-10')
+  }
+  expect(world.processes).toHaveLength(0)
+})
+
+test('history stays open while a conversation returns to the tabs, continues and closes', async () => {
+  const p = await open()
+  history(p).click()
+  await pass()
+  pastRows(p)[0].click()
+  await pass()
+  expect(history(p).textContent).toContain('0')
+  expect(pastRows(p)).toHaveLength(0)
+  expect(p.shown).toBe('bot-run')
+  expect(sent()).toEqual([])
+  await send(p, 'Continue here')
+  expect(world.processes[0].currentSessionId).toBe('past-bot')
+  world.processes[0].reply()
+  await pass()
+  await add(p)
+  await send(p, 'Fresh lesson')
+  world.processes.at(-1)!.reply()
+  await pass()
+  p.tabs.at(-1)!.close!.click()
+  await pass()
+  expect(history(p).getAttribute('aria-expanded')).toBe('true')
+  expect(pastRows(p).map(row => row.title)).toEqual(['Fresh lesson'])
+  expect(sent()).toEqual(['Continue here', 'Fresh lesson'])
+  world.closePane()
+  expect(history(await open()).getAttribute('aria-expanded')).toBe('false')
+})
+
+test('history keeps its rows, focus and scroll during work and ignores an obsolete read', async () => {
+  const p = await open()
+  document.body.appendChild(p.list)
+  try {
+    await add(p)
+    history(p).click()
+    await pass()
+    const first = pastRows(p)[0]
+    const list = first.parentElement!
+    first.focus()
+    list.scrollTop = 96
+    const read = jest.spyOn(p.view, 'pastBotChats')
+    let release!: () => void
+    read.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve([]) }))
+    await send(p, 'A new task')
+    expect(read).toHaveBeenCalled()
+    expect(pastRows(p)[0]).toBe(first)
+    expect(first.parentElement!.scrollTop).toBe(96)
+    expect(document.activeElement).toBe(first)
+    world.processes[0].reply()
+    await pass()
+    release()
+    await pass()
+    expect(pastRows(p)[0]).toBe(first)
+    expect(first.parentElement!.scrollTop).toBe(96)
+  } finally {
+    p.list.remove()
+  }
+})
+
+const restart = (p: Pane) => p.find('.bot-view__restart')!
+
+test.each(scenarios)('start fresh with $size pane(s), $state', async ({ size, state }) => {
+  const { a, b } = await setup(size, state, true)
+  const before = [snapshot(a), snapshot(b), sent()]
+  const id = a.shown
+  const simultaneous = restart(b)
+  restart(a).click()
+  simultaneous.click()
+  await pass()
+  if (state !== 'blank') {
+    checkPrompt(state)
+    expect(world.confirm?.textContent).toContain('Start fresh')
+    await answer('Cancel')
+    expect([snapshot(a), snapshot(b), sent()]).toEqual(before)
+    restart(a).click()
+    await pass()
+    await answer('Start fresh')
+  }
+  expect(world.confirm).toBeUndefined()
+  expect(a.shown).not.toBe(id)
+  expect(a.shown).toBe(b.shown)
+  for (const p of [a, b]) {
+    expect(p.tabs.map(t => t.name)).toEqual(['Home chat'])
+    expect(p.input?.value).toBe('')
+    expect(snapshot(p)[3]).toEqual([])
+    expect(history(p).textContent).toContain(state === 'blank' ? '1' : '2')
+  }
+  expect(sent()).toEqual(state === 'blank' ? [] : ['Work'])
+})
+
+test('an idle home starts fresh without confirmation and the old conversation resumes only on request', async () => {
+  const p = await open()
+  await send(p, 'Old question')
+  const old = p.shown
+  world.processes[0].reply()
+  await pass()
+  restart(p).click()
+  await pass()
+  expect(world.confirm).toBeUndefined()
+  expect(p.shown).not.toBe(old)
+  expect(p.input?.value).toBe('')
+  expect(sent()).toEqual(['Old question'])
+  await p.fromHistory('Old question')
+  expect(p.shown).toBe(old)
+  expect(restart(p)).toBeFalsy()
+  await send(p, 'A follow-up')
+  expect(sent()).toEqual(['Old question', 'A follow-up'])
+})
+
+test('an unreadable home still offers a fresh start', async () => {
+  world['storage'].set(homeKey, [{ botId: world.bot.id, createdAt: world.bot.createdAt, id: 'missing' }])
+  const p = await open()
+  expect(p.el.textContent).toContain('The previous chat could not be read.')
+  expect(p.tabs[0].close).toBeUndefined()
+  restart(p).click()
+  await pass()
+  expect(p.input?.value).toBe('')
+  expect(p.shown).not.toBe('missing')
+  expect(sent()).toEqual([])
+})
+
+test.each(['row', 'tab', 'restart'] as const)('%s checks the other pane’s own queue even with an empty first pane', async at => {
+  // Without a transcript each pane has its own local conversation.
+  world.canRead = false
+  if (at === 'restart') world['storage'].set(homeKey, [{ botId: world.bot.id, createdAt: world.bot.createdAt, id: 'bot-run' }])
+  else world.reopenBotThread()
+  const a = await open()
+  const b = await open()
+  const local = b.view['conversation']!
+  expect(local).not.toBe(a.view['conversation'])
+  local.showEvents([], undefined, false, [
+    { id: 'later', attempt: 1, intent: 'stopped', evidence: 'notDelivered', text: 'Only on B' },
+    { id: 'unknown', attempt: 1, intent: 'stopped', evidence: 'unknown', text: 'Unconfirmed on B' },
+  ])
+  await pass()
+  expect(a.view['conversation']?.queue).toHaveLength(0)
+  expect(local.queue).toHaveLength(2)
+  const before = [snapshot(a), snapshot(b)]
+  if (at === 'restart') restart(a).click()
+  else closeAt(a, at)
+  await pass()
+  expect(world.confirm?.textContent).toContain('You have 2 unsent messages.')
+  expect(world.confirm?.textContent).toMatch(/duplicate/i)
+  await answer('Cancel')
+  expect([snapshot(a), snapshot(b)]).toEqual(before)
+  expect(sent()).toEqual([])
+})
+
+test('archiving a home on the right keeps it available on the left and through a reopen', async () => {
+  world['storage'].set(homeKey, [{ botId: world.bot.id, createdAt: world.bot.createdAt, id: 'bot-run' }])
+  const p = await open()
+  world.openPane(false)
+  await pass()
+  world.pane!.find('[data-session="past-bot"] [aria-label="Archive"]')!.click()
+  await pass()
+  expect(p.tabs[0].id).toBe('bot-run')
+  expect(p.list.querySelector('.bot-view__home')).not.toBeNull()
+  world.closePane()
+  world.closePane()
+  const back = await open()
+  expect(back.shown).toBe('bot-run')
+  expect(back.input?.value).toBe('')
+  expect(sent()).toEqual([])
+})
+
+test('a legacy new chat that gained a session stays separate on upgrade', async () => {
+  const p = await open()
+  const id = p.shown
+  world.closePane()
+  world.reopenBotThread()
+  const again = await open()
+  expect(again.tabs.map(t => t.id)).toEqual([id, 'bot-run'])
+  expect(again.shown).toBe('bot-run')
+  again.tabs[0].button!.click()
+  await pass()
+  expect(again.shown).toBe(id)
+  expect(again.input!.value).toBe('')
+  expect(sent()).toEqual([])
+})
+
+test('a returned message from a blank chat can only enter an ordinary new chat', async () => {
+  const p = await open()
+  const original = p.shown
+  await add(p)
+  p.view['drafts'].set('', { text: 'For the new chat', attachments: [] })
+  p.tabs[0].button!.click()
+  await pass()
+  expect(p.shown).toBe(original)
+  expect(p.input?.value).toBe('')
+  await add(p)
+  expect(p.input?.value).toBe('For the new chat')
+  expect(sent()).toEqual([])
+})
+
+test('the restart button never changes tab capacity when switching or resizing', async () => {
+  const p = await open()
+  await add(p)
+  const row = p.find('.ai-chat__tab-row')!
+  const [home, other] = p.tabs.map(tab => tab.id)
+  let available = 390
+  // Model the two fixed controls flanking the flexible row. A text action
+  // added to the fixed end takes a further 100 px from the tab list.
+  Object.defineProperty(row, 'clientWidth', { get: () => available - (p.find('.ai-chat__tabs-end .bot-view__restart') ? 100 : 0) })
+  for (available of [390, 345, 215, 390]) {
+    p.view.openBotChat(other)
+    await pass()
+    resized(row)
+    const before = p.tabs.map(tab => tab.id)
+    const collapsed = !!p.find('.ai-chat__tab-one')
+    p.view.openBotChat(home)
+    await pass()
+    resized(row)
+    expect(!!p.find('.ai-chat__tab-one')).toBe(collapsed)
+    if (!collapsed) expect(p.tabs.map(tab => tab.id)).toEqual(before)
+    expect(restart(p).title).toBe('Start fresh')
+    expect(restart(p).getAttribute('aria-label')).toBe('Start fresh')
+    expect(restart(p).textContent).toBe(available < 340 ? '' : 'Start fresh')
+  }
+  expect(world.processes).toHaveLength(0)
+})
+
+test('history stays current in both panes while the other pane opens and closes a past chat', async () => {
+  const a = await open()
+  const b = await open()
+  history(a).click()
+  await pass()
+  expect(pastRows(a).map(row => row.title)).toEqual(['past-bot'])
+  await b.fromHistory('past-bot')
+  expect(history(a).getAttribute('aria-expanded')).toBe('true')
+  expect(pastRows(a)).toHaveLength(0)
+  expect(history(a).textContent).toContain('0')
+  closeAt(b, 'tab')
+  await pass()
+  expect(pastRows(a).map(row => row.title)).toEqual(['past-bot'])
+  expect(sent()).toEqual([])
+})
+
+test('the other pane’s hidden tab can hold the only queue for a past chat', async () => {
+  world.canRead = false
+  world.reopenBotThread()
+  const a = await open()
+  const b = await open()
+  const local = b.view['conversation']!
+  local.showEvents([], undefined, false, [
+    { id: 'later', attempt: 1, intent: 'stopped', evidence: 'notDelivered', text: 'Only on B' },
+  ])
+  await pass()
+  b.tabs[0].button!.click()
+  await pass()
+  expect(local.queue).toHaveLength(1)
+  closeAt(a, 'tab')
+  await pass()
+  expect(world.confirm?.textContent).toContain('You have 1 unsent message.')
+  await answer('Cancel')
+  b.tabs[1].button!.click()
+  await pass()
+  expect(local.queue.map(q => q.text)).toEqual(['Only on B'])
+  expect(Array.from(b.el.querySelectorAll('.ai-chat__queued-text'), row => row.textContent)).toEqual(['Only on B'])
+  expect(sent()).toEqual([])
 })
