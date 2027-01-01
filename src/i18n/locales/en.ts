@@ -2196,6 +2196,9 @@ export const en = {
     hold: "Add to waiting messages",
     replaceImage: "Replace image",
     imageReplaced: "Only the last image is attached. You can send one image per message.",
+    applying: "Waiting for the AI to confirm the settings.",
+    modelUnconfirmed: "The AI did not confirm the selected model. Choose a model again.",
+    reload: "To check the settings before sending, reload Obsidian.",
   },
   threadPanel: {
     noActive: "There are no threads in progress.",

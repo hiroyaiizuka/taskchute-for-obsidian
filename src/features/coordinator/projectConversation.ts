@@ -10,8 +10,10 @@ import { deliveryWarning, type ChatConversation } from '@/features/ai-task/chat/
 import { threadKey } from '@/features/ai-task/chat/ChatThreadStore'
 import type { ChatAttachment, ChatItem } from '@/features/ai-task/chat/ChatTranscript'
 import { ConversationStore, type ConversationResult } from '@/features/ai-task/chat/ConversationStore'
-import type { ConversationDraft, ConversationRecord, ConversationTarget } from '@/features/ai-task/chat/ConversationRecord'
-import { ChatMentionMenu } from '@/features/ai-task/ui/chat/ChatMentionMenu'
+import type { ConversationRecord, ConversationTarget } from '@/features/ai-task/chat/ConversationRecord'
+import { ChatCommandStore, type ChatConnectionState } from '@/features/ai-task/chat/ChatCommandStore'
+import { ChatComposer, type ChatComposerOptions } from '@/features/ai-task/ui/chat/ChatComposer'
+import { localChat } from '@/features/ai-task/ui/chat/LocalChat'
 import { drawChatGreeting } from '@/features/ai-task/ui/chat/ChatMessages'
 import { textButton } from '@/features/ai-task/ui/chat/chatDom'
 import { removeMarks, safeMarkdown } from '@/features/ai-task/ui/chat/safeMarkdown'
@@ -102,60 +104,87 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
   const status = messages.createDiv({ cls: 'ai-chat__end' })
   const rows = messages.createDiv({ cls: 'ai-chat__end' })
   const warning = containerEl.createDiv({ attr: { role: 'alert' } })
-  const composer = containerEl.createDiv({ cls: 'ai-chat__composer' })
-  const input = composer.createEl('textarea', { cls: 'ai-chat__input' })
-  const chips = composer.createDiv()
-  const bar = composer.createDiv({ cls: 'ai-chat__toolbar' })
-  const label = bar.createSpan()
-  function displayHost() {
-    const agent = chatAgentName(host)
-    label.textContent = agent
-    input.placeholder = t('aiChat.message', 'Message {agent}', { agent })
-  }
-  displayHost()
+  const missingImage = containerEl.createDiv()
   const images = new Map<string, Extract<ChatAttachment, { kind: 'image' }>>()
   const notes = new Map<string, Map<string, TAbstractFile>>()
-  const mentions = new ChatMentionMenu(composer, {
-    app, recordsFolder: () => plugin.pathManager.getLogDataPath?.() ?? '',
-    write: (from, text) => input.setRangeText(text, from, input.selectionStart, 'end'),
-    attach: note => {
-      const found = app.vault.getAbstractFileByPath(note.path)
-      if (!found) return
-      notes.set('', (notes.get('') ?? new Map<string, TAbstractFile>()).set(note.path, found))
-      edit({ notes: [...view?.draft?.notes ?? [], note] })
-    },
-  })
-  input.addEventListener('keydown', event => {
-    if (mentions.handleKey(event)) event.preventDefault()
-    else if (event.key === 'Enter' && !event.isComposing && !event.shiftKey) {
-      event.preventDefault()
-      submit()
+  let view: ConversationRecord | undefined
+  let pending: string | undefined
+  let off: (() => void) | undefined
+  let readOnly = false
+  let unsaved = false
+  let failed = false
+  let disposed = false
+  const compatible = (conversation: ChatConversation) =>
+    typeof conversation.coordinatorSettings === 'function' && typeof conversation.commandList === 'function'
+  function disconnected() {
+    const session = link && !link.deleted ? resolve(link.id, undefined, 'read')?.sessionId : undefined
+    return localChat(host, undefined, session ?? undefined, {
+      cwd: manager?.getSessionHistory()?.folder ?? '', commandStore: new ChatCommandStore(app),
+    })
+  }
+  let local = disconnected()
+  function connection(): ChatConnectionState {
+    const phase = chat?.phase
+    if (phase?.kind === 'opening' || (phase?.kind === 'setup' && phase.checking)) return { kind: 'connecting' }
+    if (phase?.kind === 'signIn') return { kind: 'signIn' }
+    if (phase?.kind === 'working' || phase?.kind === 'idle') return { kind: 'connected' }
+    const source = chat ?? local
+    return {
+      kind: failed || phase?.kind === 'interrupted' || phase?.kind === 'setup' ? 'failed' : 'disconnected',
+      connect: () => {
+        if (disposed || readOnly || !current() || source !== (chat ?? local) || pending) return
+        if (!link && (!resolve('') || !remember({ path, subjectId, host, id: crypto.randomUUID() }))) return fail()
+        if (!link) return
+        const target = resolve(link.id)
+        if (!target) return fail(t('aiChat.unsent.destinationUnknown'))
+        open(target)
+        for (const notify of windows) if (notify !== refresh) notify(link.id)
+      },
     }
-  })
-  input.addEventListener('blur', () => mentions.close())
+  }
+  function options(): ChatComposerOptions {
+    return {
+      app, settings: plugin.settings, hosts: [host], catalog: manager?.getModelCatalog?.(),
+      conversation: chat ?? local, connection: connection(), isOver: false, readOnly, manualQueue: true,
+      recordsFolder: () => plugin.pathManager.getLogDataPath?.() ?? '',
+      onOpenNewTab: () => {}, onDraft: edit, onSend: submit,
+      beforeStop: () => { pending = undefined },
+    }
+  }
+  const composer = new ChatComposer(containerEl, options())
+  function renderComposer() {
+    composer.setOptions(options())
+    const stop = status.querySelector('button')
+    if (stop && busy) {
+      const { text, attachments } = composer.draft
+      stop.hidden = !text.trim() && !attachments.length
+      stop.disabled = readOnly
+    }
+  }
+  function restoredDraft() {
+    const image = images.get('')
+    const attachments: ChatAttachment[] = [...view?.draft?.notes ?? []]
+    if (image && view?.draft?.needsImage) attachments.push(image)
+    return { text: view?.draft?.text ?? '', attachments }
+  }
   function imageButton(parent: HTMLElement, id: string) {
     const picker = parent.createEl('input', { type: 'file', attr: { hidden: '', accept: 'image/*' } })
     textButton(parent, images.get(id)?.name ?? t('aiChat.addImage'), () => { picker.value = ''; picker.click() })
     picker.addEventListener('change', () => {
       const image = picker.files?.[0]
-      if (!image?.type.startsWith('image/') || send.disabled || !current()) return
+      if (!image?.type.startsWith('image/') || readOnly || !current()) return
       if (image.size > 5 * 1024 * 1024) { showWarning(t('aiChat.imageTooLarge', '', { name: image.name })); return }
+      if (pending === id) pending = undefined
       const reader = new FileReader()
       const before = view
       reader.onload = () => {
-        if (!current() || send.disabled || before !== view || !parent.contains(picker) || typeof reader.result !== 'string') return
+        if (!current() || readOnly || before !== view || !parent.contains(picker) || typeof reader.result !== 'string') return
         images.set(id, { kind: 'image', name: image.name, mimeType: image.type, data: reader.result.split(',')[1] })
-        if (!id) edit({ needsImage: true })
-        else if (view) show({ status: 'editable', view })
+        if (view) show({ status: 'editable', view })
       }
       reader.readAsDataURL(image)
     })
   }
-  imageButton(bar, '')
-  const send = textButton(bar, t('aiChat.send'), submit, 'mod-cta')
-  let view: ConversationRecord | undefined
-  let pending: string | undefined
-  let off: (() => void) | undefined
   function updateHint() {
     hint.hidden = log.hasChildNodes() || status.hasChildNodes() || rows.hasChildNodes() ||
       warning.hasChildNodes() || archive.hasChildNodes() || !!link?.sessionId ||
@@ -168,7 +197,8 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
   function fail(message = t('aiChat.unsent.notSaved')) {
     pending = undefined
     showWarning(message)
-    input.readOnly = send.disabled = true
+    readOnly = true
+    renderComposer()
   }
   function showPrevious() {
     archive.empty()
@@ -200,7 +230,7 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
   }
   function offerChoice(parent: HTMLElement, before: Link) {
     const select = (fresh: boolean) => {
-      if (!mounted() || link !== before || !containerEl.contains(parent) || input.value !== (view?.draft?.text ?? '')) return
+      if (!mounted() || link !== before || !containerEl.contains(parent) || composer.draft.text !== (view?.draft?.text ?? '')) return
       const ai = enabled() ? host : replyOnlyHost(plugin.settings)
       if (ai !== 'claude' && ai !== 'codex') return
       if (!fresh && !resolve(before.id, undefined, 'resume')) {
@@ -229,21 +259,18 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
   function show(result: ConversationResult, keepInput = false) {
     if (result.status !== 'cleared' && result.status !== 'missing' && !('view' in result)) { fail(); return false }
     view = 'view' in result ? result.view : undefined
-    if (!keepInput && input.value !== (view?.draft?.text ?? '')) input.value = view?.draft?.text ?? ''
-    chips.empty()
-    if (view?.draft?.needsImage) textButton(chips, images.get('')?.name ?? t('aiChat.unsent.attachAgain'), () => {
-      images.delete('')
-      edit({ needsImage: false })
-    })
-    for (const note of view?.draft?.notes ?? []) textButton(chips, note.path + ' ×', () =>
-      edit({ notes: view?.draft?.notes?.filter(other => other.path !== note.path) }))
+    if (!keepInput) composer.replaceDraft(restoredDraft())
+    missingImage.empty()
+    if (view?.draft?.needsImage && !images.has('')) {
+      textButton(missingImage, t('aiChat.unsent.attachAgain'), () => edit(true))
+    }
     for (const id of new Set([...images.keys(), ...notes.keys()])) if (id && !view?.rows.some(row => row.id === id)) {
       images.delete(id)
       notes.delete(id)
     }
     rows.empty()
     warning.empty()
-    input.readOnly = send.disabled = false
+    readOnly = false
     if (!resolve(link?.id ?? '') || result.status === 'targetChanged') fail(t('aiChat.unsent.destinationUnknown'))
     if (link && !enabled()) {
       fail(t('aiChat.chooseEnabledAgent'))
@@ -254,14 +281,18 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
       if (!keepInput) textButton(rows, t('aiChat.takeOver'), () => publish(store.takeOver(result.view)))
     }
     if (keepInput) fail()
-    log.querySelectorAll<HTMLButtonElement>('.ai-chat__permission button').forEach(button => { button.disabled = send.disabled })
+    if (chat && !compatible(chat) && !readOnly) fail(t('projectConversation.reload'))
+    renderComposer()
+    const remove = missingImage.querySelector('button')
+    if (remove) remove.disabled = readOnly
+    log.querySelectorAll<HTMLButtonElement>('.ai-chat__permission button').forEach(button => { button.disabled = readOnly })
     drawRows()
-    return !send.disabled
+    return !readOnly
   }
   function drawRows() {
     rows.querySelectorAll('.ai-chat__item').forEach(el => el.remove())
     if (chat?.phase.kind === 'working' && warning.textContent === t('aiChat.unsent.projectOnHold')) warning.empty()
-    if (!send.disabled && chat?.phase.kind !== 'working' && view?.rows.some(row => row.state === 'unconfirmed') &&
+    if (!readOnly && chat?.phase.kind !== 'working' && view?.rows.some(row => row.state === 'unconfirmed') &&
         view.rows.some(row => row.state === 'waiting')) showWarning(t('aiChat.unsent.projectOnHold'))
     for (const row of view?.rows ?? []) {
       const el = rows.createDiv({ cls: 'ai-chat__item' })
@@ -274,7 +305,7 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
       el.createSpan({ text: resend ? t('aiChat.unsent.unconfirmed') : t('aiChat.held') })
       for (const note of row.notes ?? []) {
         const attached = notes.get(row.id)?.get(note.path)
-        if (send.disabled || (attached && attached === app.vault.getAbstractFileByPath(note.path))) {
+        if (readOnly || (attached && attached === app.vault.getAbstractFileByPath(note.path))) {
           el.createSpan({ text: note.path })
           continue
         }
@@ -283,14 +314,14 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
           const found = app.vault.getAbstractFileByPath(note.path)
           if (!(found instanceof (note.folder ? TFolder : TFile))) return
           void showConfirmModal(app, { title, message: row.text + '\n' + note.path }).then(ok => {
-            if (!ok || send.disabled || !view?.rows.includes(row) || !rows.contains(button) ||
+            if (!ok || readOnly || !view?.rows.includes(row) || !rows.contains(button) ||
                 !current() || app.vault.getAbstractFileByPath(note.path) !== found) return
             notes.set(row.id, (notes.get(row.id) ?? new Map<string, TAbstractFile>()).set(note.path, found))
             show({ status: 'editable', view })
           })
         })
       }
-      if (send.disabled) continue
+      if (readOnly) continue
       if (row.needsImage) imageButton(el, row.id)
       textButton(el, resend ? t('aiChat.unsent.resend') : t('aiChat.sendNow'), () => start(row.id))
       textButton(el, t('aiChat.unsent.discardConfirm'), () => {
@@ -303,23 +334,35 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     }
     updateHint()
   }
-  input.addEventListener('input', () => {
-    edit({})
-    if (!input.readOnly) mentions.update(input.value.slice(0, input.selectionStart))
-  })
-  function edit(change: Partial<ConversationDraft>) {
-    if (input.readOnly) return
-    const draft = { ...view?.draft, ...change, text: input.value }
+  function edit(removeMissing = false) {
+    if (readOnly || disposed || !current()) return
+    const { text, attachments } = composer.draft
+    const image = attachments.find(item => item.kind === 'image')
+    const needsImage = !!image || (!removeMissing && !images.has('') && !!view?.draft?.needsImage)
+    if (image) images.set('', image)
+    else images.delete('')
+    const files = new Map<string, TAbstractFile>()
+    for (const note of attachments) {
+      if (note.kind !== 'note') continue
+      const known = view?.draft?.notes?.some(old => old.path === note.path)
+      const file = known ? notes.get('')?.get(note.path) : app.vault.getAbstractFileByPath(note.path)
+      if (file) files.set(note.path, file)
+    }
+    notes.set('', files)
+    const draft = { text, attachments, needsImage }
     const thread = view ? undefined : threads()[0]
     const result = view ? store.edit(view, draft) : store.reserve(subjectId, draft, thread?.id, thread ? undefined : link?.id)
-    if (result.status !== 'editable' && result.status !== 'cleared') return fail()
+    if (result.status !== 'editable' && result.status !== 'cleared') {
+      unsaved = true
+      return fail()
+    }
     if (result.status === 'editable' && link?.id !== result.view.target.chatId) {
       if (!remember({ path, subjectId, host, id: result.view.target.chatId })) return fail()
     }
     publish(result)
   }
   function submit() {
-    if (send.disabled || !view?.draft || (!view.draft.text.trim() && !view.draft.needsImage && !view.draft.notes)) return
+    if (readOnly || !current() || disposed || !view?.draft || (!view.draft.text.trim() && !view.draft.needsImage && !view.draft.notes)) return false
     const result = store.enqueue(view)
     if (result.status === 'editable') {
       const id = result.view.rows[result.view.rows.length - 1].id
@@ -330,9 +373,10 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
       images.delete('')
       notes.delete('')
     }
-    if (!publish(result) || result.status !== 'editable') return
+    if (!publish(result) || result.status !== 'editable') return false
     if (result.view.rows.length === 1 && chat?.phase.kind !== 'working') start(result.view.rows[0].id)
-    input.focus()
+    composer.focus()
+    return true
   }
   function ready(rowId: string) {
     const row = view?.rows.find(item => item.id === rowId)
@@ -343,14 +387,14 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     }
     if (row.notes?.some(note => !notes.get(rowId)?.has(note.path) ||
         notes.get(rowId)?.get(note.path) !== app.vault.getAbstractFileByPath(note.path))) {
-      if (view && !send.disabled) show({ status: 'editable', view })
+      if (view && !readOnly) show({ status: 'editable', view })
       showWarning(t('aiChat.unsent.attachmentsUnknown'))
       return false
     }
     return true
   }
   function start(rowId: string) {
-    if (pending || !link || !view || send.disabled || chat?.phase.kind === 'working') return
+    if (pending || !link || !view || readOnly || chat?.phase.kind === 'working') return
     const target = resolve(link.id)
     if (!ready(rowId)) return
     if (!target) return fail(t('aiChat.unsent.destinationUnknown'))
@@ -358,17 +402,26 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
       showWarning(t('aiChat.unsent.projectOnHold'))
       return
     }
+    open(target, rowId)
+  }
+  function open(target: ConversationTarget, rowId?: string) {
+    if (!link) return
     let next: ChatConversation | undefined
     try { next = manager?.openCoordinator({ id: link.id, project: path, host, sessionId: target.sessionId ?? undefined }) }
     catch { next = undefined }
+    failed = !next
     if (!next) {
+      renderComposer()
       showWarning(t('aiChat.unsent.resumeFailed'))
       if (target.sessionId) offerChoice(warning, link)
       return
     }
+    if (!compatible(next)) return fail(t('projectConversation.reload'))
+    const settings = !chat || chat.phase.kind === 'ended' ? (chat ?? local).pendingSettings : undefined
     pending = rowId
     off?.()
     chat = next
+    if (settings?.model !== undefined || settings?.thought_level !== undefined) next.setWantedSettings(settings)
     off = next.onChange(draw)
     draw()
   }
@@ -393,17 +446,17 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
       const action = t(option.kind === 'allow_once' ? 'aiChat.permission.allow' : 'aiChat.permission.reject')
       const detail = permissionText(option, item.options)
       const choice = textButton(card, !detail || detail === action ? action : action + ' · ' + detail, () => {
-        if (!run || !view || send.disabled || !log.contains(card) || chat !== active || active.phase.kind !== 'working' ||
+        if (!run || !view || readOnly || !log.contains(card) || chat !== active || active.phase.kind !== 'working' ||
             !active.items.includes(item) || JSON.stringify(item) !== snapshot || !sessionId || active.sessionId !== sessionId ||
             manager?.getRun(id) !== run || manager.getConversation(id) !== active || run.sessionId !== sessionId ||
             link?.id !== id || view.target.chatId !== id || resolve(id)?.sessionId !== sessionId) return
         const latest = store.open(id)
         if (latest.status !== 'editable' || latest.view.revision !== view.revision) return fail()
-        if (!show(latest, input.value !== (view.draft?.text ?? ''))) return
+        if (!show(latest, composer.draft.text !== (view.draft?.text ?? ''))) return
         card.empty()
         active.answer(item.id, option.optionId)
       })
-      choice.disabled = send.disabled
+      choice.disabled = readOnly
     }
     return card
   }
@@ -418,7 +471,8 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     }
   }
   function draw() {
-    if (!mounted()) return
+    if (!mounted() || disposed) return
+    renderComposer()
     const follow = nearEnd()
     const items = (chat?.items.length ? chat.items : past).filter(item =>
       item.kind === 'user' || item.kind === 'reply' || item.kind === 'notice' || item.kind === 'permission')
@@ -475,10 +529,11 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
       busy = { chat, kind: phase.kind }
       status.createSpan({ text: t(phase.kind === 'opening' ? 'aiChat.opening' : 'aiChat.working', '', { agent: chatAgentName(host) }) })
       const stop = textButton(status, t('aiChat.stop'), () => {
-        if (!mounted() || !status.contains(stop)) return
+        if (readOnly || !current() || !status.contains(stop)) return
         pending = undefined
         chat?.stopReply()
       })
+      renderComposer()
     } else {
       const row = pending
       pending = undefined
@@ -487,19 +542,40 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
       if (phase.kind === 'interrupted') {
         status.createDiv({ text: t(row ? 'aiChat.unsent.resumeFailed' : view?.rows.some(r => r.state === 'unconfirmed')
           ? 'aiChat.unsent.interruptedDelivery' : 'aiChat.interrupted.cause') })
-        if (link && !send.disabled && threads().length) offerChoice(status, link)
+        if (link && !readOnly && threads().length) offerChoice(status, link)
       }
-      if (phase.kind === 'idle' && row && view && ready(row)) void deliver(chat, row, store.prepare(view, row, images.has(row)))
+      if (phase.kind === 'idle' && row && view && !readOnly && current() && ready(row) && settingsReady(chat, row)) {
+        void deliver(chat, row, store.prepare(view, row, images.has(row)))
+      }
     }
     updateHint()
     if (follow) messages.scrollTop = messages.scrollHeight
+  }
+  function settingsReady(active: ChatConversation, rowId: string) {
+    const state = active.coordinatorSettings()
+    if (state === 'ready') return true
+    if (state === 'pending') {
+      pending = rowId
+      status.createSpan({ text: t('projectConversation.applying') })
+      textButton(status, t('aiChat.cancel'), () => {
+        if (pending !== rowId || active !== chat) return
+        pending = undefined
+        draw()
+      })
+    } else {
+      showWarning(state === 'mode' ? t('aiChat.permissions.unconfirmed') :
+        state === 'thought_level' ? t('aiChat.notice.effortUnavailable') :
+        state === 'model' ? t('projectConversation.modelUnconfirmed') : t('aiChat.unsent.resumeFailed'))
+    }
+    return false
   }
   async function deliver(active: ChatConversation, rowId: string, result: ConversationResult) {
     const image = images.get(rowId)
     while (result.status === 'confirmHistory' || result.status === 'warnDuplicate') {
       const title = result.status === 'warnDuplicate' ? deliveryWarning() : t('aiChat.historyChanged')
       if (!await showConfirmModal(app, { title, message: view?.rows.find(row => row.id === rowId)?.text ?? '' })) return
-      if (!current() || chat !== active || active.phase.kind !== 'idle' || image !== images.get(rowId) || !ready(rowId)) return
+      if (disposed || readOnly || !current() || chat !== active || active.phase.kind !== 'idle' ||
+          image !== images.get(rowId) || !ready(rowId) || !settingsReady(active, rowId)) return
       result = result.confirm()
     }
     if (result.status !== 'prepared') return fail(t('aiChat.unsent.prepareFailed'))
@@ -531,7 +607,6 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
   } else {
     show(link ? store.open(link.id) : { status: 'missing' })
   }
-  let unsaved = false
   function refresh(chatId: string) {
     try { reload(chatId) } catch { fail() }
   }
@@ -539,23 +614,24 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     if (!mounted()) return
     const saved = lookup()
     if (!saved || saved.id !== chatId) return
+    pending = undefined
     const switched = link?.deleted || saved.subjectId !== subjectId
     if (!switched && saved.host !== host) return
     const active = manager?.getConversation(chatId)
     link = saved
     subjectId = saved.subjectId
-    unsaved ||= input.value !== (view?.draft?.text ?? '')
+    unsaved ||= composer.draft.text !== (view?.draft?.text ?? '')
     if (switched) {
       host = saved.host
-      displayHost()
       chat = active
+      local = disconnected()
+      failed = false
       past = []
       images.clear()
       notes.clear()
-      pending = undefined
       showPrevious()
     }
-    const readOnly = !switched && input.readOnly
+    const wasReadOnly = !switched && readOnly
     const latest = store.open(chatId)
     if (latest.status === 'elsewhere') { images.clear(); notes.clear() }
     show(latest, unsaved)
@@ -563,17 +639,28 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
       void historyFor(saved.sessionId).then(items => { if (link?.id === chatId) { past = items; draw() } })
     }
     if (switched || active !== chat) {
-      pending = undefined
       off?.()
       chat = active
-      off = chat?.onChange(draw)
+      off = (chat ?? local).onChange(draw)
       draw()
     }
-    if (!unsaved && readOnly && latest.status === 'missing') fail(t('aiChat.unsent.readOnly'))
+    if (!unsaved && wasReadOnly && latest.status === 'missing') fail(t('aiChat.unsent.readOnly'))
   }
   windows.add(refresh)
   const unsubscribe = store.onReceipt(id => { if (id === link?.id) refresh(id) })
-  off = chat?.onChange(draw)
+  off = (chat ?? local).onChange(draw)
   draw()
-  return { containerEl, dispose() { windows.delete(refresh); unsubscribe(); off?.(); trim(0); store.close() } }
+  return {
+    containerEl,
+    dispose() {
+      disposed = true
+      pending = undefined
+      composer.destroy()
+      windows.delete(refresh)
+      unsubscribe()
+      off?.()
+      trim(0)
+      store.close()
+    },
+  }
 }

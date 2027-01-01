@@ -716,6 +716,51 @@ export class ChatConversation {
     return this.entry(draft)?.source === 'user'
   }
 
+  // Project sends live outside this conversation's queue. Keep the last explicit
+  // choices separate from wantedSettings, which also follows agent notifications.
+  private coordinatorChoices?: Map<ChatSettingCategory, { value: string; refused?: boolean }>
+
+  private chooseForCoordinator(category: ChatSettingCategory, value: string): void {
+    if (!this.deps.coordinatorCurrent) return
+    if (!value) this.coordinatorChoices?.delete(category)
+    else (this.coordinatorChoices ??= new Map()).set(category, { value })
+  }
+
+  private rememberCoordinatorModel(pick: ChatModelSelection): void {
+    if (!this.deps.coordinatorCurrent || pick.fromDefaults) return
+    if (pick.model !== undefined && (!pick.modelSource || pick.modelSource === 'explicit')) {
+      this.chooseForCoordinator('model', pick.model)
+    }
+    if (pick.thought_level !== undefined && (!pick.effortSource || pick.effortSource === 'explicit')) {
+      this.chooseForCoordinator('thought_level', pick.thought_level)
+    }
+  }
+
+  private coordinatorWrite(client: AcpClient, id: string) {
+    const category = this.coordinatorChoices && client.configOptions.find(option => option.id === id)?.category
+    return category === 'model' || category === 'thought_level' ? this.coordinatorChoices?.get(category) : undefined
+  }
+
+  /** Check synchronously before ConversationStore marks a row unconfirmed. */
+  coordinatorSettings(): 'ready' | 'pending' | 'disconnected' | ChatSettingCategory {
+    const { client } = this
+    if (!this.deps.coordinatorCurrent || !client?.isRunning || !this.sessionId ||
+        client.currentSessionId !== this.sessionId || this.ended) return 'disconnected'
+    if (this.changingMode) {
+      this.changingMode.recheck?.()
+      return 'pending'
+    }
+    if (this.modeUnconfirmed || this.coordinatorChoices?.get('mode')?.refused) return 'mode'
+    if (this.recoveryModel === null) return 'model'
+    if (this.changingModel || this.modelPending || this.settingReports.size || this.permissionChange?.kind === 'pending') return 'pending'
+    if (!this.coordinatorChoices) return 'ready'
+    for (const [category, choice] of this.coordinatorChoices) {
+      const option = client.configOptions.find(item => item.category === category)
+      if (choice.refused || option?.type !== 'select' || option.currentValue !== choice.value) return category
+    }
+    return 'ready'
+  }
+
   /** ConversationStore owns waiting lines. Only a receipt puts one in the run history. */
   sendCoordinator(draft: ChatDraft, received: () => void): boolean {
     if (this.ended || this.phase_.kind !== 'idle' || !this.client?.isRunning || !this.sessionId ||
@@ -1065,6 +1110,7 @@ export class ChatConversation {
 
   /** An omitted model keeps the pending one. An empty model explicitly clears it. */
   setWantedSettings({ model, thought_level, modelSource, effortSource, fromDefaults }: ChatModelSelection): void {
+    this.rememberCoordinatorModel({ model, thought_level, modelSource, effortSource, fromDefaults })
     const previous = this.pendingSettings
     const source = fromDefaults ? 'saved' : 'explicit'
     this.modelPending = {
@@ -1125,6 +1171,7 @@ export class ChatConversation {
     // As in setOption, permission writes can overlap only on an open session.
     if (this.deps.isReplyOnly || !client.currentSessionId) return client.setConfigOption(id, value)
     let mode: string | undefined
+    const choice = this.coordinatorWrite(client, id)
     const request = client.setConfigOption(id, value, (reported) => { mode = reported })
     // A refusal has no snapshot. The original request still reports the error to its caller.
     const report = request.then(() => mode ?? null, () => undefined)
@@ -1133,6 +1180,9 @@ export class ChatConversation {
     if (this.openingMode?.explicit) this.openingMode.reports?.push(report)
     try {
       await request
+    } catch (error) {
+      if (choice) choice.refused = true
+      throw error
     } finally {
       this.settingReports.delete(report)
     }
@@ -1141,6 +1191,9 @@ export class ChatConversation {
   async setOption(id: string, value: string): Promise<void> {
     const option = this.options_.find((candidate) => candidate.id === id)
     if (option === MANUAL_MODE_OPTION || (option?.category === 'mode' && this.deps.isReplyOnly)) return
+    if (option?.category === 'mode' || option?.category === 'model' || option?.category === 'thought_level') {
+      this.chooseForCoordinator(option.category, value)
+    }
     if (option?.category === 'model' && this.needsModelConfirmation) {
       if (choicesOf(option).some((choice) => choice.value === value)) this.setWantedSettings(this.recoverySelection(value))
       return
@@ -1176,6 +1229,7 @@ export class ChatConversation {
     }
     try {
       if (client) await this.setOtherOption(client, id, value)
+      if (this.deps.coordinatorCurrent && this.client !== client) return
       // Kept for when the agent has to be started again.
       const category = option?.category
       if (category === 'model' || category === 'thought_level' || category === 'mode') {
@@ -1224,6 +1278,8 @@ export class ChatConversation {
       }
       if (refused) pick.outcome = 'refused'
       if (this.changingMode !== pick) return
+      const choice = this.coordinatorChoices?.get('mode')
+      if (choice) choice.refused = true
       if (refused && this.host === 'claude' && value === 'default' && this.openingMode === pick && !rechecking) {
         this.manualRefusal = 'refused'
       }
@@ -1310,6 +1366,7 @@ export class ChatConversation {
       // With no message, a later choice or a new connection can make the check unnecessary.
       if (!this.modeUnconfirmed && this.phase_.kind === 'idle' && !this.queue_.length) {
         pick.recheck = () => { void verify() }
+        if (this.deps.coordinatorCurrent) this.changed()
       } else await verify()
       return
     }
@@ -2186,6 +2243,7 @@ export class ChatConversation {
   }
 
   private leaveClient(): void {
+    this.coordinatorChoices = undefined
     if (this.handing.size) {
       this.queue_ = this.queue_.map(draft => this.handing.get(draft.id) === 'pending'
         ? { ...draft, isHeld: true, deliveryWarning: deliveryWarning() } : draft)
