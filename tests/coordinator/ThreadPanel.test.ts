@@ -272,3 +272,12 @@ test('restores the chosen fold after focus leaves an automatically opened review
   dispose.update(moved)
   expect(review().open).toBe(false)
 })
+
+test('refresh keeps focus on the same group heading and leaves its fold unchanged', () => {
+  const { dispose } = render()
+  const review = () => document.querySelector<HTMLDetailsElement>('.tc-threads__resting')!
+  review().querySelector('summary')!.focus()
+  dispose.update({ groups: { ...groups, pinned: [] }, waiting: 2 })
+  expect(document.activeElement).toBe(review().querySelector('summary'))
+  expect(review().open).toBe(false)
+})

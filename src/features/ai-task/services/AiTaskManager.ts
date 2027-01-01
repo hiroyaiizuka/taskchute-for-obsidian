@@ -2692,13 +2692,32 @@ export class AiTaskManager {
     return this.original(owner)
   }
 
+  rememberCheckedQueue(chat: ChatConversation): void {
+    const thread = this.resumedOrigins.get(chat)?.thread
+    if (!thread?.task || thread.bot || !chat.queue.length) return
+    const copy = this.copyOf({ runId: thread.id, sessionId: thread.sessionId })
+    const source = copy && this.sources.get(copyKey(copy.owner))
+    if (copy?.place && source?.thread === thread && chat.deliveries.some(row => chat.transferredFrom(row) === source.chat &&
+        copy.rows.some(saved => saved.id === row.id && saved.attempt === row.attempt && saved.taskPrompt === false))) {
+      this.deps.chatThreads?.rememberCard(thread, this.issuedCardKey(copy.owner, thread, copy.place))
+    }
+  }
+
   private original(owner: Owner, closed = false): boolean {
     if (owner.surface !== 'right' || owner.bot !== undefined) return false
     const deferred = this.deferredCards.get(copyKey(owner))
     if (deferred && (!owner.taskPath || this.deps.chatThreads?.find(owner.host, owner.sessionId) !== deferred)) return false
-    if (owner.taskPath) {
-      const file = this.deps.app.vault.getAbstractFileByPath?.(owner.taskPath)
-      if (!(file instanceof TFile) || !owner.taskId || this.readTaskId(file) !== owner.taskId) return false
+    const thread = this.deps.chatThreads?.find(owner.host, owner.sessionId)
+    const origin = closed && thread?.checkedCard && this.recoveryFolders.get(thread)
+    const file = owner.taskPath && this.deps.app.vault.getAbstractFileByPath?.(owner.taskPath)
+    const noteId = file instanceof TFile ? this.readTaskId(file) : undefined
+    const detached = origin && owner.taskPath && owner.taskId && origin.folder === this.getVaultBasePath() &&
+      thread.host === owner.host && thread.sessionId === owner.sessionId &&
+      thread.checkedCard === this.issuedCardKey(owner, thread, origin) && (file === null || (noteId && noteId !== owner.taskId)) &&
+      this.deps.listTaskNotes?.().every(note => this.readTaskId(note) !== owner.taskId) &&
+      !this.isHeldByAnotherNote({ taskPath: owner.taskPath, taskId: owner.taskId })
+    if (owner.taskPath && !detached) {
+      if (!(file instanceof TFile) || !owner.taskId || noteId !== owner.taskId) return false
       const meta = this.deps.app.metadataCache.getFileCache(file)?.frontmatter
       // A ready index can also point to a replacement with identical metadata.
       if (deferred || closed) {
@@ -2715,7 +2734,6 @@ export class AiTaskManager {
       if (this.chatOriginOf(file, meta).bot !== owner.bot) return false
     }
     if (!owner.sessionId) return !owner.taskPath
-    const thread = this.deps.chatThreads?.find(owner.host, owner.sessionId)
     if (this.deps.chatThreads && (!thread || thread.id !== owner.runId || thread.project !== owner.project ||
         thread.task !== owner.taskPath || thread.bot !== owner.bot)) return false
     return this.deps.sessionState?.matchesThread?.(owner) === true
@@ -2875,6 +2893,12 @@ export class AiTaskManager {
     const left = past ? undefined : this.leftOf(runId)
     const leftRows = left?.rows.map(withNumber) ?? []
     const saved = entry && 'owner' in entry ? entry : undefined
+    // Closing a checked chat can leave the exact transferred rows in their original copy.
+    if (past && saved && thread?.checkedCard && !this.original(saved.owner) && !draft && !written && !pending && !chat.undeliveredEach[0] &&
+        chat.queue.length && this.original(saved.owner, true) && chat.queue.every(d => bound(chat, d)) &&
+        identified(chat)?.every(r => (r.handed && r.evidence === 'received') || (chat.transferredFrom(r) &&
+          saved.rows.some(row => row.id === r.id && row.attempt === r.attempt && row.text === r.text &&
+            row.hasImage === (r.images > 0) && (row.evidence === 'unknown' || !r.handed))))) return 'saved'
     // A chat sent from the copy of a task's chat has no task of its own: the copy has.
     const card = saved?.owner ?? left?.owner
     if (card && !past) owner = { ...owner, taskPath: card.taskPath, taskId: card.taskId }
@@ -3197,15 +3221,17 @@ export class AiTaskManager {
   private readonly keptWaiting = new WeakMap<ChatConversation, string>()
 
   /** Obsidian can end without a word: what waits is on this device as soon as it is another, or its AI is about to get it. */
-  private keepWaiting({ chat, record }: InternalRun): void {
+  private keepWaiting({ chat, record }: InternalRun): boolean | undefined {
     if (record.origin?.role === 'coordinator' || !chat || this.disposed || this.isLeaving) return
     const now = JSON.stringify([(record.origin?.bot ? chat.waitingForSave(true) : chat.waiting).map(({ id, isUnknown, shown }) => [id, isUnknown, shown]), chat.queue.some(({ isHeld }) => isHeld), chat.mayBeUnknown, chat.sessionId])
     if (now === (this.keptWaiting.get(chat) ?? '[[],false,true]')) return
     this.keptWaiting.set(chat, now)
-    if (this.persistSessionStateNow()) this.leaveOldNumber(chat)
+    const saved = this.persistSessionStateNow()
+    if (saved) this.leaveOldNumber(chat)
     else if (!this.closedRuns.has(record.id) && !this.pendingClose.has(record.id) && chat.queue.some(({ isHeld }) => isHeld)) {
       new Notice(t('aiChat.unsent.notSaved', 'Not saved. Copy your text before leaving this pane.'))
     }
+    return saved && !!this.deps.sessionState
   }
 
   /** A chat that its AI had nothing of goes on under another number. What it took along is saved with that, and is in no copy of the one before. */
@@ -3658,7 +3684,14 @@ export class AiTaskManager {
         sessionId: internal.record.sessionId,
         onWaiting: () => this.keepWaiting(internal),
       })
-      internal.chat.showEvents(internal.record.events, internal.record.undelivered, internal.record.requestHeld, internal.record.waiting)
+      const { events, waiting, origin, undelivered, requestHeld, taskPath, host, sessionId } = internal.record
+      // A crash during preparation left a provisional line as well as the actionable Bot row.
+      const last = events.at(-1)
+      const row = waiting?.[0]
+      const queued = !taskPath && !undelivered && row?.shown && row.evidence === 'notDelivered' &&
+        last?.kind === 'user-text' && !last.request && row.text === last.text &&
+        (origin?.bot ?? this.deps.chatThreads?.find(host, sessionId)?.bot)
+      internal.chat.showEvents(queued ? events.slice(0, -1) : events, undelivered, requestHeld, waiting)
       internal.chat.onChange(() => this.keepWaiting(internal))
     }
     return internal.chat
