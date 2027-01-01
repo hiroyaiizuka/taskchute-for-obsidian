@@ -35,6 +35,7 @@ import { ChatQuota } from './ChatQuota'
 import { AcpSetupModal } from '../setup/AcpSetupModal'
 import { FoldedProjects } from './foldedProjects'
 import { interruptedCard, setupCard, signInCard, type ChatCardHost } from './ChatCards'
+import { startingMode } from './chatModeText'
 import { localChat, type LocalChat } from './LocalChat'
 import { ChatComposer } from './ChatComposer'
 import { chatModelDefaults, type ChatModelSelection } from './ChatModelPicker'
@@ -2288,6 +2289,7 @@ export class ChatView extends ItemView {
     }
     tab.initialTab = undefined
     if (pane.chatTab === tab) pane.fill(tab, { kind: 'run', runId: record.id, record }, chat)
+    if (local.submitted.length || chat.phase.kind === 'opening') chat.promisedMode = startingMode(chat.host)
     for (const sent of local.submitted) pane.submitRight(tab, chat, sent)
     tab.title = titleOf(record.taskName, chat)
     pane.draw()

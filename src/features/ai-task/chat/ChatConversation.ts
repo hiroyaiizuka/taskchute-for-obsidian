@@ -31,7 +31,8 @@ import type { AiStreamEvent, AiTaskHost, Waiting } from '../types'
 import { RUN_ID_ENV } from '../services/AiRunEnv'
 import type { AiRunExitOutcome, AiRunProcessHandle } from '../services/dispatchers/Dispatcher'
 import { ChatTranscript, addEvents, type ChatAttachment, type ChatItem } from './ChatTranscript'
-import { choicesOf, missingSettings, nextSetting, type ChatLaunchSettings, type ChatSettingCategory } from './chatLaunchSettings'
+import { choicesOf, missingSettings, nextSetting, type ChatChoice, type ChatLaunchSettings, type ChatSettingCategory } from './chatLaunchSettings'
+import { agentText, heldForPermission } from './chatWording'
 import { unseen } from './unseen'
 import { getCurrentLocale, t } from '@/i18n'
 
@@ -272,6 +273,8 @@ export class ChatConversation {
     injected: QueuedDraft[]; stopped?: true; failed?: true; isHeld?: true; noContinuation?: true
     received?: () => void
     userReceipt?: (attempt: Delivery) => void
+    /** Holds again for a message that is given anew after a sign-in. */
+    promisedMode?: ChatChoice
   } = { injected: [] }
   private commands_: readonly AvailableCommand[] | null = null
   private commandSession?: string
@@ -287,6 +290,8 @@ export class ChatConversation {
   // A rejected replacement cannot settle an earlier conflict on this connection.
   private needsModeCheck = false
   private modeUnconfirmed = false
+  /** The permission shown before there was an agent to ask. What was written under it is not handed over in another. */
+  promisedMode?: ChatChoice
   /** Answers of the questions that are open, by the item that shows them. */
   private readonly questions = new Map<number, (outcome: RequestPermissionOutcome) => void>()
   /** The history is on screen already while a conversation is opened again. */
@@ -572,6 +577,16 @@ export class ChatConversation {
     this.turn = { injected: [] }
     this.wasCutOff = false
     void this.open()
+  }
+
+  /** Why what was written under the promised permission waits: the agent is not in it. */
+  get brokenPromise(): string | undefined {
+    const promised = this.promisedMode
+    if (!promised || this.changingMode || this.modeUnconfirmed) return undefined
+    const mode = this.options_.find(({ category }) => category === 'mode')
+    if (mode?.currentValue === promised.value) return undefined
+    const actual = mode && choicesOf(mode).find(({ value }) => value === mode.currentValue)
+    return heldForPermission(promised.name, actual && agentText(actual.name))
   }
 
   get allowsEverything(): boolean {
@@ -1408,6 +1423,7 @@ export class ChatConversation {
     }
     if (option?.category === 'mode') {
       this.modeSelection++
+      this.promisedMode = this.turn.promisedMode = undefined
       delete this.turn.approvedMode
       this.modeForTask = undefined
       this.manualRefusal = value === 'plan' && this.notifiedPlan() ? 'checking' : undefined
@@ -1760,6 +1776,8 @@ export class ChatConversation {
     if (this.unsent) void this.run(this.unsent)
     else {
       this.setPhase({ kind: 'idle' })
+      // With nothing waiting, what is written next is written under the real permission.
+      if (!this.queue_.some(({ isHeld }) => !isHeld)) this.promisedMode = undefined
       this.sendNext()
     }
   }
@@ -2113,6 +2131,7 @@ export class ChatConversation {
 
   private askSignIn(error: AcpAuthRequiredError, stillSignedOut: boolean): void {
     this.given = null
+    this.promisedMode ??= this.turn.promisedMode
     if (this.deps.coordinatorCurrent) this.unsent = null
     // Only the first message of the turn is given again.
     this.holdInjected()
@@ -2211,6 +2230,12 @@ export class ChatConversation {
         this.setPhase({ kind: 'idle' })
         return
       }
+      const { brokenPromise } = this
+      if (brokenPromise) {
+        this.transcript.add({ kind: 'notice', tone: 'info', text: brokenPromise })
+        this.holdQueue()
+      } else this.turn.promisedMode = this.promisedMode
+      this.promisedMode = undefined
       // Preparing attachments or instructions can yield to another permission choice.
       if (this.changingMode || this.modeUnconfirmed || this.turn.isHeld) {
         if (this.unsent === draft) this.deferShown(draft, this.modeUnconfirmed || !!this.turn.isHeld)

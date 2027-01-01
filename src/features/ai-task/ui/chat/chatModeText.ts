@@ -1,11 +1,21 @@
 import { t, type ScopedKey, type Variables } from '@/i18n'
-import { getAcpAgent } from '@/features/ai-task/acp/acpAgents'
-import type { ChatChoice } from '@/features/ai-task/chat/chatLaunchSettings'
+import { defaultChatSessionArgs, getAcpAgent } from '@/features/ai-task/acp/acpAgents'
+import { chatLaunchSettings, type ChatChoice } from '@/features/ai-task/chat/chatLaunchSettings'
 import { agentText } from '@/features/ai-task/chat/chatWording'
 import type { AiTaskHost } from '@/features/ai-task/types'
 
 export function modeText(key: ScopedKey<'aiChat.permissions'>, fallback: string, vars?: Variables): string {
   return t(`aiChat.permissions.${key}`, fallback, vars)
+}
+
+/** What the agents call the modes a new chat starts in. */
+const STARTING_MODES: Readonly<Record<string, string>> = { auto: 'Auto', agent: 'Auto review' }
+
+/** The permission a new chat will ask its agent for; undefined for an agent that tells its own only once connected. */
+export function startingMode(host: AiTaskHost): ChatChoice | undefined {
+  const { mode } = chatLaunchSettings(host, defaultChatSessionArgs(host))
+  const name = mode && STARTING_MODES[mode]
+  return mode && name ? { value: mode, name: agentText(name) } : undefined
 }
 
 function fallbackDescription(host: AiTaskHost, value: string): string {

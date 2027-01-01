@@ -11,6 +11,7 @@
  *   CHAT_TABS_TRY="row:a, ~send, disk"   only this order
  *   CHAT_TABS_LOG=1        says how often each thing broke
  */
+import { defaultChatSessionArgs } from '@/features/ai-task/acp/acpAgents'
 import { ACTIONS, nameOf, type Step } from './chatTabs/chatTabsActions'
 import { everyOrder, orderOf, shortest } from './chatTabs/chatTabsOrders'
 import { run } from './chatTabs/chatTabsRules'
@@ -225,7 +226,7 @@ if (isAll) {
         if (fault === 'another AI') {
           const manager = world.manager!
           const start = manager.startAgentSession.bind(manager)
-          jest.spyOn(manager, 'startAgentSession').mockImplementationOnce((options) => start({ ...options, host: 'claude' }))
+          jest.spyOn(manager, 'startAgentSession').mockImplementationOnce((options) => start({ ...options, host: 'claude', extraArgs: defaultChatSessionArgs('claude') }))
         }
         if (fault === 'twice') {
           const prompt = AgentProcess.prototype.prompt

@@ -102,6 +102,10 @@ interface AcpPeerOptions {
   replyText?: string
   startInAuto?: boolean
   noAuto?: boolean
+  newWithoutMode?: boolean
+  ignoreMode?: boolean
+  images?: boolean
+  note?: Promise<string>
   loadInAuto?: boolean
   loadWithoutEdits?: boolean
   loadWithoutMode?: boolean
@@ -146,12 +150,14 @@ class FakeAcpPeer {
   constructor(readonly host: AiTaskHost, private readonly config: AcpPeerOptions) {
     this.holdNextConfig = config.firstConfig === 'hold'
     this.rejectNextConfig = config.firstConfig === 'refuse'
+    this.ignoreMode = !!config.ignoreMode
     this.options = initialOptionsFor(host)
     if (config.currentModelId && this.options) {
       this.options[0] = select('model', config.currentModelId, { [config.currentModelId]: config.currentModelId })
     }
     if (config.effort) this.options?.push(select('thought_level', 'low', { low: 'Low', high: 'High' }))
     const mode = this.options?.find((option) => option.category === 'mode')
+    if (config.newWithoutMode) this.options = this.options?.filter((option) => option !== mode)
     if (mode?.type === 'select' && config.noAuto) mode.options = [{ value: 'default', name: 'Manual' }]
   }
 
@@ -206,7 +212,9 @@ class FakeAcpPeer {
             protocolVersion: 1, agentCapabilities: { loadSession: true, auth: { status: true } },
             authMethods: [{ id: 'mock', name: 'Mock sign in' }],
           } })
-          return opened({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } })
+          return opened({ id, result: { protocolVersion: 1, agentCapabilities: {
+            loadSession: true, promptCapabilities: { image: !!this.config.images, embeddedContext: !!this.config.note },
+          } } })
         case 'auth/status':
           return this.send({ id, result: { state: this.config.signIn?.ready ? 'authenticated' : 'unauthenticated' } })
         case 'authenticate':
@@ -359,7 +367,7 @@ function createRealAcpHarness(peerConfig: AcpPeerOptions = {}) {
           }),
         checkSetup: async () => READY,
         noteUri: (path) => `file:///vault/${path}`,
-        readNote: async (path) => `text of ${path}`,
+        readNote: async (path) => peerConfig.note ?? `text of ${path}`,
         noticeText: (notice) => chatNoticeText(options.host, notice),
       })
     },
@@ -434,7 +442,7 @@ function createRealAcpHarness(peerConfig: AcpPeerOptions = {}) {
     manager.dispose()
   }
 
-  return { device, manager, peers, openView, cleanup }
+  return { device, manager, peers, peerConfig, openView, cleanup }
 }
 
 const pickerLabels = (view: ChatView): string[] =>
@@ -4084,4 +4092,180 @@ test('a late permission reply cannot override a newer choice during sign-in', as
   await drawPickers(view)
   expect(next.setConfigCalls.map(call => call.value)).toEqual(['default'])
   expect(next.prompts).toEqual([{ mode: 'default', prompt: [{ type: 'text', text: 'Second' }] }])
+})
+
+describe.each(['sidebar', 'project', 'bot'])('a new %s chat before it connects', (surface) => {
+  const openNew = async (host: AiTaskHost) => {
+    const { openView, peers } = setup()
+    const view = await openView({ defaultHost: host, bot: surface === 'bot' ? { id: 'coach', room: 'Bots/Coach', host } : undefined })
+    if (surface === 'bot') {
+      view.contentEl.querySelector<HTMLElement>('[data-focus="new"]')!.click()
+      mockMenu.get(chatAgentName(host))!()
+    } else if (surface === 'project') list().createIn('Projects/Alpha.md')
+    await settle(100)
+    expect(peers).toHaveLength(0)
+    return { view, peers }
+  }
+
+  test.each([
+    ['claude', 'auto', 'en', 'Auto'],
+    ['claude', 'auto', 'ja', '自動'],
+    ['codex', 'agent', 'en', 'Auto review'],
+    ['codex', 'agent', 'ja', '自動で確認'],
+  ] as const)('shows the permission %s then starts in (%s, %s)', async (host, value, locale, label) => {
+    setObsidianLanguage(locale)
+    const { view, peers } = await openNew(host)
+    expect(pickerLabels(view)).toContain(label)
+    await typeBeforeSending(view)
+    expect(pickerLabels(view)).toContain(label)
+    view.contentEl.querySelector<HTMLButtonElement>('.ai-chat__send')!.click()
+    await settle(100)
+    expect(peers[0].prompts).toEqual([expect.objectContaining({ mode: value })])
+  })
+
+  test.each(['cursor', 'antigravity'] as const)('names no permission for %s, which tells it only once connected', async (host) => {
+    const { view } = await openNew(host)
+    expect(pickerLabels(view)).toContain('Permissions: Not connected')
+  })
+})
+
+describe.each(['sidebar', 'project', 'bot'])('a message written in a new %s chat that showed Auto', (surface) => {
+  const openNew = async (config: AcpPeerOptions) => {
+    const { openView, peers, manager } = setup({ replyText: 'Done.', ...config })
+    const view = await openView({ defaultHost: 'claude', bot: surface === 'bot' ? { id: 'coach', room: 'Bots/Coach', host: 'claude' } : undefined })
+    if (surface === 'bot') {
+      view.contentEl.querySelector<HTMLElement>('[data-focus="new"]')!.click()
+      mockMenu.get(chatAgentName('claude'))!()
+    } else if (surface === 'project') list().createIn('Projects/Alpha.md')
+    await settle(100)
+    return { view, peers, chat: () => manager.getConversation(manager.getRuns()[0].id)! }
+  }
+  const write = async (view: ChatView, text: string, image?: string) => {
+    const input = view.contentEl.querySelector<HTMLTextAreaElement>('.ai-chat__input')!
+    if (image) {
+      const file = { name: 'photo.png', type: 'image/png', arrayBuffer: async () => new TextEncoder().encode(image).buffer }
+      input.dispatchEvent(Object.assign(new Event('paste'), { clipboardData: { files: [file] } }))
+      await settle()
+    }
+    input.value = text
+    input.dispatchEvent(new Event('input'))
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
+  }
+  const said = (peer: FakeAcpPeer) => peer.prompts.map((each) => {
+    const { mode, prompt } = each as { mode?: string; prompt: { text?: string }[] }
+    return [mode, prompt[0].text]
+  })
+
+  test('goes out once in Auto', async () => {
+    const { view, peers, chat } = await openNew({})
+    await write(view, 'First')
+    await settle(100)
+    expect(said(peers[0])).toEqual([['auto', 'First']])
+    expect(chat().queue).toEqual([])
+    expect(noticeTexts(chat())).toEqual([])
+  })
+
+  test.each([
+    ['is refused', { firstConfig: 'refuse' }, 'Manual', 'permissions started as Manual, not Auto'],
+    ['is not offered', { noAuto: true }, 'Manual (fixed)', 'permissions started as Manual, not Auto'],
+    ['turns into another mode', { ignoreMode: true }, 'Manual', 'permissions started as Manual, not Auto'],
+    ['is not reported', { newWithoutMode: true }, 'Permissions: Unknown', 'it could not be confirmed that permissions are Auto'],
+  ] as const)('stays with the person when Auto %s, until they send it in the one now shown', async (_, config, label, reason) => {
+    const { view, peers, chat } = await openNew(config)
+    await write(view, 'First')
+    await settle(100)
+    const [peer] = peers
+    if ('firstConfig' in config) peer.releaseRejection()
+    await drawPickers(view)
+    expect(peer.prompts).toEqual([])
+    expect(chat().queue).toEqual([expect.objectContaining({ text: 'First', isHeld: true })])
+    expect(view.contentEl.querySelector('.ai-chat__queued-text')?.textContent).toBe('First')
+    expect(pickerLabels(view)).toContain(label)
+    expect(view.contentEl.textContent).toContain(`Not sent yet: ${reason}. To go on like this, press "Send now".`)
+    view.contentEl.querySelector<HTMLButtonElement>('.ai-chat__queue-send button')!.click()
+    await settle(100)
+    expect(peer.prompts).toHaveLength(1)
+    expect(chat().queue).toEqual([])
+    expect(noticeTexts(chat()).filter(notice => notice.startsWith('Not sent yet'))).toHaveLength(1)
+  })
+
+  test('says in Japanese why it waits, with the names the picker uses', async () => {
+    setObsidianLanguage('ja')
+    const { view } = await openNew({ ignoreMode: true })
+    expect(pickerLabels(view)).toContain('自動')
+    await write(view, 'First')
+    await settle(100)
+    expect(pickerLabels(view)).toContain('毎回確認')
+    expect(view.contentEl.textContent).toContain(
+      '権限が「自動」ではなく「毎回確認」で始まったため、まだ送っていません。このままでよければ「今すぐ送る」を押してください。')
+    expect(view.contentEl.querySelector('.ai-chat__queue-send button')?.textContent).toBe('今すぐ送る')
+  })
+
+  test.each([false, true])('keeps two messages and a picture in order (stopped=%s)', async (stopped) => {
+    const { view, peers, chat } = await openNew({ images: true, ignoreMode: stopped })
+    await write(view, 'First', 'picture')
+    await write(view, 'Second')
+    await settle(100)
+    const [peer] = peers
+    if (stopped) {
+      expect(peer.prompts).toEqual([])
+      expect(chat().queue).toEqual([
+        expect.objectContaining({ text: 'First', attachments: [expect.objectContaining({ kind: 'image', data: btoa('picture') })] }),
+        expect.objectContaining({ text: 'Second' }),
+      ])
+      view.contentEl.querySelector<HTMLButtonElement>('.ai-chat__queue-send button')!.click()
+      await settle(100)
+    }
+    expect(said(peer).map(([mode]) => mode)).toEqual(peer.prompts.map(() => stopped ? 'default' : 'auto'))
+    const blocks = peer.prompts.flatMap(each => (each as { prompt: { type: string; text?: string }[] }).prompt)
+    const at = (wanted: string) => blocks.findIndex(block => block.type === 'text' && block.text?.includes(wanted))
+    expect(at('First')).toBeGreaterThanOrEqual(0)
+    expect(at('Second')).toBeGreaterThan(at('First'))
+    expect(blocks.filter(({ type }) => type === 'image')).toHaveLength(1)
+    expect(JSON.stringify(blocks).split('First')).toHaveLength(2)
+    expect(JSON.stringify(blocks).split('Second')).toHaveLength(2)
+    expect(chat().queue).toEqual([])
+  })
+
+  test('goes out once in the permission picked while its attachment is read', async () => {
+    let read!: (text: string) => void
+    const { view, peers, chat } = await openNew({ note: new Promise<string>(resolve => { read = resolve }) })
+    view['startInput'](view['chatTab']!, { text: 'First', attachments: [{ kind: 'note', path: 'Brief.md', name: 'Brief' }] })
+    await settle(100)
+    const [peer] = peers
+    expect(peer.prompts).toEqual([])
+    void chat().setOption('mode', 'default')
+    await settle(100)
+    read('text of the note')
+    await settle(100)
+    expect(said(peer)).toEqual([['default', 'First']])
+    expect(chat().queue).toEqual([])
+    expect(noticeTexts(chat())).toEqual([])
+  })
+
+  test.each([false, true])('is checked again when it is given after a sign-in (another permission=%s)', async (changed) => {
+    const config: AcpPeerOptions = { signIn: { ready: true }, expireFirstPrompt: true }
+    const { view, peers, chat } = await openNew(config)
+    const shared = harnesses[harnesses.length - 1]
+    await write(view, 'First')
+    await settle(100)
+    expect(said(peers[0])).toEqual([['auto', 'First']])
+    expect(chat().phase.kind).toBe('signIn')
+    if (changed) shared.peerConfig.ignoreMode = true
+    const { phase } = chat()
+    if (phase.kind === 'signIn') await chat().signIn(phase.methods[0])
+    await settle(100)
+    expect(peers).toHaveLength(2)
+    if (!changed) {
+      expect(said(peers[1])).toEqual([['auto', 'First']])
+      expect(chat().queue).toEqual([])
+      return
+    }
+    expect(peers[1].prompts).toEqual([])
+    expect(chat().queue).toEqual([expect.objectContaining({ text: 'First', isHeld: true })])
+    expect(view.contentEl.textContent).toContain('permissions started as Manual, not Auto')
+    view.contentEl.querySelector<HTMLButtonElement>('.ai-chat__queue-send button')!.click()
+    await settle(100)
+    expect(said(peers[1])).toEqual([['default', 'First']])
+  })
 })

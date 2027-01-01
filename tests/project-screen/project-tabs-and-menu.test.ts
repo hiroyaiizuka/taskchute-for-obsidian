@@ -12,7 +12,7 @@ import { ConversationStore } from '@/features/ai-task/chat/ConversationStore'
 import { Device, flush } from '@tests/features/ai-task/aiRunTurnsHarness'
 import { AcpAuthRequiredError, AcpExitError } from '@/features/ai-task/acp/AcpClient'
 import { AcpRequestError } from '@/features/ai-task/acp/AcpConnection'
-import { fakeConversation, FakeAcpClient } from '@tests/features/ai-task/chat/fakeAcpClient'
+import { fakeConversation, FakeAcpClient, startingModeOf } from '@tests/features/ai-task/chat/fakeAcpClient'
 import { ChatThreadStore, type ChatThread } from '@/features/ai-task/chat/ChatThreadStore'
 import type { ChatItem } from '@/features/ai-task/chat/ChatTranscript'
 import { BotView } from '@/features/bot/ui/BotView'
@@ -1839,6 +1839,7 @@ async function throughManager(host: 'claude' | 'codex', instructions?: () => Pro
       ],
       setUp(client) {
         Object.defineProperty(client, 'currentSessionId', { get: () => client.sessions.length ? 'session-1' : null })
+        client.startingMode = startingModeOf(options)
         setUp?.(client, win.agents.length)
         win.agents.push(client)
       },
@@ -2230,6 +2231,32 @@ test.each(['Allow', 'Do not allow'])('only the project owner can answer a pendin
   await other.view.onClose()
   await first.view.onClose()
   first.manager.dispose()
+})
+
+test.each([
+  ['claude', 'default', 'Auto', 'permissions started as default, not Auto'],
+  ['codex', 'read-only', 'Auto review', 'permissions started as read-only, not Auto review'],
+  ['claude', undefined, 'Auto', 'it could not be confirmed that permissions are Auto'],
+] as const)('a new %s project chat that starts in %s, not the permission shown, leaves the row to the person', async (host, real, shown, reason) => {
+  const { launch } = await throughManager(host)
+  const { root, submit, click, agents, view, manager } = await launch(client => { client.startingMode = real })
+  expect(root.querySelector('.ai-chat-mode__trigger')?.textContent).toBe(shown)
+  submit('first')
+  await flush()
+  expect(agents).toHaveLength(1)
+  expect(agents[0].prompts).toEqual([])
+  expect(root.querySelector('.ai-chat__end .ai-chat__item')?.textContent).toContain('first')
+  expect(root.querySelector('[role=alert]')?.textContent).toContain(reason)
+  click('Send now')
+  await flush()
+  expect(agents[0].prompts).toHaveLength(1)
+  expect(agents[0].lastPrompt).toBe('first')
+  agents[0].finish()
+  await flush()
+  expect(agents[0].prompts).toHaveLength(1)
+  expect(root.querySelector('.ai-chat__end .ai-chat__item')).toBeNull()
+  await view.onClose()
+  manager.dispose()
 })
 
 test('a stale permission cannot approve a changed request, run or unknown operation', async () => {
@@ -3551,7 +3578,7 @@ describe('project composer', () => {
     const b = await mount(zeta)
     expect(b.input().value).toBe('')
     expect(b.root.querySelector('.ai-chat-model-picker__title')?.textContent).toBe('Claude')
-    expect(b.root.querySelector('.ai-chat-mode__trigger')?.textContent).toContain('Not connected')
+    expect(b.root.querySelector('.ai-chat-mode__trigger')?.textContent).toBe('Auto')
     expect(a.agents).toHaveLength(0)
     await a.view.onClose()
     await b.view.onClose()
@@ -3696,7 +3723,10 @@ describe('project settings across turns', () => {
 
   async function started(host: 'claude' | 'codex' = 'claude') {
     const { launch, plugin, app } = await throughManager(host)
-    const screen = await launch(configure)
+    const screen = await launch(client => {
+      configure(client)
+      if (host === 'codex') client.configOptions = JSON.parse(JSON.stringify(client.configOptions).replace(/"auto"/gu, '"agent"')) as typeof client.configOptions
+    })
     screen.submit('start')
     await flush()
     const client = screen.agents[0]

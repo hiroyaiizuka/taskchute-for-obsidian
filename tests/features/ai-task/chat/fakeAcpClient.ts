@@ -21,6 +21,8 @@ export class FakeAcpClient {
   signInMethods: AcpSignInMethod[] = []
   auth: 'authenticated' | 'unauthenticated' | 'unknown' = 'authenticated'
   configOptions: SessionConfigOption[] = []
+  /** As Claude Code and Codex do, a new chat says which permission it is in; undefined for an agent that does not. */
+  startingMode: string | undefined
   /** What is left of the plan; undefined when the agent cannot say so. */
   quota: QuotaStatusResponse | undefined
   replayed = true
@@ -52,6 +54,10 @@ export class FakeAcpClient {
   async newSession(): Promise<string> {
     if (this.failSession) throw this.failSession
     this.sessions.push('new')
+    const { startingMode: mode } = this
+    if (mode && !this.configOptions.some(({ category }) => category === 'mode')) {
+      this.configOptions = [...this.configOptions, { id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: mode, options: [{ value: mode, name: mode }] }]
+    }
     this.events.onConfig?.(this.configOptions)
     return 'session-1'
   }
@@ -149,6 +155,11 @@ export class FakeAcpClient {
     this.events.onExit(error)
     this.fail(error)
   }
+}
+
+/** The permission a new chat of no task asks for, which its agent then says it is in. */
+export function startingModeOf({ settings, env }: Pick<ChatConversationDeps, 'settings' | 'env'>): string | undefined {
+  return Object.keys(env ?? {}).length ? undefined : settings?.mode
 }
 
 export function fakeConversation(

@@ -273,7 +273,7 @@ describe('reopening sidebar inputs', () => {
     const a = pane.shown
     const agent = world.processes[1]
     const session = agent.session!.id
-    const model = () => agent.configOptions.map(({ currentValue }) => currentValue)
+    const model = () => agent.configOptions.filter(({ category }) => category !== 'mode').map(({ currentValue }) => currentValue)
     expect(model()).toEqual(['opus', 'high'])
     pane.tabs.find((tab) => tab.id === c)!.button!.click()
     await world.pass(400)
@@ -358,7 +358,7 @@ describe('reopening sidebar inputs', () => {
       expect(next.sent).toEqual([])
       expect(world.manager!.getConversation(again.shown)?.queue.map(({ text }) => text)).toEqual(['first'])
     } else {
-      expect(next.configOptions.map(({ currentValue }) => currentValue)).toEqual(['opus', 'high'])
+      expect(next.configOptions.filter(({ category }) => category !== 'mode').map(({ currentValue }) => currentValue)).toEqual(['opus', 'high'])
       expect(next.messages).toEqual(['first'])
       expect(next.sent[0]).toContain(origin.bot ? 'You are a coach.' : 'Be brief.')
     }

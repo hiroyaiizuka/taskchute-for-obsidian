@@ -91,7 +91,7 @@ async function setup(other = 'more', stopReply = false, attached?: string) {
             if (method === 'session/new') {
               const sid = 'right' + peer
               w.sessions.set(sid, { host: 'claude', id: sid, said: [], at: Date.now() })
-              reply({ sessionId: sid, configOptions: [] })
+              reply({ sessionId: sid, configOptions: [{ id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'auto', options: [{ value: 'auto', name: 'Auto' }] }] })
             }
             if (method === 'session/resume') reply({})
             if (method === 'session/prompt' || method === '_session/steering') {
