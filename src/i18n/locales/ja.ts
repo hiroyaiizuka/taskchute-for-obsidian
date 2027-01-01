@@ -2229,6 +2229,10 @@ export const ja = {
   },
   bot: {
     homeChat: {
+      stop: "AI が作業中です。閉じると、作業も止まります。会話は履歴に残ります。",
+      unsentOne: "まだ送っていない文が {total} 件あります。閉じると、消えることがあります。",
+      unsent: "まだ送っていない文が {total} 件あります。閉じると、消えることがあります。",
+      cancel: "やめる",
       title: "ホームチャット",
       working: "作業中",
       history: "履歴 {count}件 ›",

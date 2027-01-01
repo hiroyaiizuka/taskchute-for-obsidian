@@ -2236,6 +2236,10 @@ export const en = {
   },
   bot: {
     homeChat: {
+      stop: "AI is working. Closing this chat will stop the work. The chat will stay in history.",
+      unsentOne: "You have {total} unsent message. Closing may lose it.",
+      unsent: "You have {total} unsent messages. Closing may lose them.",
+      cancel: "Cancel",
       title: "Home chat",
       working: "Working",
       history: "History ({count}) ›",

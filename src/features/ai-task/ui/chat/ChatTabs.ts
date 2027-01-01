@@ -59,7 +59,7 @@ export class ChatTabs {
     const tabs = this.host.tabs()
     const active = this.host.active()
     const isNarrow = clientWidth < ONE_NAME
-    const room = Math.max(1, Math.floor((clientWidth - BUTTONS) / MIN_TAB))
+    const room = Math.max(1, Math.floor((clientWidth - BUTTONS) / (tabs[0]?.home ? 102 : MIN_TAB)))
     const drawn = JSON.stringify([tabs, active, isNarrow, room])
     if (drawn === this.drawn) return
     this.drawn = drawn
@@ -93,7 +93,10 @@ export class ChatTabs {
       cls: 'ai-chat__tab-open',
       attr: { type: 'button', role: 'tab', 'aria-selected': String(isActive), title: tab.title },
     })
-    if (tab.home) createIconSpan(open, 'house')
+    if (tab.home) {
+      el.addClass('is-home')
+      createIconSpan(open, 'house')
+    }
     open.createSpan({ cls: `ai-chat__state is-${tab.state}` })
     open.createSpan({ cls: 'ai-chat__tab-name', text: tab.title })
     open.addEventListener('click', () => this.host.open(tab.id))

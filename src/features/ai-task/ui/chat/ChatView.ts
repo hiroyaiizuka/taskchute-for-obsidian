@@ -1707,26 +1707,90 @@ export class ChatView extends ItemView {
   }
 
   private async closeTab(tab: ChatTab): Promise<void> {
-    if (tab.home || tab.id === this.home?.id) return
-    const input = this.paneTabs.find(each => each.id === tab.id)
-    if (input?.kind === 'terminal') return this.closePaneTab(tab.id)
-    if (input?.kind === 'chat' && input.local) {
-      if (input.local.starting) return
-      this.paneTabs = this.paneTabs.filter(each => each !== input)
+    if (this.paneTabs.some(each => each.kind === 'terminal' && each.id === tab.id)) return this.closePaneTab(tab.id)
+    await this.closeBotChat(tab.id)
+  }
+
+  /** Each pane owns its input. A run and its waiting messages can be drawn in several panes. */
+  private botCloseState(id: string) {
+    const record = this.runOf(id)
+    const chat = record && this.manager?.getConversation(record.id)
+    const chats = new Set<ChatConversation>()
+    if (chat) chats.add(chat)
+    const drafts = [this.drafts.get(id)]
+    let working = !!record && !!chat && stateOf(record, chat) !== 'interrupted' && chatActivity(chat) !== 'idle'
+    for (const view of this.botViews()) {
+      const visible = view.openTabs?.active === id && !view.terminal
+      if (visible) {
+        drafts.push(view.screen?.composer.draft)
+        if (view.conversation) chats.add(view.conversation)
+      }
+      for (const tab of view.paneTabs) {
+        if (tab.kind !== 'chat' || (tab.id !== id && (!record || tab.runId !== record.id))) continue
+        if (tab.local?.starting || tab.resuming) working = true
+        drafts.push(startingDraft(tab), ...tab.local?.submitted ?? [])
+      }
     }
-    const record = this.runOf(tab.id)
-    const isAtWork = tab.state === 'working' || tab.state === 'waiting'
-    if (record && isAtWork && !(await this.confirmStop(record, tab.title))) return
-    const discard = this.unconfirmedPictures(record)
-    if (discard && !await discard()) return
-    const wasShown = this.openTabs?.active === tab.id
-    if (wasShown) this.leaveChat()
-    this.openTabs?.close(tab.id)
-    this.drafts.delete(tab.id)
-    if (wasShown && !this.terminal) this.openTab(this.openTabs?.active ?? NEW_CHAT)
-    if (record) await this.endRun(record.id)
-    if (discard) for (const view of openViews) if (view.manager === this.manager) view.list?.render()
-    this.renderBotTabs()
+    const inputs = drafts.filter((draft): draft is ChatDraft => isWritten(draft))
+    const rows = new Map([...chats].flatMap(c => c.waitingForSave(true).map(row => [row.id, row] as const)))
+    const unknown = [...rows.values()].filter(row => row.isUnknown)
+    const pictures = unknown.filter(row => row.hadImages || attachedTo(row, 'image'))
+    const total = inputs.length + rows.size
+    const revision = JSON.stringify([record?.id, working, inputs, [...rows.values()]])
+    return { record, total, working, revision, unknown, pictures }
+  }
+
+  async closeBotChat(id: string): Promise<void> {
+    if (!this.onlyBot || !openViews.has(this) || this.home?.id === id || !this.openBotIds().has(id)) return
+    if (this.botViews().some(view => view.closing.has(id))) return
+    this.closing.add(id)
+    try {
+      let state = this.botCloseState(id)
+      while (state.working || state.total) {
+        const { total, working, pictures, unknown } = state
+        const message = [
+          working && t('bot.homeChat.stop', 'AI is working. Closing this chat will stop the work. The chat will stay in history.'),
+          total > 0 && t(total === 1 ? 'bot.homeChat.unsentOne' : 'bot.homeChat.unsent', undefined, { total }),
+          unknown.length > 0 && deliveryWarning(),
+        ].filter(Boolean).join('\n')
+        if (!await showConfirmModal(this.host.app, {
+          title: this.botChats().find(row => row.id === id)?.title ?? t('aiChat.newChat'),
+          message,
+          description: pictures.map(row => row.text).join('\n'),
+          confirmText: working ? t('aiChat.close', 'Stop and close') : pictures.length
+            ? t('aiChat.unsent.closeAnyway', 'Close without saving') : t('aiChat.closeTab', 'Close'),
+          cancelText: t('bot.homeChat.cancel', 'Cancel'),
+          destructive: true,
+        })) return
+        if (!openViews.has(this) || !this.botMatches(this.onlyBot.room) || id === this.home?.id || !this.openBotIds().has(id)) return
+        const latest = this.botCloseState(id)
+        if (latest.revision === state.revision) break
+        state = latest
+      }
+      const { record, pictures } = state
+      const chat = record && this.manager?.getConversation(record.id)
+      if (chat && pictures.length) {
+        for (const row of chat.queue) if (row.deliveryWarning && (row.hadImages || attachedTo(row, 'image'))) chat.unqueue(row.id)
+      }
+      const views = this.botViews()
+      // Closing the tab here also removes it in other panes. Their drafts still belong to this thread.
+      const elsewhere = joinDrafts(views.filter(view => view !== this && view.openTabs?.active === id && !view.terminal)
+        .map(view => view.screen?.composer.draft))
+      for (const view of views) {
+        const wasShown = view.openTabs?.active === id && !view.terminal
+        if (wasShown) view.leaveChat()
+        view.paneTabs = view.paneTabs.filter(each => each.kind !== 'chat' || each.id !== id || !each.local)
+        view.openTabs?.close(id)
+        if (wasShown) view.openTab(view.openTabs.active)
+      }
+      if (elsewhere && !id.startsWith('new:')) this.drafts.set(id, elsewhere)
+      else this.drafts.delete(id)
+      if (record) await this.endRun(record.id)
+      if (pictures.length) for (const view of openViews) if (view.manager === this.manager) view.list?.render()
+      for (const view of views) view.renderBotTabs()
+    } finally {
+      this.closing.delete(id)
+    }
   }
 
   private readonly missingChats = new Set<string>()
@@ -1790,6 +1854,7 @@ export class ChatView extends ItemView {
   private openBotIds(): Set<string> {
     const ids = new Set(this.openTabs?.ids)
     if (!this.onlyBot) return ids
+    for (const view of this.botViews()) for (const id of view.openTabs?.ids ?? []) ids.add(id)
     for (const run of this.manager?.getRuns() ?? []) {
       if (run.mode !== 'chat' || !LIVE.has(run.status) || run.origin?.bot !== this.onlyBot.room || run.origin.role === 'coordinator') continue
       const chat = this.manager?.getConversation(run.id)
