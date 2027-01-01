@@ -140,18 +140,13 @@ async function goOnWithTaskOf(plugin: GoalSessionPlugin, chat: ChatToResume): Pr
   const starter = sessionTaskStarter(plugin, manager)
   const views = plugin.taskChuteViews
   if (!manager || !starter || !views) return undefined
-  const candidates = chat.sessionId === undefined || (chat.record?.taskId !== undefined && chat.taskPath) ? [] :
-    starter.getRuns().filter(record => record.host === chat.host && record.sessionId === chat.sessionId &&
-      record.taskPath !== '' && (!chat.taskPath || record.taskPath === chat.taskPath))
-  // Later runs may be chat-only or already belong to a replacement at the same path.
-  const prior = candidates.filter(run => run.taskId !== undefined).sort((a, b) => a.startedAt - b.startedAt)[0] ?? candidates[0]
-  const taskPath = chat.taskPath ?? prior?.taskPath
+  const taskPath =
+    chat.taskPath ??
+    starter.getRuns().find((record) => chat.sessionId !== undefined && record.host === chat.host && record.sessionId === chat.sessionId && record.taskPath !== '')?.taskPath
   const file = taskPath ? plugin.app.vault.getFileByPath(taskPath) : null
   const frontmatter = file ? plugin.app.metadataCache.getFileCache(file)?.frontmatter : undefined
-  // A session identifies the chat, not a replacement task at the same path.
-  const noteId = extractTaskIdFromFrontmatter(frontmatter)
-  const originalId = chat.record?.taskId ?? prior?.taskId
-  const isOther = originalId !== undefined && (chat.sessionId === undefined || noteId !== undefined) && originalId !== noteId
+  // Without an id the note says what to do, and that of another task may be at its path by now.
+  const isOther = chat.sessionId === undefined && chat.record?.taskId !== undefined && chat.record.taskId !== extractTaskIdFromFrontmatter(frontmatter)
   if (file && !isOther && readAiTaskConfig(frontmatter) && getEnabledAiHosts(plugin.settings).includes(chat.host)) {
     const item = { host: chat.host, id: chat.sessionId, cwd: chat.cwd, prompt: isSessionTaskNote(frontmatter) ? chat.firstMessage : undefined, cutOffRunId: chat.record?.id, holdsRequest: chat.holdsRequest }
     const active = manager.getActiveRunForTask?.(file.path)

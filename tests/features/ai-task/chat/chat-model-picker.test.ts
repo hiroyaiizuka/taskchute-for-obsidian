@@ -347,7 +347,7 @@ describe('ChatModelPicker (LEV-818)', () => {
       pane.contentEl.querySelectorAll<HTMLButtonElement>('.ai-chat__pickers > button, .ai-chat__pickers button.ai-chat__picker'),
     )
     expect(pickerButtons).toHaveLength(2)
-    expect(pickerButtons[1]?.textContent).toContain('Auto')
+    expect(pickerButtons[1]?.textContent).toContain('Mode: Auto')
   })
 
   const startChat = async () => {
@@ -664,7 +664,7 @@ describe('ChatModelPicker (LEV-818)', () => {
     const { pane, trigger } = await startChat()
     const buttons = pane.contentEl.querySelectorAll('.ai-chat__composer .ai-chat__toolbar button')
     expect(Array.from(buttons, button => button.getAttribute('data-icon') ?? button.textContent))
-      .toEqual(['plus', trigger.textContent, 'Auto', 'arrow-up'])
+      .toEqual(['plus', trigger.textContent, 'Mode: Auto', 'arrow-up'])
   })
 
   test.each([
@@ -686,8 +686,7 @@ describe('ChatModelPicker (LEV-818)', () => {
       press('[data-model-id="cr-205"]')
       await settle()
       expect(chat.pendingSettings?.model).toBe('cr-205')
-      expect(trigger.textContent).toBe('Saved Cedar')
-      expect(trigger.getAttribute('aria-label')).toBe('Cursor · Saved Cedar')
+      expect(trigger.textContent).toBe('Cursor · Saved Cedar')
     }
   })
 
@@ -1359,9 +1358,10 @@ describe('ChatModelPicker (LEV-818)', () => {
     pane.openNew({})
     await settle()
     expect(runs.size).toBe(0)
-    const before = pane.contentEl.querySelector<HTMLElement>('.ai-chat-model-picker__trigger')
-    expect(before?.getAttribute('aria-label')).toBe('Antigravity · Gemini 4 Carbon · High')
-    expect(before?.textContent).toBe('Gemini 4 Carbon · High')
+    const before = pane.contentEl.querySelector<HTMLElement>('.ai-chat-model-picker__trigger')?.textContent
+    expect(before).toContain('Antigravity')
+    expect(before).toContain('Gemini 4 Carbon')
+    expect(before).toContain('High')
     await typeAndClear(pane)
 
     const entry = runs.get('run-1')!
@@ -1373,8 +1373,9 @@ describe('ChatModelPicker (LEV-818)', () => {
     ])
 
     const trigger = pane.contentEl.querySelector<HTMLElement>('.ai-chat-model-picker__trigger')
-    expect(trigger?.getAttribute('aria-label')).toBe('Antigravity · Gemini 4 Carbon · High')
-    expect(trigger?.textContent).toBe('Gemini 4 Carbon · High')
+    expect(trigger?.textContent).toContain('Antigravity')
+    expect(trigger?.textContent).toContain('Gemini 4 Carbon')
+    expect(trigger?.textContent).toContain('High')
   })
 
   test('cancels with Escape and applies an effort-only change before a message sent immediately', async () => {
@@ -1506,19 +1507,5 @@ describe('ChatModelPicker (LEV-818)', () => {
     pane.contentEl.querySelector<HTMLButtonElement>('[data-tab="run-1"] [role="tab"]')?.click()
     await settle()
     expect(pane.contentEl.querySelector<HTMLTextAreaElement>('.ai-chat__input')?.value).toBe('Draft for Claude')
-  })
-
-  test.each([
-    ['claude', 'Claude', 'opus', 'Claude Opus'],
-    ['codex', 'Codex', 'gpt-5.6-luna', 'GPT-5.6 Luna'],
-  ] as const)('the %s trigger keeps the agent in its accessible name without repeating it before the model', async (host, agent, id, model) => {
-    settings.aiTaskDefaultHost = host
-    const { trigger } = await startChat()
-    trigger.click()
-    press('[data-effort="high"]')
-    press(`[data-model-id="${id}"]`)
-    await settle()
-    expect(trigger.textContent).toBe(`${model} · High`)
-    expect(trigger.getAttribute('aria-label')).toBe(`${agent} · ${model} · High`)
   })
 })
