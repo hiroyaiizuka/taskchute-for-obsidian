@@ -1997,6 +1997,7 @@ export const en = {
       warning: "Delivery unconfirmed. Resending may create a duplicate.",
       mayDuplicate: "Resending may create a duplicate.",
       onHold: "Delivery of one message is unconfirmed. Other messages are on hold.",
+      projectOnHold: "Delivery of the earlier message is unconfirmed. Resend or discard it before sending the waiting message.",
       resend: "Resend",
       resume: "Resume conversation",
       sendDraft: "Send draft",

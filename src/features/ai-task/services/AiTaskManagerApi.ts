@@ -18,8 +18,9 @@
  * 8: probeShell.
  * 9: readPastChat.
  * 10: What waits in a closed chat is kept (chatRecoveries, registerDraftSurface).
+ * 11: Project conversations (openCoordinator, sendCoordinator).
  */
-export const AI_TASK_MANAGER_API_VERSION = 10
+export const AI_TASK_MANAGER_API_VERSION = 11
 
 /** Whether a retained manager satisfies this bundle's execution contract. */
 export function speaksCurrentManagerApi(manager: object): boolean {
