@@ -84,7 +84,7 @@ export interface AiTaskPluginLike {
    */
   licenseManager?: { isActive: () => boolean }
   manifest?: { version: string }
-  bots?: { chats: { instructions(room: string, runId: string): Promise<string | undefined>; writeNotes(room: string, blockId: string, code: string): void } }
+  bots?: { chats: { instructions(room: string): Promise<string | undefined>; writeNotes(room: string, blockId: string, code: string): void } }
   sharedChats?: SharedChatStore
   aiTaskManager?: Pick<AiTaskManager, 'ask'>
   _log?: PluginLogFn
@@ -401,7 +401,7 @@ export function createAiTaskManager(plugin: AiTaskPluginLike): AiTaskManager | u
         const frontmatter = plugin.app.metadataCache.getFileCache(project)?.frontmatter
         return (await buildTaskGoalPath(plugin.app, path, frontmatter, folder))?.entries ?? []
       },
-      getBotInstructions: async (room, runId) => plugin.bots?.chats.instructions(room, runId),
+      getBotInstructions: async (room) => plugin.bots?.chats.instructions(room),
     },
     chatThreads,
     threadMarks: aiPath && new ThreadMarkStore(plugin.app.vault,

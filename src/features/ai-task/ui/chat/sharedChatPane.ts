@@ -3,6 +3,7 @@ import { t } from '@/i18n'
 import type { SharedChat } from '@/features/ai-task/chat/SharedChatStore'
 import { createIconSpan } from '@/ui/icons'
 import { cardWith } from './ChatCards'
+import { observeClearance } from './composerClearance'
 
 export interface SharedChatPaneHost {
   app: App
@@ -11,7 +12,7 @@ export interface SharedChatPaneHost {
 }
 
 /** A chat of another device: what it wrote is in the vault, what was said is not. */
-export function drawSharedChat(parent: HTMLElement, chat: SharedChat, { app, openFile, startedText }: SharedChatPaneHost): void {
+export function drawSharedChat(parent: HTMLElement, chat: SharedChat, { app, openFile, startedText }: SharedChatPaneHost): () => void {
   const bar = parent.createDiv({ cls: 'ai-chat__bar' })
   bar.createDiv({ cls: 'ai-chat__name', text: chat.name })
   const messages = parent.createDiv({ cls: 'ai-chat__messages' })
@@ -37,4 +38,5 @@ export function drawSharedChat(parent: HTMLElement, chat: SharedChat, { app, ope
     'is-elsewhere',
   )
   card.createDiv({ cls: 'ai-chat__card-cause', text: t('aiChat.elsewhere.body', 'You can go on with it on that computer.') })
+  return observeClearance(card, app)
 }

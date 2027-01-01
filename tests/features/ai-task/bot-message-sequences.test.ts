@@ -85,7 +85,7 @@ async function exercise(path: string, exit: string) {
     for (const word of words) if (!all.includes(word)) issues.add('gap:' + word)
   }
   const start = async (p: Pane) => {
-    p.find('.ai-chat__start-button')?.click()
+    if (p.shown === p.view['home']?.id) p.startBotChat()
     await pass()
   }
   const stopTab = async (p: Pane, id: string) => {
@@ -239,7 +239,7 @@ async function exercise(path: string, exit: string) {
       await pass()
     }
     if (blank && !world.manager!.getRun(run) && !box(pane) && !queue(pane)) {
-      const parked = pane.tabs.find(t => t.id.startsWith('new:'))
+      const parked = pane.tabs.find(t => t.close && t.id.startsWith('new:'))
       if (parked) {
         parked.button?.click()
         await pass()
