@@ -30,8 +30,8 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
   file: TFile; path: string; signal: AbortSignal
 }, openSetup: () => void) {
   const { app, aiTaskManager: manager, aiTaskLifecycleGeneration: generation } = plugin
-  const { lookup, previous, save, choose } = projectLinks(app, path)
-  let link = lookup() ?? previous().at(0)
+  const { initial, lookup, previous, save, choose } = projectLinks(app, path)
+  let link = initial
   function remember(next: Link) {
     if (!save(next, link)) return false
     link = next
@@ -39,8 +39,7 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
   }
   const selected = link?.host ?? replyOnlyHost(plugin.settings)
   if (!manager || (selected !== 'claude' && selected !== 'codex')) throw new Error('Unavailable')
-  const host = selected
-  const agent = chatAgentName(host)
+  let host: Link['host'] = selected
   const shared = projectWindows.get(file) ?? { subjectId: crypto.randomUUID(), windows: new Set<(id: string) => void>() }
   projectWindows.set(file, shared)
   const { windows } = shared
@@ -48,7 +47,8 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
   const mounted = () => !signal.aborted && plugin.aiTaskManager === manager && plugin.aiTaskLifecycleGeneration === generation &&
     plugin.aiTaskLifecycleActive !== false && isAiTaskFeatureAvailable(plugin) &&
     file.path === path && app.vault.getFileByPath(path) === file
-  const current = () => mounted() && replyOnlyHosts(plugin.settings).includes(host)
+  const enabled = () => replyOnlyHosts(plugin.settings).includes(host)
+  const current = () => mounted() && enabled()
   const threads = (project = path) => {
     const archived = new Set(links(app).filter(item => item.deleted).map(item => item.id))
     return manager.getChatThreads()?.list().filter(thread => thread.id === link?.id ||
@@ -56,17 +56,17 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
   }
   let chat = link && !link.deleted ? manager.getConversation(link.id) : undefined
   let past: readonly ChatItem[] = []
-  function resolve(chatId: string, receiving?: ChatConversation): ConversationTarget | undefined {
+  function resolve(chatId: string, receiving?: ChatConversation, check?: 'read' | 'resume'): ConversationTarget | undefined {
     const project = receiving ? file.path : path
     const source = receiving ?? chat
     if (receiving) {
       if (manager?.getConversation(chatId) !== receiving || app.vault.getFileByPath(project) !== file) return
-    } else if (!current()) return
-    const saved = lookup(project)
+    } else if (!mounted() || (check !== 'read' && !enabled())) return
+    const saved = check === 'resume' ? link : lookup(project)
     const known = threads(project)
     const thread = known[0]
     const run = chatId ? manager?.getRun(chatId) : undefined
-    if (saved?.id !== link?.id || saved?.deleted || (saved?.sessionId && saved.sessionId !== thread?.sessionId) ||
+    if (saved?.id !== link?.id || (saved?.sessionId && saved.sessionId !== thread?.sessionId) ||
         (saved && (saved.host !== host || saved.subjectId !== subjectId)) || known.length > 1 ||
         (thread && (thread.id !== chatId || thread.role !== 'coordinator' || thread.host !== host || thread.project !== project ||
           thread.bot || thread.task || thread.goal || (source?.sessionId && thread.sessionId !== source.sessionId))) ||
@@ -85,21 +85,27 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
       return items[0]?.host === ai && items[0].id === session ? (await manager?.readPastChat(items[0]))?.items ?? [] : []
     } catch { return [] }
   }
-  if (link && !link.deleted && !chat?.items.length) past = await historyFor(resolve(link.id)?.sessionId ?? undefined)
+  if (link && !link.deleted && !chat?.items.length) past = await historyFor(resolve(link.id, undefined, 'read')?.sessionId ?? undefined)
   const store = new ConversationStore(app.vault, app, resolve, mounted)
   const containerEl = createDiv({ cls: 'ai-chat ai-chat__chat ai-chat__body project-conversation' })
   containerEl.createEl('strong', { text: projectDisplayName(plugin, file) })
-  const archive = containerEl.createDiv()
   const messages = containerEl.createDiv({ cls: 'ai-chat__messages' })
+  const archive = messages.createDiv()
   const log = messages.createDiv({ cls: 'ai-chat__items', attr: { role: 'log' } })
   const status = messages.createDiv({ cls: 'ai-chat__end' })
   const rows = messages.createDiv({ cls: 'ai-chat__end' })
   const warning = containerEl.createDiv({ attr: { role: 'alert' } })
   const composer = containerEl.createDiv({ cls: 'ai-chat__composer' })
-  const input = composer.createEl('textarea', { cls: 'ai-chat__input', placeholder: t('aiChat.message', 'Message {agent}', { agent }) })
+  const input = composer.createEl('textarea', { cls: 'ai-chat__input' })
   const chips = composer.createDiv()
   const bar = composer.createDiv({ cls: 'ai-chat__toolbar' })
-  bar.createSpan({ text: agent })
+  const label = bar.createSpan()
+  function displayHost() {
+    const agent = chatAgentName(host)
+    label.textContent = agent
+    input.placeholder = t('aiChat.message', 'Message {agent}', { agent })
+  }
+  displayHost()
   const images = new Map<string, Extract<ChatAttachment, { kind: 'image' }>>()
   const notes = new Map<string, Map<string, TAbstractFile>>()
   const mentions = new ChatMentionMenu(composer, {
@@ -173,13 +179,20 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
   }
   function offerChoice(parent: HTMLElement, before: Link) {
     const select = (fresh: boolean) => {
-      if (!current() || link !== before || !containerEl.contains(parent) || input.value !== (view?.draft?.text ?? '')) return
-      const next = choose(before, fresh)
+      if (!mounted() || link !== before || !containerEl.contains(parent) || input.value !== (view?.draft?.text ?? '')) return
+      const ai = enabled() ? host : replyOnlyHost(plugin.settings)
+      if (ai !== 'claude' && ai !== 'codex') return
+      if (!fresh && !resolve(before.id, undefined, 'resume')) {
+        fail(t('aiChat.unsent.destinationUnknown'))
+        offerChoice(warning, before)
+        return
+      }
+      const next = choose(before, fresh ? ai : undefined)
       if (!next) return fail()
       refresh(next.id)
       for (const notify of windows) if (notify !== refresh) notify(next.id)
     }
-    if (before.deleted) textButton(parent, t('aiChat.unsent.continuePrevious'), () => select(false))
+    if (before.deleted && resolve(before.id, undefined, 'resume')) textButton(parent, t('aiChat.unsent.continuePrevious'), () => select(false))
     textButton(parent, t('aiChat.unsent.startNew'), () => select(true))
   }
   function publish(result: ConversationResult) {
@@ -206,17 +219,29 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     warning.empty()
     input.readOnly = send.disabled = false
     if (!resolve(link?.id ?? '') || result.status === 'targetChanged') fail(t('aiChat.unsent.destinationUnknown'))
-    if (link?.sessionId && !link.deleted && !threads().length && result.status !== 'elsewhere') offerChoice(warning, link)
+    if (link && !enabled()) {
+      fail(t('aiChat.chooseEnabledAgent'))
+      offerChoice(warning, link)
+    } else if (link?.sessionId && !link.deleted && !threads().length && result.status !== 'elsewhere') offerChoice(warning, link)
     if (result.status === 'elsewhere') {
       fail(t('aiChat.unsent.readOnly'))
       if (!keepInput) textButton(rows, t('aiChat.takeOver'), () => publish(store.takeOver(result.view)))
     }
     if (keepInput) fail()
     log.querySelectorAll<HTMLButtonElement>('.ai-chat__permission button').forEach(button => { button.disabled = send.disabled })
+    drawRows()
+    return !send.disabled
+  }
+  function drawRows() {
+    rows.querySelectorAll('.ai-chat__item').forEach(el => el.remove())
     for (const row of view?.rows ?? []) {
       const el = rows.createDiv({ cls: 'ai-chat__item' })
       el.createDiv({ text: row.text, cls: 'ai-chat__user-text' })
       const resend = row.state === 'unconfirmed'
+      if (resend && chat?.phase.kind === 'working') {
+        el.createSpan({ text: t('aiChat.sending') })
+        continue
+      }
       el.createSpan({ text: resend ? t('aiChat.unsent.unconfirmed') : t('aiChat.held') })
       for (const note of row.notes ?? []) {
         const attached = notes.get(row.id)?.get(note.path)
@@ -247,7 +272,6 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
           .then(ok => { if (ok) publish(choice.confirm()) })
       })
     }
-    return !send.disabled
   }
   input.addEventListener('input', () => {
     edit({})
@@ -256,7 +280,8 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
   function edit(change: Partial<ConversationDraft>) {
     if (input.readOnly) return
     const draft = { ...view?.draft, ...change, text: input.value }
-    const result = view ? store.edit(view, draft) : store.reserve(subjectId, draft, threads()[0]?.id)
+    const thread = view ? undefined : threads()[0]
+    const result = view ? store.edit(view, draft) : store.reserve(subjectId, draft, thread?.id, thread ? undefined : link?.id)
     if (result.status !== 'editable' && result.status !== 'cleared') return fail()
     if (result.status === 'editable' && link?.id !== result.view.target.chatId) {
       if (!remember({ path, subjectId, host, id: result.view.target.chatId })) return fail()
@@ -368,12 +393,13 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
       return
     }
     status.empty()
+    if (busy?.kind === 'working' || chat?.phase.kind === 'working') drawRows()
     busy = undefined
     if (!chat) return
     const phase = chat.phase
     if (phase.kind === 'opening' || phase.kind === 'working') {
       busy = { chat, kind: phase.kind }
-      status.createSpan({ text: t(phase.kind === 'opening' ? 'aiChat.opening' : 'aiChat.working', '', { agent }) })
+      status.createSpan({ text: t(phase.kind === 'opening' ? 'aiChat.opening' : 'aiChat.working', '', { agent: chatAgentName(host) }) })
       const stop = textButton(status, t('aiChat.stop'), () => {
         if (!mounted() || !status.contains(stop)) return
         pending = undefined
@@ -422,26 +448,11 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
       } catch { fail() }
     })) warning.textContent = t('aiChat.unsent.resumeFailed')
   }
-  if (!link) {
-    const probe = new ConversationStore(app.vault, app, resolve, mounted)
-    const indexed = new Set(links(app).map(item => item.id))
-    for (const id of probe.list() ?? []) {
-      if (indexed.has(id)) continue
-      const found = probe.open(id)
-      if ('view' in found && found.view.target.path === path) {
-        subjectId = found.view.target.subjectId
-        const savedHost = found.view.target.host
-        if (savedHost === host) remember({ path, subjectId, host, id })
-        break
-      }
-    }
-    probe.close()
-  }
+  showPrevious()
   if (link?.deleted) {
-    fail('')
+    fail(enabled() ? '' : t('aiChat.chooseEnabledAgent'))
     offerChoice(warning, link)
   } else {
-    showPrevious()
     show(link ? store.open(link.id) : { status: 'missing' })
   }
   let unsaved = false
@@ -451,12 +462,17 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
   function reload(chatId: string) {
     if (!mounted()) return
     const saved = lookup()
-    if (!saved || saved.id !== chatId || saved.host !== host) return
+    if (!saved || saved.id !== chatId) return
     const switched = link?.deleted || saved.subjectId !== subjectId
+    if (!switched && saved.host !== host) return
+    const active = manager?.getConversation(chatId)
     link = saved
     subjectId = saved.subjectId
     unsaved ||= input.value !== (view?.draft?.text ?? '')
     if (switched) {
+      host = saved.host
+      displayHost()
+      chat = active
       past = []
       images.clear()
       notes.clear()
@@ -467,7 +483,6 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     const latest = store.open(chatId)
     if (latest.status === 'elsewhere') { images.clear(); notes.clear() }
     show(latest, unsaved)
-    const active = manager?.getConversation(chatId)
     if (switched && !active?.items.length && saved.sessionId && resolve(chatId)) {
       void historyFor(saved.sessionId).then(items => { if (link?.id === chatId) { past = items; draw() } })
     }

@@ -1990,6 +1990,7 @@ export const en = {
     sendLater: "Send later",
     sendNow: "Send now",
     held: "Not sent",
+    sending: "Sending",
     unsent: {
       draft: "Draft",
       unconfirmed: "Delivery unconfirmed",
