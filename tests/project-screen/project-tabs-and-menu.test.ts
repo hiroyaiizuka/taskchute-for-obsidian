@@ -2921,3 +2921,75 @@ test('two empty windows cannot reserve separate records when the first index wri
   expect(open).not.toHaveBeenCalled()
   await next.view.onClose()
 })
+
+describe('completing the selected project', () => {
+  test.each(['done', 'completed'])('%s keeps the draft, reply, permission and stop controls in the same conversation', async status => {
+    const { launch, app } = await throughManager('claude')
+    const { view, root, submit, write, input, click, agents, manager } = await launch()
+    submit('review the brief')
+    await flush()
+    const agent = agents[0]
+    agent.say('First findings')
+    const result = agent.events.onPermission({
+      sessionId: 'session-1', toolCall: { toolCallId: 'edit', title: 'Edit Brief.md' },
+      options: [{ optionId: 'yes', name: 'Allow', kind: 'allow_once' }],
+    }, new AbortController().signal)
+    await flush()
+    write('my next question')
+    const editor = input()
+    await app.fileManager.processFrontMatter(app.vault.getFileByPath(alpha)!, fm => { fm.status = status })
+    view.onAiTaskSettingsChanged()
+    await flush()
+    expect(root.querySelector('[data-project]')).toBeNull()
+    expect(root.contains(editor)).toBe(true)
+    expect(input().value).toBe('my next question')
+    expect(root.querySelector('[role=log]')?.textContent).toContain('First findings')
+    click('Allow')
+    await expect(result).resolves.toEqual({ outcome: 'selected', optionId: 'yes' })
+    agent.say('More findings')
+    await flush()
+    click('Stop')
+    await flush()
+    expect(agent.cancelled).toBe(1)
+    expect(agent.prompts).toHaveLength(1)
+    expect(input().value).toBe('my next question')
+    expect(root.querySelector('[role=log]')?.textContent).toContain('More findings')
+    await view.onClose()
+    manager.dispose()
+  })
+
+  test.each(['conversation', 'board'])('completion during opening keeps the %s but a stale row cannot reopen it', async screen => {
+    const { app, plugin, files, view, root } = await center('codex')
+    const file = files.get(alpha)!
+    await app.vault.create(zeta, '')
+    view.showProject(zeta, { tab: 'tasks' })
+    await flushAsync()
+    if (screen === 'board') plugin.settings.aiTaskEnabled = false
+    const row = root.querySelector<HTMLElement>(`[data-project="${alpha}"] .bot-view__open`)!
+    row.click()
+    await app.fileManager.processFrontMatter(file, fm => { fm.status = 'completed' })
+    await flushAsync()
+    expect(view.getState().project).toBe(alpha)
+    expect(root.querySelector(screen === 'board' ? '[data-tab="tasks"].is-active' : '.project-conversation')).not.toBeNull()
+    view.showProject(zeta, { tab: 'tasks' })
+    await flushAsync()
+    row.click()
+    await flushAsync()
+    expect(view.getState().project).toBe(zeta)
+    expect(root.querySelector('.project-conversation')).toBeNull()
+    await view.onClose()
+  })
+
+  test.each(['delete', 'replace'])('still drops the completed project on %s', async change => {
+    const { app, files, view, root } = await center('claude')
+    const file = files.get(alpha)!
+    await app.fileManager.processFrontMatter(file, fm => { fm.status = 'done' })
+    if (change === 'delete') await app.fileManager.trashFile(file)
+    else await app.vault.create(alpha, 'replacement')
+    view.onAiTaskSettingsChanged()
+    await flushAsync()
+    expect(view.getState().project).toBeUndefined()
+    expect(root.querySelector('.project-conversation')).toBeNull()
+    await view.onClose()
+  })
+})
