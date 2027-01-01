@@ -83,6 +83,27 @@ jobs:
               await expect(preferences.locator(".vertical-tab-content .checkbox-container").first()).toBeVisible()
               console.log("CORE tab")
             }
+            if (process.env.VARIANT === "psave" || process.env.VARIANT === "pnote") {
+              // A plain button in the settings window starts one write: the plugin's own save, or a note without the plugin.
+              await page.waitForTimeout(1500)
+              await page.evaluate(([id, kind]) => {
+                const setting = window.app.setting as unknown as { activeTab: { containerEl: HTMLElement } }
+                const host = setting.activeTab.containerEl
+                const own = host.ownerDocument.createElement("button")
+                own.id = "e2e-write"
+                own.textContent = "write"
+                own.addEventListener("click", () => {
+                  const plugin = window.app.plugins.plugins[id] as unknown as { saveSettings(): Promise<void> }
+                  const work = kind === "psave" ? plugin.saveSettings() : window.app.vault.adapter.write("Scratch.md", "scratch " + Date.now())
+                  void work.then(() => { own.dataset["done"] = "1" })
+                })
+                host.prepend(own)
+              }, [PLUGIN_ID, process.env.VARIANT] as const)
+              await preferences.locator("#e2e-write").click()
+              await expect(preferences.locator("#e2e-write")).toHaveAttribute("data-done", "1")
+              await preferences.locator("#e2e-write").evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+              console.log("CORE " + process.env.VARIANT)
+            }
             if (process.env.VARIANT === "save") {
               // The plugin saves again, without a click in the settings window.
               await page.waitForTimeout(1500)
@@ -105,7 +126,7 @@ jobs:
           grep -Eq '^Total: 60 tests in ' proof/list.txt
           export PLAYWRIGHT_JSON_OUTPUT_NAME="$PWD/proof/results.json"
           code=0
-          for v in plain core tab plain core tab; do
+          for v in plain psave pnote plain psave pnote; do
             echo "== variant $v"
             VARIANT=$v xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:e2e -- tests/e2e/specs/projects/project-comments.spec.ts -g "keeps the button only until explicitly switched off" --repeat-each=10 --workers=1 --retries=0 --max-failures=0 --reporter=list 2>&1 | tee -a proof/run.txt | grep -E "variant|passed|failed|PE306|CLOSE|CORE|Error:" || true
           done
