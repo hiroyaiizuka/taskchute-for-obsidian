@@ -970,7 +970,7 @@ test('a task interrupted by a window reload keeps its timer until explicitly sto
 })
 
 describe('after checking a task connection', () => {
-  async function check(wait = false) {
+  async function check(wait = false, extra = false) {
     heal()
     await started()
     await reply()
@@ -978,6 +978,7 @@ describe('after checking a task connection', () => {
       await write('First')
       days.app.agents.at(-1)!.say('Partial reply')
       await write('Waiting')
+      if (extra) await write('Another')
       days.chat().stopReply()
       await drawn()
     }
@@ -1285,5 +1286,442 @@ describe('after checking a task connection', () => {
     expect(el().querySelector('.ai-chat-mode__trigger')?.textContent).toBe('Permissions: Unconfirmed — select again')
     expect(days.timers()).toEqual([])
     expect(work()).toEqual(before)
+  })
+
+  test.each(['switch', 'switch with another', 'close', 'stop'])('Send now during startup after checking (%s)', async action => {
+    Object.defineProperty(FakeAcpClient.prototype, 'currentSessionId', { configurable: true, get: () => 'session-1' })
+    const switched = action.startsWith('switch')
+    const extra = action === 'switch with another'
+    const resume = await check(true, extra)
+    const ready = delayStart()
+    const own = pane.tabs.find(name => name !== 'New chat')!
+    await sendNow('Waiting')
+    expect(days.timers()).toHaveLength(1)
+    if (switched) {
+      pane.view.openNew({ host: 'claude' })
+      await drawn()
+      expect(pane.screen).toBe('chat New chat')
+    } else if (action === 'close') {
+      await pane.press(own, 'close')
+      await press('Stop and close', document.body)
+    } else {
+      const view = days.app.views[0]
+      await view.stopInstance(view.taskInstances.find(row => row.state === 'running')!)
+      await drawn()
+    }
+    ready()
+    await drawn()
+    expect(resume).toHaveBeenCalledTimes(1)
+    expect(sent()).toEqual(switched ? [REQUEST, 'First', 'Waiting'] : [REQUEST, 'First'])
+    expect(days.timers()).toHaveLength(switched ? 1 : 0)
+    if (switched) {
+      await pane.press(own)
+      await reply()
+      expect(waiting()).toEqual(['Delivery unconfirmed: First', ...(extra ? ['Not sent: Another'] : [])])
+      expect(sent()).toEqual([REQUEST, 'First', 'Waiting'])
+      expect(days.app.manager.chatRecoveries().flatMap(copy => copy.rows.map(row => row.text))).not.toContain('Waiting')
+    }
+  })
+
+  test.each([true, false])('a confirmed close during checked startup closes only with a safe copy (saved: %s)', async saved => {
+    Object.defineProperty(FakeAcpClient.prototype, 'currentSessionId', { configurable: true, get: () => 'session-1' })
+    const { deps } = (days.app as unknown as { window: Window }).window
+    const file = { host: 'claude' as const, id: 'session-1', path: '/s/session-1.jsonl', size: 1, mtimeMs: 1 }
+    const source: AgentSessionSource = {
+      listFiles: async () => [file], lastMessageAt: async () => 1, resumeArgs: () => [],
+      summarize: async () => ({ ...file, cwd: '/vault', title: 'Report' }),
+    }
+    deps.sessionHistory = new AgentSessionHistory(memorySessionFs('/home/me', { [file.path]: { content: 'x' } }, ['/vault']).fs,
+      new Map([['claude', source]]), new SessionArchiveStore({}))
+    await check()
+    const ready = delayStart()
+    const own = pane.tabs.find(name => name !== 'New chat')!
+    await write('New message')
+    if (!saved) jest.spyOn(days.app.manager, 'prepareChatClose').mockReturnValue('unsaved')
+    await pane.press(own, 'close')
+    await press('Stop and close', document.body)
+    ready()
+    await drawn()
+    expect(days.timers()).toEqual([])
+    expect(days.live()).toEqual([])
+    expect(sent()).toEqual([REQUEST])
+    if (!saved) {
+      expect(pane.tabs).toContain(own)
+      expect(pane.view['chatTab']?.isEnded).not.toBe(true)
+      expect(waiting()).toEqual(['Not sent: New message'])
+      return
+    }
+    expect(pane.tabs).not.toContain(own)
+    const copies = days.app.manager.chatRecoveries()
+    expect(copies.flatMap(copy => [copy.draft, ...copy.rows.map(row => row.text)]).filter(text => text === 'New message')).toHaveLength(1)
+    const recover = () => pane.view['activeChats']().find(row => row.recover)!.recover!()
+    recover()
+    await drawn()
+    await press('Resume conversation')
+    await drawn()
+    recover()
+    await drawn()
+    expect(pane.input.value).toBe('New message')
+    await press('Send draft')
+    expect(sent()).toEqual([REQUEST, 'New message'])
+  })
+
+  test.each(['replacement', 'reused name'])('a different task never owns a continuation (%s)', async change => {
+    const resume = await check()
+    const { vault } = days.app
+    if (change === 'reused name') await vault.rename(REPORT, REPORT.replace('Report', 'Renamed'))
+    else vault.files.delete(REPORT)
+    days.app.aiTask('Report', 'tc-other', days.daily())
+    await days.app.views[0].reloadTasksAndRestore({ runBoundaryCheck: false, queueIfInProgress: true })
+    const before = { work: work(), ...rowsAndNote() }
+    await write('One')
+    expect(resume).toHaveBeenCalledTimes(1)
+    const messages = [REQUEST, 'One']
+    expect({ work: work(), ...rowsAndNote(), sent: sent() }).toEqual({ ...before, sent: messages })
+    expect(days.live().map(run => run.taskPath)).toEqual([''])
+    await reply()
+    expect(sent()).toEqual(messages)
+    expect(waiting()).toEqual([])
+    expect({ work: work(), ...rowsAndNote() }).toEqual(before)
+  })
+
+  test.each([
+    ['deleted', 'close'], ['deleted', 'send'], ['deleted', 'refused'],
+    ['replacement', 'close'], ['replacement', 'send'], ['replacement', 'refused'],
+    ['reused name', 'send'],
+  ])('only the original chat keeps the waiting rows (%s, %s)', async (change, action) => {
+    const { device, window: { deps } } = days.app as unknown as { device: Device; window: Window }
+    const file = { host: 'claude' as const, id: 'session-1', path: '/s/session-1.jsonl', size: 1, mtimeMs: 1 }
+    const source: AgentSessionSource = {
+      listFiles: async () => [file], lastMessageAt: async () => 1, resumeArgs: () => [],
+      summarize: async () => ({ ...file, cwd: '/vault', title: 'Report' }),
+    }
+    const sessionHistory = new AgentSessionHistory(memorySessionFs('/home/me', { [file.path]: { content: 'x' } }, ['/vault']).fs,
+      new Map([['claude', source]]), new SessionArchiveStore({}))
+    deps.sessionHistory = sessionHistory
+    device.more = () => ({
+      sessionHistory, chatThreads: new ChatThreadStore(device.storage()),
+      listTaskNotes: () => days.app.vault.app.vault.getMarkdownFiles(),
+    })
+    Object.assign(days.app.vault.app, device.storage())
+    Object.defineProperty(FakeAcpClient.prototype, 'currentSessionId', { configurable: true, get: () => 'session-1' })
+    await check(true, true)
+    const { vault } = days.app
+    if (change === 'reused name') await vault.rename(REPORT, REPORT.replace('Report', 'Renamed'))
+    else vault.files.delete(REPORT)
+    if (change !== 'deleted') days.app.aiTask('Report', 'tc-other', days.daily())
+    await days.app.views[0].reloadTasksAndRestore({ runBoundaryCheck: false, queueIfInProgress: true })
+    const before = { work: work(), ...rowsAndNote() }
+    const own = pane.tabs.find(name => name !== 'New chat')!
+    const store = deps.sessionState as AiRunSessionStateStore
+    const save = store.writeClosed.bind(store)
+    const mark = jest.spyOn(store, 'writeClosed').mockImplementation(copy =>
+      action === 'refused' && 'owner' in copy && copy.rows.some(row => row.intent === 'unverified') ? 'unsaved' : save(copy))
+    const delivered = action === 'send'
+    if (action !== 'close') await sendNow('Waiting')
+    expect(sent()).toEqual(delivered ? [REQUEST, 'First', 'Waiting'] : [REQUEST, 'First'])
+    if (delivered) {
+      expect(store.readClosed()?.flatMap(copy => 'owner' in copy ? copy.rows : [])).toContainEqual(
+        expect.objectContaining({ text: 'Waiting', intent: 'unverified', evidence: 'unknown' }))
+      await reply()
+    }
+    if (action === 'refused') expect(mark).toHaveBeenCalledWith(expect.objectContaining({
+      rows: expect.arrayContaining([expect.objectContaining({ text: 'Waiting', intent: 'unverified' })]),
+    }))
+    mark.mockRestore()
+    const expected = ['Delivery unconfirmed: First', ...delivered ? [] : ['Not sent: Waiting'], 'Not sent: Another']
+    expect(waiting()).toEqual(expected)
+    expect(days.live().map(run => run.taskPath)).toEqual([''])
+    expect({ work: work(), ...rowsAndNote() }).toEqual(before)
+    await pane.press(own, 'close')
+    await press('Stop and close', document.body)
+    expect(pane.tabs).not.toContain(own)
+    const recover = async () => {
+      const copies = pane.view['activeChats']().filter(row => row.recover)
+      expect(copies).toHaveLength(1)
+      copies[0].recover!()
+      await drawn()
+      expect(waiting()).toEqual(expected)
+    }
+    await recover()
+    expect(sent()).toEqual(delivered ? [REQUEST, 'First', 'Waiting'] : [REQUEST, 'First'])
+    await pane.close()
+    pane.view['closed'].clear()
+    await days.reopen(5)
+    await openPane()
+    const { workspace } = days.app.vault.app
+    const leaves = workspace.getLeavesOfType.bind(workspace)
+    Object.assign(workspace, { getLeavesOfType: (type: string) => type === VIEW_TYPE_AI_CHAT ? [{ view: pane.view }] : leaves(type) })
+    await recover()
+    expect(sent()).toEqual([])
+    if (!delivered) {
+      await press('Resume conversation')
+      await drawn()
+      await recover()
+      expect(sent()).toEqual([])
+      await sendNow('Waiting')
+      await reply()
+      expect(sent()).toEqual(['Waiting'])
+      expect(waiting()).toEqual(['Delivery unconfirmed: First', 'Not sent: Another'])
+    }
+    expect(days.timers()).toEqual([])
+    expect(work()).toEqual(before.work)
+  })
+
+  test.each(['same id on another file', 'other session', 'other Bot', 'other run'])(
+    'checking a queue grants no access to a different owner (%s)', async change => {
+      Object.defineProperty(FakeAcpClient.prototype, 'currentSessionId', { configurable: true, get: () => 'session-1' })
+      await check(true)
+      const { manager, vault } = days.app
+      const { deps } = (days.app as unknown as { window: Window }).window
+      const store = deps.sessionState as AiRunSessionStateStore
+      const before = store.readClosed()
+      const thread = manager.getChatThreads()!.find('claude', 'session-1')!
+      expect(thread.checkedCard).toBeDefined()
+      vault.files.delete(REPORT)
+      if (change === 'same id on another file') days.app.aiTask('Report', 'tc-report', days.daily())
+      if (change === 'other session') thread.sessionId = 'session-2'
+      if (change === 'other Bot') thread.bot = 'Bots/Other'
+      if (change === 'other run') thread.id = 'other-run'
+      expect(manager.chatRecoveries()).toEqual([])
+      expect(store.readClosed()).toEqual(before)
+      expect(sent()).toEqual([REQUEST, 'First'])
+      expect(days.timers()).toEqual([])
+    },
+  )
+
+  function historyOnDevice() {
+    const { device, window: { deps } } = days.app as unknown as { device: Device; window: Window }
+    const file = { host: 'claude' as const, id: 'session-1', path: '/s/session-1.jsonl', size: 1, mtimeMs: 1 }
+    const source: AgentSessionSource = {
+      listFiles: async () => [file], lastMessageAt: async () => 1, resumeArgs: () => [],
+      summarize: async () => ({ ...file, cwd: '/vault', title: 'Report' }),
+    }
+    deps.sessionHistory = new AgentSessionHistory(memorySessionFs('/home/me', { [file.path]: { content: 'x' } }, ['/vault']).fs,
+      new Map([['claude', source]]), new SessionArchiveStore({}))
+    Object.assign(days.app.vault.app, device.storage())
+    const note = { path: 'Notes/Other.md' }
+    Object.assign(days.app.vault.app.workspace, { getActiveFile: () => note, getMostRecentLeaf: () => ({ view: { file: note } }) })
+    return device
+  }
+
+  async function closeStarting() {
+    const tab = pane.view['chatTab']!
+    const own = pane.tabs.find(name => name !== 'New chat')!
+    await pane.press(own, 'close')
+    await press('Stop and close', document.body)
+    expect(pane.view['paneTabs'].includes(tab)).toBe(false)
+  }
+
+  const storedWords = () => days.app.manager.chatRecoveries().flatMap(copy => [copy.draft, ...copy.rows.map(row => row.text)])
+
+  test('Send now closed during restart leaves one choice on a fresh load', async () => {
+    Object.defineProperty(FakeAcpClient.prototype, 'currentSessionId', { configurable: true, get: () => 'session-1' })
+    const device = historyOnDevice()
+    await check(true)
+    const ready = delayStart()
+    await sendNow('Waiting')
+    const tab = pane.view['chatTab']!
+    expect(tab.resuming?.draft).toBe(tab.conversation!.queue.find(row => row.text === 'Waiting'))
+    await closeStarting()
+    ready()
+    await drawn()
+    expect(sent()).toEqual([REQUEST, 'First'])
+    expect(days.timers()).toEqual([])
+    const copies = storedWords().filter(word => word === 'Waiting')
+    await pane.close()
+    days.app.manager.prepareForRendererReload()
+    const saved = JSON.parse(JSON.stringify([...device.stored])) as [string, unknown][]
+    days.end()
+    await jest.isolateModulesAsync(async () => {
+      const fresh = jest.requireActual<typeof import('../earlierChatHarness')>('../earlierChatHarness')
+      const { ChatPane: FreshPane } = jest.requireActual<typeof import('./chatPane')>('./chatPane')
+      const { ChatView: FreshView } = jest.requireActual<typeof import('@/features/ai-task/ui/chat/ChatView')>('@/features/ai-task/ui/chat/ChatView')
+      const { ChatThreadStore: Threads } = jest.requireActual<typeof import('@/features/ai-task/chat/ChatThreadStore')>('@/features/ai-task/chat/ChatThreadStore')
+      const { FakeAcpClient: Agent } = jest.requireActual<typeof import('./fakeAcpClient')>('./fakeAcpClient')
+      Object.defineProperty(Agent.prototype, 'currentSessionId', { configurable: true, get: () => 'session-1' })
+      days = new fresh.EarlierChat()
+      const { app } = days
+      app.aiTask('Report', 'tc-report', days.daily())
+      const next = historyOnDevice()
+      for (const [key, value] of saved) next.stored.set(key, value)
+      const { sessionHistory } = (app as unknown as { window: Window }).window.deps
+      next.more = () => ({ sessionHistory, chatThreads: new Threads(next.storage()), listTaskNotes: () => app.vault.app.vault.getMarkdownFiles() })
+      await app.reload({ crash: true, view: false })
+      days['ready']()
+      await app.openView()
+      pane = new FreshPane()
+      Object.assign(pane, { app: app.vault.app })
+      pane.manager = app.manager
+      const register = FreshView.prototype.registerEvent
+      jest.spyOn(FreshView.prototype, 'registerEvent').mockImplementation(function (this: ChatView, ref) {
+        register.call(this, typeof ref === 'function' ? ref : () => app.vault.app.vault.offref(ref))
+      })
+      Object.assign(app.vault.app.metadataCache, { on: () => () => undefined })
+      const { workspace } = app.vault.app
+      const leaves = workspace.getLeavesOfType.bind(workspace)
+      Object.assign(workspace, { offref: () => undefined, iterateAllLeaves: () => undefined,
+        getLeavesOfType: (type: string) => type === VIEW_TYPE_AI_CHAT ? [{ view: pane.view }] : leaves(type) })
+      await pane.open()
+      const { resumeChatTask: resume } = jest.requireActual<typeof import('@/features/goal/resumeSessionTask')>('@/features/goal/resumeSessionTask')
+      pane.view['host'].resumeTask = chat => resume(app.plugin, chat)
+      const recover = async () => {
+        pane.view['activeChats']().find(row => row.recover)!.recover!()
+        await drawn()
+      }
+      await recover()
+      expect({ copies, input: pane.input.value, rows: rows().map(textOf), sent: sent() })
+        .toEqual({ copies: ['Waiting'], input: '', rows: ['First', 'Waiting'], sent: [] })
+      await press('Resume conversation')
+      await recover()
+      expect(pane.input.value).toBe('')
+      expect(sent()).toEqual([])
+      await sendNow('Waiting')
+      await reply()
+      expect(sent()).toEqual(['Waiting'])
+      expect(storedWords()).not.toContain('Waiting')
+    })
+  })
+
+  test.each(['before', 'starting', 'preparing', 'handoff', 'handed'].flatMap(stage =>
+    [true, false].map(held => [stage, held] as const)))('one copy on close at %s (held: %s)', async (stage, held) => {
+    Object.defineProperty(FakeAcpClient.prototype, 'currentSessionId', { configurable: true, get: () => 'session-1' })
+    historyOnDevice()
+    const resume = FakeAcpClient.prototype.resumeSession
+    jest.spyOn(FakeAcpClient.prototype, 'resumeSession').mockImplementationOnce(function (this: FakeAcpClient, id) {
+      this.events.onUpdate({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: REQUEST } })
+      return resume.call(this, id)
+    })
+    await check(held)
+    let release: (() => void) | undefined
+    if (stage === 'before') {
+      const ready = new Promise<void>(resolve => { release = resolve })
+      jest.spyOn(pane.view['chatTab']!.conversation!, 'whenOpened').mockReturnValueOnce(ready)
+    }
+    if (stage === 'starting') release = delayStart()
+    // The transferred row leaves the queue in the same turn as handoff.
+    // Press × even in that synchronous gap. Confirmation can only follow it.
+    const tab = pane.view['chatTab']!
+    const atHandoff: boolean[] = []
+    if (stage === 'handoff') {
+      const prototype = ChatConversation.prototype as unknown as { record: ChatConversation['record'] }
+      const record = prototype.record
+      jest.spyOn(prototype, 'record').mockImplementation(function (this: ChatConversation, draft, change) {
+        if (draft.text === 'Waiting' && change.handed) {
+          atHandoff.push(this.queue.some(row => row.text === draft.text))
+          pane.view.contentEl.querySelector<HTMLElement>('.ai-chat__open-tab.is-active .ai-chat__open-tab-close')!.click()
+        }
+        record.call(this, draft, change)
+      })
+    }
+    if (stage === 'preparing') {
+      const ready = new Promise<void>(resolve => { release = resolve })
+      const prototype = ChatConversation.prototype as unknown as { toPrompt: ChatConversation['toPrompt'] }
+      const prepare = prototype.toPrompt
+      jest.spyOn(prototype, 'toPrompt').mockImplementationOnce(async function (this: ChatConversation, draft, client) {
+        await ready
+        return prepare.call(this, draft, client)
+      })
+    }
+    if (held) await sendNow('Waiting')
+    else await write('Waiting')
+    if (stage === 'preparing' || stage === 'handed') {
+      const chat = pane.view['chatTab']!.conversation!
+      expect(chat.queue.some(row => row.text === 'Waiting')).toBe(held && stage === 'preparing')
+      expect(chat.deliveries.some(row => row.text === 'Waiting' && row.handed)).toBe(stage === 'handed')
+    }
+    if (stage === 'handoff') {
+      expect(atHandoff).toEqual([false])
+      await press('Stop and close', document.body)
+      expect(pane.view['paneTabs'].includes(tab)).toBe(false)
+    } else await closeStarting()
+    release?.()
+    await drawn()
+    expect(sent().filter(word => word === 'Waiting')).toHaveLength(stage === 'handed' || stage === 'handoff' ? 1 : 0)
+    expect(storedWords().filter(word => word === 'Waiting')).toHaveLength(1)
+    expect(pane.view['paneTabs'].flatMap(tab => tab.kind === 'chat' ? [
+      tab.draft?.text, ...tab.conversation?.queue.map(row => row.text) ?? [],
+    ] : [])).not.toContain('Waiting')
+  })
+
+  test.each(['another', 'equal', 'failure', 'stop', 'settings', 'image', 'caption'])('one place during Send now (%s)', async action => {
+    Object.defineProperty(FakeAcpClient.prototype, 'currentSessionId', { configurable: true, get: () => 'session-1' })
+    const device = historyOnDevice()
+    const send = pane.send.bind(pane)
+    jest.spyOn(pane, 'send').mockImplementation(async text => {
+      if (text === 'Waiting' && (action === 'image' || action === 'caption')) {
+        pane.view['screen']!.composer.restore({ text: '', attachments: [{ kind: 'image', name: 'p.png', mimeType: 'image/png', data: 'AAAA' }] })
+        if (action === 'image') text = ''
+      }
+      await send(action === 'equal' && text === 'Another' ? 'Waiting' : text)
+    })
+    await check(true, action === 'another' || action === 'equal')
+    if (action === 'failure') jest.spyOn(FakeAcpClient.prototype, 'start').mockRejectedValueOnce(new Error('offline'))
+    const release = action === 'failure' ? undefined : delayStart()
+    const tab = pane.view['chatTab']!
+    const notices = days.notices().length
+    await sendNow(action === 'image' ? 'p.png' : 'Waiting')
+    if (action === 'settings') {
+      const { sessionHistory } = (days.app as unknown as { window: Window }).window.deps
+      device.more = () => ({ sessionHistory, chatThreads: new ChatThreadStore(device.storage()),
+        listTaskNotes: () => days.app.vault.app.vault.getMarkdownFiles() })
+      expect(sent()).toEqual([REQUEST, 'First'])
+      days.app.manager.dispose()
+      await pane.turnOff()
+      expect([tab.saved?.text, ...tab.conversation!.queue.map(row => row.text)].filter(word => word === 'Waiting')).toHaveLength(1)
+      await days.app.reload({ crash: true, view: false })
+      pane.manager = days.app.manager
+      pane.view.onAiTaskSettingsChanged()
+    } else if (action === 'stop') {
+      const view = days.app.views[0]
+      await view.stopInstance(view.taskInstances.find(row => row.state === 'running')!)
+    } else if (action !== 'failure') {
+      expect(tab.resuming).toBeDefined()
+      await closeStarting()
+    }
+    release?.()
+    await drawn()
+    expect(sent()).toEqual(action === 'settings' ? [] : [REQUEST, 'First'])
+    if (action === 'settings') {
+      expect([tab.draft?.text, ...tab.conversation!.queue.map(row => row.text)].filter(word => word === 'Waiting')).toHaveLength(1)
+      pane.view['activeChats']().find(row => row.recover)!.recover!()
+      await drawn()
+      expect([pane.input.value, ...rows().map(textOf)].filter(word => word === 'Waiting')).toHaveLength(1)
+      expect(sent()).toEqual([])
+    } else if (action === 'failure' || action === 'stop') {
+      expect([pane.input.value, ...rows().map(textOf)].filter(word => word === 'Waiting')).toHaveLength(1)
+    } else {
+      expect(storedWords().filter(word => word === 'Waiting' || word === 'Another')).toEqual(
+        action === 'image' ? [] : action === 'caption' ? ['Waiting'] : ['Waiting', action === 'equal' ? 'Waiting' : 'Another'])
+      if (action === 'image' || action === 'caption') {
+        const added = days.notices().slice(notices)
+        expect(added.filter(text => text.includes('Images were not saved'))).toHaveLength(1)
+        expect(added.filter(text => text.includes('was not sent.'))).toHaveLength(action === 'image' ? 0 : 1)
+      }
+    }
+  })
+
+  test('closing Send now during startup keeps one copy and clears confirmed full access', async () => {
+    Object.defineProperty(FakeAcpClient.prototype, 'currentSessionId', { configurable: true, get: () => 'session-1' })
+    historyOnDevice()
+    const resume = await check(true)
+    await chooseFullAccess()
+    const preview = pane.view['chatTab']!.conversation!
+    expect(preview['modeForTask']).toBe('bypassPermissions')
+    const change = jest.spyOn(FakeAcpClient.prototype, 'setConfigOption')
+    const ready = delayStart()
+    await sendNow('Waiting')
+    expect(days.timers()).toHaveLength(1)
+    await closeStarting()
+    expect(preview['modeForTask']).toBeUndefined()
+    ready()
+    await drawn()
+    expect(resume).toHaveBeenCalledTimes(1)
+    expect(days.timers()).toEqual([])
+    expect(sent()).toEqual([REQUEST, 'First'])
+    expect(change.mock.calls.map(([, value]) => value)).not.toContain('bypassPermissions')
+    expect(storedWords().filter(word => word === 'Waiting')).toEqual(['Waiting'])
+    expect(pane.view['paneTabs'].flatMap(tab => tab.kind === 'chat'
+      ? [tab.draft?.text, ...tab.conversation?.queue.map(row => row.text) ?? []] : [])).not.toContain('Waiting')
   })
 })
