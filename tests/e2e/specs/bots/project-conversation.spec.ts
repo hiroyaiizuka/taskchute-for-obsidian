@@ -3,7 +3,6 @@ import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, enableAiTasks, openTaskChute, processAlive } from "../../helpers/aiTask"
 import { PROJECT, botView, makeBot } from "../../helpers/bots"
 import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
-import { createNotes } from "../../helpers/vault"
 
 test.use({ isolatedHome: true, language: "ja" })
 
@@ -122,14 +121,20 @@ test("count live fake AI processes after replies in three projects", async ({ ob
   ]
   const agent = writeFakeAgent(home!, { answersTo: Object.fromEntries(projects.map(p => [p.prompt, p.response])) })
   await enableAiTasks(page, agent.cli)
-  await createNotes(page, Object.fromEntries(projects.map(p => [`TaskChute/Projects/${p.name}.md`, "---\nstatus: todo\n---\n"])))
   await page.setViewportSize({ width: 1440, height: 900 })
   await openTaskChute(page)
   await page.locator('.taskchute-view-root [data-screen="bots"]').click()
   const view = botView(page)
+  const modal = page.locator(".project-edit-modal")
+  for (const { name } of projects) {
+    await view.locator(".bot-view__heading").getByRole("button", { name: "プロジェクトを作成", exact: true }).click()
+    await modal.locator(".project-edit-title").fill(name)
+    await modal.getByRole("button", { name: "作成", exact: true }).click()
+    await expect(modal).toBeHidden()
+  }
   const chat = view.locator(".project-conversation")
   for (const { name, prompt, response } of projects) {
-    await view.locator(`[data-project="TaskChute/Projects/${name}.md"] .bot-view__open`).click()
+    await view.locator(".bot-view__row[data-project]", { hasText: name }).locator(".bot-view__open").click()
     await expect(chat.locator("strong")).toHaveText(name)
     await expect(chat.getByRole("log")).toBeEmpty()
     await chat.getByRole("textbox").fill(prompt)
