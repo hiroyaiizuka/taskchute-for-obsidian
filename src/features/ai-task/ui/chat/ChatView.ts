@@ -235,6 +235,7 @@ interface PaneChat {
   sessionId?: string
   /** What was on screen of it last. The manager forgets one that was stopped, and messages may still wait there. */
   conversation?: ChatConversation
+  modelSource?: ChatConversation
   origin?: ChatOrigin
   /** Of a past chat. */
   item?: AgentSessionListItem
@@ -3348,10 +3349,11 @@ export class ChatView extends ItemView {
       // Panes can share a replay. A stopped run's queue stays with its tab until a new run takes it.
       const held = shown.kind === 'past' && tab.conversation?.queue.length ? tab.conversation : undefined
       const unsent = shown.kind === 'past' && !held ? this.unsentOf(conversation) : undefined
-      if (!held) {
-        if (tab.conversation) conversation.takeQueue(tab.conversation)
-        tab.conversation = conversation
-      }
+      if (!held && tab.conversation) conversation.takeQueue(tab.conversation, null)
+      const modelSource = tab.modelSource ?? tab.conversation
+      if (modelSource && conversation.phase.kind === 'ended') conversation.takeResumePick(modelSource)
+      tab.modelSource = undefined
+      if (!held) tab.conversation = conversation
       this.unwatchConversation = conversation.onChange(changed)
       this.unwatchQueue = held?.onChange(() => this.scheduleDraw())
       this.shown = shown
@@ -3484,6 +3486,9 @@ export class ChatView extends ItemView {
     }
     this.screen = null
     this.shownQueue = []
+    if (this.chatTab && this.conversation?.phase.kind === 'ended' && this.conversation.pendingSettings) {
+      this.chatTab.modelSource = this.conversation
+    }
     this.conversation = null
     this.shown = null
     const last = this.chatTab?.conversation
@@ -3871,6 +3876,7 @@ export class ChatView extends ItemView {
     // Another pane may have gone on with it meanwhile.
     const live = sessionId === undefined ? undefined : this.liveRun(conversation.host, sessionId)
     if (live) {
+      if (conversation.pendingSettings) manager.getConversation(live.id)?.takeResumePick(conversation)
       this.openRun(live.id)
       return this.shown === shown ? this.screen?.composer.restore(draft) : this.send(draft, source)
     }
@@ -3895,7 +3901,7 @@ export class ChatView extends ItemView {
       const started = next && !tab.isEnded && isOn() ? manager.getConversation(next) : undefined
       if (next && started && started.phase.kind !== 'ended' && this.botMatches(this.originOf(manager.getRun(next), started).bot, true)) {
         tab.resuming = undefined
-        started.takeQueue(tab.conversation ?? conversation)
+        started.takeQueue(tab.conversation ?? conversation, conversation)
         const before = !this.onlyBot && sessionId !== undefined && started.phase.kind === 'opening' ? started.items.length : undefined
         started.send(draft, source)
         const added = before === undefined ? undefined : started.items[before]

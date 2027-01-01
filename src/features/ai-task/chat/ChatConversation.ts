@@ -848,9 +848,20 @@ export class ChatConversation {
     this.changed()
   }
 
-  /** Takes over what waits in the conversation that this one goes on from. */
-  takeQueue(from: ChatConversation): void {
+  takeResumePick(from: ChatConversation): void {
+    if (from === this || from.phase.kind !== 'ended' || !from.modelPending || from.host !== this.host) return
+    if (from.sessionId !== undefined && from.sessionId !== this.sessionId_) return
+    const pick = from.modelPending
+    from.modelPending = undefined
+    this.setWantedSettings(pick)
+    from.changed()
+  }
+
+  /** A replay can show the picker while the stopped run still owns the queue. */
+  takeQueue(from: ChatConversation, selectionFrom: ChatConversation | null = from): void {
+    if (selectionFrom) this.takeResumePick(selectionFrom)
     if (from === this) return
+    const sameSession = this.sessionId_ !== undefined && from.sessionId === this.sessionId_ && from.host === this.host
     // A task that was started anew asks its request by itself.
     if (this.taskPrompt) from.queue_ = from.queue_.filter(draft => !from.isOwnRequest(draft))
     else if (from.holdsRequest && from.taskPrompt) {
@@ -858,7 +869,6 @@ export class ChatConversation {
       this.messages.set(from.taskPrompt, from.messages.get(from.taskPrompt)!)
     }
     if (from.queue_.length === 0) return
-    const sameSession = this.sessionId_ !== undefined && from.sessionId === this.sessionId_ && from.host === this.host
     // One that its AI never named has no other owner.
     const isUnnamed = from.sessionId === undefined && from.host === this.host
     if (isUnnamed || (sameSession && from.phase_.kind === 'ended' && from.deps.cwd === this.deps.cwd)) {
@@ -1023,7 +1033,6 @@ export class ChatConversation {
 
   /** An omitted model keeps the pending one. An empty model explicitly clears it. */
   setWantedSettings({ model, thought_level, modelSource, effortSource, fromDefaults }: ChatModelSelection): void {
-    if (this.ended) return
     const previous = this.pendingSettings
     const source = fromDefaults ? 'saved' : 'explicit'
     this.modelPending = {
@@ -1032,6 +1041,13 @@ export class ChatConversation {
       thought_level,
       effortSource: thought_level === undefined ? undefined : effortSource ?? source,
       fromDefaults,
+    }
+    if (this.phase.kind === 'ended') {
+      if (model === '') {
+        this.modelPending = thought_level ? { thought_level, effortSource: this.modelPending.effortSource } : undefined
+      }
+      this.changed()
+      return
     }
     if (model !== undefined && this.needsModelConfirmation) {
       this.recoveryModel = model || undefined

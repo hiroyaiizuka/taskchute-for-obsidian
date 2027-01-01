@@ -9,7 +9,9 @@ import { AI_MODEL_CATALOG_STORAGE_KEY, AiModelCatalog } from '@/features/ai-task
 import type { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
 import type { AiRunRecord, AiTaskHost } from '@/features/ai-task/types'
 import { ChatView, type ChatViewHost } from '@/features/ai-task/ui/chat/ChatView'
+import { localChat } from '@/features/ai-task/ui/chat/LocalChat'
 import type { TaskChuteSettings } from '@/types'
+import { list, past } from './chatPane'
 import { fakeConversation, READY, type FakeAcpClient } from './fakeAcpClient'
 
 jest.mock('obsidian', () => ({
@@ -361,6 +363,257 @@ describe('ChatModelPicker (LEV-818)', () => {
 
   const press = (selector: string) => pickerDialog()!.querySelector<HTMLButtonElement>(selector)!.click()
 
+  const openHistory = async () => {
+    const local = localChat('claude', undefined, 'past')
+    const pane = await openView()
+    Object.assign(manager, { viewConversation: () => local })
+    list().openPast(past('past'))
+    await settle()
+    pane.contentEl.querySelector<HTMLButtonElement>('.ai-chat-model-picker__trigger')!.click()
+    return { pane, local }
+  }
+
+  test('offers Claude models in a past chat and ignores a late list from another AI', async () => {
+    const fetch = jest.fn(async () => [{ id: 'late', label: 'Late Cursor' }])
+    catalog = new AiModelCatalog(app, fetch)
+    const { local } = await openHistory()
+    expect(local.phase.kind).toBe('ended')
+    expect(modelTitles()).toContain('Claude Opus')
+    expect(fetch).not.toHaveBeenCalled()
+    press('[data-host="cursor"]')
+    press('[data-host="claude"]')
+    const search = pickerDialog()!.querySelector('input')!
+    search.value = 'opus'
+    search.dispatchEvent(new Event('input'))
+    await settle()
+    expect(fetch.mock.calls).toEqual([['cursor']])
+    expect(modelTitles()).toEqual(['Claude Opus'])
+    press('[data-effort="high"]')
+    press('[data-model-id="opus"]')
+    expect(local.pendingSettings).toMatchObject({ model: 'opus', thought_level: 'high' })
+    expect(runs.size).toBe(0)
+  })
+
+  test('does not claim or offer a default for an unknown conversation model', async () => {
+    const { pane, local } = await openHistory()
+    const dialog = pickerDialog()!
+    const placeholder = dialog.querySelector<HTMLButtonElement>('[data-model-id=""]')!
+    expect(placeholder.getAttribute('aria-pressed')).toBe('false')
+    expect(placeholder.disabled).toBe(true)
+    placeholder.click()
+    expect(local.pendingSettings).toBeUndefined()
+    dialog.querySelector('input')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+    expect(document.activeElement).toBe(dialog.querySelector('[data-model-id]:enabled'))
+    press('[data-model-id="opus"]')
+    await settle()
+    pane.contentEl.querySelector<HTMLButtonElement>('.ai-chat-model-picker__trigger')!.click()
+    expect(modelTitles()[0]).toBe('Keep this conversation’s model')
+    press('[data-model-id=""]')
+    expect(local.pendingSettings).toBeUndefined()
+  })
+
+  test('keeps focus and the scrolled model list when resizing the window', async () => {
+    const { trigger } = await startChat()
+    trigger.click()
+    const dialog = pickerDialog()!
+    const list = dialog.querySelector<HTMLElement>('.ai-chat-model-picker__models')!
+    press('[data-effort="high"]')
+    list.scrollTop = 80
+    const last = list.querySelector<HTMLButtonElement>('[data-model-id="haiku"]')!
+    last.focus()
+    window.dispatchEvent(new Event('resize'))
+    expect(document.activeElement).toBe(last)
+    expect(dialog.querySelector('.ai-chat-model-picker__models')?.scrollTop).toBe(80)
+    const high = dialog.querySelector<HTMLButtonElement>('[data-effort="high"]')!
+    high.focus()
+    const width = jest.spyOn(Element.prototype, 'scrollWidth', 'get').mockReturnValue(1100)
+    window.dispatchEvent(new Event('resize'))
+    const compact = dialog.querySelector('select')!
+    expect(document.activeElement).toBe(compact)
+    expect(compact.value).toBe('high')
+    width.mockRestore()
+    window.dispatchEvent(new Event('resize'))
+    expect(document.activeElement?.getAttribute('data-effort')).toBe('high')
+  })
+
+  test('prefers saved models to built-ins when a past chat has no settings', async () => {
+    stored.set(AI_MODEL_CATALOG_STORAGE_KEY, {
+      version: 1, hosts: { claude: { models: [{ id: 'saved', label: 'Saved model' }], fetchedAt: 1 } },
+    })
+    catalog = new AiModelCatalog(app)
+    await openHistory()
+    expect(modelTitles()).toEqual(['Default model', 'Saved model'])
+  })
+
+  test('opening a live run takes the held message without applying its former owner’s pick', async () => {
+    const { pane, local } = await openHistory()
+    local.showEvents([], undefined, false, [
+      { id: 'old', attempt: 0, text: 'Held', evidence: 'queued', intent: 'stopped' },
+    ])
+    press('[data-effort="high"]')
+    press('[data-model-id="opus"]')
+    await settle()
+    const { chat, clients } = fakeConversation({
+      sessionId: 'past',
+      setUp: client => {
+        client.resumeSession = async () => {
+          client.configOptions = defaultOptionsFor('claude')
+          client.events.onConfig?.(client.configOptions)
+          return { replayed: true }
+        }
+      },
+    })
+    const record: AiRunRecord = {
+      id: 'live', host: 'claude', sessionId: 'past', mode: 'chat', status: 'running',
+      taskPath: '', taskName: '', events: [], startedAt: 1,
+    }
+    runs.set(record.id, { record, chat, clients, calls: [], releaseSession: null })
+    chat.start()
+    await settle()
+    const write = jest.spyOn(clients[0], 'setConfigOption')
+    pane.openRun(record.id)
+    await settle()
+    expect(write).not.toHaveBeenCalled()
+    expect(clients[0].prompts).toHaveLength(0)
+    expect(chat.queue).toMatchObject([{ text: 'Held', isHeld: true }])
+  })
+
+  test.each(['opening', 'idle', 'refused', 'held'])('applies the past chat pick before its first resumed message (%s)', async (state) => {
+    const { pane, local } = await openHistory()
+    if (state === 'held') {
+      press('.mod-cta')
+      local.showEvents([], undefined, false, [
+        { id: 'old', attempt: 0, text: 'Held', evidence: 'queued', intent: 'stopped' },
+      ])
+      const replay = localChat('claude', undefined, 'past')
+      Object.assign(manager, { viewConversation: () => replay })
+      list().openPast(past('past'))
+      await settle()
+      pane.contentEl.querySelector<HTMLButtonElement>('.ai-chat-model-picker__trigger')!.click()
+    }
+    const calls: string[] = []
+    const { chat, clients } = fakeConversation({
+      sessionId: 'past',
+      setUp: (client) => {
+        client.resumeSession = async () => {
+          client.configOptions = defaultOptionsFor('claude')
+          client.events.onConfig?.(client.configOptions)
+          return { replayed: true }
+        }
+        const set = client.setConfigOption.bind(client)
+        client.setConfigOption = async (id, value) => {
+          calls.push(id + '=' + value)
+          if (state === 'refused') throw new AcpRequestError(-32602, 'Unavailable')
+          await set(id, value)
+        }
+        const prompt = client.prompt.bind(client)
+        client.prompt = (blocks) => {
+          calls.push('prompt')
+          return prompt(blocks)
+        }
+      },
+    })
+    Object.assign(manager, {
+      resumeAgentSession: async () => {
+        const record: AiRunRecord = {
+          id: 'continued', host: 'claude', sessionId: 'past', mode: 'chat', status: 'running',
+          taskPath: '', taskName: '', events: [], startedAt: 1,
+        }
+        runs.set(record.id, { record, chat, clients, calls, releaseSession: null })
+        chat.start()
+        if (state === 'idle' || state === 'held') await new Promise<void>(resolve => {
+          const off = chat.onChange(() => {
+            if (chat.phase.kind !== 'idle') return
+            off()
+            resolve()
+          })
+        })
+        return record
+      },
+    })
+    press('[data-effort="high"]')
+    press('[data-model-id="opus"]')
+    const input = pane.contentEl.querySelector<HTMLTextAreaElement>('.ai-chat__input')!
+    input.value = 'Resume'
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
+    await settle()
+    if (state === 'held') expect(chat.queue).toMatchObject([{ text: 'Held', isHeld: true }])
+    expect(calls).toEqual(state === 'refused' ? ['model=opus'] : ['model=opus', 'thought_level=high', 'prompt'])
+    if (state === 'refused') expect(chat.undelivered?.text).toBe('Resume')
+  })
+
+  test('an unnamed task hands its selection to the same AI only once', () => {
+    const { chat } = fakeConversation({ host: 'claude' })
+    chat.end()
+    chat.setWantedSettings({ model: 'opus', thought_level: 'high' })
+    const other = fakeConversation({ host: 'codex' }).chat
+    other.takeQueue(chat)
+    expect(other.pendingSettings).toBeUndefined()
+    const next = fakeConversation({ host: 'claude' }).chat
+    next.takeQueue(chat)
+    expect(next.pendingSettings).toMatchObject({ model: 'opus', thought_level: 'high' })
+    expect(chat.pendingSettings).toBeUndefined()
+  })
+
+  test('retains a choice made after the process ended only for the same session', () => {
+    const { chat } = fakeConversation({ sessionId: 'past' })
+    chat.end()
+    chat.setWantedSettings({ model: 'opus', thought_level: 'high' })
+    const other = fakeConversation({ sessionId: 'other' }).chat
+    other.takeQueue(chat)
+    expect(other.pendingSettings).toBeUndefined()
+    const otherHost = fakeConversation({ sessionId: 'past', host: 'codex' }).chat
+    otherHost.takeQueue(chat)
+    expect(otherHost.pendingSettings).toBeUndefined()
+    const resumed = fakeConversation({ sessionId: 'past' }).chat
+    resumed.takeQueue(chat)
+    expect(resumed.pendingSettings).toMatchObject({ model: 'opus', thought_level: 'high' })
+    expect(chat.pendingSettings).toBeUndefined()
+  })
+
+  test.each([[], [MANUAL_MODE_OPTION], [selectOption('model', 'model', '', [])]].map(options => ({ options })))(
+    'a connected chat without model choices explains the limitation (%#)', async ({ options }) => {
+      nextConfigOptions = () => options
+      const { trigger, chat } = await startChat()
+      for (const phase of ['idle', 'working']) {
+        expect(chat.phase.kind).toBe(phase)
+        trigger.click()
+        expect(modelTitles()).toEqual([])
+        expect(pickerDialog()?.textContent).toContain('This AI did not offer any models')
+        trigger.click()
+        if (phase === 'idle') {
+          chat.send({ text: 'Ask', attachments: [] })
+          await settle()
+        }
+      }
+    },
+  )
+
+  test('distinguishes an empty catalog, loading, failure, retry and no search matches', async () => {
+    settings.aiTaskDefaultHost = 'cursor'
+    const fetch = jest.fn(async () => [{ id: 'latest', label: 'Latest Cursor' }]).mockResolvedValueOnce([])
+    catalog = new AiModelCatalog(app, fetch)
+    const pane = await openView()
+    pane.contentEl.querySelector<HTMLButtonElement>('.ai-chat-model-picker__trigger')!.click()
+    const dialog = pickerDialog()!
+    expect(fetch).not.toHaveBeenCalled()
+    expect(dialog.textContent).toContain('No models listed')
+    press('.ai-chat-model-picker__refresh')
+    expect(dialog.textContent).toContain('Getting models')
+    expect(dialog.querySelector('.ai-chat-model-picker__refresh')).toBeNull()
+    await settle()
+    expect(dialog.textContent).toContain('Could not get')
+    press('.ai-chat-model-picker__refresh')
+    await settle()
+    expect(fetch.mock.calls).toEqual([['cursor'], ['cursor']])
+    expect(modelTitles()).toEqual(['Default model', 'Latest Cursor'])
+    const search = dialog.querySelector('input')!
+    search.value = 'missing'
+    search.dispatchEvent(new Event('input'))
+    expect(dialog.textContent).toContain('Nothing matches')
+    expect(dialog.querySelector('.ai-chat-model-picker__refresh')).toBeNull()
+  })
+
   test('shows saved Cursor models during a permission question without answering it', async () => {
     settings.aiTaskDefaultHost = 'cursor'
     catalog = new AiModelCatalog(app, async () => [{ id: 'cr-205', label: 'Saved Cedar' }])
@@ -387,6 +640,31 @@ describe('ChatModelPicker (LEV-818)', () => {
     expect(chat.needsUser).toBe(true)
     view!.contentEl.querySelector<HTMLButtonElement>('.ai-chat__permission button')!.click()
     await expect(answer).resolves.toEqual({ outcome: 'selected', optionId: 'yes' })
+  })
+
+  test('keeps the compact effort choice when navigating from the last model', async () => {
+    const { trigger, calls } = await startChat()
+    jest.spyOn(Element.prototype, 'scrollWidth', 'get').mockReturnValue(1100)
+    trigger.click()
+    const select = pickerDialog()!.querySelector('select')
+    expect(select).not.toBeNull()
+    select!.value = 'high'
+    select!.dispatchEvent(new Event('change'))
+    const search = pickerDialog()!.querySelector('input')!
+    search.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))
+    expect(document.activeElement?.getAttribute('data-model-id')).toBe('haiku')
+    document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))
+    expect(document.activeElement?.getAttribute('data-model-id')).toBe('sonnet')
+    ;(document.activeElement as HTMLButtonElement).click()
+    await settle()
+    expect(calls).toEqual(['newSession:run-1', 'setConfig:model=sonnet', 'setConfig:thought_level=high'])
+  })
+
+  test('places model and mode between add and send inside the composer', async () => {
+    const { pane, trigger } = await startChat()
+    const buttons = pane.contentEl.querySelectorAll('.ai-chat__composer .ai-chat__toolbar button')
+    expect(Array.from(buttons, button => button.getAttribute('data-icon') ?? button.textContent))
+      .toEqual(['plus', trigger.textContent, 'Mode: Auto', 'arrow-up'])
   })
 
   test.each([
