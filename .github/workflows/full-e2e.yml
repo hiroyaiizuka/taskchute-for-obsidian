@@ -1,5 +1,5 @@
-name: Repeat the row alignment spec before and after
-# Repeats the alignment spec in the commit named below and in the one before it. Lives on verify/320-full only.
+name: Start a task while the list reloads
+# Repeats the start of a made-up day, and presses start during a reload, in the commit named below and in beta.17. Lives on verify/320-full only.
 on:
   push:
     branches: [verify/320-full]
@@ -10,19 +10,19 @@ concurrency:
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: 8b2df4bc149739edd3488975df4429b428c66a08
+  PRODUCT_SHA: 05cdc156cce3adaa80ddca394e77a3393545f118
 jobs:
   full:
-    name: align-${{ matrix.side }}
+    name: start-${{ matrix.side }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        side: [after-1, after-2, after-3]
+        side: [before-1, before-2, after-1, after-2]
     env:
       SIDE: ${{ matrix.side }}
-      BEFORE_SHA: 91eec7aae3b50b0824e9f64921e4c8f951bdea11
+      BEFORE_SHA: 17234deda8df7606d74959e74548ed896aa605dd
       TZ: Asia/Tokyo
     steps:
       - uses: actions/checkout@v7
@@ -49,20 +49,111 @@ jobs:
           unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
           node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
           npm ci --no-fund --no-audit --ignore-scripts
-          [[ "$SIDE" == after-* ]] || git checkout "$BEFORE_SHA" -- src styles.css tests package.json package-lock.json
+          [[ "$SIDE" == after-* ]] || git checkout "$BEFORE_SHA" -- src styles.css
           npm run build
           export TASKCHUTE_E2E_SKIP_BUILD=1
           sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
           grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
+          cat > tests/e2e/specs/today/start-race.spec.ts <<'SPEC'
+          import fs from "node:fs"
+          import path from "node:path"
+          import type { Page } from "@playwright/test"
+          import { test } from "../../fixtures"
+          import { enableAiTasks, openTaskChute, rowState, showBoard, taskRow, writeFakeClaude } from "../../helpers/aiTask"
+          import { createNotes, openMixedDay } from "../../helpers/taskRows"
+
+          type View = Record<string, unknown> & { taskInstances: { state: string; task: { path: string } }[]; reloadTasksAndRestore(): Promise<void> }
+
+          /** Writes down the presses, and when the list loads, restores, saves and draws. */
+          const watch = (page: Page) => page.evaluate(() => {
+            const log: string[] = []
+            Object.assign(window, { __log: log })
+            window.open = () => null
+            const note = (text: string) => void log.push(Math.round(performance.now()) + " " + text)
+            for (const type of ["mousedown", "mouseup", "click"]) {
+              document.addEventListener(type, (event) => {
+                const el = event.target as HTMLElement
+                note(type + " " + el.className + " in " + (el.closest<HTMLElement>(".task-item")?.dataset.taskPath ?? "no row").slice(-8))
+              }, true)
+            }
+            const wrapped = new WeakSet<object>()
+            window.setInterval(() => {
+              for (const { view } of window.app.workspace.getLeavesOfType("taskchute-view") as unknown as { view: View }[]) {
+                if (!view || wrapped.has(view)) continue
+                wrapped.add(view)
+                for (const name of ["loadTasks", "restoreRunningTaskState", "saveRunningTasksState", "renderTaskList", "startInstance"]) {
+                  const original = view[name] as ((...args: unknown[]) => unknown) | undefined
+                  if (typeof original !== "function") continue
+                  view[name] = function (this: unknown, ...args: unknown[]) {
+                    note(name + " >")
+                    const result = original.apply(view, args)
+                    if (result instanceof Promise) void result.then(() => note(name + " <"), (error) => note(name + " ! " + String(error)))
+                    return result
+                  }
+                }
+              }
+            }, 1)
+          })
+          const readLog = (page: Page) => page.evaluate(() => (window as unknown as { __log: string[] }).__log)
+          const inView = (page: Page) => page.evaluate(() => (window.app.workspace.getLeavesOfType("taskchute-view")[0].view as unknown as View).taskInstances.map((row) => row.task.path.slice(-8) + " " + row.state))
+          const reload = (page: Page) => page.evaluate(() => (window.app.workspace.getLeavesOfType("taskchute-view")[0].view as unknown as View).reloadTasksAndRestore())
+          const savedTimers = (vaultDir: string) => {
+            const dir = path.join(vaultDir, "TaskChute", "Logs")
+            return fs.readdirSync(dir).filter((name) => /running/i.test(name)).map((name) => name + " " + fs.readFileSync(path.join(dir, name), "utf8").slice(0, 600))
+          }
+
+          test("open and start a made-up day", async ({ obsidian }, testInfo) => {
+            test.setTimeout(120_000)
+            const { page, vaultDir } = obsidian
+            await enableAiTasks(page, writeFakeClaude(testInfo.outputPath("bin"), "runs-until-killed"))
+            await showBoard(page, "mixed")
+            await watch(page)
+            try {
+              await openMixedDay(page)
+            } catch (error) {
+              const before = { rows: await inView(page), saved: savedTimers(vaultDir), log: await readLog(page) }
+              await reload(page)
+              console.log("STUCK " + JSON.stringify({ side: process.env.SIDE, ...before, afterReload: await inView(page) }))
+              await page.screenshot({ path: testInfo.outputPath("stuck.png") })
+              throw error
+            }
+          })
+
+          test("press start while the list reloads", async ({ obsidian }, testInfo) => {
+            test.setTimeout(180_000)
+            const { page, vaultDir } = obsidian
+            await enableAiTasks(page, writeFakeClaude(testInfo.outputPath("bin"), "runs-until-killed"))
+            await showBoard(page, "mixed")
+            await watch(page)
+            const today = await page.evaluate(() => { const d = new Date(); return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, "0")).join("-") })
+            const waits = [-1, 0, 1, 2, 4, 6, 8, 12, 16, 24, 32, 48]
+            const file = (wait: number) => "TaskChute/Task/Start" + wait + ".md"
+            await createNotes(page, Object.fromEntries(waits.map((wait) => [file(wait), ["---", "tags:", "  - task", 'target_date: "' + today + '"', "---", ""]])))
+            await openTaskChute(page)
+            await page.waitForTimeout(3000)
+            for (const wait of waits) {
+              const from = (await readLog(page)).length
+              await page.evaluate(async ([target, delay]) => {
+                const view = window.app.workspace.getLeavesOfType("taskchute-view")[0].view as unknown as View
+                if (Number(delay) >= 0) {
+                  void view.reloadTasksAndRestore()
+                  if (Number(delay) > 0) await new Promise((resolve) => window.setTimeout(resolve, Number(delay)))
+                }
+                document.querySelector<HTMLElement>('.taskchute-view-root .task-item[data-task-path="' + target + '"] .play-stop-button')!.click()
+              }, [file(wait), String(wait)] as const)
+              await page.waitForTimeout(2500)
+              const shown = await rowState(taskRow(page, file(wait)))
+              const saved = savedTimers(vaultDir).some((text) => text.includes(file(wait)))
+              const log = (await readLog(page)).slice(from)
+              await reload(page)
+              console.log("RESULT " + JSON.stringify({ side: process.env.SIDE, wait, shown, saved, afterReload: await rowState(taskRow(page, file(wait))), log: shown === "running" ? log.length : log }))
+            }
+          })
+          SPEC
           mkdir -p proof
-          npm run test:e2e -- --list > proof/all.txt
-          npm run test:e2e -- --list tests/e2e/specs/today/align-task-rows.spec.ts -g "with a mouse every row" --repeat-each=12 > proof/list.txt
-          tail -n 1 proof/all.txt
-          tail -n 1 proof/list.txt
-          grep -Eq '^Total: 12 tests in ' proof/list.txt
-          export PLAYWRIGHT_JSON_OUTPUT_NAME="$PWD/proof/results.json"
           code=0
-          xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:e2e -- tests/e2e/specs/today/align-task-rows.spec.ts -g "with a mouse every row" --repeat-each=12 --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
+          xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:e2e -- tests/e2e/specs/today/start-race.spec.ts -g "press start while" --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/forced.txt || code=$?
+          xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:e2e -- tests/e2e/specs/today/start-race.spec.ts -g "open and start" --repeat-each=15 --workers=1 --retries=0 --max-failures=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
           if [ "$code" != 0 ]; then
             mkdir -p proof/failed
             cp -R e2e-results/output proof/failed/ || true
@@ -72,7 +163,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: align-${{ matrix.side }}
+          name: start-${{ matrix.side }}
           path: proof/
           retention-days: 14
           if-no-files-found: error
