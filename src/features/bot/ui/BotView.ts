@@ -42,7 +42,6 @@ import { BotMemo } from './BotMemo'
 import { BotOutputs } from './BotOutputs'
 import { openCreateBot } from './CreateBotModal'
 import { drawBadge } from './botButton'
-import { waitingCount } from './taskWatch'
 
 const COLLAPSED_STORAGE_KEY = 'taskchute-plus.bot-list-closed.v1'
 const NOTES_SETTLE_MS = 300
@@ -385,7 +384,7 @@ export class BotView extends ItemView {
   private botRow(parent: HTMLElement, bot: Bot, isShown: boolean): void {
     const row = this.row(parent, `🤖 ${bot.name}`, isShown, () => this.showBot(bot.id))
     row.dataset.bot = bot.id
-    drawBadge(row.createSpan({ cls: 'bot-badge' }), waitingCount(this.service, bot.id))
+    drawBadge(row.createSpan({ cls: 'bot-badge' }), this.service.runner.waitingCount(bot.id))
     this.menuButton(row, () => this.botMenu(bot))
     const chat = this.chat
     if (isShown && chat?.botChats) drawBotChats(row, chat, this.folded.has(bot.id), () => {
@@ -619,7 +618,7 @@ export class BotView extends ItemView {
     }
     void this.memo?.update()
     const badge = this.mainEl.querySelector<HTMLElement>('.bot-view__open-list .bot-badge')
-    if (badge) drawBadge(badge, waitingCount(this.service))
+    if (badge) drawBadge(badge, this.service.runner.waitingCount())
     this.drawWaiting()
   }
 
@@ -808,7 +807,7 @@ export class BotView extends ItemView {
   private drawWaiting(): void {
     const badge = this.sideButton?.querySelector<HTMLElement>('.bot-badge')
     const bot = this.shownBot()
-    if (badge && bot) drawBadge(badge, this.isSideOpen ? 0 : waitingCount(this.service, bot.id))
+    if (badge && bot) drawBadge(badge, this.isSideOpen ? 0 : this.service.runner.waitingCount(bot.id))
   }
 
   private resizeHandle(parent: HTMLElement, column: Column): void {

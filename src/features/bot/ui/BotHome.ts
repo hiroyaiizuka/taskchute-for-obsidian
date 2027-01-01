@@ -12,7 +12,8 @@ import type { Bot, BotItem, BotItemStatus, BotJob, BotRun, BotRunStatus, BotSugg
 import { iconTextButton } from './botButton'
 import { BotItemCard, itemRowTimestamp } from './BotItemCard'
 import { dayAndClock, jobText, runHead, runText, taskResult, taskStateText, taskText } from './botText'
-import type { TaskWatch, WaitingTask } from './taskWatch'
+import type { TaskWatch } from './taskWatch'
+import type { ScheduledWaitingItem } from '../botTaskRun'
 import { effectiveJobPermission } from '../botSkipConsent'
 import { BotJobModal } from './BotJobModal'
 import { trashIsRecoverable } from '@/features/goal/ui/trashWording'
@@ -219,7 +220,7 @@ export class BotHome {
 
   private drawItems(bot: Bot, now: Date): void {
     const items = this.host.store.items(bot.id)
-    const tasks = this.host.runner.waitingTasks?.(bot.id) ?? []
+    const tasks = this.host.runner.waitingTasks(bot.id)
     const count = items.filter((item) => item.status === 'needs_you').length + tasks.length
     const { head, body } = this.section('items', t('bot.waiting', 'Waiting for you'), count)
     const right = head.createDiv({ cls: 'bot-section__right' })
@@ -256,7 +257,7 @@ export class BotHome {
   }
 
   /** A task that stopped to ask. It is answered in its chat. */
-  private drawTaskRow(body: HTMLElement, { jobName, chatRunId, detail }: WaitingTask): void {
+  private drawTaskRow(body: HTMLElement, { jobName, chatRunId, detail }: ScheduledWaitingItem): void {
     const text = detail
       ? t('bot.task.asks', '“{name}” is waiting for your permission: {detail}', { name: jobName, detail })
       : t('bot.task.asksAny', '“{name}” is waiting for your answer', { name: jobName })
@@ -371,7 +372,7 @@ export class BotHome {
         row.addClass('is-task')
         name.prepend(createIconSpan(name, 'play', 'bot-row__play'))
         text.createDiv({ cls: 'bot-row__how', text: taskText(job, effectiveJobPermission(this.host.app, bot.id, job)) })
-        const state = this.host.runner.taskState?.(bot.id, job.id)
+        const state = this.host.runner.taskState(bot.id, job.id)
         if (state) row.createSpan({ cls: `bot-row__state is-${state.status}`, text: taskStateText(state.status) })
       }
       iconButton(row, 'more-horizontal', t('bot.more', 'More'), (button) => openMenuAt(this.jobMenu(bot, job), button))
@@ -382,7 +383,7 @@ export class BotHome {
   private isBusy(bot: Bot, job: BotJob | 'answer'): boolean {
     const { runner } = this.host
     if (job === 'answer' || job.kind !== 'ai-task') return runner.isAtWork(bot)
-    return !!runner.taskState?.(bot.id, job.id)
+    return !!runner.taskState(bot.id, job.id)
   }
 
   private jobMenu(bot: Bot, job: BotJob): Menu {
@@ -481,7 +482,7 @@ export class BotHome {
   private drawTaskRun(body: HTMLElement, bot: Bot, run: BotRun, now: Date, job: BotJob | 'answer' | undefined): void {
     const { runner, openChat } = this.host
     const { chatRunId } = run
-    const live = runner.taskState?.(bot.id, run.kind)
+    const live = runner.taskState(bot.id, run.kind)
     const isLive = !!live && live.chatRunId === (chatRunId ?? null)
     const status = run.status === 'running' && isLive ? live.status : run.status
     const row = body.createDiv({ cls: `bot-section__row bot-run is-task is-${status}`, attr: { 'data-run': run.runId } })

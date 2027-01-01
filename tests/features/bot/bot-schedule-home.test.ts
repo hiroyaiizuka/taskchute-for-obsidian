@@ -2,10 +2,10 @@ import { type App } from 'obsidian'
 import { setSkipPermissionsAllowedOnThisDevice } from '@/features/ai-task/services/AiSkipPermissionsConsent'
 import { BotStore } from '@/features/bot/BotStore'
 import { allowSkipPermissions, maySkipPermissions } from '@/features/bot/botSkipConsent'
+import type { ScheduledTaskLiveState, ScheduledWaitingItem } from '@/features/bot/botTaskRun'
 import type { Bot, BotJob, BotRun } from '@/features/bot/botTypes'
 import { BotHome, type BotHomeHost } from '@/features/bot/ui/BotHome'
 import { BotView } from '@/features/bot/ui/BotView'
-import type { WaitingTask } from '@/features/bot/ui/taskWatch'
 import { createScreenButtons } from '@/ui/navigation/screenButtons'
 import { setObsidianLanguage } from '@tests/utils/locale'
 import { BotVault } from './botVault'
@@ -60,7 +60,7 @@ async function setup() {
   const open = (bot: Bot) => {
     const el = document.body.createDiv()
     const home = new BotHome(el, {
-      app, store, runner: { host: 'elsewhere' }, goals: () => [], goalOf: () => null,
+      app, store, runner: { host: 'elsewhere', waitingTasks: () => [], taskState: () => null }, goals: () => [], goalOf: () => null,
     } as unknown as BotHomeHost)
     home.draw(store.bot(bot.id)!)
     const find = (selector: string) => el.querySelector<HTMLElement>(selector)!
@@ -152,8 +152,6 @@ describe('two bots with a schedule of the same name', () => {
   })
 })
 
-type TaskState = { status: 'running' | 'waiting'; chatRunId: string | null; detail: string }
-
 /** A Bot with its patrol and one schedule that does the work, and what the runner would tell of that. */
 async function homeWithTask(task: Partial<BotJob> = {}) {
   const { app, store } = await setup()
@@ -163,8 +161,8 @@ async function homeWithTask(task: Partial<BotJob> = {}) {
     name: 'Cleanup', prompt: 'Close what is finished.', on: true, days: [1, 2, 3, 4, 5], times: ['09:00'],
     kind: 'ai-task', aiHost: 'claude', aiPermission: 'auto', ...task,
   })
-  let state: TaskState | null = null
-  const waitingTasks = (of?: string): WaitingTask[] =>
+  let state: ScheduledTaskLiveState | null = null
+  const waitingTasks = (of?: string): ScheduledWaitingItem[] =>
     state?.status === 'waiting' && (of === undefined || of === botId)
       ? [{ botId, jobId: job.id, jobName: job.name, chatRunId: state.chatRunId!, detail: state.detail }]
       : []
@@ -184,7 +182,7 @@ async function homeWithTask(task: Partial<BotJob> = {}) {
   return {
     app, store, bot, job, runner, openChat, el, find, draw,
     /** What the task is at from now on. */
-    at: (next: TaskState | null) => {
+    at: (next: ScheduledTaskLiveState | null) => {
       state = next
       store.tell()
     },

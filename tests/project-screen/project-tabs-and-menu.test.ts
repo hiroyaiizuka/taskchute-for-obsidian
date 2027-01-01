@@ -397,7 +397,7 @@ function mountBotView(plugin: TaskChutePluginLike, prepare?: ConstructorParamete
       waiting: () => 0,
       onChange: () => () => undefined,
     },
-    runner: { host: 'none', runHere: jest.fn() },
+    runner: { host: 'none', runHere: jest.fn(), waitingCount: () => 0 },
     chats: { canOpen: false },
   }
   const view = new BotView(leaf as never, plugin, service as never, () => {

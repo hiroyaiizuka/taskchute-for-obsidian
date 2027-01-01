@@ -5,7 +5,6 @@ import { iconButton } from '@/features/ai-task/ui/chat/chatDom'
 import { hasBots, type BotPlugin } from '@/features/bot/BotService'
 import { openBotScreen } from '@/features/bot/openBotScreen'
 import { drawBadge } from '@/features/bot/ui/botButton'
-import { waitingCount } from '@/features/bot/ui/taskWatch'
 import { isGoalFeatureEnabled } from '@/features/goal/GoalConfig'
 import { openGoalTree } from '@/features/goal/registerGoalCommands'
 
@@ -39,7 +38,7 @@ export function createScreenButtons(
     const button = add('bots', 'tower-control', t('bot.screen', 'Command center'), () => openBotScreen(plugin))
     if (button) {
       const badge = button.createSpan({ cls: 'bot-badge' })
-      const draw = (): void => drawBadge(badge, waitingCount(bots))
+      const draw = (): void => drawBadge(badge, bots.runner.waitingCount())
       draw()
       onRemove(bots.store.onChange(draw))
     }
