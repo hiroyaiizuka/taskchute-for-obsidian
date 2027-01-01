@@ -6,6 +6,8 @@ const key = 'taskchute-plus.project-chat-ids'
 export interface Link { path: string; subjectId: string; id: string; host: 'claude' | 'codex'; sessionId?: string; deleted?: true }
 
 const pending = new WeakMap<App['vault'], Link[]>()
+type Rename = { from: string; to: string }
+const lastRenames = new WeakMap<App['vault'], Map<string, Rename>>()
 
 function merge(all: Link[], changes: Link[]) {
   const ids = new Set(changes.map(item => item.id))
@@ -54,12 +56,22 @@ export function moveConversation(app: App, from: string, to?: string, manager?: 
   const known = all.concat(unindexed(app, all))
   const matches = (link: Link, path: string) => link.path === path || link.path.startsWith(path + '/')
   const moved = known.filter(link => (to || !link.deleted) && matches(link, from))
-  const displaced = known.filter(link => to && !link.deleted && matches(link, to) && !moved.includes(link))
+  const history = lastRenames.get(app.vault) ?? new Map<string, Rename>()
+  const displaced = known.filter(link => {
+    if (!to || link.deleted || !matches(link, to) || moved.includes(link)) return false
+    const previous = history.get(link.id)
+    const source = from + link.path.slice(to.length)
+    return previous?.from !== source || previous.to !== link.path || moved.some(item => item.path === source)
+  })
   if (!moved.length && !displaced.length) return
+  lastRenames.set(app.vault, history)
   for (const link of displaced) link.deleted = true
   for (const link of moved) {
-    if (to) link.path = to + link.path.slice(from.length)
-    else {
+    if (to) {
+      const path = to + link.path.slice(from.length)
+      history.set(link.id, { from: link.path, to: path })
+      link.path = path
+    } else {
       link.deleted = true
       const run = manager?.getRun(link.id)
       if (run?.origin?.role !== 'coordinator' || run.origin.project !== link.path || run.host !== link.host) continue
@@ -67,6 +79,7 @@ export function moveConversation(app: App, from: string, to?: string, manager?: 
     }
   }
   const changes = [...displaced, ...moved]
+  for (const link of changes) if (link.deleted) history.delete(link.id)
   pending.set(app.vault, merge(pending.get(app.vault) ?? [], changes))
   write(app, merge(all, changes))
 }
