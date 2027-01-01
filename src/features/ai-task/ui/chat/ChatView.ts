@@ -250,7 +250,7 @@ interface PaneChat {
   returnedFrom?: Pick<AiRunRecord, 'id' | 'cwd'>
   /** Its text as this tab last read or wrote it on the device; absent until then. */
   saved?: SavedDraft
-  sendingBotDraft?: boolean
+  sendingBotDraft?: { original: string; saved: SavedDraft; edited?: string }
   /** The message a past chat is being started again with, and by whom. */
   resuming?: { draft: ChatDraft; manager: AiTaskManager; held?: symbol; cancel?: () => Promise<void> }
   checking?: 'pending' | 'failed'
@@ -659,13 +659,22 @@ export class ChatView extends ItemView {
   /** Follows the text and the id of the tab; writes only when one of them is another. */
   private saveDraft(tab: PaneChat, writing = tab === this.chatTab && this.screen ? this.screen.composer.draft : tab.draft, returned = false): void {
     if (tab.recovery || tab.unsaved || tab.beforeFirst) return
-    if (this.onlyBot && (tab.sendingBotDraft || !(tab.saved?.text || (returned && tab.sessionId)))) return
+    if (this.onlyBot && !(tab.saved?.text || (returned && tab.sessionId))) return
+    const sending = tab.sendingBotDraft
+    if (sending && ((!returned && sending.edited === undefined) || sending.saved !== tab.saved)) return
     // What waits for its AI to start is not with the chat yet.
     const text = joinDrafts([startingDraft(tab), ...(tab.local?.submitted ?? []), writing])?.text ?? ''
     const next = { id: this.rememberedId(tab), text: text.trim() ? text : '' }
     const { saved } = tab
+    // Edit takes another message out of the queue. Keep both until the first is handed off.
+    if (sending) {
+      if (next.id !== sending.saved.id) return
+      sending.edited = next.text
+      next.text = [sending.original, next.text].filter(Boolean).join('\n')
+    }
     if (saved ? saved.text === next.text && (!next.text || saved.id === next.id) : !next.text) return
     this.keepDraftOf(tab, next)
+    if (sending && tab.saved === next) sending.saved = next
   }
 
   private keepDraftOf(tab: PaneChat, next: SavedDraft): void {
@@ -2076,15 +2085,18 @@ export class ChatView extends ItemView {
     const saved = tab.saved
     if (this.onlyBot && source && saved?.text && !tab.sendingBotDraft && saved.text.trim() === input.text &&
         saved.id === this.rememberedId(tab)) {
-      tab.sendingBotDraft = true
+      const sending: NonNullable<PaneChat['sendingBotDraft']> = { original: saved.text, saved }
+      tab.sendingBotDraft = sending
       const stored = () => new AiRunSessionStateStore(this.host.app).load()
         .find(({ record }) => this.manager?.getConversation(record.id) === chat)?.record
       const finish = (kept: boolean) => {
+        if (tab.sendingBotDraft !== sending) return
         tab.sendingBotDraft = undefined
-        if (tab.saved !== saved) return
-        if (kept) this.keepDraftOf(tab, { id: saved.id, text: '' })
+        if (tab.saved !== sending.saved) return
+        const remaining = { id: saved.id, text: sending.edited ?? '' }
+        if (kept) this.keepDraftOf(tab, remaining)
         // A failed write leaves the original on disk. The empty composer must not erase it.
-        else tab.saved = { id: saved.id, text: '' }
+        else tab.saved = remaining
       }
       const submitBot = () => {
         const before = new Set(chat.deliveries.map(row => row.message))
