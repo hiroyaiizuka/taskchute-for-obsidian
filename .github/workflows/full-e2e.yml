@@ -1,5 +1,5 @@
-name: Compare Obsidian without and with TaskChute on Linux
-# Compares a (no plugin), b (plugin loaded, standard tab), c (plugin tab) x 360 closes across 6 machines. Lives on verify/320-full only.
+name: Before and after shots of the chats
+# Draws made-up chats in the commit named below and in the one before it. Lives on verify/320-full only.
 on:
   push:
     branches: [verify/320-full]
@@ -10,18 +10,19 @@ concurrency:
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: f17187911b6a397d191c7003fcdab6853498ab6e
+  PRODUCT_SHA: f07ba85f9f6524a4772348d5f4811bc0ad597518
 jobs:
   full:
-    name: repeat-${{ matrix.part }}
+    name: shots-${{ matrix.side }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6]
+        side: [before, after]
     env:
-      PART: ${{ matrix.part }}
+      SIDE: ${{ matrix.side }}
+      BEFORE_SHA: f17187911b6a397d191c7003fcdab6853498ab6e
       TZ: Asia/Tokyo
     steps:
       - uses: actions/checkout@v7
@@ -36,7 +37,7 @@ jobs:
         run: |
           sudo apt-get -o Acquire::Retries=3 update -qq
           sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libnspr4 libasound2t64
-      - name: Run interleaved a, b, c comparison for this shard
+      - name: Run this part of the suite
         shell: bash
         run: |
           set -euo pipefail
@@ -48,774 +49,314 @@ jobs:
           unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
           node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
           npm ci --no-fund --no-audit --ignore-scripts
+          [[ "$SIDE" == after ]] || git checkout "$BEFORE_SHA" -- src styles.css tests package.json package-lock.json
           npm run build
           export TASKCHUTE_E2E_SKIP_BUILD=1
-          cat > "$RUNNER_TEMP/patch.cjs" <<'PATCH'
-          const fs = require("node:fs")
-
-          function edit(file, from, to) {
-            const text = fs.readFileSync(file, "utf8")
-            if (text.split(from).length !== 2) {
-              throw new Error(`Patch anchor did not match uniquely in ${file}`)
-            }
-            fs.writeFileSync(file, text.replace(from, () => to))
-          }
-
-          // 1. Mock keychain flag for Linux headless runs
-          edit(
-            "tests/e2e/obsidian/launch.ts",
-            '    ["--no-sandbox", `--user-data-dir=${configDir}`, `--remote-debugging-port=${port}`, ...platformArgs()],',
-            '    ["--use-mock-keychain", "--no-sandbox", `--user-data-dir=${configDir}`, `--remote-debugging-port=${port}`, ...platformArgs()],',
-          )
-
-          // 2. Condition a: no plugin directory and empty community-plugins.json ("[]")
-          edit(
-            "tests/e2e/obsidian/launch.ts",
-            `  const pluginDir = path.join(vaultDir, ".obsidian", "plugins", PLUGIN_ID)
-            fs.mkdirSync(pluginDir, { recursive: true })
-            for (const file of PLUGIN_FILES) {
-              const source = path.join(pluginArtifactsDir(), file)
-              if (!fs.existsSync(source)) {
-                throw new Error(\`\${source} is missing; run \\\`npm run build\\\` first.\`)
-              }
-              fs.copyFileSync(source, path.join(pluginDir, file))
-            }
-            fs.writeFileSync(
-              path.join(vaultDir, ".obsidian", "community-plugins.json"),
-              JSON.stringify([PLUGIN_ID]),
-            )`,
-            `  if (process.env.VARIANT === "a") {
-              fs.rmSync(path.join(vaultDir, ".obsidian", "plugins"), { recursive: true, force: true })
-              fs.mkdirSync(path.join(vaultDir, ".obsidian"), { recursive: true })
-              fs.writeFileSync(path.join(vaultDir, ".obsidian", "community-plugins.json"), "[]")
-            } else {
-              const pluginDir = path.join(vaultDir, ".obsidian", "plugins", PLUGIN_ID)
-              fs.mkdirSync(pluginDir, { recursive: true })
-              for (const file of PLUGIN_FILES) {
-                const source = path.join(pluginArtifactsDir(), file)
-                if (!fs.existsSync(source)) {
-                  throw new Error(\`\${source} is missing; run \\\`npm run build\\\` first.\`)
-                }
-                fs.copyFileSync(source, path.join(pluginDir, file))
-              }
-              fs.writeFileSync(
-                path.join(vaultDir, ".obsidian", "community-plugins.json"),
-                JSON.stringify([PLUGIN_ID]),
-              )
-            }`,
-          )
-
-          // 3. Record timestamped pageerrors and console.errors in place
-          edit(
-            "tests/e2e/obsidian/launch.ts",
-            `    const errors: string[] = []
-              const consoleLines: string[] = []
-              page.on("console", (message) => {
-                const line = \`[\${message.type()}] \${message.text()}\`
-                consoleLines.push(line)
-                if (message.type() === "error") errors.push(line)
-              })
-              page.on("pageerror", (error) => {
-                consoleLines.push(\`[pageerror] \${error.stack ?? error.message}\`)
-                errors.push(\`[pageerror] \${error.message}\`)
-              })`,
-            `    const errors: string[] = []
-              const consoleLines: string[] = []
-              const tc306Errors: Array<{ at: number; kind: string; message: string; stack: string }> = []
-              page.on("console", (message) => {
-                const line = \`[\${message.type()}] \${message.text()}\`
-                consoleLines.push(line)
-                if (message.type() === "error") {
-                  errors.push(line)
-                  tc306Errors.push({ at: Date.now(), kind: "console.error", message: message.text(), stack: "" })
-                }
-              })
-              page.on("pageerror", (error) => {
-                const at = Date.now()
-                const stack = error.stack ?? ""
-                consoleLines.push(\`[pageerror] \${stack || error.message}\`)
-                errors.push(\`[pageerror] \${error.message}\`)
-                tc306Errors.push({ at, kind: "pageerror", message: error.message, stack })
-                console.log("PE306", at, JSON.stringify(error.message), JSON.stringify(stack))
-              })`,
-          )
-
-          // 4. Condition a: verify 0 plugins loaded instead of waiting for PLUGIN_ID
-          edit(
-            "tests/e2e/obsidian/launch.ts",
-            `    await page
-                .waitForFunction((id) => !!window.app.plugins.plugins[id], PLUGIN_ID, {
-                  timeout: PLUGIN_LOAD_TIMEOUT_MS,
-                })
-                .catch((error: unknown) => {
-                  // A closed window is not a plugin failure; keep it so launchObsidian retries.
-                  if (windowWasClosed(error)) throw error
-                  throw new Error(
-                    \`\${PLUGIN_ID} did not load. Console errors:\\n\${errors.join("\\n") || "(none)"}\`,
-                  )
-                })`,
-            `    if (process.env.VARIANT === "a") {
-                await page.waitForFunction(
-                  () => !!window.app?.plugins && Object.keys(window.app.plugins.plugins).length === 0,
-                  undefined,
-                  { timeout: PLUGIN_LOAD_TIMEOUT_MS },
-                )
-              } else {
-                await page
-                  .waitForFunction((id) => !!window.app.plugins.plugins[id], PLUGIN_ID, {
-                    timeout: PLUGIN_LOAD_TIMEOUT_MS,
-                  })
-                  .catch((error: unknown) => {
-                    if (windowWasClosed(error)) throw error
-                    throw new Error(
-                      \`\${PLUGIN_ID} did not load. Console errors:\\n\${errors.join("\\n") || "(none)"}\`,
-                    )
-                  })
-              }`,
-          )
-
-          edit(
-            "tests/e2e/obsidian/launch.ts",
-            `    return {
-                page,
-                vaultDir,
-                errors,
-                consoleLines,
-                close,`,
-            `    return {
-                page,
-                vaultDir,
-                errors,
-                consoleLines,
-                ...({ __tc306Errors: tc306Errors } as Record<string, unknown>),
-                close,`,
-          )
-
-          edit(
-            "tests/e2e/obsidian/launch.ts",
-            `        const next = await launch(options, directories)
-                  next.errors.unshift(...errors)
-                  next.consoleLines.unshift(...consoleLines)
-                  Object.assign(this, next)`,
-            `        const next = await launch(options, directories)
-                  next.errors.unshift(...errors)
-                  next.consoleLines.unshift(...consoleLines)
-                  const nextRec = next as unknown as { __tc306Errors?: typeof tc306Errors }
-                  const curRec = this as unknown as { __tc306Errors?: typeof tc306Errors }
-                  nextRec.__tc306Errors?.unshift(...(curRec.__tc306Errors ?? []))
-                  Object.assign(this, next)`,
-          )
-
-          // 5. In the measurement run only, count [pageerror] illegal access via closes.jsonl without failing the batch,
-          // while still failing immediately on any other console.error or pageerror.
-          edit(
-            "tests/e2e/fixtures.ts",
-            `      // Every test also asserts the plugin logged no errors while it ran.
-                expect(session.errors, "console errors / uncaught exceptions in Obsidian").toEqual([])`,
-            `      // Counted per-close in closes.jsonl; any other error still fails immediately.
-                const unexpectedErrors = process.env.TC306_CLOSES_FILE
-                  ? session.errors.filter((e) => e !== "[pageerror] illegal access")
-                  : session.errors
-                expect(unexpectedErrors, "unexpected console errors / uncaught exceptions in Obsidian").toEqual([])`,
-          )
-          PATCH
-          cat > "$RUNNER_TEMP/summarize.cjs" <<'SUMMARIZE'
-          const fs = require("node:fs")
-
-          function computeStats(nums) {
-            if (!Array.isArray(nums) || nums.length === 0) return null
-            const sorted = [...nums].map(Number).sort((a, b) => a - b)
-            const mid = Math.floor(sorted.length / 2)
-            const median =
-              sorted.length % 2 === 1
-                ? sorted[mid]
-                : Math.round(((sorted[mid - 1] + sorted[mid]) / 2) * 10) / 10
-            const min = sorted[0]
-            const max = sorted[sorted.length - 1]
-            if (!(min <= median && median <= max)) {
-              throw new Error(`Median order invariant violated: min=${min} median=${median} max=${max}`)
-            }
-            return { count: sorted.length, min, median, max }
-          }
-
-          function summarizeShard(closesFile, expectedPerVariant = 60) {
-            if (!fs.existsSync(closesFile)) {
-              throw new Error(`Missing closes file: ${closesFile}`)
-            }
-            const rows = fs
-              .readFileSync(closesFile, "utf8")
-              .split("\n")
-              .filter((line) => line.trim().length > 0)
-              .map((line) => JSON.parse(line))
-
-            const variants = ["a", "b", "c"]
-            const byVariant = {}
-            let hardFailure = false
-
-            for (const v of variants) {
-              const sub = rows.filter((r) => r.variant === v)
-              const hitCloses = sub.filter((r) => r.hitIllegal).length
-              const illegalEvents = sub.flatMap((r) => (r.errors || []).filter((e) => e.isIllegalAccess))
-              const otherErrorCloses = sub.filter((r) => (r.otherErrorCount || 0) > 0).length
-              const clickedOk = sub.filter((r) => r.clicked && r.separateWindow).length
-
-              const pluginNameSets = [...new Set(sub.map((r) => JSON.stringify(r.pluginNames || [])))]
-              const openedTabs = [...new Set(sub.map((r) => r.openedTabId || ""))]
-              const aZeroPluginsVerified =
-                v === "a"
-                  ? sub.length > 0 &&
-                    sub.every(
-                      (r) =>
-                        Array.isArray(r.pluginNames) &&
-                        r.pluginNames.length === 0 &&
-                        Array.isArray(r.manifestIds) &&
-                        r.manifestIds.length === 0 &&
-                        Array.isArray(r.enabledPlugins) &&
-                        r.enabledPlugins.length === 0 &&
-                        r.communityPluginsRaw === "[]" &&
-                        r.pluginsFolderEntries === null,
-                    )
-                  : null
-
-              const bcPluginVerified =
-                v !== "a"
-                  ? sub.length > 0 &&
-                    sub.every(
-                      (r) =>
-                        Array.isArray(r.pluginNames) &&
-                        r.pluginNames.length === 1 &&
-                        r.pluginNames[0] === "taskchute-plus" &&
-                        (v === "c" ? r.openedTabId === "taskchute-plus" : r.openedTabId !== "taskchute-plus"),
-                    )
-                  : null
-
-              const stacks = new Set()
-              let pluginStackMentions = 0
-              for (const e of illegalEvents) {
-                const st = String(e.stack || "")
-                stacks.add(st === "" ? "(empty stack)" : st.split("\n").slice(0, 6).join(" | "))
-                if (/taskchute/i.test(st) || /taskchute/i.test(String(e.message || ""))) pluginStackMentions++
-              }
-              for (const r of sub) {
-                for (const we of r.windowErrorEvents || []) {
-                  const raw = JSON.stringify(we)
-                  if (/taskchute/i.test(raw)) pluginStackMentions++
-                  stacks.add(`ErrorEvent(${we.filename || ""}:${we.lineno || 0}:${we.colno || 0})`)
-                }
-              }
-
-              const byCloseInLaunch = {}
-              for (const r of sub) {
-                const k = String(r.closeInLaunch)
-                byCloseInLaunch[k] ??= { closes: 0, hits: 0, events: 0 }
-                byCloseInLaunch[k].closes += 1
-                if (r.hitIllegal) byCloseInLaunch[k].hits += 1
-                byCloseInLaunch[k].events += r.illegalEventCount || 0
-              }
-
-              if (
-                sub.length < expectedPerVariant ||
-                clickedOk !== sub.length ||
-                otherErrorCloses > 0 ||
-                (v === "a" && !aZeroPluginsVerified) ||
-                (v !== "a" && !bcPluginVerified)
-              ) {
-                hardFailure = true
-              }
-
-              byVariant[v] = {
-                closedCount: sub.length,
-                expectedClosedCount: expectedPerVariant,
-                hitCloseCount: hitCloses,
-                totalEventCount: illegalEvents.length,
-                otherErrorCloses,
-                clickedOk,
-                openedTabs,
-                observedPluginNameSets: pluginNameSets.map((s) => JSON.parse(s)),
-                aZeroPluginsVerified,
-                bcPluginVerified,
-                pluginStackMentions,
-                uniqueStacks: [...stacks],
-                byCloseInLaunch,
-                msAfterClosed: computeStats(illegalEvents.map((e) => e.msAfterClosed).filter((n) => typeof n === "number")),
-                msAfterCloseClick: computeStats(
-                  illegalEvents.map((e) => e.msAfterCloseClick).filter((n) => typeof n === "number"),
-                ),
-              }
-            }
-
-            return {
-              part: Number(process.env.PART || "0"),
-              totalCloses: rows.length,
-              expectedTotalCloses: variants.length * expectedPerVariant,
-              hardFailure,
-              byVariant,
-            }
-          }
-
-          if (require.main === module) {
-            const closesFile = process.argv[2] || "proof/closes.jsonl"
-            const expectedPerVariant = Number(process.argv[3] || "60")
-            const summary = summarizeShard(closesFile, expectedPerVariant)
-            fs.writeFileSync("proof/summary.json", JSON.stringify(summary, null, 2) + "\n")
-
-            const lines = [
-              `PART=${summary.part} totalCloses=${summary.totalCloses}/${summary.expectedTotalCloses} hardFailure=${summary.hardFailure}`,
-              "variant | closed | hit_closes | event_count | clicked_ok | other_err | tabs | plugins | ms_after_closed (min/med/max) | ms_after_click (min/med/max)",
-            ]
-            for (const v of ["a", "b", "c"]) {
-              const s = summary.byVariant[v]
-              const mc = s.msAfterClosed ? `${s.msAfterClosed.min}/${s.msAfterClosed.median}/${s.msAfterClosed.max}` : "-"
-              const mk = s.msAfterCloseClick
-                ? `${s.msAfterCloseClick.min}/${s.msAfterCloseClick.median}/${s.msAfterCloseClick.max}`
-                : "-"
-              lines.push(
-                `${v} | ${s.closedCount} | ${s.hitCloseCount} | ${s.totalEventCount} | ${s.clickedOk}/${s.closedCount} | ${s.otherErrorCloses} | ${s.openedTabs.join(",")} | ${JSON.stringify(s.observedPluginNameSets)} | ${mc} | ${mk}`,
-              )
-              for (const st of s.uniqueStacks) lines.push(`  stack[${v}]: ${st}`)
-            }
-            const text = lines.join("\n") + "\n"
-            fs.writeFileSync("proof/summary.txt", text)
-            console.log(text)
-
-            if (summary.hardFailure) {
-              console.error("Hard failure: close count, plugin-zero check, or click precondition failed.")
-              process.exit(1)
-            }
-          }
-
-          module.exports = { computeStats, summarizeShard }
-          SUMMARIZE
-          cat > tests/e2e/specs/projects/tc306-illegal7.spec.ts <<'SPEC'
+          sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
+          cat > tests/e2e/specs/bots/shots855.spec.ts <<'SPEC'
+          // LEV-854・狭い幅と広い3列での入力欄の位置・余白の前後比較撮影。コミットしない。
+          // 流す時だけ tests/e2e/specs/bots/shots855.spec.ts へ写し、
+          //   npm run test:e2e -- specs/bots/shots855.spec.ts
+          // を打つ。画像と measurements.json は e2e-results/output/ の下。
+          // 土台（f17187911b6a397d191c7003fcdab6853498ab6e）で入力欄が画面外に切れていても最後まで落ちずに完走し、
+          // 各場面の入力欄下端・送信ボタン下端・画面高・下余白を measurements.json に残す。
           import fs from "node:fs"
-          import path from "node:path"
-          import type { Page } from "@playwright/test"
+          import type { Locator, Page, TestInfo } from "@playwright/test"
           import { expect, test } from "../../fixtures"
-          import { PLUGIN_ID } from "../../helpers/aiTask"
+          import { PLUGIN_ID, enableAiTasks } from "../../helpers/aiTask"
+          import { PROJECT, botView, makeBot } from "../../helpers/bots"
+          import { writeFakeAgent } from "../../helpers/fakeAgent"
+          import { createNotes } from "../../helpers/vault"
 
-          type Variant = "a" | "b" | "c"
+          test.use({ isolatedHome: true, language: "ja" })
 
-          interface RecordedError {
-            at: number
-            kind: string
-            message: string
-            stack: string
+          const PAST_ONE = "先週の議事録を整理する"
+          const PAST_TWO = "公開前の案内文を見直す"
+          const LONG_PROMPT = "公開までの確認項目を詳しく並べてください"
+          const PROJECT_PROMPT = "講座サイトの進行状況をまとめてください"
+          const THREAD_PROMPT = "FAQ の草案を確認してください"
+          const LONG_REPLY = Array.from(
+            { length: 32 },
+            (_, index) => `${index + 1}. 確認項目 ${index + 1}: 受講開始日・視聴期限・案内メール・質問受付の導線を点検します。`,
+          ).join("\n\n")
+
+          type WidthMode = "420" | "580" | "wide"
+
+          interface ShotMeasurement {
+            shot: string
+            mode: WidthMode
+            viewportWidth: number
+            viewportHeight: number
+            botViewWidth: number
+            botViewBottom: number
+            mainTop: number
+            mainBottom: number
+            listHeight: number
+            bodyScrollHeight: number
+            bodyClientHeight: number
+            composerTop: number | null
+            composerBottom: number | null
+            sendBottom: number | null
+            clearanceFromMainBottom: number | null
+            composerInsideViewport: boolean
+            sendInsideViewport: boolean
           }
 
-          interface CloseLogRow {
-            part: number
-            round: number
-            variant: Variant
-            closeInLaunch: number
-            openedTabId: string
-            pluginNames: string[]
-            manifestIds: string[]
-            enabledPlugins: string[]
-            communityPluginsRaw: string | null
-            pluginsFolderEntries: string[] | null
-            separateWindow: boolean
-            bridge: string
-            clicked: boolean
-            popoutMarked: boolean
-            mainMarked: boolean
-            closeClickedAt: number
-            closedAt: number
-            waitFinishedAt: number
-            hitIllegal: boolean
-            illegalEventCount: number
-            otherErrorCount: number
-            errors: Array<
-              RecordedError & {
-                isIllegalAccess: boolean
-                msAfterCloseClick: number
-                msAfterClosed: number
+          async function theme(page: Page, name: "dark" | "light"): Promise<void> {
+            await page.evaluate((wanted) => {
+              ;(window.app as unknown as { changeTheme: (theme: string) => void }).changeTheme(wanted === "dark" ? "obsidian" : "moonstone")
+            }, name)
+            await expect(page.locator("body")).toHaveClass(new RegExp(`theme-${name}`))
+          }
+
+          async function openRightChatSidebar(page: Page): Promise<void> {
+            await page.evaluate(async () => {
+              const workspace = window.app.workspace as unknown as {
+                leftSplit: { collapse(): void }
+                rightSplit: { collapsed: boolean; expand(): void; setSize(width: number): void }
+                getRightLeaf(split: boolean): { setViewState(state: object): Promise<void> }
+                revealLeaf(leaf: object): Promise<void>
               }
-            >
-            windowErrorEvents: Array<Record<string, unknown>>
+              workspace.leftSplit.collapse()
+              if (workspace.rightSplit.collapsed) workspace.rightSplit.expand()
+              workspace.rightSplit.setSize(300)
+              const leaf = workspace.getRightLeaf(false)
+              await leaf.setViewState({ type: "taskchute-ai-chat", active: true })
+              await workspace.revealLeaf(leaf)
+            })
           }
 
-          const VALID_VARIANTS = new Set<Variant>(["a", "b", "c"])
-          const WAIT_AFTER_CLOSE_MS = 2_000
-
-          function currentVariant(): Variant {
-            const raw = process.env.VARIANT as Variant | undefined
-            if (!raw || !VALID_VARIANTS.has(raw)) {
-              throw new Error(`Invalid or missing VARIANT=${String(raw)}; expected a, b, or c`)
+          async function setScreenMode(page: Page, view: Locator, mode: WidthMode, height: number): Promise<void> {
+            if (mode === "580") {
+              await page.setViewportSize({ width: 940, height })
+              await openRightChatSidebar(page)
+              await expect(page.locator(".mod-right-split .ai-chat")).toBeVisible()
+              const sample = (await view.boundingBox())!
+              const chrome = Math.max(0, 940 - Math.round(sample.width))
+              await page.setViewportSize({ width: 580 + chrome, height })
+              return
             }
-            return raw
-          }
-
-          function closesPerLaunch(): number {
-            const n = Number(process.env.CLOSES_PER_LAUNCH ?? "4")
-            if (!Number.isInteger(n) || n < 1) {
-              throw new Error(`Invalid CLOSES_PER_LAUNCH=${String(process.env.CLOSES_PER_LAUNCH)}`)
-            }
-            return n
-          }
-
-          async function installErrorListeners(page: Page): Promise<void> {
             await page.evaluate(() => {
-              const w = window as unknown as { __tc306ListenersInstalled?: boolean }
-              if (w.__tc306ListenersInstalled) return
-              w.__tc306ListenersInstalled = true
-              window.addEventListener(
-                "error",
-                (e) => {
-                  const err = e.error as Error | undefined
-                  console.warn(
-                    "ERR306 " +
-                      JSON.stringify({
-                        at: Date.now(),
-                        kind: "window.error",
-                        filename: e.filename,
-                        lineno: e.lineno,
-                        colno: e.colno,
-                        message: e.message,
-                        errorString: String(e.error),
-                        thrownStack: err?.stack ?? "",
-                        dispatchStack: new Error().stack ?? "",
-                      }),
-                  )
-                },
-                true,
-              )
-              window.addEventListener("unhandledrejection", (e) => {
-                const reason = e.reason as Error | undefined
-                console.warn(
-                  "ERR306 " +
-                    JSON.stringify({
-                      at: Date.now(),
-                      kind: "unhandledrejection",
-                      reasonType: typeof e.reason,
-                      message: String(e.reason),
-                      thrownStack: reason?.stack ?? "",
-                      dispatchStack: new Error().stack ?? "",
-                    }),
-                )
+              const workspace = window.app.workspace as unknown as {
+                leftSplit: { collapse(): void }
+                rightSplit: { collapse(): void }
+              }
+              workspace.leftSplit.collapse()
+              workspace.rightSplit.collapse()
+            })
+            await page.setViewportSize({ width: mode === "420" ? 420 : 1440, height })
+          }
+
+          async function measureAndShoot(
+            page: Page,
+            testInfo: TestInfo,
+            records: ShotMeasurement[],
+            name: string,
+            mode: WidthMode,
+            chatSelector: string,
+          ): Promise<void> {
+            const view = botView(page)
+            // Reset outer body scroll so the base build captures its true initial clipped position rather than an auto-scrolled offset.
+            await view.locator(".bot-view__body").evaluate((el) => {
+              el.scrollTop = 0
+            })
+
+            for (const color of ["dark", "light"] as const) {
+              await theme(page, color)
+              await view.locator(".bot-view__body").evaluate((el) => {
+                el.scrollTop = 0
               })
-            })
-          }
-
-          async function inspectPluginState(page: Page, vaultDir: string) {
-            const runtime = await page.evaluate(() => {
-              const pluginsObj = window.app.plugins as unknown as {
-                plugins?: Record<string, unknown>
-                manifests?: Record<string, unknown>
-                enabledPlugins?: Set<string>
-              }
-              return {
-                pluginNames: Object.keys(pluginsObj?.plugins ?? {}).sort(),
-                manifestIds: Object.keys(pluginsObj?.manifests ?? {}).sort(),
-                enabledPlugins: Array.from(pluginsObj?.enabledPlugins ?? []).sort(),
-              }
-            })
-            const cpPath = path.join(vaultDir, ".obsidian", "community-plugins.json")
-            const communityPluginsRaw = fs.existsSync(cpPath) ? fs.readFileSync(cpPath, "utf8").trim() : null
-            const pluginsDir = path.join(vaultDir, ".obsidian", "plugins")
-            const pluginsFolderEntries = fs.existsSync(pluginsDir) ? fs.readdirSync(pluginsDir).sort() : null
-            return { ...runtime, communityPluginsRaw, pluginsFolderEntries }
-          }
-
-          test("compares separate settings window close across a (no plugin), b (standard tab), and c (plugin tab)", async ({
-            obsidian,
-          }) => {
-            // 4 closes x ~2.5s = ~12s normally; allow ample headroom on busy CI runners.
-            test.setTimeout(120_000)
-
-            const variant = currentVariant()
-            const part = Number(process.env.PART ?? "0")
-            const round = Number(process.env.ROUND ?? "1")
-            const repeats = closesPerLaunch()
-            const { page, vaultDir } = obsidian
-            const sessAny = obsidian as unknown as { __tc306Errors?: RecordedError[] }
-
-            await installErrorListeners(page)
-
-            // Verify plugin presence / absence before starting the close cycles.
-            const initialState = await inspectPluginState(page, vaultDir)
-            if (variant === "a") {
-              expect(initialState.pluginNames, "Condition a must have 0 loaded community plugins").toEqual([])
-              expect(initialState.manifestIds, "Condition a must have 0 discovered plugin manifests").toEqual([])
-              expect(initialState.enabledPlugins, "Condition a must have 0 enabled community plugins").toEqual([])
-              expect(initialState.communityPluginsRaw, "Condition a must have empty community-plugins.json").toBe("[]")
-              expect(initialState.pluginsFolderEntries, "Condition a must have no .obsidian/plugins directory").toBeNull()
-            } else {
-              expect(initialState.pluginNames, `Condition ${variant} must load only ${PLUGIN_ID}`).toEqual([PLUGIN_ID])
+              await page.screenshot({ path: testInfo.outputPath(`${name}-${color}.png`), animations: "disabled" })
             }
 
-            for (let closeInLaunch = 1; closeInLaunch <= repeats; closeInLaunch++) {
-              const errStartIdx = sessAny.__tc306Errors?.length ?? 0
-              const consoleStartIdx = obsidian.consoleLines.length
+            const measured = await page.evaluate(
+              ({ selector, shot, widthMode }) => {
+                const round = (value: number) => Math.round(value * 100) / 100
+                const root = document.querySelector<HTMLElement>(".bot-view")!
+                const body = root.querySelector<HTMLElement>(".bot-view__body")!
+                const list = root.querySelector<HTMLElement>(".bot-view__list")!
+                const main = root.querySelector<HTMLElement>(".bot-view__main")!
+                const chat = root.querySelector<HTMLElement>(selector)
+                const composer = chat?.querySelector<HTMLElement>(".ai-chat__composer") ?? null
+                const send = composer?.querySelector<HTMLElement>(".ai-chat__send") ?? null
+                const rootRect = root.getBoundingClientRect()
+                const listRect = list.getBoundingClientRect()
+                const mainRect = main.getBoundingClientRect()
+                const composerRect = composer && composer.offsetWidth > 0 ? composer.getBoundingClientRect() : null
+                const sendRect = send && send.offsetWidth > 0 ? send.getBoundingClientRect() : null
+                const vh = window.innerHeight
+                const vw = window.innerWidth
+                return {
+                  shot,
+                  mode: widthMode,
+                  viewportWidth: vw,
+                  viewportHeight: vh,
+                  botViewWidth: round(rootRect.width),
+                  botViewBottom: round(rootRect.bottom),
+                  mainTop: round(mainRect.top),
+                  mainBottom: round(mainRect.bottom),
+                  listHeight: round(listRect.height),
+                  bodyScrollHeight: body.scrollHeight,
+                  bodyClientHeight: body.clientHeight,
+                  composerTop: composerRect ? round(composerRect.top) : null,
+                  composerBottom: composerRect ? round(composerRect.bottom) : null,
+                  sendBottom: sendRect ? round(sendRect.bottom) : null,
+                  clearanceFromMainBottom: composerRect ? round(mainRect.bottom - composerRect.bottom) : null,
+                  composerInsideViewport: composerRect !== null && composerRect.bottom <= vh + 0.5 && composerRect.bottom <= rootRect.bottom + 0.5,
+                  sendInsideViewport: sendRect !== null && sendRect.bottom <= vh + 0.5 && sendRect.bottom <= rootRect.bottom + 0.5,
+                } satisfies ShotMeasurement
+              },
+              { selector: chatSelector, shot: name, widthMode: mode },
+            )
+            records.push(measured)
+            console.log(
+              `[shots855] ${measured.shot}: viewport=${measured.viewportWidth}x${measured.viewportHeight} botWidth=${measured.botViewWidth} listH=${measured.listHeight} composerBottom=${String(measured.composerBottom)} sendBottom=${String(measured.sendBottom)} clearance=${String(measured.clearanceFromMainBottom)} inView=${String(measured.composerInsideViewport)}`,
+            )
+          }
 
-              // 1. Open the separate settings window and select the target tab.
-              // a and b select the exact same built-in standard Obsidian tab ("appearance", fallback "editor").
-              // c selects TaskChute Plus ("taskchute-plus") without toggling or saving anything.
-              const popout = page.context().waitForEvent("page", { timeout: 5_000 }).catch(() => null)
-              const openedTabId = await page.evaluate(
-                ([v, pluginId]) => {
-                  const setting = window.app.setting as unknown as {
-                    open(): void
-                    openTabById(id: string): void
-                    activeTab: { id: string } | null
-                    settingTabs?: Array<{ id: string }>
-                  }
-                  setting.open()
-                  let targetId: string
-                  if (v === "c") {
-                    targetId = pluginId
-                  } else {
-                    const tabs = setting.settingTabs ?? []
-                    targetId = tabs.some((t) => t.id === "appearance")
-                      ? "appearance"
-                      : tabs.some((t) => t.id === "editor")
-                        ? "editor"
-                        : (tabs[0]?.id ?? "appearance")
-                  }
-                  setting.openTabById(targetId)
-                  return setting.activeTab?.id ?? ""
-                },
-                [variant, PLUGIN_ID] as const,
-              )
+          test("LEV-854 composer visibility and clearance across 420px, 580px, wide 3-column, light/dark, history, long chat, project, and threads", async ({
+            obsidian: { page },
+            home,
+          }, testInfo) => {
+            test.setTimeout(360_000)
+            const records: ShotMeasurement[] = []
+            const agent = writeFakeAgent(home!, {
+              readable: true,
+              answersTo: {
+                [PAST_ONE]: "議事録を整理しました。",
+                [PAST_TWO]: "案内文を見直しました。",
+                [LONG_PROMPT]: LONG_REPLY,
+                [PROJECT_PROMPT]: LONG_REPLY,
+                [THREAD_PROMPT]: "草案を確認しました。",
+              },
+            })
+            await enableAiTasks(page, agent.cli)
+            await makeBot(page)
+            await page.evaluate(async (id) => {
+              const plugin = window.app.plugins.plugins[id] as { bots: { runner: { stopHere(): Promise<void> } } }
+              await plugin.bots.runner.stopHere()
+            }, PLUGIN_ID)
 
-              if (variant === "c") {
-                expect(openedTabId, "Condition c must open TaskChute settings tab").toBe(PLUGIN_ID)
-              } else {
-                expect(openedTabId.length, `Condition ${variant} must open a standard Obsidian tab`).toBeGreaterThan(0)
-                expect(openedTabId, `Condition ${variant} must never open TaskChute settings tab`).not.toBe(PLUGIN_ID)
-              }
+            await createNotes(page, {
+              "Projects/Newsletter.md": "---\nstatus: in-progress\n---\n",
+              "Projects/Workshop.md": "---\nstatus: in-progress\n---\n",
+              "Projects/Archive review.md": "---\nstatus: in-progress\n---\n",
+            })
 
-              const preferences = (await popout) ?? page
-              const separateWindow = preferences !== page && !preferences.isClosed()
-              expect(separateWindow, "Settings must open in a separate window on Linux").toBe(true)
-              await preferences.waitForLoadState()
+            // Prepare all conversations at wide 1440x950 first so setup succeeds identically on the unfixed base too.
+            await setScreenMode(page, botView(page), "wide", 950)
+            const view = botView(page)
+            const botChatSelector = ".bot-view__columns > .workspace-leaf-content .ai-chat__chat"
+            const botChat = view.locator(botChatSelector)
 
-              // 2. Place a plain button inside the first visible setting row of the separate window.
-              const firstRow = preferences.locator(".vertical-tab-content .setting-item:visible").first()
-              await expect(firstRow).toBeVisible()
-              const popoutToken = `${variant}-p${part}-r${round}-c${closeInLaunch}-${Date.now()}`
-
-              await firstRow.evaluate((rowEl, token) => {
-                const doc = rowEl.ownerDocument
-                doc.documentElement.dataset.tc306Popout = token
-                doc.getElementById("e2e-probe")?.remove()
-                const btn = doc.createElement("button")
-                btn.id = "e2e-probe"
-                btn.type = "button"
-                btn.textContent = "probe"
-                const control = rowEl.querySelector(".setting-item-control") ?? rowEl
-                control.prepend(btn)
-              }, popoutToken)
-
-              let bridge = ""
-              const wiredFromMain = await page.evaluate((token) => {
-                const w = window as unknown as {
-                  activeDocument?: Document
-                  activeWindow?: Window
-                  __tc306Click?: { clicked: number; isTrusted: boolean; sameDocAsMain: boolean }
-                }
-                w.__tc306Click = { clicked: 0, isTrusted: false, sameDocAsMain: true }
-
-                const onBtnClick = (btn: HTMLElement, ev: MouseEvent, popoutDoc: Document) => {
-                  btn.dataset.clicked = "1"
-                  btn.dataset.trusted = String(ev.isTrusted)
-                  w.__tc306Click = {
-                    clicked: (w.__tc306Click?.clicked ?? 0) + 1,
-                    isTrusted: ev.isTrusted,
-                    sameDocAsMain: popoutDoc === document,
-                  }
-                }
-                ;(window.app as unknown as { __tc306OnProbe?: typeof onBtnClick }).__tc306OnProbe = onBtnClick
-
-                const candidates: Array<{ label: string; doc: Document | null | undefined }> = [
-                  { label: "activeDocument", doc: w.activeDocument },
-                  { label: "activeWindow.document", doc: w.activeWindow?.document },
-                ]
-                const seen = new Set<object>()
-                const scan = (obj: unknown, prefix: string, depth: number) => {
-                  if (!obj || typeof obj !== "object" || seen.has(obj)) return
-                  seen.add(obj)
-                  const rec = obj as Record<string, unknown>
-                  if ("documentElement" in rec) candidates.push({ label: prefix, doc: rec as unknown as Document })
-                  if (rec.ownerDocument && typeof rec.ownerDocument === "object") {
-                    candidates.push({ label: `${prefix}.ownerDocument`, doc: rec.ownerDocument as Document })
-                  }
-                  if (rec.document && typeof rec.document === "object") {
-                    candidates.push({ label: `${prefix}.document`, doc: rec.document as Document })
-                  }
-                  if (depth <= 0) return
-                  for (const k of Object.keys(rec)) {
-                    if (k === "app" || k === "plugins" || k === "vault" || k === "metadataCache") continue
-                    try {
-                      scan(rec[k], `${prefix}.${k}`, depth - 1)
-                    } catch {
-                      // ignore getter failure
-                    }
-                  }
-                }
-                scan(window.app.setting, "app.setting", 2)
-                scan((window.app.workspace as unknown as { floatingSplit?: unknown }).floatingSplit, "workspace.floatingSplit", 2)
-                const hit = candidates.find((c) => c.doc?.documentElement?.dataset?.tc306Popout === token)
-                const popoutDoc = hit?.doc ?? null
-                const btn = popoutDoc?.getElementById("e2e-probe") ?? null
-                if (!popoutDoc || !btn || popoutDoc === document) return null
-                btn.dataset.wired = hit!.label
-                btn.addEventListener("click", (ev) => onBtnClick(btn, ev, popoutDoc))
-                return hit!.label
-              }, popoutToken)
-
-              if (wiredFromMain) {
-                bridge = wiredFromMain
-              } else {
-                const wiredFromPopout = await preferences.locator("#e2e-probe").evaluate((el) => {
-                  const btn = el as HTMLElement
-                  const doc = btn.ownerDocument
-                  const win = doc.defaultView as unknown as {
-                    app?: { __tc306OnProbe?: (b: HTMLElement, e: MouseEvent, d: Document) => void }
-                    opener?: { app?: { __tc306OnProbe?: (b: HTMLElement, e: MouseEvent, d: Document) => void } }
-                  } | null
-                  const hook = win?.app?.__tc306OnProbe
-                    ? { fn: win.app.__tc306OnProbe, label: "popout.window.app" }
-                    : win?.opener?.app?.__tc306OnProbe
-                      ? { fn: win.opener.app.__tc306OnProbe, label: "popout.window.opener.app" }
-                      : null
-                  if (!hook) return null
-                  btn.dataset.wired = hook.label
-                  btn.addEventListener("click", (ev) => hook.fn(btn, ev as MouseEvent, doc))
-                  return hook.label
-                })
-                expect(wiredFromPopout, "Failed to bridge separate window button to main window.app").not.toBeNull()
-                bridge = wiredFromPopout!
-              }
-
-              // 3. Actually click the plain button in the separate window and verify on both sides.
-              const probeBtn = preferences.locator("#e2e-probe")
-              await expect(probeBtn).toBeVisible()
-              await probeBtn.click()
-              await expect(probeBtn).toHaveAttribute("data-clicked", "1")
-              await expect(probeBtn).toHaveAttribute("data-trusted", "true")
-              const popoutMarked = true
-
-              const mainState = await page.evaluate(
-                () =>
-                  (window as unknown as { __tc306Click?: { clicked: number; isTrusted: boolean; sameDocAsMain: boolean } })
-                    .__tc306Click ?? null,
-              )
-              expect(mainState).toEqual({ clicked: 1, isTrusted: true, sameDocAsMain: false })
-              const mainMarked = true
-              const clicked = popoutMarked && mainMarked
-
-              // 4. Close the separate window immediately (identical procedure across a, b, c).
-              const closeClickedAt = Date.now()
-              if (preferences !== page && process.platform === "linux") {
-                const close = preferences.locator([
-                  ".titlebar-button.mod-close:visible",
-                  ".titlebar .mod-close:visible",
-                  '.titlebar [aria-label="Close window" i]:visible',
-                  '.titlebar [aria-label="Close" i]:visible',
-                ].join(","))
-                await close.click()
-              } else {
-                await page.evaluate(() => window.app.setting.close())
-              }
-              await expect.poll(() => preferences.isClosed()).toBe(true)
-              const closedAt = Date.now()
-
-              // 5. Wait 2 seconds and count pageerrors for this close.
-              await page.waitForTimeout(WAIT_AFTER_CLOSE_MS)
-              const waitFinishedAt = Date.now()
-
-              const pluginCheck = await inspectPluginState(page, vaultDir)
-              if (variant === "a") {
-                expect(pluginCheck.pluginNames).toEqual([])
-              } else {
-                expect(pluginCheck.pluginNames).toEqual([PLUGIN_ID])
-              }
-
-              const sliceErrors = (sessAny.__tc306Errors ?? []).slice(errStartIdx).map((e) => ({
-                ...e,
-                isIllegalAccess: e.kind === "pageerror" && (/illegal access/i.test(e.message) || /illegal access/i.test(e.stack)),
-                msAfterCloseClick: e.at - closeClickedAt,
-                msAfterClosed: e.at - closedAt,
-              }))
-              const windowErrorEvents = obsidian.consoleLines
-                .slice(consoleStartIdx)
-                .filter((l) => l.includes("ERR306 "))
-                .map((l) => {
-                  const idx = l.indexOf("ERR306 ")
-                  try {
-                    return JSON.parse(l.slice(idx + 7)) as Record<string, unknown>
-                  } catch {
-                    return { raw: l }
-                  }
-                })
-
-              const illegalEvents = sliceErrors.filter((e) => e.isIllegalAccess)
-              const otherErrors = sliceErrors.filter((e) => !e.isIllegalAccess)
-
-              const logRow: CloseLogRow = {
-                part,
-                round,
-                variant,
-                closeInLaunch,
-                openedTabId,
-                pluginNames: pluginCheck.pluginNames,
-                manifestIds: pluginCheck.manifestIds,
-                enabledPlugins: pluginCheck.enabledPlugins,
-                communityPluginsRaw: pluginCheck.communityPluginsRaw,
-                pluginsFolderEntries: pluginCheck.pluginsFolderEntries,
-                separateWindow,
-                bridge,
-                clicked,
-                popoutMarked,
-                mainMarked,
-                closeClickedAt,
-                closedAt,
-                waitFinishedAt,
-                hitIllegal: illegalEvents.length > 0,
-                illegalEventCount: illegalEvents.length,
-                otherErrorCount: otherErrors.length,
-                errors: sliceErrors,
-                windowErrorEvents,
-              }
-
-              if (process.env.TC306_CLOSES_FILE) {
-                fs.appendFileSync(process.env.TC306_CLOSES_FILE, JSON.stringify(logRow) + "\n")
-              }
-              console.log("CLOSE306 " + JSON.stringify(logRow))
+            for (const prompt of [PAST_ONE, PAST_TWO]) {
+              await view.locator(".ai-chat__new").click()
+              await page.locator(".menu-item", { hasText: "Claude" }).first().click()
+              await botChat.locator("textarea.ai-chat__input").fill(prompt)
+              await botChat.locator("textarea.ai-chat__input").press("Enter")
+              await expect(botChat.locator(".ai-chat__reply")).toHaveCount(1)
+              await view.locator(".bot-view__chat-line", { hasText: prompt }).locator(".bot-view__chat-close").click()
             }
+
+            await view.locator(".ai-chat__new").click()
+            await page.locator(".menu-item", { hasText: "Claude" }).first().click()
+            await botChat.locator("textarea.ai-chat__input").fill(LONG_PROMPT)
+            await botChat.locator("textarea.ai-chat__input").press("Enter")
+            await expect(botChat.locator(".ai-chat__reply")).toContainText("確認項目 32")
+
+            const projectRow = view.locator(`.bot-view__row[data-project="${PROJECT}"]`)
+            await projectRow.locator(".bot-view__open").click()
+            const projectChat = view.locator(".project-conversation")
+            await projectChat.getByRole("textbox").fill(PROJECT_PROMPT)
+            await projectChat.locator(".ai-chat__send").click()
+            await expect(projectChat.getByRole("log").locator(".ai-chat__reply")).toContainText("確認項目 32")
+
+            await page.evaluate(
+              async ({ id, project, prompt }) => {
+                const { aiTaskManager } = window.app.plugins.plugins[id] as {
+                  aiTaskManager: { startAgentSession(options: Record<string, string>): Promise<unknown> }
+                }
+                const cwd = (window.app.vault.adapter as unknown as { getBasePath(): string }).getBasePath()
+                await aiTaskManager.startAgentSession({ project, host: "claude", name: "FAQ review", cwd, prompt })
+              },
+              { id: PLUGIN_ID, project: PROJECT, prompt: THREAD_PROMPT },
+            )
+            await expect(view.locator(".tc-threads__list .tc-threads__resting .tc-threads__open")).toHaveCount(1)
+
+            // Return to Bot view before starting the screenshot pass.
+            await view.locator(".bot-view__row[data-bot] .bot-view__open").first().click()
+            const historyToggle = view.locator(".bot-view__all-chats")
+            const homeRow = view.locator(".bot-view__home")
+            const longRow = view.locator(".bot-view__chat-line", { hasText: LONG_PROMPT }).locator(".bot-view__chat")
+
+            // 1. Bot view at 420px (short, history open, long, and low height 600px)
+            await setScreenMode(page, view, "420", 950)
+            if ((await historyToggle.getAttribute("aria-expanded")) === "true") await historyToggle.click()
+            await homeRow.click()
+            await measureAndShoot(page, testInfo, records, "01-bot-420-short", "420", botChatSelector)
+
+            await historyToggle.click()
+            await expect(view.locator(".bot-view__history-chat")).toHaveCount(2)
+            await measureAndShoot(page, testInfo, records, "02-bot-420-history", "420", botChatSelector)
+
+            await longRow.click()
+            await measureAndShoot(page, testInfo, records, "03-bot-420-long", "420", botChatSelector)
+
+            await setScreenMode(page, view, "420", 600)
+            await measureAndShoot(page, testInfo, records, "04-bot-420x600-long", "420", botChatSelector)
+
+            // 2. Bot view at ~580px with right sidebar open (short, history open, long)
+            await setScreenMode(page, view, "580", 950)
+            if ((await historyToggle.getAttribute("aria-expanded")) === "true") await historyToggle.click()
+            await homeRow.click()
+            await measureAndShoot(page, testInfo, records, "05-bot-580-short", "580", botChatSelector)
+
+            await historyToggle.click()
+            await expect(view.locator(".bot-view__history-chat")).toHaveCount(2)
+            await measureAndShoot(page, testInfo, records, "06-bot-580-history", "580", botChatSelector)
+
+            await longRow.click()
+            await measureAndShoot(page, testInfo, records, "07-bot-580-long", "580", botChatSelector)
+
+            // 3. Bot view at wide 3-column (1440x950)
+            await setScreenMode(page, view, "wide", 950)
+            await measureAndShoot(page, testInfo, records, "08-bot-wide-3col", "wide", botChatSelector)
+
+            // 4. Project conversation & Right thread across 420px, 580px, and wide 3-column
+            await projectRow.locator(".bot-view__open").click()
+            await expect(projectChat.locator("strong")).toHaveText("Course site")
+
+            for (const [index, mode] of (["420", "580", "wide"] as const).entries()) {
+              await setScreenMode(page, view, mode, 950)
+              await measureAndShoot(page, testInfo, records, `0${9 + index * 2}-project-${mode}`.replace(/^0(\d\d)/, "$1"), mode, ".project-conversation")
+
+              if (mode !== "wide") await view.locator(".bot-view__threads-toggle").click()
+              const resting = view.locator(".tc-threads__list .tc-threads__resting")
+              if ((await view.locator(".tc-threads__detail").count()) === 0) {
+                if (!(await resting.evaluate((el) => el.hasAttribute("open")))) await resting.locator("summary").click()
+                await resting.locator(".tc-threads__open").click()
+              }
+              await expect(view.locator(".tc-threads__detail .ai-chat__reply")).toContainText("草案を確認しました。")
+              await measureAndShoot(page, testInfo, records, `${10 + index * 2}-thread-${mode}`, mode, ".tc-threads__detail")
+              if (mode !== "wide") await view.locator(".bot-view__close-side").click()
+            }
+
+            fs.writeFileSync(testInfo.outputPath("measurements.json"), JSON.stringify(records, null, 2) + "\n", "utf8")
           })
           SPEC
-          node "$RUNNER_TEMP/patch.cjs"
-          grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
+          true
           mkdir -p proof
-          VARIANT=a npm run test:e2e -- --list tests/e2e/specs/projects/tc306-illegal7.spec.ts > proof/list.txt
-          tail -n 1 proof/list.txt
-          grep -Eq '^Total: 1 tests? in ' proof/list.txt
-          export TC306_CLOSES_FILE="$PWD/proof/closes.jsonl"
-          export CLOSES_PER_LAUNCH=4
-          for round in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
-            case $((round % 3)) in
-              1) order="a b c" ;;
-              2) order="b c a" ;;
-              0) order="c a b" ;;
-            esac
-            for v in $order; do
-              echo "== round $round variant $v"
-              ROUND="$round" VARIANT="$v" xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:e2e -- tests/e2e/specs/projects/tc306-illegal7.spec.ts --workers=1 --retries=0 --max-failures=0 --reporter=list 2>&1 | tee -a proof/run.txt | grep -E "round|variant|passed|failed|PE306|CLOSE306|Error:" || true
-            done
-          done
+          [[ "$SIDE" == after ]] || export TC_BEFORE=1
           code=0
-          node "$RUNNER_TEMP/summarize.cjs" "$TC306_CLOSES_FILE" 60 || code=$?
-          if [ "$code" != 0 ]; then
-            mkdir -p proof/failed
-            cp -R e2e-results/output proof/failed/ || true
-            find proof/failed -type d \( -name run -o -name home \) -prune -exec rm -rf {} +
-          fi
+          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- tests/e2e/specs/bots/shots855.spec.ts $([[ "$SIDE" == after ]] && echo tests/e2e/specs/bots/keep-composer-in-view.spec.ts tests/e2e/specs/bots/reply-on-item-card.spec.ts) --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
+          find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
+            d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
+          done || true
           exit "$code"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: repeat-${{ matrix.part }}
+          name: shots-${{ matrix.side }}
           path: proof/
           retention-days: 14
           if-no-files-found: error
