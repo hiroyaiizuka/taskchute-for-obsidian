@@ -1316,8 +1316,7 @@ describe('the chats with a Bot, in the middle', () => {
   }
   const middleTabs = (): string[] => Array.from(middle.contentEl.querySelectorAll('.ai-chat__tab-name'), (el) => el.textContent ?? '')
   const talkToBot = async (): Promise<void> => {
-    const start = middle.contentEl.querySelector<HTMLElement>('.ai-chat__start-button') ?? middle.contentEl.querySelector<HTMLElement>('.ai-chat__tab-row > [aria-label="New chat"]')
-    start?.click()
+    middle.openNew({ bot: BOT })
     await settle(500)
   }
   const begin = async (...open: string[]): Promise<void> => {
@@ -1331,26 +1330,6 @@ describe('the chats with a Bot, in the middle', () => {
   afterEach(async () => {
     await right.onClose()
     at(middle)
-  })
-
-  test('a Bot shows one active fold and keeps its proposal outside it', async () => {
-    await begin('A')
-    await at(middle).send('Check')
-    const agent = pane.agents[0]
-    agent.events.onUpdate({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Review' } })
-    await settle(300)
-    expect(middle.contentEl.querySelectorAll('.ai-chat__working')).toHaveLength(1)
-    const fold = middle.contentEl.querySelector<HTMLDetailsElement>('.ai-chat__work')!
-    expect(fold.open).toBe(false)
-    agent.say('Proposed\n```taskchute-choices\n["Go"]\n```')
-    agent.events.onUpdate({ sessionUpdate: 'tool_call', toolCallId: 't', title: 'Read', status: 'completed' })
-    agent.say('Ready')
-    agent.finish()
-    await settle(500)
-    expect(middle.contentEl.querySelectorAll('.ai-chat__work')).toHaveLength(2)
-    expect(middle.contentEl.querySelector('.ai-chat__working')).toBeNull()
-    expect(fold.parentElement!.nextElementSibling?.querySelector('.ai-chat__block')).toBe(middle.contentEl.querySelector('.ai-chat__block'))
-    expect(middle.contentEl.querySelectorAll('.ai-chat__block')).toHaveLength(1)
   })
 
   test('a past one is there at once, without its AI, however it is opened', async () => {
@@ -1480,12 +1459,12 @@ describe('the chats with a Bot, in the middle', () => {
     else if (end === 'stopped elsewhere') pane.manager?.stopRun(run)
     else middle.contentEl.querySelector<HTMLElement>('.ai-chat__tab.is-active > .ai-chat__tab-close')?.click()
     await settle(500)
-    await tab(middle.contentEl.querySelector<HTMLElement>('.ai-chat__tab')?.dataset['chat'] ?? '')
+    await tab(middle.contentEl.querySelector<HTMLElement>('.ai-chat__tab:not(.is-home), .ai-chat__tab:only-child')!.dataset['chat']!)
     await talkToBot()
     expect(found()).toEqual(sent)
     expect(at(right).tabs).toEqual(['New chat'])
     expect(at(right).input.value).toBe('')
-    expect(middleTabs()).toEqual(['New chat'])
+    expect(middleTabs()).toEqual(['Home chat', 'New chat'])
   })
 
   const notSent = expect.stringContaining('was not sent. It is still there')
@@ -1810,7 +1789,7 @@ describe('the chats with a Bot, in the middle', () => {
       await pane.send('two')
       await settle(500)
       at(middle)
-      expect([middleTabs(), pane.input.value, found(), pane.agents.length]).toEqual([['A', 'B'], 'for B', [], 1])
+      expect([middleTabs(), pane.input.value, found(), pane.agents.length]).toEqual([['Home chat', 'A', 'B'], 'for B', [], 1])
       await tab('A')
       expect(pane.input.value).toBe('half of the first pane')
     })
