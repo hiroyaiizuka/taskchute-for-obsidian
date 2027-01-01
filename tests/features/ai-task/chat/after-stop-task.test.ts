@@ -1260,4 +1260,109 @@ describe('after checking a task connection', () => {
     expect(waiting()).toEqual([])
     expect({ work: work(), ...rowsAndNote() }).toEqual(before)
   })
+
+  test.each([
+    ['deleted', 'close'], ['deleted', 'send'], ['deleted', 'refused'],
+    ['replacement', 'close'], ['replacement', 'send'], ['replacement', 'refused'],
+    ['reused name', 'send'],
+  ])('only the original chat keeps the waiting rows (%s, %s)', async (change, action) => {
+    const { device, window: { deps } } = days.app as unknown as { device: Device; window: Window }
+    const file = { host: 'claude' as const, id: 'session-1', path: '/s/session-1.jsonl', size: 1, mtimeMs: 1 }
+    const source: AgentSessionSource = {
+      listFiles: async () => [file], lastMessageAt: async () => 1, resumeArgs: () => [],
+      summarize: async () => ({ ...file, cwd: '/vault', title: 'Report' }),
+    }
+    const sessionHistory = new AgentSessionHistory(memorySessionFs('/home/me', { [file.path]: { content: 'x' } }, ['/vault']).fs,
+      new Map([['claude', source]]), new SessionArchiveStore({}))
+    deps.sessionHistory = sessionHistory
+    device.more = () => ({
+      sessionHistory, chatThreads: new ChatThreadStore(device.storage()),
+      listTaskNotes: () => days.app.vault.app.vault.getMarkdownFiles(),
+    })
+    Object.assign(days.app.vault.app, device.storage())
+    Object.defineProperty(FakeAcpClient.prototype, 'currentSessionId', { configurable: true, get: () => 'session-1' })
+    await check(true, true)
+    const { vault } = days.app
+    if (change === 'reused name') await vault.rename(REPORT, REPORT.replace('Report', 'Renamed'))
+    else vault.files.delete(REPORT)
+    if (change !== 'deleted') days.app.aiTask('Report', 'tc-other', days.daily())
+    await days.app.views[0].reloadTasksAndRestore({ runBoundaryCheck: false, queueIfInProgress: true })
+    const before = { work: work(), ...rowsAndNote() }
+    const own = pane.tabs.find(name => name !== 'New chat')!
+    const store = deps.sessionState as AiRunSessionStateStore
+    const save = store.writeClosed.bind(store)
+    const mark = jest.spyOn(store, 'writeClosed').mockImplementation(copy =>
+      action === 'refused' && 'owner' in copy && copy.rows.some(row => row.intent === 'unverified') ? 'unsaved' : save(copy))
+    const delivered = action === 'send'
+    if (action !== 'close') await sendNow('Waiting')
+    expect(sent()).toEqual(delivered ? [REQUEST, 'First', 'Waiting'] : [REQUEST, 'First'])
+    if (delivered) {
+      expect(store.readClosed()?.flatMap(copy => 'owner' in copy ? copy.rows : [])).toContainEqual(
+        expect.objectContaining({ text: 'Waiting', intent: 'unverified', evidence: 'unknown' }))
+      await reply()
+    }
+    if (action === 'refused') expect(mark).toHaveBeenCalledWith(expect.objectContaining({
+      rows: expect.arrayContaining([expect.objectContaining({ text: 'Waiting', intent: 'unverified' })]),
+    }))
+    mark.mockRestore()
+    const expected = ['Delivery unconfirmed: First', ...delivered ? [] : ['Not sent: Waiting'], 'Not sent: Another']
+    expect(waiting()).toEqual(expected)
+    expect(days.live().map(run => run.taskPath)).toEqual([''])
+    expect({ work: work(), ...rowsAndNote() }).toEqual(before)
+    await pane.press(own, 'close')
+    await press('Stop and close', document.body)
+    expect(pane.tabs).not.toContain(own)
+    const recover = async () => {
+      const copies = pane.view['activeChats']().filter(row => row.recover)
+      expect(copies).toHaveLength(1)
+      copies[0].recover!()
+      await drawn()
+      expect(waiting()).toEqual(expected)
+    }
+    await recover()
+    expect(sent()).toEqual(delivered ? [REQUEST, 'First', 'Waiting'] : [REQUEST, 'First'])
+    await pane.close()
+    pane.view['closed'].clear()
+    await days.reopen(5)
+    await openPane()
+    const { workspace } = days.app.vault.app
+    const leaves = workspace.getLeavesOfType.bind(workspace)
+    Object.assign(workspace, { getLeavesOfType: (type: string) => type === VIEW_TYPE_AI_CHAT ? [{ view: pane.view }] : leaves(type) })
+    await recover()
+    expect(sent()).toEqual([])
+    if (!delivered) {
+      await press('Resume conversation')
+      await drawn()
+      await recover()
+      expect(sent()).toEqual([])
+      await sendNow('Waiting')
+      await reply()
+      expect(sent()).toEqual(['Waiting'])
+      expect(waiting()).toEqual(['Delivery unconfirmed: First', 'Not sent: Another'])
+    }
+    expect(days.timers()).toEqual([])
+    expect(work()).toEqual(before.work)
+  })
+
+  test.each(['same id on another file', 'other session', 'other Bot', 'other run'])(
+    'checking a queue grants no access to a different owner (%s)', async change => {
+      Object.defineProperty(FakeAcpClient.prototype, 'currentSessionId', { configurable: true, get: () => 'session-1' })
+      await check(true)
+      const { manager, vault } = days.app
+      const { deps } = (days.app as unknown as { window: Window }).window
+      const store = deps.sessionState as AiRunSessionStateStore
+      const before = store.readClosed()
+      const thread = manager.getChatThreads()!.find('claude', 'session-1')!
+      expect(thread.checkedCard).toBeDefined()
+      vault.files.delete(REPORT)
+      if (change === 'same id on another file') days.app.aiTask('Report', 'tc-report', days.daily())
+      if (change === 'other session') thread.sessionId = 'session-2'
+      if (change === 'other Bot') thread.bot = 'Bots/Other'
+      if (change === 'other run') thread.id = 'other-run'
+      expect(manager.chatRecoveries()).toEqual([])
+      expect(store.readClosed()).toEqual(before)
+      expect(sent()).toEqual([REQUEST, 'First'])
+      expect(days.timers()).toEqual([])
+    },
+  )
 })

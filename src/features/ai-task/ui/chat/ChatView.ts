@@ -2681,7 +2681,8 @@ export class ChatView extends ItemView {
       const chat = { host: tab.host, sessionId, taskPath, record: { id: runId, taskId },
         title: thread.name, cwd: prior.cwd, item: prior }
       // Starting the same session is separate from handing over any draft.
-      const started = taskPath ? await this.host.resumeTask(chat) : await this.resumeAlone(chat)
+      const task = taskPath ? await this.host.resumeTask(chat) : undefined
+      const started = task === undefined && (!taskPath || thread.checkedCard) && current() ? await this.resumeAlone(chat) : task
       if (started && manager === this.host.manager() && this.liveRun(tab.host, sessionId)?.id === started) {
         // A task may be on screen itself by now. What waits stays in the copy, to be chosen.
         if (ask) manager.getConversation(started)?.send({ text: ask, attachments: [] })
@@ -3768,6 +3769,7 @@ export class ChatView extends ItemView {
         checkedTasks.set(chat, { task, starting: false })
       }
       chat.takeQueue(tab.conversation ?? previous, previous)
+      if (taskPath) manager.rememberCheckedQueue?.(chat)
       const left = pane.takeDraft(previous, true, tab.runId)
       if (record?.status === 'interrupted') manager.releaseRun(record.id)
       Object.assign(tab, { runId: run.id, record: run, sessionId, item: undefined, conversation: chat })
