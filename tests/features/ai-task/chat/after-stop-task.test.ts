@@ -3,6 +3,9 @@
  * task's own request waits until it is chosen, like every other message (the
  * owner's answer of 2026-12-30), and is never kept as something the person wrote.
  */
+import { retainAiTaskManager, forgetRetainedAiTaskManager } from '@/features/ai-task/services/AiTaskRuntimeLease'
+import { registerAiTaskAppShutdownCleanup } from '@/features/ai-task/registerProcessCleanup'
+import { closeChatRun, pendingChatStops } from '@/features/goal/closeChatRun'
 import { resumeChatTask } from '@/features/goal/resumeSessionTask'
 import { AgentSessionHistory } from '@/features/ai-task/sessions/AgentSessionHistory'
 import type { AgentSessionSource } from '@/features/ai-task/sessions/AgentSessionTypes'
@@ -735,4 +738,93 @@ describe('which message is the request of the task, after a restart', () => {
     expect(chat.queue).toEqual([])
     expect(chat.holdsRequest).toBe(true)
   })
+})
+
+test('× ends the second row sharing the chat after ■ ended the first row', async () => {
+  heal()
+  const { app } = days
+  const id = await started()
+  await reply()
+  const first = app.row(REPORT)
+  app.wait(5)
+  await playAgain()
+  app.wait(5)
+  await app.views[0].stopInstance(first)
+  await drawn()
+  expect(days.live().map(run => run.id)).toEqual([id])
+  expect(days.timers()).toEqual(['Report 16 09:05'])
+
+  app.wait(5)
+  pane.view['host'].stop = record => closeChatRun(app.plugin, record.id)
+  await pane.press('Report', 'close')
+  await press('Stop and close', document.body)
+  expect(days.live()).toEqual([])
+  expect(days.timers()).toEqual([])
+  expect(days.logged()).toEqual(['Report 16 09:00-09:10', 'Report 16 09:05-09:15'])
+})
+
+test('× stops the AI even if another view fails to reload after the timer was saved', async () => {
+  heal()
+  const { app } = days
+  const id = await started()
+  const other = await app.openView()
+  const failure = new Error('EIO')
+  jest.spyOn(other, 'reloadTasksAndRestore').mockRejectedValue(failure)
+  app.wait(10)
+  await expect(closeChatRun(app.plugin, id)).rejects.toBe(failure)
+  await drawn()
+  expect([...pendingChatStops(app.plugin)]).toEqual([])
+  expect(days.timers()).toEqual([])
+  expect(days.logged()).toEqual(['Report 16 09:00-09:10'])
+  expect(days.live().map(run => run.id)).toEqual([])
+})
+
+test.each(['tc-report', undefined])('quit waits for × on a task started with id %s', async (taskId) => {
+  heal()
+  const { app } = days
+  const { plugin, vault, manager } = app
+  app.closeViews()
+  Object.assign(plugin.pathManager, { requireGroupFolderPath: async () => 'TaskChute/Log' })
+  app.aiTask('Report', taskId)
+  const other = app.aiTask('Other', 'tc-other')
+  await app.openView()
+  const id = await started('Wait for me.')
+  await app.play(other)
+  app.wait(10)
+
+  let quit!: () => void
+  const tasks: Promise<unknown>[] = []
+  Object.assign(plugin.app.workspace, { on: (name: string, listener: (tasks: { addPromise(p: Promise<unknown>): void }) => void) => {
+    if (name === 'quit') quit = () => listener({ addPromise: p => tasks.push(p) })
+  } })
+  retainAiTaskManager(plugin.app, manager)
+  registerAiTaskAppShutdownCleanup(Object.assign(plugin, { registerEvent: () => undefined }))
+  pane.view['host'].stop = record => closeChatRun(plugin, record.id)
+  await pane.press('Report', 'close')
+  const yes = Array.from(document.querySelectorAll('button')).find(b => b.textContent === 'Stop and close')!
+  let resume!: () => void
+  const paused = new Promise<void>(resolve => { resume = resolve })
+  const { read } = vault.adapter
+  jest.spyOn(vault.adapter, 'read').mockImplementationOnce(async path => {
+    await paused
+    return read(path)
+  })
+  yes.click()
+  await flush()
+  quit()
+  const atExit = Promise.all(tasks).then(() => ({ timers: days.timers(), logged: days.logged() }))
+  await flush()
+  app.wait(1)
+  resume()
+  const saved = await atExit
+  await drawn()
+  forgetRetainedAiTaskManager(manager)
+
+  expect(saved).toEqual({ timers: ['Other 16 09:00'], logged: ['Report 16 09:00-09:10'] })
+  expect(days.logged()).toEqual(saved.logged)
+  const month = JSON.parse(vault.files.get('TaskChute/Log/2026-12-tasks.json')!.text) as { dailySummary: Record<string, { completedTasks: number }> }
+  expect(month.dailySummary[app.today].completedTasks).toBe(1)
+  const store = (app as unknown as { window: Window }).window.deps.sessionState as AiRunSessionStateStore
+  expect(store.readClosed()).toMatchObject([{ owner: { runId: id }, rows: [{ taskPrompt: true }, { text: 'Wait for me.', evidence: 'queued' }] }])
+  expect(sent()).not.toContain('Wait for me.')
 })
