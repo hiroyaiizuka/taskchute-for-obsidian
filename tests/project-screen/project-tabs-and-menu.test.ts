@@ -3698,6 +3698,86 @@ describe('project settings across turns', () => {
     client.events.onConfig?.(client.configOptions, value)
   }
 
+  async function approvePlan(optionId: string) {
+    const screen = await started()
+    const { client, root, submit } = screen
+    chooseMode(root, 'plan')
+    await flush()
+    submit('make a plan')
+    await flush()
+    const answer = client.events.onPermission({
+      sessionId: 'session-1', toolCall: { toolCallId: 'plan', title: 'ExitPlanMode' },
+      options: [{ optionId, name: 'Approve', kind: 'allow_once' }],
+    }, new AbortController().signal)
+    await flush()
+    root.querySelector<HTMLButtonElement>('.ai-chat__permission button')!.click()
+    expect(await answer).toEqual({ outcome: 'selected', optionId })
+    return screen
+  }
+
+  test.each([
+    ['exit-plan-auto', 'auto'], ['exit-plan-accept-edits', 'acceptEdits'], ['exit-plan-default', 'default'],
+  ])('plan card %s sends once with the approved mode', async (id, mode) => {
+    const { client, submit, view, manager } = await approvePlan(id)
+    notifyMode(client, mode)
+    client.say('done')
+    client.finish()
+    await flush()
+    const sent: unknown[] = []
+    const prompt = client.prompt.bind(client)
+    client.prompt = (...args) => {
+      sent.push(client.configOptions[2].currentValue)
+      return prompt(...args)
+    }
+    submit('continue')
+    await flush()
+    expect(sent).toEqual([mode])
+    expect(client.lastPrompt).toBe('continue')
+    await view.onClose()
+    manager.dispose()
+  })
+
+  test.each([
+    ['different mode', 'exit-plan-default'], ['full access', 'exit-plan-bypass'],
+    ['unknown option', 'other'], ['second change', 'exit-plan-auto'],
+    ['after reply', 'exit-plan-auto'], ['after reconnect', 'exit-plan-auto'],
+    ['display mismatch', 'exit-plan-default'],
+  ])('plan card cannot authorize %s', async (reason, id) => {
+    const { client, agents, root, submit, view, manager } = await approvePlan(id)
+    client.say('working')
+    if (reason === 'after reconnect') {
+      client.die()
+      await flush()
+      root.querySelector<HTMLButtonElement>('.ai-chat-mode__trigger')!.click()
+      document.querySelector<HTMLButtonElement>('.ai-chat-mode__actions .mod-cta')!.click()
+      await flush()
+      expect(agents).toHaveLength(2)
+      jest.spyOn(confirmations, 'showConfirmModal').mockResolvedValueOnce(true)
+      Array.from(root.querySelectorAll('button')).find(b => b.textContent === 'Discard')!.click()
+      await flush()
+      notifyMode(agents[1], 'auto')
+    } else {
+      if (reason === 'second change') {
+        notifyMode(client, 'auto')
+        notifyMode(client, 'plan')
+      }
+      if (reason === 'display mismatch') {
+        notifyMode(client, 'default')
+        client.events.onConfig?.(client.configOptions.map(o => o.category === 'mode' ? { ...o, currentValue: 'auto' } as typeof o : o))
+      } else if (reason !== 'after reply') notifyMode(client, reason === 'full access' ? 'bypassPermissions' : 'auto')
+      client.finish()
+      await flush()
+      if (reason === 'after reply') notifyMode(client, 'auto')
+    }
+    submit('hold this')
+    await flush()
+    expect(agents.flatMap(a => a.prompts)).toHaveLength(2)
+    expect(root.querySelector('.ai-chat__queued')?.textContent).toContain('hold this')
+    expect(root.querySelector('[role=alert]')?.textContent).toContain('Unconfirmed')
+    await view.onClose()
+    manager.dispose()
+  })
+
   test.each(['before', 'after'])('rechecks choices made %s disconnect on the replacement session', async when => {
     const { client, chat, root, agents, submit, view, manager } = await started()
     if (when === 'before') {

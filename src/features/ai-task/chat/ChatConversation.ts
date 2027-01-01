@@ -207,6 +207,12 @@ export interface ChatConversationDeps {
 
 const AUTH_REPLY = /please run \/login|not logged in|invalid api key|oauth token (?:has )?expired/iu
 const AUTH_REPLY_LENGTH = 200
+// claude-agent-acp 0.119.0. Full access still requires the separate confirmation.
+const PLAN_APPROVALS = new Map([
+  ['exit-plan-auto', 'auto'],
+  ['exit-plan-accept-edits', 'acceptEdits'],
+  ['exit-plan-default', 'default'],
+])
 
 export function deliveryWarning(): string {
   return t('aiChat.unsent.warning', 'Delivery unconfirmed. Resending may create a duplicate.')
@@ -257,6 +263,7 @@ export class ChatConversation {
   private mentions: string[] = []
   /** What was handed over in the middle of this turn: after a stop nobody knows whether the agent read it. */
   private turn: {
+    approvedMode?: string
     injected: QueuedDraft[]; stopped?: true; failed?: true; isHeld?: true; noContinuation?: true
     received?: () => void
     userReceipt?: (attempt: Delivery) => void
@@ -793,8 +800,14 @@ export class ChatConversation {
   }
 
   private followCoordinatorRestriction(value: string): void {
+    const approved = this.turn.approvedMode
+    delete this.turn.approvedMode
     const choice = this.coordinatorChoices?.get('mode')
     if (!choice || choice.refused || this.changingMode || this.modeUnconfirmed) return
+    if (approved === value && this.phase_.kind === 'working' && !this.turn.stopped) {
+      this.chooseForCoordinator('mode', value)
+      return
+    }
     const { modes, replyOnly } = getAcpAgent(this.host)
     const previous = choice.value
     const automatic = (mode: string) => mode === modes?.auto || (this.host === 'claude' && mode === 'acceptEdits')
@@ -844,6 +857,7 @@ export class ChatConversation {
     for (const [category, choice] of this.coordinatorChoices) {
       const option = client.configOptions.find(item => item.category === category)
       if (choice.refused || option?.type !== 'select') return category
+      if (category === 'mode' && this.options_.find(o => o.category === 'mode')?.currentValue !== choice.value) return category
       if (option.currentValue === choice.value) continue
       const wanted = { [category]: choice.value }
       if (category !== 'model' || missingSettings([option], wanted).length || nextSetting([option], wanted, new Set())) return category
@@ -1297,6 +1311,7 @@ export class ChatConversation {
     }
     if (option?.category === 'mode') {
       this.modeSelection++
+      delete this.turn.approvedMode
       this.manualRefusal = value === 'plan' && this.notifiedPlan() ? 'checking' : undefined
     }
     const client = this.client
@@ -2106,6 +2121,7 @@ export class ChatConversation {
         }
       }
       reason = await client.prompt(prompt, () => {
+        delete turn.approvedMode
         if (this.client !== client || this.sessionId !== client.currentSessionId || this.turn !== turn || turn.stopped ||
             this.given !== draft || this.unsent !== draft || this.entry(draft)?.view !== attempt) return
         if (this.mayBeSignInNotice()) return
@@ -2293,12 +2309,21 @@ export class ChatConversation {
     })
     const answer = this.deps.isReplyOnly ? 'reject_once' : this.deps.allowsEverything ? 'allow_once' : undefined
     const chosen = answer && options.find(({ kind }) => kind === answer)
+    const turn = this.turn
     const outcome: RequestPermissionOutcome = chosen ? { outcome: 'selected', optionId: chosen.optionId } : this.deps.isReplyOnly ? { outcome: 'cancelled' } : await new Promise<RequestPermissionOutcome>((resolve) => {
       this.questions.set(id, resolve)
       signal.addEventListener('abort', () => resolve({ outcome: 'cancelled' }))
       this.changed()
     })
     this.questions.delete(id)
+    if (!chosen && outcome.outcome === 'selected' && this.host === 'claude' && this.deps.coordinatorCurrent &&
+        this.client === client && this.turn === turn && !signal.aborted && !turn.noContinuation &&
+        options.some(o => o.optionId === outcome.optionId && o.kind === 'allow_once')) {
+      turn.approvedMode = PLAN_APPROVALS.get(outcome.optionId)
+      if (!this.coordinatorChoices?.has('mode') && this.options_.some(o => o.category === 'mode' && o.currentValue === 'plan')) {
+        this.chooseForCoordinator('mode', 'plan')
+      }
+    }
     this.transcript.answerPermission(id, outcome.outcome === 'selected' ? outcome.optionId : null)
     this.changed()
     return outcome
@@ -2343,6 +2368,7 @@ export class ChatConversation {
   }
 
   private leaveClient(): void {
+    delete this.turn.approvedMode
     if (this.handing.size) {
       this.queue_ = this.queue_.map(draft => this.handing.get(draft.id) === 'pending'
         ? { ...draft, isHeld: true, deliveryWarning: deliveryWarning() } : draft)
@@ -2422,6 +2448,7 @@ export class ChatConversation {
   }
 
   private setPhase(phase: ChatPhase): void {
+    if (phase.kind !== 'working') delete this.turn.approvedMode
     this.phase_ = phase
     this.changed()
   }
