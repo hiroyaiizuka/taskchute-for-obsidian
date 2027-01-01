@@ -35,6 +35,8 @@ test("a schedule is added, edited, turned off and deleted, each a note of its ow
   await expect(row).toContainText("Friday 17:00, 18:30")
   expect(text("Friday report.md")).toContain("Write what was done this week.")
 
+  await row.hover()
+  await expect(row.getByRole("button", { name: "More" })).toHaveCSS("opacity", "1")
   await row.getByRole("button", { name: "More" }).click()
   await page.locator(".menu-item", { hasText: "Edit" }).click()
   await modal.getByLabel("Name").fill("Patrol")

@@ -10,7 +10,7 @@ import { JobNameTakenError, type BotStore } from '../BotStore'
 import type { Bot, BotItem, BotItemStatus, BotJob, BotRun, BotRunStatus, BotSuggestion } from '../botTypes'
 import { iconTextButton } from './botButton'
 import { BotItemCard, itemRowTimestamp } from './BotItemCard'
-import { jobText, runText } from './botText'
+import { dayAndClock, jobText, runText } from './botText'
 import { BotJobModal } from './BotJobModal'
 import { trashIsRecoverable } from '@/features/goal/ui/trashWording'
 import { showConfirmModal } from '@/ui/modals/ConfirmModal'
@@ -61,6 +61,7 @@ export class BotHome {
   private goal: string | null = null
   private selectedItemId: string | null = null
   private lastBot: Bot | null = null
+  private readonly expandedSuggestions = new Set<string>()
   private readonly card: BotItemCard
 
   constructor(
@@ -109,9 +110,9 @@ export class BotHome {
     this.el.empty()
     this.drawRunner()
     this.drawItems(bot, now)
-    this.drawDoneItems(bot, now)
-    this.drawSuggestions(bot)
+    this.drawSuggestions(bot, now)
     this.drawSchedule(bot)
+    this.drawDoneItems(bot, now)
     this.drawRuns(bot, now)
 
     if (focusedRowId) this.focusRow(focusedRowId)
@@ -144,7 +145,7 @@ export class BotHome {
   }
 
   /** Folded, only its heading is left, with what is counted there. */
-  private section(name: Section, title: string): { head: HTMLElement; body: HTMLElement } {
+  private section(name: Section, title: string, count: number): { head: HTMLElement; body: HTMLElement } {
     const { app } = this.host
     const folded = (app.loadLocalStorage(FOLDED_STORAGE_KEY) ?? {}) as Partial<Record<Section, boolean>>
     const isFolded = folded[name] === true
@@ -154,8 +155,10 @@ export class BotHome {
       cls: 'bot-section__fold',
       attr: { type: 'button', 'aria-expanded': String(!isFolded) },
     })
-    createIconSpan(button, 'chevron-down')
     button.createSpan({ text: title })
+    if (name === 'items' && count > 0) button.createSpan({ cls: 'bot-section__badge', text: String(count) })
+    if (name !== 'items') head.createSpan({ cls: 'bot-section__count', text: String(count) })
+    createIconSpan(button, 'chevron-down')
     button.addEventListener('click', () => {
       const isNowFolded = !section.hasClass('is-folded')
       section.toggleClass('is-folded', isNowFolded)
@@ -167,7 +170,7 @@ export class BotHome {
   }
 
   private none(body: HTMLElement): void {
-    body.createDiv({ cls: 'bot-section__none', text: t('bot.none', 'None') })
+    body.createDiv({ cls: 'bot-section__row bot-section__none', text: t('bot.none', 'None') })
   }
 
   private isOfGoal(about: BotItem | BotSuggestion): boolean {
@@ -184,10 +187,9 @@ export class BotHome {
   }
 
   private drawItems(bot: Bot, now: Date): void {
-    const { head, body } = this.section('items', t('bot.waiting', 'Waiting for you'))
     const items = this.host.store.items(bot.id)
     const count = items.filter((item) => item.status === 'needs_you').length
-    if (count > 0) head.createSpan({ cls: 'bot-section__count', text: String(count) })
+    const { head, body } = this.section('items', t('bot.waiting', 'Waiting for you'), count)
     const right = head.createDiv({ cls: 'bot-section__right' })
     const { runner } = this.host
     // Elsewhere the Bots may work with another account.
@@ -207,11 +209,10 @@ export class BotHome {
   }
 
   private drawDoneItems(bot: Bot, now: Date): void {
-    const { head, body } = this.section('done', t('bot.item.done', 'Done'))
     const done = this.host.store
       .items(bot.id)
       .filter((item): item is BotItem & { status: 'done' } => item.status === 'done' && this.isOfGoal(item))
-    if (done.length > 0) head.createSpan({ cls: 'bot-section__count', text: String(done.length) })
+    const { body } = this.section('done', t('bot.item.done', 'Done'), done.length)
     if (done.length === 0) {
       this.none(body)
       return
@@ -227,7 +228,7 @@ export class BotHome {
     now: Date,
   ): void {
     const row = body.createEl('button', {
-      cls: `tc-bot-item-row is-${item.status}`,
+      cls: `bot-section__row tc-bot-item-row is-${item.status}`,
       attr: { type: 'button', 'data-item': item.itemId, title: item.question },
     })
     const kind = createIconSpan(row, ITEM_ICONS[item.status], 'tc-bot-item-row__kind')
@@ -245,8 +246,9 @@ export class BotHome {
     const current = goals.find(({ path }) => path === this.goal)
     if (!current) this.goal = null
     if (goals.length === 0) return
-    if (current) parent.createSpan({ cls: 'bot-goal__name', text: `🎯 ${current.name}` })
-    const button = iconButton(parent, 'more-horizontal', t('bot.goal.label', 'Goal'), () => {
+    const filter = parent.createDiv({ cls: 'bot-section__filter' })
+    if (current) filter.createSpan({ cls: 'bot-goal__name', text: `🎯 ${current.name}`, attr: { title: current.name } })
+    const button = iconButton(filter, 'more-horizontal', t('bot.goal.label', 'Goal'), () => {
       const menu = new Menu()
       const add = (name: string, path: string | null): void => {
         menu.addItem((item) =>
@@ -268,19 +270,39 @@ export class BotHome {
     button.setAttr('aria-haspopup', 'menu')
   }
 
-  private drawSuggestions(bot: Bot): void {
-    const { body } = this.section('suggestions', t('bot.suggestions', 'Suggestions'))
+  private drawSuggestions(bot: Bot, now: Date): void {
     const shown = this.host.store.suggestions(bot.id).filter((suggestion) => suggestion.status === 'open' && this.isOfGoal(suggestion))
+    const { body } = this.section('suggestions', t('bot.suggestions', 'Suggestions'), shown.length)
     if (shown.length === 0) this.none(body)
     for (const suggestion of shown) {
-      const row = body.createDiv({ cls: 'bot-suggestion', attr: { 'data-suggestion': suggestion.suggestionId } })
-      const head = row.createDiv({ cls: 'bot-card__head' })
-      head.createDiv({ cls: 'bot-card__title', text: suggestion.title })
-      iconButton(head, 'x', t('bot.dismiss', 'Dismiss'), () =>
-        this.save(this.host.store.setSuggestion(bot, suggestion.suggestionId, 'dismissed')),
-      )
-      if (suggestion.reason) row.createDiv({ cls: 'bot-row__reason', text: suggestion.reason })
-      const make = textButton(row.createDiv({ cls: 'bot-card__actions' }), t('bot.makeTask', 'Make it a task for today'), () => {
+      const { suggestionId, title, createdAt, reason } = suggestion
+      const row = body.createDiv({ cls: 'bot-suggestion', attr: { 'data-suggestion': suggestionId } })
+      const summary = row.createEl('button', {
+        cls: 'bot-section__row bot-suggestion__summary',
+        attr: { type: 'button', title },
+      })
+      createIconSpan(summary, 'lightbulb')
+      summary.createSpan({ cls: 'bot-suggestion__title', text: title })
+      const created = Date.parse(createdAt)
+      if (!Number.isNaN(created)) summary.createSpan({ cls: 'bot-suggestion__time', text: dayAndClock(new Date(created), now) })
+
+      const details = row.createDiv({ cls: 'bot-suggestion__details' })
+      const refresh = (): void => {
+        const expanded = this.expandedSuggestions.has(suggestionId)
+        summary.setAttr('aria-expanded', String(expanded))
+        details.hidden = !expanded
+      }
+      refresh()
+      summary.addEventListener('click', () => {
+        if (this.expandedSuggestions.has(suggestionId)) this.expandedSuggestions.delete(suggestionId)
+        else this.expandedSuggestions.add(suggestionId)
+        refresh()
+      })
+      const head = details.createDiv({ cls: 'bot-card__head' })
+      head.createDiv({ cls: 'bot-card__title', text: title })
+      iconButton(head, 'x', t('bot.dismiss', 'Dismiss'), () => this.save(this.host.store.setSuggestion(bot, suggestionId, 'dismissed')))
+      if (reason) details.createDiv({ cls: 'bot-row__reason', text: reason })
+      const make = textButton(details.createDiv({ cls: 'bot-card__actions' }), t('bot.makeTask', 'Make it a task for today'), () => {
         make.disabled = true
         this.save(this.host.makeTask(bot, suggestion).finally(() => (make.disabled = false)))
       })
@@ -288,14 +310,16 @@ export class BotHome {
   }
 
   private drawSchedule(bot: Bot): void {
-    const { head, body } = this.section('schedule', t('bot.schedule.title', 'Schedule'))
+    const { head, body } = this.section('schedule', t('bot.schedule.heading', 'Schedule'), bot.jobs.length)
     iconButton(head, 'plus', t('bot.schedule.add', 'Add a schedule'), () => this.editJob(bot)).addClass('bot-schedule__add')
     if (bot.jobs.length === 0) this.none(body)
     for (const job of bot.jobs) {
-      const row = body.createDiv({ cls: 'bot-row', attr: { 'data-job': job.id } })
+      const row = body.createDiv({ cls: 'bot-section__row bot-row', attr: { 'data-job': job.id } })
+      const when = jobText(job)
+      createIconSpan(row, job.problem ? 'triangle-alert' : job.on ? 'clock' : 'circle-pause')
       const text = row.createDiv({ cls: 'bot-row__text' })
-      text.createDiv({ cls: 'bot-row__name', text: job.name })
-      text.createDiv({ cls: `bot-row__when${job.problem ? ' is-wrong' : ''}`, text: jobText(job) })
+      text.createDiv({ cls: 'bot-row__name', text: job.name, attr: { title: job.name } })
+      text.createDiv({ cls: `bot-row__when${job.problem ? ' is-wrong' : ''}`, text: when, attr: { title: when } })
       iconButton(row, 'more-horizontal', t('bot.more', 'More'), (button) => openMenuAt(this.jobMenu(bot, job), button))
     }
   }
@@ -375,9 +399,9 @@ export class BotHome {
 
   /** Only the last one; the notes of the others stay in the Bot's room. */
   private drawRuns(bot: Bot, now: Date): void {
-    const { body } = this.section('runs', t('bot.runs', 'Last run'))
     const { store } = this.host
     const [run] = store.runs(bot.id)
+    const { body } = this.section('runs', t('bot.runs', 'Last run'), run ? 1 : 0)
     if (!run) {
       this.none(body)
       return
@@ -391,9 +415,10 @@ export class BotHome {
 
   /** `job` is what can be run again when this one failed. */
   private drawRun(body: HTMLElement, bot: Bot, run: BotRun, now: Date, job: BotJob | 'answer' | undefined): void {
-    const row = body.createDiv({ cls: `bot-run is-${run.status}`, attr: { 'data-run': run.runId } })
+    const row = body.createDiv({ cls: `bot-section__row bot-run is-${run.status}`, attr: { 'data-run': run.runId } })
     createIconSpan(row, RUN_ICONS[run.status], 'bot-run__icon')
-    row.createSpan({ cls: 'bot-run__text', text: runText(run, now) })
+    const text = runText(run, now)
+    row.createSpan({ cls: 'bot-run__text', text, attr: { title: text } })
     const { runner } = this.host
     if (hasReport(run)) iconTextButton(row, 'file-text', t('bot.run.open', 'Read'), () => this.openRun(bot, run))
     if (run.status !== 'failed' || !job || !runner.canRun || runner.isAtWork(bot)) return

@@ -2265,6 +2265,7 @@ export const en = {
     runs: "Last run",
     saveFailed: "Could not save it.",
     schedule: {
+      heading: "Schedule",
       add: "Add a schedule",
       addTime: "Add a time",
       days: "Days",

@@ -2258,6 +2258,7 @@ export const ja = {
     runs: "前回の実行",
     saveFailed: "保存できませんでした。",
     schedule: {
+      heading: "予定",
       add: "スケジュールを追加",
       addTime: "時刻を追加",
       days: "曜日",

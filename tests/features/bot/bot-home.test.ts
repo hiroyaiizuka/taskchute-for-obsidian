@@ -1,3 +1,5 @@
+import { t } from '@/i18n'
+import { setObsidianLanguage } from '@tests/utils/locale'
 import { BotStore } from '@/features/bot/BotStore'
 import { BotHome, type BotHomeHost } from '@/features/bot/ui/BotHome'
 import { BotVault } from './botVault'
@@ -17,8 +19,9 @@ async function setup() {
   const [{ itemId }] = store.items(bot.id)
   const drawer = document.body.createDiv()
   const el = drawer.createDiv()
+  const makeTask = jest.fn().mockResolvedValue(undefined)
   const home = new BotHome(el, {
-    app, store, runner: { host: 'elsewhere' }, goals: () => [],
+    app, store, runner: { host: 'elsewhere' }, goals: () => [], makeTask,
   } as unknown as BotHomeHost)
   const draw = () => home.draw(bot)
   store.onChange(draw)
@@ -26,10 +29,59 @@ async function setup() {
   const find = (selector: string) => el.querySelector<HTMLElement>(selector)!
   const row = () => find('.tc-bot-item-row')
   const input = () => el.querySelector('textarea')!
-  return { store, itemId, drawer, el, draw, find, row, input }
+  return { store, itemId, drawer, el, draw, find, row, input, app, makeTask }
 }
 
 afterEach(() => document.body.empty())
+
+test('suggestions and schedule come before completed items', async () => {
+  const { el } = await setup()
+  expect(Array.from(el.querySelectorAll<HTMLElement>('[data-section]'), (section) => section.dataset.section))
+    .toEqual(['items', 'suggestions', 'schedule', 'done', 'runs'])
+})
+
+test('the Japanese schedule heading is shorter than the default note name', async () => {
+  setObsidianLanguage('ja')
+  try {
+    const { find } = await setup()
+    expect(find('[data-section="schedule"] .bot-section__fold').textContent).toBe('予定')
+    expect(t('bot.schedule.title')).toBe('スケジュール')
+  } finally {
+    setObsidianLanguage('en')
+  }
+})
+
+test('a suggestion opens in place, stays open on redraw and keeps both actions', async () => {
+  const { store, app, find, draw, makeTask } = await setup()
+  const [bot] = store.bots
+  await store.addSuggestion(bot, { title: 'Plan a course', reason: 'New audience', project: null })
+  await store.reload()
+  const [suggestion] = store.suggestions(bot.id)
+  const summary = () => find('[data-suggestion] button[aria-expanded]')
+  const details = () => find('.bot-suggestion__details')
+  expect(summary()).toBeInstanceOf(HTMLButtonElement)
+  expect(summary().getAttribute('aria-expanded')).toBe('false')
+  expect(summary().title).toBe(suggestion.title)
+  expect(summary().textContent).toMatch(/Plan a course.*\d+:\d\d/)
+  expect(details().hidden).toBe(true)
+  summary().click()
+  draw()
+  expect(summary().getAttribute('aria-expanded')).toBe('true')
+  expect(details().hidden).toBe(false)
+  expect(details().textContent).toContain(suggestion.title)
+  expect(details().textContent).toContain(suggestion.reason)
+  find('[data-suggestion] .bot-card__actions button').click()
+  expect(makeTask).toHaveBeenCalledWith(bot, suggestion)
+  summary().click()
+  draw()
+  expect(details().hidden).toBe(true)
+  expect(app.saveLocalStorage).not.toHaveBeenCalled()
+  summary().click()
+  const dismiss = jest.spyOn(store, 'setSuggestion')
+  find('[data-suggestion] button[aria-label="Dismiss"]').click()
+  await dismiss.mock.results[0].value
+  expect(dismiss).toHaveBeenCalledWith(bot, suggestion.suggestionId, 'dismissed')
+})
 
 test('a single row opens in place, keeps the draft across redraws and returns before the drawer closes', async () => {
   const { drawer, el, draw, find, row, input } = await setup()
