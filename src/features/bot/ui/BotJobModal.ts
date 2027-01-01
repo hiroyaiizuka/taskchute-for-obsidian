@@ -21,7 +21,7 @@ import { ChatSlashMenu } from '@/features/ai-task/ui/chat/ChatSlashMenu'
 import { iconButton } from '@/features/ai-task/ui/chat/chatDom'
 import { modeChoice } from '@/features/ai-task/ui/chat/chatModeText'
 import { skipPermissionsConfirmOptions } from '@/features/ai-task/ui/skipPermissionsConfirm'
-import { getCurrentLocale, t, type TranslationKey } from '@/i18n'
+import { getCurrentLocale, t } from '@/i18n'
 import type { TaskChuteSettings } from '@/types'
 import { createModalFooter } from '@/ui/components/modalFooter'
 import { showConfirmModal } from '@/ui/modals/ConfirmModal'
@@ -29,7 +29,6 @@ import { ChangedElsewhereError, noticeChangedElsewhere } from '@/utils/changedEl
 import { safeNoteName } from '@/utils/safeNoteName'
 import { readJobHost, type JobInput } from '../botJobs'
 import { MAX_TIMES, readJobSchedule } from '../botSchedule'
-import type { BotService } from '../BotService'
 import { allowSkipPermissions } from '../botSkipConsent'
 import {
   BOT_JOB_HOSTS,
@@ -44,7 +43,7 @@ export interface BotJobModalOptions {
   /** Undefined for a new one. */
   job?: BotJob
   /** Owning Bot ID, used to record per-schedule skip-permissions consent. */
-  botId?: string
+  botId: string
   /** Preferred default AI of the Bot when enabled. */
   defaultHost?: AiTaskHost | null
   settings?: Pick<
@@ -54,7 +53,7 @@ export interface BotJobModalOptions {
   catalog?: AiModelCatalog
   commandStore?: ChatCommandStore
   cwd?: string
-  /** Resolves to false when the name is taken, or true / the saved job on success. */
+  /** Resolves to the saved job, to true when it cannot be told which that is, or to false when the name is taken. */
   save(input: Omit<JobInput, 'on'>): Promise<boolean | BotJob>
   openNote: (path: string) => void
 }
@@ -67,7 +66,6 @@ let modalFieldSequence = 0
 interface HostPluginLike {
   settings?: TaskChuteSettings
   aiTaskManager?: { getModelCatalog?: () => AiModelCatalog | undefined }
-  bots?: Pick<BotService, 'store'>
 }
 
 function resolvePlugin(app: App): HostPluginLike | undefined {
@@ -167,23 +165,23 @@ export class BotJobModal extends Modal {
     name.value = job?.name ?? ''
 
     // How it works: Look and ask vs Run and do the work.
-    const waysGroup = this.group(form, t('bot.schedule.how' as TranslationKey, 'How it works'))
+    const waysGroup = this.group(form, t('bot.schedule.how', 'How it works'))
     const waysRow = waysGroup.createDiv({ cls: 'bot-job-modal__ways' })
     const lookCard = this.createWayCard(
       waysRow,
       'look',
-      t('bot.schedule.look' as TranslationKey, 'Look and ask'),
+      t('bot.schedule.look', 'Look and ask'),
       t(
-        'bot.schedule.lookAbout' as TranslationKey,
+        'bot.schedule.lookAbout',
         'Changes nothing. Only outputs questions and suggestions.',
       ),
     )
     const runCard = this.createWayCard(
       waysRow,
       'ai-task',
-      t('bot.schedule.run' as TranslationKey, 'Run and do the work'),
+      t('bot.schedule.run', 'Run and do the work'),
       t(
-        'bot.schedule.runAbout' as TranslationKey,
+        'bot.schedule.runAbout',
         'Uses skills and commands to carry out the work.',
       ),
     )
@@ -300,11 +298,11 @@ export class BotJobModal extends Modal {
       aiSection.hidden = !isRun
       prompt.placeholder = isRun
         ? t(
-          'bot.schedule.whatRunPlaceholder' as TranslationKey,
+          'bot.schedule.whatRunPlaceholder',
           'e.g. Type / to choose a skill, or write the work to do',
         )
         : t(
-          'bot.schedule.whatLookPlaceholder' as TranslationKey,
+          'bot.schedule.whatLookPlaceholder',
           'e.g. Ask about tasks untouched for three days or more',
         )
       if (!isRun) slash.close()
@@ -402,10 +400,10 @@ export class BotJobModal extends Modal {
         )
         return
       }
-      const target = this.resolveSavedTarget(result, input)
-      if (target) {
-        allowSkipPermissions(this.app, target.botId, {
-          id: target.jobId,
+      // Only the very job that was saved: one that shares its name or its ID was not looked at here.
+      if (result !== true && result.problem !== 'sameId') {
+        allowSkipPermissions(this.app, this.options.botId, {
+          id: result.id,
           prompt: input.prompt,
           kind: input.kind ?? this.options.job?.kind ?? 'look',
           aiHost: input.aiHost ?? null,
@@ -426,39 +424,6 @@ export class BotJobModal extends Modal {
       this.isSaving = false
       saveButton.disabled = false
     }
-  }
-
-  private resolveSavedTarget(
-    result: boolean | BotJob,
-    input: Omit<JobInput, 'on'>,
-  ): { botId: string; jobId: string } | null {
-    const bots = resolvePlugin(this.app)?.bots?.store.bots ?? []
-    let botId = this.options.botId
-    let jobId =
-      typeof result === 'object' && result !== null
-        ? result.id
-        : this.options.job?.id
-    if (!botId && this.options.job?.path) {
-      const marker = '/schedules/'
-      const at = this.options.job.path.lastIndexOf(marker)
-      if (at > 0) {
-        const room = this.options.job.path.slice(0, at)
-        botId = bots.find((bot) => bot.room === room)?.id
-      }
-    }
-    if (botId && !jobId) {
-      const bot = bots.find((entry) => entry.id === botId)
-      jobId = bot?.jobs.find((entry) => entry.name === input.name)?.id
-    }
-    if (!botId || !jobId) {
-      const matches = bots.flatMap((bot) =>
-        bot.jobs
-          .filter((entry) => entry.name === input.name && entry.id !== '')
-          .map((entry) => ({ botId: bot.id, jobId: entry.id })),
-      )
-      if (matches.length === 1) return matches[0]
-    }
-    return botId && jobId ? { botId, jobId } : null
   }
 
   private read(

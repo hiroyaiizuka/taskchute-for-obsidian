@@ -82,14 +82,15 @@ function openScheduleModal(app: App, store: BotStore, bot: Bot, job?: BotJob) {
   const openNote = jest.fn()
   const modal = new BotJobModal(app, {
     job,
+    botId: bot.id,
     openNote,
     save: async (input) => {
       savedInputs.push(input)
       try {
         const latestBot = store.bot(bot.id) ?? bot
-        if (job) await store.changeJob(latestBot, job, input, true)
-        else await store.addJob(latestBot, { ...input, on: true })
-        return true
+        if (!job) return await store.addJob(latestBot, { ...input, on: true })
+        await store.changeJob(latestBot, job, input, true)
+        return store.bot(bot.id)!.jobs.find((entry) => entry.id === job.id)!
       } catch (error) {
         if (error instanceof JobNameTakenError) return false
         throw error

@@ -365,12 +365,14 @@ export class BotHome {
     const { app, store, openNote } = this.host
     new BotJobModal(app, {
       job,
+      botId: bot.id,
+      defaultHost: bot.host,
       openNote,
       save: async (input) => {
         try {
-          if (job) await store.changeJob(bot, job, input, true)
-          else await store.addJob(bot, { ...input, on: true })
-          return true
+          if (!job) return await store.addJob(bot, { ...input, on: true })
+          await store.changeJob(bot, job, input, true)
+          return store.bot(bot.id)?.jobs.find(({ id, name }) => id === job.id && name === input.name) ?? true
         } catch (error) {
           if (error instanceof JobNameTakenError) return false
           throw error
