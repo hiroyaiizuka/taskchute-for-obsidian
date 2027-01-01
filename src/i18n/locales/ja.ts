@@ -2098,7 +2098,7 @@ export const ja = {
     connectToCheck: "接続して確認する",
     checkCommands: "まだ候補を受け取っていません。AI に接続すると候補が出ます。メッセージは送りません。",
     commandsConnecting: "AI に接続しています…",
-    commandsSignIn: "サインインを待っています。",
+    commandsSignIn: "サインインを待っています。× で一覧を閉じ、会話の最後にあるログインの案内に従ってください。",
     commandsFailed: "AI に接続できませんでした。",
     commandsRetry: "もう一度",
     commandsNotReceived: "接続済みです。まだコマンド一覧が届いていません。",

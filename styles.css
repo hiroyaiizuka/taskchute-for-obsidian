@@ -14260,6 +14260,12 @@ body:not(.is-mobile) .ai-chat__composer {
   border-top: 1px solid var(--background-modifier-border);
 }
 
+@media (hover: none) {
+  .ai-chat__slash-keys {
+    display: none;
+  }
+}
+
 .ai-chat__command {
   display: block;
   padding: var(--size-2-3) var(--size-4-2);

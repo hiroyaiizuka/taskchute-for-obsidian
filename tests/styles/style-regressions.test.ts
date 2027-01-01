@@ -1107,3 +1107,9 @@ describe('style regressions', () => {
     expect(readRule(css, '.ai-chat__queued {')).toMatch(/height:\s*34px;/)
   })
 })
+
+test('the slash menu hides keyboard hints on touch screens only', () => {
+  const css = styles()
+  expect(readRule(css, '.ai-chat__slash-keys {')).not.toContain('display: none')
+  expect(css).toMatch(/@media \(hover: none\)\s*\{\s*\.ai-chat__slash-keys\s*\{\s*display: none;/)
+})
