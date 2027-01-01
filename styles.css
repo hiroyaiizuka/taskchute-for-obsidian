@@ -14681,7 +14681,7 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   padding: 8px 20px 14px;
 }
 
-.bot-view__content.is-home:has(> .bot-section) {
+.bot-view__content.is-home.has-sections {
   gap: 14px;
   padding: 0 12px;
 }

@@ -2,6 +2,7 @@ import { t } from '@/i18n'
 import { setObsidianLanguage } from '@tests/utils/locale'
 import { BotStore } from '@/features/bot/BotStore'
 import { BotHome, type BotHomeHost } from '@/features/bot/ui/BotHome'
+import { BotView } from '@/features/bot/ui/BotView'
 import { BotVault } from './botVault'
 
 jest.mock('obsidian', () => ({
@@ -33,6 +34,43 @@ async function setup() {
 }
 
 afterEach(() => document.body.empty())
+
+test('only the Home list has section spacing across cards, redraws, tabs and bots', async () => {
+  const { app, store } = await setup()
+  const [first] = store.bots
+  const second = await store.create('Other', [])
+  const side = document.body.createDiv()
+  const service = { store, runner: { host: 'elsewhere' } }
+  const view = new BotView({ app } as never, { app, settings: {} } as never, service as never, jest.fn())
+  Object.assign(view, { app, sideEl: side })
+  const click = (selector: string) => side.querySelector<HTMLButtonElement>(selector)!.click()
+  const content = () => side.querySelector<HTMLElement>('.bot-view__content')!
+  const hasSections = () => content().classList.contains('has-sections')
+  view['buildSide'](first)
+  expect(hasSections()).toBe(true)
+  click('.tc-bot-item-row')
+  expect(hasSections()).toBe(false)
+  view['home']!.draw(first)
+  expect(hasSections()).toBe(false)
+  click('.tc-bot-item-card__back')
+  expect(hasSections()).toBe(true)
+  view['home']!.draw(first)
+  expect(hasSections()).toBe(true)
+  for (const tab of ['memo', 'outputs']) {
+    click(`[data-tab="${tab}"]`)
+    expect(content().classList.contains(`is-${tab}`)).toBe(true)
+    expect(hasSections()).toBe(false)
+    click('[data-tab="home"]')
+    expect(hasSections()).toBe(true)
+  }
+  click('.tc-bot-item-row')
+  view['buildSide'](second)
+  expect(hasSections()).toBe(true)
+  expect(side.querySelector('.tc-bot-item-row')).toBeNull()
+  view['buildSide'](first)
+  expect(hasSections()).toBe(true)
+  expect(side.querySelector('.tc-bot-item-row')).not.toBeNull()
+})
 
 test('suggestions and schedule come before completed items', async () => {
   const { el } = await setup()

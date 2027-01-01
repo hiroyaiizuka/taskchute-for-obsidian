@@ -96,6 +96,7 @@ export class BotHome {
         .items(bot.id)
         .find((item) => item.itemId === this.selectedItemId && item.status !== 'canceled')
       if (selected) {
+        this.el.removeClass('has-sections')
         this.card.draw(selected, now)
         return
       }
@@ -108,6 +109,7 @@ export class BotHome {
 
     this.card.unmount()
     this.el.empty()
+    this.el.addClass('has-sections')
     this.drawRunner()
     this.drawItems(bot, now)
     this.drawSuggestions(bot, now)
