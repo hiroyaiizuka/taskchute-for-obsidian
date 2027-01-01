@@ -623,3 +623,25 @@ test.each(['other project', 'bot', 'goal', 'coordinator'])('a fresh run for %s c
   expect(view.contentEl.querySelector('textarea')).toBeNull()
   ready()
 })
+
+test.each([true, false].flatMap(sideFirst => [true, false].map(check => ({ sideFirst, check }))))(
+  'a shared startup delivers in order (sidebar first=$sideFirst, connect=$check)', async ({ sideFirst, check }) => {
+    const a = await openThread()
+    const b = await sidebar()
+    const ready = pauseStartup()
+    if (check) {
+      connect(a)
+      connect(b)
+      await w.pass(300)
+    }
+    submit(sideFirst ? b : a, 'FIRST')
+    await w.pass(300)
+    submit(sideFirst ? a : b, 'SECOND')
+    await w.pass(300)
+    ready()
+    await w.pass(300)
+    w.processes[0].reply()
+    await w.pass(300)
+    expect(w.processes).toHaveLength(1)
+    expect(w.processes[0].messages).toEqual(['FIRST', 'SECOND'])
+  })

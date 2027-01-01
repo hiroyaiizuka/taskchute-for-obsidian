@@ -2177,14 +2177,21 @@ export class ChatView extends ItemView {
     if (ticket) tab.initialQueue = { ticket, drafts, task: record }
   }
 
+  // A sidebar prompt must not overtake a thread prompt still waiting for the same startup.
+  private waitsForThread(chat: ChatConversation): boolean {
+    return !!this.thread || (chat.phase.kind === 'opening' && [...openViews].some(view =>
+      view.thread && view.chatTab?.conversation === chat && view.chatTab.sendingBotDraft))
+  }
+
   private submitRight(tab: PaneChat, chat: ChatConversation, input: ChatDraft, source?: 'user'): void {
     const initial = tab.initialQueue
     const submit = () => source ? chat.send(input, source) : chat.send(input)
     const saved = tab.saved
     // The user can already be writing again while resumeTask is starting the run.
-    const edited = this.thread ? this.boxOf(tab)?.text ?? '' : undefined
+    const thread = this.waitsForThread(chat)
+    const edited = thread ? this.boxOf(tab)?.text ?? '' : undefined
     const joined = edited && saved?.text === input.text + '\n' + edited
-    if ((this.onlyBot || this.thread) && source && saved?.text && !tab.sendingBotDraft &&
+    if ((this.onlyBot || thread) && source && saved?.text && !tab.sendingBotDraft &&
         (joined || saved.text.trim() === input.text) && saved.id === this.rememberedId(tab)) {
       const sending: NonNullable<PaneChat['sendingBotDraft']> = { original: joined ? input.text : saved.text, saved, edited }
       tab.sendingBotDraft = sending
@@ -4065,7 +4072,7 @@ export class ChatView extends ItemView {
       manager.stopRun(runId)
       started.takeQueue(preview)
       Object.assign(tab, { runId: id, record, conversation: started })
-      if (!held && this.thread) this.submitRight(tab, started, draft, source)
+      if (!held && this.waitsForThread(started)) this.submitRight(tab, started, draft, source)
       else if (!held) started.send(draft, source)
       const pane = this.paneOf(tab)
       if (pane.chatTab === tab) pane.fill(tab, { kind: 'run', runId: id, record }, started)
@@ -4495,7 +4502,7 @@ export class ChatView extends ItemView {
     if (shown.kind === 'new') return this.startInput(tab, draft)
     this.screen?.messages.showEnd()
     // The one before is not with the AI yet, though it may run already.
-    if (tab.resuming || (this.thread && tab.sendingBotDraft)) {
+    if (tab.resuming || (!this.onlyBot && tab.sendingBotDraft)) {
       this.screen?.composer.restore(draft)
       return
     }
@@ -4576,7 +4583,7 @@ export class ChatView extends ItemView {
         }
         tab.resuming = undefined
         const before = !this.onlyBot && sessionId !== undefined && started.phase.kind === 'opening' ? started.items.length : undefined
-        if (this.onlyBot || this.thread) this.submitRight(tab, started, draft, source)
+        if (this.onlyBot || this.waitsForThread(started)) this.submitRight(tab, started, draft, source)
         else started.send(draft, source)
         const added = before === undefined ? undefined : started.items[before]
         if (added?.kind === 'user') openingMessages.set(started, { item: added, returned: false })
