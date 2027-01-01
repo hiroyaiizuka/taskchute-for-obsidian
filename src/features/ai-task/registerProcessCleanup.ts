@@ -105,6 +105,7 @@ function createPendingDisposalRegistry(): PendingDisposalRegistry {
 export function getSharedAiTaskManagersPendingDisposal(
   app: object,
   root: object = window,
+  requestReload = reloadRendererOnce,
 ): Set<AiTaskManager> {
   const registryRoot = root as PendingDisposalRegistryRoot
   const found = registryRoot[AI_TASK_PENDING_DISPOSAL_REGISTRY_KEY]
@@ -125,7 +126,7 @@ export function getSharedAiTaskManagersPendingDisposal(
     pending = new Set<AiTaskManager>()
     registrySet(registry, app, pending)
   }
-  if (retireLegacyPendingDisposals(pending) > 0) reloadRendererOnce(app)
+  if (retireLegacyPendingDisposals(pending) > 0) requestReload(app)
   return pending
 }
 
