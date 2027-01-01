@@ -222,6 +222,9 @@ test('checks a one-time grant again after confirmation, even when the new reques
 
 test.each([
   { title: ' ' },
+  { content: [] },
+  { content: [{ type: 'content' as const, content: { type: 'text' as const, text: ' \t\n' } }] },
+  { content: [{ type: 'diff' as const, path: 'index.md', oldText: ' ', newText: '' }] },
   { content: [{ type: 'terminal' as const, terminalId: 'unshown' }] },
   { options: [...permission.options, { ...permission.options[1], optionId: 'yes' }] },
 ])('only allows rejection for an unclear grant %o', async extra => {
