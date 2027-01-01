@@ -61,14 +61,25 @@ jobs:
           }
           edit('tests/e2e/specs/projects/project-comments.spec.ts', '  if (preferences !== page && process.platform === "linux") {', `
             await page.evaluate(() => window.addEventListener("error", (e) => console.warn("ERR306", e.filename, e.lineno, e.colno, String(e.error), e.message)))
-            if (process.env.VARIANT === "short") await page.waitForTimeout(300)
-            if (process.env.VARIANT === "config" || process.env.VARIANT === "note") {
-              // Obsidian has settled; then only this process writes a file, without the plugin.
-              const base = await page.evaluate(() => (window.app.vault.adapter as unknown as { basePath: string }).basePath)
+            await page.evaluate(() => window.addEventListener("unhandledrejection", (e) => console.warn("ERR306", "rejection", typeof e.reason, String(e.reason), (e.reason as Error)?.stack ?? "")))
+            if (process.env.VARIANT === "core") {
+              // The plugin has settled; then only a setting of Obsidian itself is switched in the same window.
               await page.waitForTimeout(1500)
-              const file = path.join(base, process.env.VARIANT === "config" ? settings : "Scratch.md")
-              fs.writeFileSync(file, process.env.VARIANT === "config" ? fs.readFileSync(file) : "scratch " + Date.now())
-              await page.waitForTimeout(50)
+              await page.evaluate(() => (window.app.setting as unknown as { openTabById(id: string): void }).openTabById("editor"))
+              const own = preferences.locator(".vertical-tab-content .checkbox-container").first()
+              const before = await own.getAttribute("class")
+              await own.click()
+              await expect.poll(() => own.getAttribute("class")).not.toBe(before)
+              await own.evaluate(async (el) => {
+                await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+                await Promise.all(el.getAnimations({ subtree: true }).map((animation) => animation.finished))
+              })
+              console.log("CORE switched")
+            }
+            if (process.env.VARIANT === "save") {
+              // The plugin saves again, without a click in the settings window.
+              await page.waitForTimeout(1500)
+              await page.evaluate(async (id) => { await (window.app.plugins.plugins[id] as unknown as { saveSettings(): Promise<void> }).saveSettings() }, PLUGIN_ID)
             }
             if (process.env.VARIANT === "saved") {
               const base = await page.evaluate(() => (window.app.vault.adapter as unknown as { basePath: string }).basePath)
@@ -87,9 +98,9 @@ jobs:
           grep -Eq '^Total: 60 tests in ' proof/list.txt
           export PLAYWRIGHT_JSON_OUTPUT_NAME="$PWD/proof/results.json"
           code=0
-          for v in config note short config note short; do
+          for v in plain core save plain core save; do
             echo "== variant $v"
-            VARIANT=$v xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:e2e -- tests/e2e/specs/projects/project-comments.spec.ts -g "keeps the button only until explicitly switched off" --repeat-each=10 --workers=1 --retries=0 --max-failures=0 --reporter=list 2>&1 | tee -a proof/run.txt | grep -E "variant|passed|failed|PE306|CLOSE" || true
+            VARIANT=$v xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:e2e -- tests/e2e/specs/projects/project-comments.spec.ts -g "keeps the button only until explicitly switched off" --repeat-each=10 --workers=1 --retries=0 --max-failures=0 --reporter=list 2>&1 | tee -a proof/run.txt | grep -E "variant|passed|failed|PE306|CLOSE|CORE|Error:" || true
           done
           if [ "$code" != 0 ]; then
             mkdir -p proof/failed
