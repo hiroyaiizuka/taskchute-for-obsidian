@@ -346,3 +346,401 @@ test('a stop followed by a new start on the reloaded row keeps both the stop rec
   expect(actions).toHaveBeenCalledTimes(1)
   expect(notices().filter(text => text === 'Started Write')).toHaveLength(1)
 })
+
+test.each(['before load', 'loading', 'before restore', 'restored'])(
+  'switching to another day while %s keeps the saved timer running on its day', async phase => {
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const load = view.loadTasks.bind(view)
+    const restore = view.restoreRunningTaskState.bind(view)
+    if (phase === 'before load') {
+      jest.spyOn(view, 'loadTasks').mockImplementationOnce(async options => {
+        await gate
+        await load(options)
+      })
+    } else if (phase === 'loading') {
+      const { vault } = app.vault.app
+      const read = vault.read.bind(vault)
+      let held = false
+      jest.spyOn(vault, 'read').mockImplementation(async file => {
+        if (!held && file.path === path) {
+          held = true
+          await gate
+        }
+        return read(file)
+      })
+    } else if (phase === 'before restore') {
+      jest.spyOn(view, 'restoreRunningTaskState').mockImplementationOnce(async () => {
+        await gate
+        await restore()
+      })
+    } else {
+      jest.spyOn(view, 'restoreRunningTaskState').mockImplementationOnce(async () => {
+        await restore()
+        await gate
+      })
+    }
+    const reload = view.reloadTasksAndRestore()
+    await flush()
+    const pressed = new Date().toISOString()
+    const start = view.startInstance(old)
+    await flush()
+    view.currentDate = new Date(2026, 11, 17)
+    const switched = view.reloadTasksAndRestore({ runBoundaryCheck: true })
+    release()
+    await Promise.all([reload, switched, start])
+    expect(app.timers().map(timer => timer.startTime)).toEqual([pressed])
+    expect(notices()).toEqual(['Started Write'])
+    expect(actions).toHaveBeenCalledTimes(1)
+    view.currentDate = new Date(2026, 11, 16)
+    await view.reloadTasksAndRestore()
+    await expectOneRun()
+  },
+)
+
+test.each([
+  ['stop ai', 'restored'],
+  ['ai exits', 'restored'],
+  ['stop human', 'restored'],
+  ['stop ai', 'before restore'],
+  ['ai exits', 'before restore'],
+  ['stop human', 'before restore'],
+] as const)(
+  'stopping or finishing a linked run (%s) during %s ends both timers with one AI process', async (ending, phase) => {
+    const aiPath = app.linkedRoutine('Robot', 'tc-robot', 'Write')
+    await view.reloadTasksAndRestore()
+    old = app.row(path)
+    const aiRow = app.row(aiPath)
+    const adapter = app.vault.adapter
+    const write = adapter.write
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    let reload: Promise<void> | undefined
+    const restore = view.restoreRunningTaskState.bind(view)
+    jest.spyOn(adapter, 'write').mockImplementation(async (file, text) => {
+      await write(file, text)
+      if (!reload && file.endsWith('/running-task.json')) {
+        jest.spyOn(view, 'restoreRunningTaskState').mockImplementationOnce(async () => {
+          if (phase === 'before restore') await gate
+          await restore()
+          if (phase === 'restored') await gate
+        })
+        reload = view.reloadTasksAndRestore()
+      }
+    })
+    const start = view.startInstance(aiRow)
+    for (let i = 0; i < 4; i++) await flush()
+    expect(app.children).toHaveLength(1)
+    app.wait(1)
+    const runningRow = (targetPath: string, fallback: TaskInstance) =>
+      view.taskInstances.find(row => row.task.path === targetPath && row.state === 'running') ?? fallback
+    let stop: Promise<void> | undefined
+    if (ending === 'stop ai') {
+      stop = view.stopInstance(runningRow(aiPath, aiRow))
+      await flush()
+      app.children[0].exit(null, 'SIGTERM')
+    } else if (ending === 'stop human') {
+      stop = view.stopInstance(runningRow(path, old))
+      await flush()
+    } else {
+      app.children[0].onExit(0, null)
+    }
+    await flush()
+    release()
+    await Promise.all([reload, start, stop])
+    if (app.children[0]?.killed.length) app.children[0].exit(null, 'SIGTERM')
+    await flush()
+    await view.reloadTasksAndRestore()
+    expect(app.children).toHaveLength(1)
+    expect(app.timers()).toEqual([])
+    expect(
+      view.taskInstances
+        .map(row => `${row.task.name}${row.isDuplicate ? '(copy)' : ''}:${row.state}`)
+        .sort(),
+    ).toEqual(['Robot:done', 'Write:done'])
+    expect(app.log().map(entry => entry.taskTitle).sort()).toEqual(['Robot', 'Write'])
+  },
+)
+
+test('stopping a human task linked to an AI while its reload waits launches no AI', async () => {
+  app.linkedRoutine('Robot', 'tc-robot', 'Write')
+  await view.reloadTasksAndRestore()
+  old = app.row(path)
+  const { finish } = pauseReload()
+  const start = view.startInstance(old)
+  await flush()
+  app.wait(1)
+  const stop = view.stopInstance(old)
+  await finish()
+  await Promise.all([start, stop])
+  await flush()
+  expect(app.children).toHaveLength(0)
+  expect(app.timers()).toEqual([])
+  expect(view.taskInstances.map(row => `${row.task.name}:${row.state}`).sort()).toEqual([
+    'Robot:idle',
+    'Write:done',
+  ])
+  expect(app.log()).toEqual([{ taskPath: path, taskTitle: 'Write', durationSec: 60 }])
+})
+
+test.each(['vault index lags', 'vault read fails', 'adapter read fails'] as const)(
+  'keeps the saved timer when %s during the reload', async failure => {
+    const timersPath = 'TaskChute/Log/running-task.json'
+    const { vault } = app.vault.app
+    const adapter = app.vault.adapter
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const load = view.loadTasks.bind(view)
+    jest.spyOn(view, 'loadTasks').mockImplementationOnce(async options => {
+      await gate
+      await load(options)
+    })
+    const reload = view.reloadTasksAndRestore()
+    await flush()
+    const pressed = new Date().toISOString()
+    const start = view.startInstance(old)
+    await flush()
+    let active = true
+    const findFile = vault.getAbstractFileByPath.bind(vault)
+    const readVault = vault.read.bind(vault)
+    const readAdapter = adapter.read
+    if (failure === 'vault index lags') {
+      jest.spyOn(vault, 'getAbstractFileByPath').mockImplementation(file =>
+        active && file === timersPath ? null : findFile(file),
+      )
+    } else {
+      jest.spyOn(vault, 'read').mockImplementation(async file => {
+        if (active && file.path === timersPath) throw new Error('EBUSY')
+        return readVault(file)
+      })
+      if (failure === 'adapter read fails') {
+        jest.spyOn(adapter, 'read').mockImplementation(async file => {
+          if (active && file === timersPath) throw new Error('EBUSY')
+          return readAdapter(file)
+        })
+      }
+    }
+    release()
+    await Promise.all([reload, start])
+    active = false
+    expect(app.timers().map(timer => timer.startTime)).toEqual([pressed])
+    expect(notices()).toEqual(['Started Write'])
+    expect(actions).toHaveBeenCalledTimes(1)
+    await expectOneRun()
+  },
+)
+
+test.each(['before load', 'restored'] as const)(
+  'editing the start time while waiting (%s) still announces the start and runs actions and linked AI', async phase => {
+    app.linkedRoutine('Robot', 'tc-robot', 'Write')
+    await view.reloadTasksAndRestore()
+    old = app.row(path)
+    jest.mocked(Notice).mockClear()
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const load = view.loadTasks.bind(view)
+    const restore = view.restoreRunningTaskState.bind(view)
+    if (phase === 'before load') {
+      jest.spyOn(view, 'loadTasks').mockImplementationOnce(async options => {
+        await gate
+        await load(options)
+      })
+    } else {
+      jest.spyOn(view, 'restoreRunningTaskState').mockImplementationOnce(async () => {
+        await restore()
+        await gate
+      })
+    }
+    const reload = view.reloadTasksAndRestore()
+    await flush()
+    const start = view.startInstance(old)
+    await flush()
+    const shown = view.taskInstances.find(row => row.task.path === path && row.state === 'running') ?? old
+    const edit = (view as unknown as {
+      taskTimeController: { updateRunningInstanceStartTime(inst: TaskInstance, time: string): Promise<void> }
+    }).taskTimeController.updateRunningInstanceStartTime(shown, '08:30')
+    await edit
+    release()
+    await Promise.all([reload, start])
+    await flush()
+    expect(notices()).not.toContain('Failed to start task')
+    expect(notices()).toContain('Started Write')
+    expect(notices()).toContain('Updated start time for "Write"')
+    expect(actions).toHaveBeenCalledTimes(1)
+    expect(app.children).toHaveLength(1)
+    const writeTimer = app.timers().find(timer => timer.instanceId === old.instanceId)
+    expect(writeTimer?.startTime).toBe(new Date(2026, 11, 16, 8, 30, 0).toISOString())
+  },
+)
+
+test.each(['before load', 'restored'] as const)(
+  'deleting the task while waiting (%s) does not add a failure notice', async phase => {
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const load = view.loadTasks.bind(view)
+    const restore = view.restoreRunningTaskState.bind(view)
+    if (phase === 'before load') {
+      jest.spyOn(view, 'loadTasks').mockImplementationOnce(async options => {
+        await gate
+        await load(options)
+      })
+    } else {
+      jest.spyOn(view, 'restoreRunningTaskState').mockImplementationOnce(async () => {
+        await restore()
+        await gate
+      })
+    }
+    const reload = view.reloadTasksAndRestore()
+    await flush()
+    const start = view.startInstance(old)
+    await flush()
+    const shown = view.taskInstances.find(row => row.task.path === path) ?? old
+    const deletion = (view as unknown as { deleteTask(inst: TaskInstance): Promise<void> }).deleteTask(shown)
+    await deletion
+    release()
+    await Promise.all([reload, start])
+    expect(app.timers()).toEqual([])
+    expect(notices()).toEqual(['Permanently deleted the task.'])
+    expect(actions).not.toHaveBeenCalled()
+  },
+)
+
+test.each(['done', 'running'] as const)(
+  'pressing an idle duplicate mid-load starts it while its original row is %s', async siblingState => {
+    const otherPath = app.humanTask('Other', 'tc-other')
+    const copy = await app.duplicate(path)
+    await app.play(path)
+    if (siblingState === 'done') {
+      app.wait(2)
+      await app.stop(path)
+    }
+    await view.reloadTasksAndRestore()
+    jest.mocked(Notice).mockClear()
+    actions.mockClear()
+    const idleCopy = view.taskInstances.find(row => row.instanceId === copy.instanceId)!
+    const { vault } = app.vault.app
+    const read = vault.read.bind(vault)
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    let held = false
+    jest.spyOn(vault, 'read').mockImplementation(async file => {
+      if (!held && file.path === otherPath) {
+        held = true
+        await gate
+      }
+      return read(file)
+    })
+    const reload = view.reloadTasksAndRestore()
+    await flush()
+    expect(view.taskInstances.some(row => row.task.path === path)).toBe(true)
+    expect(view.taskInstances.some(row => row.instanceId === idleCopy.instanceId)).toBe(false)
+    const pressed = new Date().toISOString()
+    const start = view.startInstance(idleCopy)
+    await flush()
+    release()
+    await Promise.all([reload, start])
+    expect(notices()).toEqual(['Started Write'])
+    expect(actions).toHaveBeenCalledTimes(1)
+    expect(app.timers().find(timer => timer.instanceId === idleCopy.instanceId)?.startTime).toBe(pressed)
+    expect(view.taskInstances.find(row => row.instanceId === idleCopy.instanceId)?.state).toBe('running')
+    expect(view.taskInstances.find(row => row.instanceId !== idleCopy.instanceId && row.task.path === path)?.state)
+      .toBe(siblingState)
+  },
+)
+
+test('keeps the saved timer when both note loading and timer restore fail to read during a reload', async () => {
+  const timersPath = 'TaskChute/Log/running-task.json'
+  const { vault } = app.vault.app
+  const readVault = vault.read.bind(vault)
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  let failReads = false
+  jest.spyOn(vault, 'read').mockImplementation(async file => {
+    if (file.path === path && !failReads) {
+      failReads = true
+      await gate
+    }
+    if (failReads && (file.path === path || file.path === timersPath)) {
+      throw new Error('EBUSY')
+    }
+    return readVault(file)
+  })
+  const reload = view.reloadTasksAndRestore()
+  await flush()
+  const pressed = new Date().toISOString()
+  const start = view.startInstance(old)
+  await flush()
+  release()
+  await Promise.all([reload, start])
+  failReads = false
+  expect(app.timers().map(timer => timer.startTime)).toEqual([pressed])
+  expect(notices()).toContain('Started Write')
+  expect(notices()).not.toContain('Failed to start task')
+  expect(actions).toHaveBeenCalledTimes(1)
+})
+
+test('closing the view before a missed-write reload retries still keeps the saved timer', async () => {
+  const adapter = app.vault.adapter
+  const write = adapter.write
+  let written!: () => void
+  const saved = new Promise<void>(resolve => { written = resolve })
+  let reload!: ReturnType<typeof pauseReload>
+  jest.spyOn(adapter, 'write').mockImplementationOnce(async (file, text) => {
+    reload = pauseReload()
+    await reload.ready
+    await write(file, text)
+    written()
+  })
+  const pressed = new Date().toISOString()
+  const start = view.startInstance(old)
+  await saved
+  await view.onClose()
+  await reload.finish()
+  await start
+  expect(app.timers().map(timer => timer.startTime)).toEqual([pressed])
+  expect(notices()).toEqual(['Started Write'])
+})
+
+test('unlinking or moving the task while waiting preserves one timer without launching an unlinked AI', async () => {
+  const aiPath = app.linkedRoutine('Robot', 'tc-robot', 'Write')
+  await view.reloadTasksAndRestore()
+  old = app.row(path)
+  const { finish } = pauseReload()
+  const pressed = new Date().toISOString()
+  const start = view.startInstance(old)
+  await flush()
+  await app.vault.app.fileManager.processFrontMatter(app.vault.files.get(aiPath)!.file, frontmatter => {
+    delete frontmatter.obsidian_sync
+  })
+  const queued = view.reloadTasksAndRestore()
+  await finish()
+  await Promise.all([queued, start])
+  await flush()
+  expect(app.children).toHaveLength(0)
+  expect(app.timers().map(timer => timer.startTime)).toEqual([pressed])
+  expect(app.row(aiPath).state).toBe('idle')
+  const move = (view as unknown as {
+    taskScheduleController: { moveTaskToDate(inst: TaskInstance, date: string): Promise<boolean> }
+  }).taskScheduleController
+  const nextReload = pauseReload()
+  app.wait(1)
+  const secondPath = app.humanTask('Plan', 'tc-plan')
+  await nextReload.finish()
+  await view.reloadTasksAndRestore()
+  jest.mocked(Notice).mockClear()
+  const planOld = app.row(secondPath)
+  const held = pauseReload()
+  const planPressed = new Date().toISOString()
+  const planStart = view.startInstance(planOld)
+  await flush()
+  const shownPlan = view.taskInstances.find(row => row.task.path === secondPath && row.state === 'running') ?? planOld
+  const moving = move.moveTaskToDate(shownPlan, '2026-12-17')
+  await flush()
+  await held.finish()
+  await Promise.all([moving, planStart])
+  expect(notices()).not.toContain('Failed to start task')
+  expect(notices()).toContain('Started Plan')
+  expect(app.timers().find(timer => timer.taskPath === secondPath)).toEqual(
+    expect.objectContaining({ date: '2026-12-17', startTime: planPressed }),
+  )
+})
