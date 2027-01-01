@@ -1830,4 +1830,60 @@ describe('after checking a task connection', () => {
         }
       })
     })
+
+  test('two simultaneous checks share one task launch and one timer', async () => {
+    heal()
+    historyOnDevice()
+    await started()
+    await reply()
+    days.app.wait(5)
+    await stopTask()
+    days.app.wait(10)
+    await days.app.views[0].reloadTasksAndRestore({ runBoundaryCheck: false, queueIfInProgress: true })
+    const { history, folder } = days.app.manager.getSessionHistory()!
+    await history.refresh()
+    const { items } = await history.page({ folder, limit: 5 })
+    jest.spyOn(days.app.manager, 'readPastChat').mockImplementation(async session => ({ session, version: '1', items: [] }))
+    const first = pane
+    await first.view['openPast'](items[0])
+    await openPane()
+    await pane.view['openPast'](items[0])
+    await drawn()
+    const manager = days.app.manager
+    const resume = manager.resumeAgentSession.bind(manager)
+    let ready!: () => void
+    const gate = new Promise<void>(resolve => { ready = resolve })
+    const starts = jest.spyOn(manager, 'resumeAgentSession').mockImplementation(async options => {
+      await gate
+      return resume(options)
+    })
+    const before = days.logged().length
+    for (const view of [first, pane]) {
+      expect(view.view['shown']?.kind).toBe('past')
+      expect(view.view['conversation']!.phase.kind).toBe('ended')
+      view.write('/')
+      view.view.contentEl.querySelector<HTMLButtonElement>('.ai-chat__slash-check')!.click()
+    }
+    ready()
+    await drawn()
+    const checked = { starts: starts.mock.calls.length, live: days.live().length, timers: days.timers().length, sent: sent() }
+    await first.send('One')
+    await drawn()
+    await write('Two')
+    const pending = days.live().flatMap(run => manager.getConversation(run.id)!.queue.map(row => row.text))
+    for (let i = 0; i < 2; i++) {
+      days.app.agents.filter(a => a.isRunning).forEach(a => a.finish())
+      await drawn()
+    }
+    const running = days.live()
+    const active = { live: running.length, timers: days.timers().length, sent: sent(),
+      left: running.flatMap(run => manager.getConversation(run.id)!.queue.map(row => row.text)) }
+    for (const run of running) await closeChatRun(days.app.plugin, run.id)
+    await drawn()
+    await first.close()
+    expect({ checked, pending, active, logs: days.logged().length - before }).toEqual({
+      checked: { starts: 1, live: 1, timers: 0, sent: [REQUEST] }, pending: ['Two'],
+      active: { live: 1, timers: 1, sent: [REQUEST, 'One', 'Two'], left: [] }, logs: 1,
+    })
+  })
 })
