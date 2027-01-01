@@ -1,5 +1,5 @@
-name: Compare 5 separate-window close variants on Linux Obsidian
-# Step 2 comparison (p, n, t, s, o x 120 runs across 6 machines) against the commit named below. Lives on verify/320-full only.
+name: Before and after shots of the chats
+# Draws made-up chats in the commit named below and in the one before it. Lives on verify/320-full only.
 on:
   push:
     branches: [verify/320-full]
@@ -10,18 +10,19 @@ concurrency:
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: f17187911b6a397d191c7003fcdab6853498ab6e
+  PRODUCT_SHA: 039c091c8593d6c45c22081723b4cd5ae6f85078
 jobs:
   full:
-    name: repeat-${{ matrix.part }}
+    name: shots-${{ matrix.side }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6]
+        side: [after]
     env:
-      PART: ${{ matrix.part }}
+      SIDE: ${{ matrix.side }}
+      BEFORE_SHA: d6abe3dd0ecd0dbad6584faa68b01776b6c56f53
       TZ: Asia/Tokyo
     steps:
       - uses: actions/checkout@v7
@@ -36,7 +37,7 @@ jobs:
         run: |
           sudo apt-get -o Acquire::Retries=3 update -qq
           sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libnspr4 libasound2t64
-      - name: Run 5-way comparison for this shard
+      - name: Run this part of the suite
         shell: bash
         run: |
           set -euo pipefail
@@ -48,859 +49,215 @@ jobs:
           unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
           node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
           npm ci --no-fund --no-audit --ignore-scripts
+          [[ "$SIDE" == after ]] || git checkout "$BEFORE_SHA" -- src styles.css tests package.json package-lock.json
           npm run build
           export TASKCHUTE_E2E_SKIP_BUILD=1
-          cat > "$RUNNER_TEMP/patch.cjs" <<'PATCH'
-          const fs = require("node:fs")
-
-          function edit(file, from, to) {
-            const text = fs.readFileSync(file, "utf8")
-            if (text.split(from).length !== 2) {
-              throw new Error(`Patch anchor did not match uniquely in ${file}`)
-            }
-            fs.writeFileSync(file, text.replace(from, () => to))
-          }
-
-          edit(
-            "tests/e2e/obsidian/launch.ts",
-            '    ["--no-sandbox", `--user-data-dir=${configDir}`, `--remote-debugging-port=${port}`, ...platformArgs()],',
-            '    ["--use-mock-keychain", "--no-sandbox", `--user-data-dir=${configDir}`, `--remote-debugging-port=${port}`, ...platformArgs()],',
-          )
-
-          edit(
-            "tests/e2e/obsidian/launch.ts",
-            `    const errors: string[] = []
-              const consoleLines: string[] = []
-              page.on("console", (message) => {
-                const line = \`[\${message.type()}] \${message.text()}\`
-                consoleLines.push(line)
-                if (message.type() === "error") errors.push(line)
-              })
-              page.on("pageerror", (error) => {
-                consoleLines.push(\`[pageerror] \${error.stack ?? error.message}\`)
-                errors.push(\`[pageerror] \${error.message}\`)
-              })`,
-            `    const errors: string[] = []
-              const consoleLines: string[] = []
-              const tc306Errors: Array<{ at: number; kind: string; message: string; stack: string }> = []
-              page.on("console", (message) => {
-                const line = \`[\${message.type()}] \${message.text()}\`
-                consoleLines.push(line)
-                if (message.type() === "error") {
-                  errors.push(line)
-                  tc306Errors.push({ at: Date.now(), kind: "console.error", message: message.text(), stack: "" })
-                }
-              })
-              page.on("pageerror", (error) => {
-                const at = Date.now()
-                const stack = error.stack ?? ""
-                consoleLines.push(\`[pageerror] \${stack || error.message}\`)
-                errors.push(\`[pageerror] \${error.message}\`)
-                tc306Errors.push({ at, kind: "pageerror", message: error.message, stack })
-                console.log("PE306", at, JSON.stringify(error.message), JSON.stringify(stack), JSON.stringify(consoleLines.filter((l) => l.includes("ERR306")).slice(-3)))
-              })`,
-          )
-
-          edit(
-            "tests/e2e/obsidian/launch.ts",
-            `    return {
-                page,
-                vaultDir,
-                errors,
-                consoleLines,
-                close,`,
-            `    return {
-                page,
-                vaultDir,
-                errors,
-                consoleLines,
-                ...({ __tc306Errors: tc306Errors } as Record<string, unknown>),
-                close,`,
-          )
-
-          edit(
-            "tests/e2e/obsidian/launch.ts",
-            `        const next = await launch(options, directories)
-                  next.errors.unshift(...errors)
-                  next.consoleLines.unshift(...consoleLines)
-                  Object.assign(this, next)`,
-            `        const next = await launch(options, directories)
-                  next.errors.unshift(...errors)
-                  next.consoleLines.unshift(...consoleLines)
-                  const nextRec = next as unknown as { __tc306Errors?: typeof tc306Errors }
-                  const curRec = this as unknown as { __tc306Errors?: typeof tc306Errors }
-                  nextRec.__tc306Errors = [...(curRec.__tc306Errors ?? []), ...(nextRec.__tc306Errors ?? [])]
-                  Object.assign(this, next)`,
-          )
-
-          edit(
-            "tests/e2e/fixtures.ts",
-            `    try {
-                await use(session)
-
-                // Every test also asserts the plugin logged no errors while it ran.
-                expect(session.errors, "console errors / uncaught exceptions in Obsidian").toEqual([])
-              } finally {`,
-            `    let tc306PostUseError: unknown = null
-              try {
-                await use(session)
-
-                // Every test also asserts the plugin logged no errors while it ran.
-                try {
-                  expect(session.errors, "console errors / uncaught exceptions in Obsidian").toEqual([])
-                } catch (err) {
-                  tc306PostUseError = err
-                  throw err
-                }
-              } finally {
-                if (process.env.TC306_TRIALS_FILE) {
-                  const pathMod = await import("node:path")
-                  const sessAny = session as unknown as {
-                    __tc306Trial?: {
-                      part: number
-                      round: number
-                      variant: string
-                      repeatIndex: number
-                      closes: Array<{
-                        closeIndex: number
-                        clicked: boolean
-                        saved: boolean
-                        saveCheckPassed: boolean
-                        closeClickedAt: number
-                        closedAt: number
-                      }>
-                    }
-                    __tc306Errors?: Array<{ at: number; kind: string; message: string; stack: string }>
-                  }
-                  const trial = sessAny.__tc306Trial
-                  const closes = trial?.closes ?? []
-                  const errDetails = session.consoleLines
-                    .filter((l) => l.includes("ERR306 "))
-                    .map((l) => {
-                      const idx = l.indexOf("ERR306 ")
-                      try {
-                        return JSON.parse(l.slice(idx + 7)) as Record<string, unknown>
-                      } catch {
-                        return { raw: l }
-                      }
-                    })
-                  const recordedErrors = (sessAny.__tc306Errors ?? []).map((e) => {
-                    const priorCloses = closes.filter((c) => c.closeClickedAt <= e.at)
-                    const nearest = priorCloses[priorCloses.length - 1] ?? closes[closes.length - 1]
-                    return {
-                      ...e,
-                      isIllegalAccess: /illegal access/i.test(e.message) || /illegal access/i.test(e.stack),
-                      afterCloseIndex: nearest?.closeIndex ?? null,
-                      msAfterCloseClick: nearest ? e.at - nearest.closeClickedAt : null,
-                      msAfterClosed: nearest ? e.at - nearest.closedAt : null,
-                    }
-                  })
-                  const readSafe = (rel: string) => {
-                    const full = pathMod.join(session.vaultDir, rel)
-                    return fs.existsSync(full) ? fs.readFileSync(full, "utf8") : null
-                  }
-                  const dataJsonRaw = readSafe(".obsidian/plugins/taskchute-plus/data.json")
-                  const communityPluginsRaw = readSafe(".obsidian/community-plugins.json")
-                  const testBodyErrorMessages = testInfo.errors.map((e) => e.message ?? String(e))
-                  const allErrorMessages = [
-                    ...testBodyErrorMessages,
-                    ...(tc306PostUseError ? [String(tc306PostUseError)] : []),
-                    ...session.errors,
-                  ]
-                  const hasEmptyPlugins = allErrorMessages.some((m) => /taskchute-plus did not load/i.test(m))
-                  const hasIllegalAccess =
-                    recordedErrors.some((e) => e.isIllegalAccess) ||
-                    session.errors.some((m) => /illegal access/i.test(m))
-                  const explicitClickOrSaveError = testBodyErrorMessages.some((m) =>
-                    /e2e-write|wire separate window|must not write plugin data\.json|Settings must open in a separate window|__tc306Click/i.test(
-                      m,
-                    ),
-                  )
-                  const clickOrSaveFailed =
-                    !hasEmptyPlugins &&
-                    (explicitClickOrSaveError || closes.some((c) => !c.clicked || !c.saveCheckPassed))
-                  const passed = testBodyErrorMessages.length === 0 && tc306PostUseError === null && session.errors.length === 0
-                  const failureKind = passed
-                    ? "none"
-                    : clickOrSaveFailed
-                      ? "click_or_save_failed"
-                      : hasEmptyPlugins
-                        ? "empty_plugins"
-                        : hasIllegalAccess && testBodyErrorMessages.length === 0
-                          ? "illegal_access"
-                          : "other"
-                  const row = {
-                    part: trial?.part ?? Number(process.env.PART ?? "0"),
-                    round: trial?.round ?? Number(process.env.ROUND ?? "0"),
-                    variant: trial?.variant ?? process.env.VARIANT ?? "",
-                    repeatIndex: testInfo.repeatEachIndex,
-                    passed,
-                    failureKind,
-                    closes,
-                    errors: recordedErrors,
-                    windowErrorEvents: errDetails,
-                    dataJsonRaw,
-                    communityPluginsRaw,
-                    testBodyErrors: testBodyErrorMessages,
-                  }
-                  fs.appendFileSync(process.env.TC306_TRIALS_FILE, JSON.stringify(row) + "\\n")
-                  console.log("TRIAL306 " + JSON.stringify(row))
-                }`,
-          )
-          PATCH
-          cat > "$RUNNER_TEMP/summarize.cjs" <<'SUMMARIZE'
-          const fs = require("node:fs")
-
-          const trialsFile = process.argv[2] || "proof/trials.jsonl"
-          const expectedPerVariant = Number(process.argv[3] || "20")
-          const variants = ["o", "s", "t", "p", "n"]
-
-          if (!fs.existsSync(trialsFile)) {
-            console.error(`Missing trials file: ${trialsFile}`)
-            process.exit(1)
-          }
-
-          const rows = fs
-            .readFileSync(trialsFile, "utf8")
-            .split("\n")
-            .filter((line) => line.trim().length > 0)
-            .map((line) => JSON.parse(line))
-
-          function stats(nums) {
-            if (nums.length === 0) return null
-            const sorted = [...nums].sort((a, b) => a - b)
-            const mid = Math.floor(sorted.length / 2)
-            const median = sorted.length % 2 === 1 ? sorted[mid] : Math.round((sorted[mid - 1] + sorted[mid]) * 10) / 10
-            return { count: sorted.length, min: sorted[0], median, max: sorted[sorted.length - 1] }
-          }
-
-          const byVariant = {}
-          let hardFailure = false
-
-          for (const v of variants) {
-            const subset = rows.filter((r) => r.variant === v)
-            const illegalTrials = subset.filter((r) => r.failureKind === "illegal_access")
-            const emptyPluginsTrials = subset.filter((r) => r.failureKind === "empty_plugins")
-            const clickOrSaveFailedTrials = subset.filter((r) => r.failureKind === "click_or_save_failed")
-            const otherFailedTrials = subset.filter((r) => r.failureKind === "other")
-
-            const illegalErrors = subset.flatMap((r) => (r.errors || []).filter((e) => e.isIllegalAccess))
-            const msAfterCloseClick = illegalErrors.map((e) => e.msAfterCloseClick).filter((n) => typeof n === "number")
-            const msAfterClosed = illegalErrors.map((e) => e.msAfterClosed).filter((n) => typeof n === "number")
-            const afterClose1 = illegalErrors.filter((e) => e.afterCloseIndex === 1).length
-            const afterClose2 = illegalErrors.filter((e) => e.afterCloseIndex === 2).length
-
-            const stacks = new Set()
-            for (const e of illegalErrors) {
-              if (e.stack) stacks.add(e.stack.split("\n").slice(0, 6).join(" | "))
-              else stacks.add(e.message)
-            }
-            for (const r of subset) {
-              for (const we of r.windowErrorEvents || []) {
-                if (/illegal access/i.test(String(we.message || "")) || /illegal access/i.test(String(we.errorString || ""))) {
-                  stacks.add(
-                    `ErrorEvent(${we.filename || ""}:${we.lineno || 0}:${we.colno || 0}) thrown=${String(we.thrownStack || "").split("\n").slice(0, 4).join(" | ")} dispatch=${String(we.dispatchStack || "").split("\n").slice(0, 4).join(" | ")}`,
-                  )
-                }
-              }
-            }
-
-            const closesCompleted = subset.flatMap((r) => r.closes || [])
-            const clickedOk = closesCompleted.filter((c) => c.clicked).length
-            const saveCheckOk = closesCompleted.filter((c) => c.saveCheckPassed).length
-
-            if (subset.length !== expectedPerVariant || clickOrSaveFailedTrials.length > 0) {
-              hardFailure = true
-            }
-
-            byVariant[v] = {
-              trials: subset.length,
-              expectedTrials: expectedPerVariant,
-              passedTrials: subset.filter((r) => r.passed).length,
-              illegalAccessTrials: illegalTrials.length,
-              illegalAccessEvents: illegalErrors.length,
-              illegalAfterClose1: afterClose1,
-              illegalAfterClose2: afterClose2,
-              emptyPluginsTrials: emptyPluginsTrials.length,
-              clickOrSaveFailedTrials: clickOrSaveFailedTrials.length,
-              otherFailedTrials: otherFailedTrials.length,
-              closesTotal: closesCompleted.length,
-              clickedOk,
-              saveCheckOk,
-              msAfterCloseClick: stats(msAfterCloseClick),
-              msAfterClosed: stats(msAfterClosed),
-              uniqueStacks: [...stacks],
-            }
-          }
-
-          const summary = {
-            part: Number(process.env.PART || "0"),
-            totalTrials: rows.length,
-            expectedTotalTrials: variants.length * expectedPerVariant,
-            hardFailure,
-            byVariant,
-          }
-
-          fs.writeFileSync("proof/summary.json", JSON.stringify(summary, null, 2) + "\n")
-
-          const lines = [
-            `PART=${summary.part} total=${summary.totalTrials}/${summary.expectedTotalTrials} hardFailure=${summary.hardFailure}`,
-            "variant | trials | illegal_trials | illegal_events (c1/c2) | empty_plugins | click_save_fail | other_fail | clicked_ok/closes | save_ok/closes | ms_after_closed (min/med/max)",
-          ]
-          for (const v of variants) {
-            const s = byVariant[v]
-            const timing = s.msAfterClosed ? `${s.msAfterClosed.min}/${s.msAfterClosed.median}/${s.msAfterClosed.max}` : "-"
-            lines.push(
-              `${v} | ${s.trials} | ${s.illegalAccessTrials} | ${s.illegalAccessEvents} (${s.illegalAfterClose1}/${s.illegalAfterClose2}) | ${s.emptyPluginsTrials} | ${s.clickOrSaveFailedTrials} | ${s.otherFailedTrials} | ${s.clickedOk}/${s.closesTotal} | ${s.saveCheckOk}/${s.closesTotal} | ${timing}`,
-            )
-            for (const st of s.uniqueStacks) {
-              lines.push(`  stack[${v}]: ${st}`)
-            }
-          }
-          const text = lines.join("\n") + "\n"
-          fs.writeFileSync("proof/summary.txt", text)
-          console.log(text)
-
-          if (hardFailure) {
-            console.error("Hard failure: trial count mismatch or click/save precondition failed.")
-            process.exit(1)
-          }
-          SUMMARIZE
-          cat > tests/e2e/specs/projects/tc306-compare.spec.ts <<'SPEC'
-          import fs from "node:fs"
-          import path from "node:path"
-          import type { Page } from "@playwright/test"
+          sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
+          cat > tests/e2e/specs/bots/shots849.spec.ts <<'SPEC'
+          // LEV-849・左の一覧の「許可待ち」の撮影。コミットしない。流す時だけ tests/e2e/specs/bots/shots849.spec.ts へ写し、
+          //   npm run test:e2e -- specs/bots/shots849.spec.ts
+          // を打つ。画像は e2e-results/output/ の下。時計は12時に合わせて進め、予定と普通の会話の両方で作業中・許可待ち・終わった後を撮る。
+          import type { Locator, Page, TestInfo } from "@playwright/test"
           import { expect, test } from "../../fixtures"
-          import { PLUGIN_ID, openTaskChute } from "../../helpers/aiTask"
-          import { readJsonFile } from "../../helpers/readJsonFile"
+          import { PLUGIN_ID, enableAiTasks } from "../../helpers/aiTask"
+          import { botView, makeBot } from "../../helpers/bots"
+          import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
+          import { NoonClock } from "../../helpers/noonClock"
 
-          type Variant = "p" | "n" | "t" | "s" | "o"
+          test.use({ isolatedHome: true, language: "ja" })
 
-          interface CloseRecord {
-            closeIndex: number
-            variant: Variant
-            targetValue: boolean
-            separateWindow: boolean
-            bridge?: string
-            clicked: boolean
-            popoutMarked: boolean
-            mainMarked: boolean
-            saved: boolean
-            saveCheckPassed: boolean
-            saveDetail: string
-            closeClickedAt: number
-            closedAt: number
-          }
+          const SCHEDULE_NAME = "終わったタスクの片付け"
+          const ORDINARY_PROMPT = "長い名前の相談チャットを開いて確認する"
+          const SAID = "2件を閉じました。1件は迷ったので、そのままにしています。"
 
-          interface TrialState {
-            part: number
-            round: number
-            variant: Variant
-            repeatIndex: number
-            closes: CloseRecord[]
-          }
-
-          const VALID_VARIANTS = new Set<Variant>(["p", "n", "t", "s", "o"])
-          const settingsRelPath = `.obsidian/plugins/${PLUGIN_ID}/data.json`
-          const oldProject = "TaskChute/Project/Course site.md"
-          const note = "---\nstatus: todo\n---\n"
-          const before = note + "## Log\n- [[2026-01-05]]\n    - 💬 18:10 Opens on 1/31\n"
-          const button = ".project-screen-frame > .taskchute-day-comments-button"
-          const panel = ".project-screen-frame > .taskchute-day-comments-window"
-
-          function currentVariant(): Variant {
-            const raw = process.env.VARIANT as Variant | undefined
-            if (!raw || !VALID_VARIANTS.has(raw)) {
-              throw new Error(`Invalid or missing VARIANT=${String(raw)}; expected one of p, n, t, s, o`)
+          type Bots = {
+            store: {
+              bots: { id: string; jobs: { id: string; name: string }[] }[]
+              addJob: (bot: unknown, job: unknown) => Promise<unknown>
             }
-            return raw
+            runner: { isTicking: boolean }
           }
 
-          async function installErrorListeners(page: Page): Promise<void> {
-            await page.evaluate(() => {
-              const w = window as unknown as { __tc306ListenersInstalled?: boolean }
-              if (w.__tc306ListenersInstalled) return
-              w.__tc306ListenersInstalled = true
-              window.addEventListener(
-                "error",
-                (e) => {
-                  const err = e.error as Error | undefined
-                  console.warn(
-                    "ERR306 " +
-                      JSON.stringify({
-                        at: Date.now(),
-                        kind: "window.error",
-                        filename: e.filename,
-                        lineno: e.lineno,
-                        colno: e.colno,
-                        message: e.message,
-                        errorString: String(e.error),
-                        thrownStack: err?.stack ?? "",
-                        dispatchStack: new Error().stack ?? "",
-                      }),
-                  )
-                },
-                true,
-              )
-              window.addEventListener("unhandledrejection", (e) => {
-                const reason = e.reason as Error | undefined
-                console.warn(
-                  "ERR306 " +
-                    JSON.stringify({
-                      at: Date.now(),
-                      kind: "unhandledrejection",
-                      reasonType: typeof e.reason,
-                      message: String(e.reason),
-                      thrownStack: reason?.stack ?? "",
-                      dispatchStack: new Error().stack ?? "",
-                    }),
-                )
-              })
+          const section = (page: Page, name: string) => botView(page).locator(`[data-section="${name}"]`)
+          const scheduleRow = (page: Page, name: string) => section(page, "schedule").locator(".bot-row", { hasText: name })
+          const chats = (page: Page) => botView(page).locator(".bot-view__chats")
+          const chatLine = (page: Page, name: string) => chats(page).locator(".bot-view__chat-line", { hasText: name })
+
+          async function theme(page: Page, name: "dark" | "light"): Promise<void> {
+            await page.evaluate((wanted) => {
+              ;(window.app as unknown as { changeTheme: (theme: string) => void }).changeTheme(wanted === "dark" ? "obsidian" : "moonstone")
+            }, name)
+            await expect(page.locator("body")).toHaveClass(new RegExp(`theme-${name}`))
+          }
+
+          async function textColorOf(el: Locator): Promise<string> {
+            return el.evaluate(async (node) => {
+              await Promise.all(node.getAnimations().map((animation) => animation.finished.catch(() => undefined)))
+              return node.ownerDocument.defaultView!.getComputedStyle(node).color
             })
           }
 
-          async function syncCommentButtonWithoutSaving(page: Page, value: boolean): Promise<void> {
-            await page.evaluate(async ([id, nextVal]) => {
-              const plugin = window.app.plugins.plugins[id] as {
-                settings: Record<string, unknown>
-                saveSettings(): Promise<void>
-              }
-              const tab = (window as unknown as { __tc306Tab?: { setControlValue(k: string, v: unknown): Promise<void> } })
-                .__tc306Tab
-              const origSave = plugin.saveSettings
-              plugin.saveSettings = async () => {}
-              try {
-                if (tab) {
-                  await tab.setControlValue("projectCommentsEnabled", nextVal)
-                } else {
-                  plugin.settings.projectCommentsEnabled = nextVal
-                }
-              } finally {
-                plugin.saveSettings = origSave
-              }
-            }, [PLUGIN_ID, value] as const)
+          async function assertNoRowOverlap(line: Locator): Promise<void> {
+            const nameBox = await line.locator(".bot-view__name").boundingBox()
+            const timeBox = await line.locator(".bot-view__time").boundingBox()
+            const closeBox = await line.locator(".bot-view__chat-close").boundingBox()
+            expect(nameBox).not.toBeNull()
+            expect(timeBox).not.toBeNull()
+            expect(closeBox).not.toBeNull()
+            expect(nameBox!.x + nameBox!.width).toBeLessThanOrEqual(timeBox!.x + 1)
+            expect(timeBox!.x + timeBox!.width).toBeLessThanOrEqual(closeBox!.x + 1)
           }
 
-          async function runSettingsClose(
-            page: Page,
-            vaultDir: string,
-            variant: Variant,
-            closeIndex: number,
-            value: boolean,
-          ): Promise<CloseRecord> {
-            await installErrorListeners(page)
-            const dataJsonPath = path.join(vaultDir, settingsRelPath)
-            const diskBeforeRaw = fs.existsSync(dataJsonPath) ? fs.readFileSync(dataJsonPath, "utf8") : ""
-
-            const popout = page.context().waitForEvent("page", { timeout: 3_000 }).catch(() => null)
-            await page.evaluate((id) => {
-              window.app.setting.open()
-              window.app.setting.openTabById(id)
-              ;(window as unknown as { __tc306Tab?: unknown }).__tc306Tab = window.app.setting.activeTab
-            }, PLUGIN_ID)
-            const preferences = (await popout) ?? page
-            const separateWindow = preferences !== page
-            expect(separateWindow, "Settings must open in a separate window on Linux").toBe(true)
-            await preferences.waitForLoadState()
-
-            const row = (name: string) =>
-              preferences.locator(".setting-item").filter({ has: preferences.getByText(name, { exact: true }) })
-            await row("Advanced settings").click()
-            const targetRow = row("Show the comment button on projects")
-            const toggle = targetRow.locator(".checkbox-container")
-            await expect(toggle).toBeVisible()
-
-            let bridge: string | undefined
-            let popoutMarked = false
-            let mainMarked = false
-            let clicked = false
-            let scratchToken = ""
-
-            if (variant === "o" || variant === "s") {
-              await toggle.click()
-              await expect
-                .poll(() =>
-                  page.evaluate(
-                    ([id, field]) => {
-                      const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
-                      return plugin.settings[field]
-                    },
-                    [PLUGIN_ID, "projectCommentsEnabled"] as const,
-                  ),
-                )
-                .toBe(value)
-              mainMarked = true
-              if (value) await expect(toggle).toHaveClass(/is-enabled/)
-              else await expect(toggle).not.toHaveClass(/is-enabled/)
-              popoutMarked = true
-              await expect(page.locator(button)).toHaveJSProperty("hidden", !value)
-              await toggle.evaluate(async (el) => {
-                await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
-                await Promise.all(el.getAnimations({ subtree: true }).map((animation) => animation.finished))
-              })
-              if (variant === "s") {
-                await preferences.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())))
-              }
-              clicked = popoutMarked && mainMarked
-            } else if (variant === "t") {
-              await page.evaluate((id) => {
-                const plugin = window.app.plugins.plugins[id] as {
-                  saveSettings(): Promise<void>
-                  __tc306OrigSave?: () => Promise<void>
-                  __tc306SkippedSaves?: number
-                }
-                plugin.__tc306OrigSave ??= plugin.saveSettings.bind(plugin)
-                plugin.__tc306SkippedSaves = 0
-                plugin.saveSettings = async () => {
-                  plugin.__tc306SkippedSaves = (plugin.__tc306SkippedSaves ?? 0) + 1
-                }
-              }, PLUGIN_ID)
-
-              await toggle.click()
-              await expect
-                .poll(() =>
-                  page.evaluate(
-                    ([id, field]) => {
-                      const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
-                      return plugin.settings[field]
-                    },
-                    [PLUGIN_ID, "projectCommentsEnabled"] as const,
-                  ),
-                )
-                .toBe(value)
-              const skipped = await page.evaluate((id) => {
-                const plugin = window.app.plugins.plugins[id] as { __tc306SkippedSaves?: number }
-                return plugin.__tc306SkippedSaves ?? 0
-              }, PLUGIN_ID)
-              expect(skipped).toBeGreaterThanOrEqual(1)
-              mainMarked = true
-              if (value) await expect(toggle).toHaveClass(/is-enabled/)
-              else await expect(toggle).not.toHaveClass(/is-enabled/)
-              popoutMarked = true
-              await expect(page.locator(button)).toHaveJSProperty("hidden", !value)
-              await toggle.evaluate(async (el) => {
-                await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
-                await Promise.all(el.getAnimations({ subtree: true }).map((animation) => animation.finished))
-              })
-              clicked = popoutMarked && mainMarked
-            } else {
-              // Variant "p" (plain button -> plugin.saveSettings) or "n" (plain button -> vault.adapter.write)
-              scratchToken = `scratch-${closeIndex}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
-              await targetRow.evaluate((rowEl) => {
-                const doc = rowEl.ownerDocument
-                doc.documentElement.dataset.tc306Popout = "1"
-                doc.getElementById("e2e-write")?.remove()
-                const btn = doc.createElement("button")
-                btn.id = "e2e-write"
-                btn.type = "button"
-                btn.textContent = "write"
-                const control = rowEl.querySelector(".setting-item-control") ?? rowEl
-                control.prepend(btn)
-              })
-
-              const wiredFromMain = await page.evaluate(
-                ([id, kind, nextVal, token]) => {
-                  interface MainClickState {
-                    clicked: number
-                    isTrusted: boolean
-                    done: boolean
-                    error?: string
-                  }
-                  const w = window as unknown as {
-                    activeDocument?: Document
-                    activeWindow?: Window
-                    __tc306Click?: MainClickState
-                  }
-                  w.__tc306Click = { clicked: 0, isTrusted: false, done: false }
-
-                  const onBtnClick = (btn: HTMLElement, ev: MouseEvent) => {
-                    btn.dataset.clicked = "1"
-                    btn.dataset.trusted = String(ev.isTrusted)
-                    w.__tc306Click!.clicked += 1
-                    w.__tc306Click!.isTrusted = ev.isTrusted
-                    const plugin = window.app.plugins.plugins[id] as {
-                      settings: Record<string, unknown>
-                      saveSettings(): Promise<void>
-                    }
-                    const adapter = window.app.vault.adapter as unknown as {
-                      write(filePath: string, content: string): Promise<void>
-                    }
-                    const work =
-                      kind === "p"
-                        ? (() => {
-                            plugin.settings.projectCommentsEnabled = nextVal
-                            return plugin.saveSettings()
-                          })()
-                        : adapter.write("Scratch.md", token)
-                    void work.then(
-                      () => {
-                        btn.dataset.done = "1"
-                        w.__tc306Click!.done = true
-                      },
-                      (err: unknown) => {
-                        w.__tc306Click!.error = String(err)
-                      },
-                    )
-                  }
-                  ;(window.app as unknown as { __tc306OnBtn?: typeof onBtnClick }).__tc306OnBtn = onBtnClick
-
-                  const candidates: Array<{ label: string; doc: Document | null | undefined }> = [
-                    { label: "activeDocument", doc: w.activeDocument },
-                    { label: "activeWindow.document", doc: w.activeWindow?.document },
-                  ]
-                  const seen = new Set<object>()
-                  const scan = (obj: unknown, prefix: string, depth: number) => {
-                    if (!obj || typeof obj !== "object" || seen.has(obj)) return
-                    seen.add(obj)
-                    const rec = obj as Record<string, unknown>
-                    if ("documentElement" in rec) candidates.push({ label: prefix, doc: rec as unknown as Document })
-                    if (rec.ownerDocument && typeof rec.ownerDocument === "object") {
-                      candidates.push({ label: `${prefix}.ownerDocument`, doc: rec.ownerDocument as Document })
-                    }
-                    if (rec.document && typeof rec.document === "object") {
-                      candidates.push({ label: `${prefix}.document`, doc: rec.document as Document })
-                    }
-                    if (depth <= 0) return
-                    for (const k of Object.keys(rec)) {
-                      if (k === "app" || k === "plugins" || k === "vault" || k === "metadataCache") continue
-                      try {
-                        scan(rec[k], `${prefix}.${k}`, depth - 1)
-                      } catch {
-                        // ignore getter failure
-                      }
-                    }
-                  }
-                  scan(window.app.setting, "app.setting", 2)
-                  scan((window.app.workspace as unknown as { floatingSplit?: unknown }).floatingSplit, "workspace.floatingSplit", 2)
-                  const hit = candidates.find((c) => c.doc?.documentElement?.dataset?.tc306Popout === "1")
-                  const popoutDoc = hit?.doc ?? null
-                  const btn = popoutDoc?.getElementById("e2e-write") ?? null
-                  if (!popoutDoc || !btn || popoutDoc === document) return null
-                  btn.dataset.wired = hit!.label
-                  btn.addEventListener("click", (ev) => onBtnClick(btn, ev))
-                  return hit!.label
-                },
-                [PLUGIN_ID, variant, value, scratchToken] as const,
-              )
-
-              if (wiredFromMain) {
-                bridge = wiredFromMain
-              } else {
-                const wiredFromPopout = await preferences.locator("#e2e-write").evaluate((el) => {
-                  const btn = el as HTMLElement
-                  const win = btn.ownerDocument.defaultView as unknown as {
-                    app?: { __tc306OnBtn?: (b: HTMLElement, e: MouseEvent) => void }
-                    opener?: { app?: { __tc306OnBtn?: (b: HTMLElement, e: MouseEvent) => void } }
-                  } | null
-                  const hook = win?.app?.__tc306OnBtn
-                    ? { fn: win.app.__tc306OnBtn, label: "popout.window.app" }
-                    : win?.opener?.app?.__tc306OnBtn
-                      ? { fn: win.opener.app.__tc306OnBtn, label: "popout.window.opener.app" }
-                      : null
-                  if (!hook) return null
-                  btn.dataset.wired = hook.label
-                  btn.addEventListener("click", (ev) => hook.fn(btn, ev as MouseEvent))
-                  return hook.label
-                })
-                expect(wiredFromPopout, "Failed to wire separate window plain button to main app").not.toBeNull()
-                bridge = wiredFromPopout!
-              }
-
-              const writeButton = preferences.locator("#e2e-write")
-              await expect(writeButton).toBeVisible()
-              await writeButton.click()
-              await expect(writeButton).toHaveAttribute("data-clicked", "1")
-              await expect(writeButton).toHaveAttribute("data-trusted", "true")
-              await expect(writeButton).toHaveAttribute("data-done", "1")
-              popoutMarked = true
-
-              const mainState = await page.evaluate(
-                () =>
-                  (
-                    window as unknown as {
-                      __tc306Click?: { clicked: number; isTrusted: boolean; done: boolean; error?: string }
-                    }
-                  ).__tc306Click ?? null,
-              )
-              expect(mainState).toEqual({ clicked: 1, isTrusted: true, done: true })
-              mainMarked = true
-              await writeButton.evaluate(
-                () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
-              )
-              clicked = popoutMarked && mainMarked
-            }
-
-            const closeClickedAt = Date.now()
-            console.log("CLOSE", variant, closeIndex, closeClickedAt)
-            if (preferences !== page && process.platform === "linux") {
-              const close = preferences.locator([
-                ".titlebar-button.mod-close:visible",
-                ".titlebar .mod-close:visible",
-                '.titlebar [aria-label="Close window" i]:visible',
-                '.titlebar [aria-label="Close" i]:visible',
-              ].join(","))
-              await close.click()
-            } else {
-              await page.evaluate(() => window.app.setting.close())
-            }
-            await expect.poll(() => preferences.isClosed()).toBe(true)
-            const closedAt = Date.now()
-
-            let saved = false
-            let saveCheckPassed = false
-            let saveDetail = ""
-
-            if (variant === "o" || variant === "s" || variant === "p") {
-              await expect
-                .poll(async () => (await readJsonFile<{ projectCommentsEnabled?: boolean }>(dataJsonPath)).projectCommentsEnabled)
-                .toBe(value)
-              saved = true
-              saveCheckPassed = true
-              saveDetail = `data.json:projectCommentsEnabled=${String(value)}`
-              if (variant === "p") {
-                await syncCommentButtonWithoutSaving(page, value)
-                await expect(page.locator(button)).toHaveJSProperty("hidden", !value)
-              }
-            } else if (variant === "n") {
-              const scratchPath = path.join(vaultDir, "Scratch.md")
-              await expect.poll(() => (fs.existsSync(scratchPath) ? fs.readFileSync(scratchPath, "utf8") : "")).toBe(scratchToken)
-              const diskAfterRaw = fs.existsSync(dataJsonPath) ? fs.readFileSync(dataJsonPath, "utf8") : ""
-              expect(diskAfterRaw, "Variant n must not write plugin data.json").toBe(diskBeforeRaw)
-              saved = true
-              saveCheckPassed = true
-              saveDetail = "Scratch.md:written,data.json:untouched"
-              await syncCommentButtonWithoutSaving(page, value)
-              await expect(page.locator(button)).toHaveJSProperty("hidden", !value)
-            } else {
-              // Variant "t": restore saveSettings without calling it, and verify data.json was NOT written.
-              await page.evaluate((id) => {
-                const plugin = window.app.plugins.plugins[id] as {
-                  saveSettings(): Promise<void>
-                  __tc306OrigSave?: () => Promise<void>
-                }
-                if (plugin.__tc306OrigSave) plugin.saveSettings = plugin.__tc306OrigSave
-              }, PLUGIN_ID)
-              const diskAfterRaw = fs.existsSync(dataJsonPath) ? fs.readFileSync(dataJsonPath, "utf8") : ""
-              expect(diskAfterRaw, "Variant t must not write plugin data.json").toBe(diskBeforeRaw)
-              saved = false
-              saveCheckPassed = true
-              saveDetail = "data.json:not_written_as_expected"
-            }
-
-            return {
-              closeIndex,
-              variant,
-              targetValue: value,
-              separateWindow,
-              bridge,
-              clicked,
-              popoutMarked,
-              mainMarked,
-              saved,
-              saveCheckPassed,
-              saveDetail,
-              closeClickedAt,
-              closedAt,
+          const shooter = (page: Page, testInfo: TestInfo) => async (name: string): Promise<void> => {
+            for (const color of ["dark", "light"] as const) {
+              await theme(page, color)
+              await page.screenshot({ path: testInfo.outputPath(`${name}-${color}.png`), animations: "disabled" })
             }
           }
 
-          async function openProject(page: Page) {
-            await openTaskChute(page)
-            const view = page.locator(".taskchute-view-root")
-            await view.locator(".drawer-toggle").click()
-            await view.locator('.navigation-nav-item[data-section="projects"]').click()
-            await page.locator(".project-board-card", { hasText: "Course site" }).click()
-            await expect(page.locator(".project-screen__title")).toHaveText("📁 Course site")
-          }
-
-          test.describe("tc306 illegal access 5-way comparison", () => {
-            test.use({ seedVault: { [oldProject]: before, [settingsRelPath]: '{"dayCommentsEnabled":false}' } })
-
-            test("compares separate-window close variants p, n, t, s, o", async ({ obsidian }, testInfo) => {
-              const variant = currentVariant()
-              const trial: TrialState = {
-                part: Number(process.env.PART ?? "0"),
-                round: Number(process.env.ROUND ?? "1"),
-                variant,
-                repeatIndex: testInfo.repeatEachIndex,
-                closes: [],
-              }
-              ;(obsidian as unknown as { __tc306Trial?: TrialState }).__tc306Trial = trial
-
-              const { page, vaultDir } = obsidian
-              const savedOnDisk = async () =>
-                (await readJsonFile<{ projectCommentsEnabled?: boolean }>(path.join(vaultDir, settingsRelPath)))
-                  .projectCommentsEnabled
-
-              await expect
-                .poll(() =>
-                  page.evaluate((id) => {
-                    const plugin = window.app.plugins.plugins[id] as { settings: { projectCommentsEnabled?: boolean } }
-                    return plugin.settings.projectCommentsEnabled
-                  }, PLUGIN_ID),
-                )
-                .toBe(true)
-              expect(await savedOnDisk()).toBeUndefined()
-
-              await openProject(page)
-              await page.locator(button).click()
-              await expect(page.locator(panel)).toContainText("Opens on 1/31")
+          async function setUp(page: Page, home: string) {
+            const clock = new NoonClock()
+            await clock.set(page)
+            const agent = writeFakeAgent(home, {
+              readable: true,
+              turns: [[{ waitMs: 15_000 }, { ask: "タスク「資料の要約」を閉じる" }, { waitMs: 1_000 }, reply(SAID)]],
+            })
+            await enableAiTasks(page, agent.cli)
+            await makeBot(page)
+            await expect(chats(page).locator(".bot-view__home")).toHaveAttribute("aria-current", "true")
+            await expect(botView(page).locator(".ai-chat__input")).toBeVisible()
+            await section(page, "runs").locator(".bot-section__fold").click()
+            const look = async (minutes: number): Promise<void> => {
+              await clock.set(page, { minutes })
               await page.evaluate(async (id) => {
-                const plugin = window.app.plugins.plugins[id] as { saveSettings(): Promise<void> }
-                await plugin.saveSettings()
+                const { runner } = (window.app.plugins.plugins[id] as { bots: Bots }).bots
+                const pause = () => new Promise((resolve) => setTimeout(resolve, 50))
+                while (runner.isTicking) await pause()
+                window.dispatchEvent(new Event("focus"))
+                await pause()
+                while (runner.isTicking) await pause()
               }, PLUGIN_ID)
-              await expect.poll(savedOnDisk).toBe(true)
+            }
+            return {
+              look,
+              comeTo: async (minutes: number): Promise<void> => {
+                await look(minutes - 2)
+                await look(minutes)
+              },
+            }
+          }
 
-              trial.closes.push(await runSettingsClose(page, vaultDir, variant, 1, false))
+          async function addJob(page: Page, job: { name: string; prompt: string; times: string[]; aiHost: string; aiPermission: string }): Promise<void> {
+            await page.evaluate(async ({ id, job: added }) => {
+              const { store } = (window.app.plugins.plugins[id] as { bots: Bots }).bots
+              await store.addJob(store.bots[0], { ...added, on: true, days: [0, 1, 2, 3, 4, 5, 6], kind: "ai-task" })
+            }, { id: PLUGIN_ID, job })
+          }
 
-              await obsidian.reopen()
-              if (variant === "t" || variant === "n") {
-                // Close #1 intentionally left data.json untouched (true); start phase 2 from false in memory like o/s/p.
-                await obsidian.page.evaluate((id) => {
-                  const plugin = window.app.plugins.plugins[id] as { settings: { projectCommentsEnabled?: boolean } }
-                  plugin.settings.projectCommentsEnabled = false
-                }, PLUGIN_ID)
-              }
+          test("left list working, waiting for permission, done, light/dark and 400px", async ({ obsidian, home }, testInfo) => {
+            test.setTimeout(300_000)
+            const { page } = obsidian
+            const shot = shooter(page, testInfo)
+            const { look, comeTo } = await setUp(page, home!)
 
-              await openProject(obsidian.page)
-              await expect(obsidian.page.locator(button)).toBeHidden()
-              if (variant === "o" || variant === "s" || variant === "p") {
-                await expect.poll(savedOnDisk).toBe(false)
-              }
-
-              trial.closes.push(await runSettingsClose(obsidian.page, vaultDir, variant, 2, true))
-
-              await obsidian.page.locator(button).click()
-              await expect(obsidian.page.locator(panel)).toContainText("Opens on 1/31")
-              expect(fs.readFileSync(path.join(vaultDir, oldProject), "utf8")).toBe(before)
+            await addJob(page, {
+              name: SCHEDULE_NAME,
+              prompt: "終わった AI タスクを閉じる。迷う物は閉じずに聞く。",
+              times: ["12:10"],
+              aiHost: "claude",
+              aiPermission: "auto",
             })
+            await look(0)
+
+            // 1. 普通の会話：作業中 → 許可待ち
+            await botView(page).locator(".ai-chat__new").click()
+            await page.locator(".menu-item", { hasText: "Claude" }).first().click()
+            await botView(page).locator(".ai-chat__input").fill(ORDINARY_PROMPT)
+            await botView(page).locator(".ai-chat__input").press("Enter")
+            const ordinary = chatLine(page, ORDINARY_PROMPT)
+            await expect(ordinary.locator(".bot-view__time.is-working")).toHaveText("作業中", { timeout: 20_000 })
+            await shot("01-ordinary-working")
+
+            await expect(ordinary.locator(".bot-view__time.is-waiting")).toHaveText("許可待ち", { timeout: 30_000 })
+            await shot("02-ordinary-waiting")
+
+            // ホームに戻し、予定の会話を裏で走らせる
+            await chats(page).locator(".bot-view__home").click()
+            await expect(chats(page).locator(".bot-view__home")).toHaveAttribute("aria-current", "true")
+
+            // 2. 予定の会話：12:10 で作業中 → 許可待ち（普通の会話の許可待ちと並んで見える）
+            const state = scheduleRow(page, SCHEDULE_NAME).locator(".bot-row__state")
+            const scheduled = chatLine(page, SCHEDULE_NAME)
+            await comeTo(10)
+            await expect(state).toHaveText("実行中", { timeout: 20_000 })
+            await expect(scheduled.locator(".bot-view__time.is-working")).toHaveText("作業中", { timeout: 20_000 })
+            await shot("03-schedule-working")
+
+            await expect(state).toHaveText("許可待ち", { timeout: 40_000 })
+            await expect(scheduled.locator(".bot-view__time.is-waiting")).toHaveText("許可待ち")
+            for (const color of ["dark", "light"] as const) {
+              await theme(page, color)
+              const leftColor = await textColorOf(scheduled.locator(".bot-view__time.is-waiting"))
+              const rightColor = await textColorOf(state)
+              expect(leftColor, `waiting color matches schedule state in ${color}`).toBe(rightColor)
+            }
+            await shot("04-both-waiting")
+
+            // 3. 幅 400px（左の一覧を開いたまま）：名前・印・× が重ならない
+            await page.evaluate(() => (window.app.workspace as unknown as { leftSplit: { collapse(): void } }).leftSplit.collapse())
+            await page.setViewportSize({ width: 400, height: 800 })
+            await expect(scheduled.locator(".bot-view__time.is-waiting")).toBeVisible()
+            await expect(ordinary.locator(".bot-view__time.is-waiting")).toBeVisible()
+            await assertNoRowOverlap(scheduled)
+            await assertNoRowOverlap(ordinary)
+            await shot("05-narrow-400-waiting")
+
+            // 横並びの最小左列幅（160px）でも名前・印・× が重ならない
+            await page.setViewportSize({ width: 960, height: 800 })
+            await botView(page).evaluate((el) => (el as HTMLElement).style.setProperty("--bot-list-width", "160px"))
+            await assertNoRowOverlap(scheduled)
+            await assertNoRowOverlap(ordinary)
+            await shot("06-narrow-list-160-waiting")
+            await botView(page).evaluate((el) => (el as HTMLElement).style.setProperty("--bot-list-width", "245px"))
+
+            // 4. 両方とも許可して終わった後（広い幅と 400px）
+            await page.setViewportSize({ width: 1440, height: 900 })
+            const allow = botView(page).locator(".ai-chat__card-buttons button").first()
+
+            await scheduled.locator(".bot-view__chat").click()
+            await expect(allow).toBeVisible()
+            await allow.click()
+            await expect(state).toHaveCount(0, { timeout: 30_000 })
+            await expect(scheduled.locator(".bot-view__time.is-waiting")).toHaveCount(0)
+            await expect(scheduled.locator(".bot-view__time.is-working")).toHaveCount(0)
+
+            await ordinary.locator(".bot-view__chat").click()
+            await expect(allow).toBeVisible()
+            await allow.click()
+            await expect(ordinary.locator(".bot-view__time.is-waiting")).toHaveCount(0, { timeout: 30_000 })
+            await expect(ordinary.locator(".bot-view__time.is-working")).toHaveCount(0)
+            await expect(botView(page).locator(".ai-chat__chat")).toContainText("2件を閉じました")
+            await shot("07-both-done")
+
+            await page.setViewportSize({ width: 400, height: 800 })
+            await assertNoRowOverlap(scheduled)
+            await assertNoRowOverlap(ordinary)
+            await shot("08-narrow-400-done")
           })
           SPEC
-          node "$RUNNER_TEMP/patch.cjs"
-          grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
+          true
           mkdir -p proof
-          VARIANT=o npm run test:e2e -- --list tests/e2e/specs/projects/tc306-compare.spec.ts --repeat-each=10 > proof/list.txt
-          tail -n 1 proof/list.txt
-          grep -Eq '^Total: 10 tests in ' proof/list.txt
-          export TC306_TRIALS_FILE="$PWD/proof/trials.jsonl"
-          for round in 1 2; do
-            for v in o s t p n; do
-              echo "== round $round variant $v"
-              ROUND="$round" VARIANT="$v" xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:e2e -- tests/e2e/specs/projects/tc306-compare.spec.ts --repeat-each=10 --workers=1 --retries=0 --max-failures=0 --reporter=list 2>&1 | tee -a proof/run.txt | grep -E "round|variant|passed|failed|PE306|CLOSE|TRIAL306|Error:" || true
-            done
-          done
+          [[ "$SIDE" == after ]] || export TC_BEFORE=1
           code=0
-          node "$RUNNER_TEMP/summarize.cjs" "$TC306_TRIALS_FILE" 20 || code=$?
-          if [ "$code" != 0 ] || [ -d e2e-results/output ]; then
-            mkdir -p proof/failed
-            cp -R e2e-results/output proof/failed/ || true
-            find proof/failed -type d \( -name run -o -name home \) -prune -exec rm -rf {} +
-          fi
+          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- tests/e2e/specs/bots/shots849.spec.ts --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
+          find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
+            d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
+          done || true
           exit "$code"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: repeat-${{ matrix.part }}
+          name: shots-${{ matrix.side }}
           path: proof/
           retention-days: 14
           if-no-files-found: error

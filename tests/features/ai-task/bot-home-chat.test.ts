@@ -1011,3 +1011,91 @@ test('a failed Home default save leaves the original input and id recoverable', 
   expect(retry.input?.value).toBe('/draft')
   expect(world.processes).toHaveLength(0)
 })
+
+test('the left chat list shows Needs permission for both scheduled and ordinary chats waiting for permission or a question, and returns to time when over or interrupted', async () => {
+  const { setObsidianLanguage } = await import('@tests/utils/locale')
+  setObsidianLanguage('ja')
+  try {
+    const p = await open()
+    const rowTime = (title: string) =>
+      Array.from(p.list.querySelectorAll<HTMLElement>('.bot-view__chat'))
+        .find(el => el.title === title)
+        ?.querySelector<HTMLElement>('.bot-view__time')
+
+    // 1. Scheduled chat running and waiting in the background while Home stays active
+    const scheduled = await world.manager!.startAgentSession({
+      host: 'claude',
+      cwd: '/vault',
+      name: '終わったタスクの片付け 12:10',
+      prompt: '',
+      bot: world.bot.room,
+      isScheduled: true,
+    })
+    world.isOfSchedule = (_botId, id) => id === scheduled.id
+    const scheduledChat = world.manager!.getConversation(scheduled.id)!
+    const scheduledAgent = world.processes[0]
+    await pass()
+    scheduledChat.send({ text: '片付けて', attachments: [] })
+    await pass()
+
+    expect(p.list.querySelector('.bot-view__home')?.getAttribute('aria-current')).toBe('true')
+    expect(rowTime('終わったタスクの片付け 12:10')?.className).toBe('bot-view__time is-working')
+    expect(rowTime('終わったタスクの片付け 12:10')?.textContent).toBe('作業中')
+
+    const allowSchedule = scheduledAgent.events.onPermission({
+      sessionId: scheduledAgent.currentSessionId!,
+      toolCall: { toolCallId: 'perm-1', title: 'タスクを閉じる' },
+      options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }],
+    }, new AbortController().signal)
+    await pass()
+
+    expect(rowTime('終わったタスクの片付け 12:10')?.className).toBe('bot-view__time is-waiting')
+    expect(rowTime('終わったタスクの片付け 12:10')?.textContent).toBe('許可待ち')
+
+    // Open the scheduled chat, answer permission, and let it finish -> shows time
+    Array.from(p.list.querySelectorAll<HTMLButtonElement>('.bot-view__chat'))
+      .find(el => el.title === '終わったタスクの片付け 12:10')!.click()
+    await pass()
+    p.find<HTMLButtonElement>('.ai-chat__card-buttons button')!.click()
+    await expect(allowSchedule).resolves.toEqual({ outcome: 'selected', optionId: 'allow' })
+    scheduledAgent.reply()
+    await pass()
+
+    expect(rowTime('終わったタスクの片付け 12:10')?.className).toBe('bot-view__time')
+    expect(rowTime('終わったタスクの片付け 12:10')?.textContent).not.toBe('許可待ち')
+    expect(rowTime('終わったタスクの片付け 12:10')?.textContent).not.toBe('作業中')
+
+    // 2. Ordinary chat waiting on a question (empty detail) and then interrupted
+    await add(p)
+    await send(p, '相談したい')
+    const ordinaryAgent = world.processes[1]
+    expect(rowTime('相談したい')?.className).toBe('bot-view__time is-working')
+    expect(rowTime('相談したい')?.textContent).toBe('作業中')
+
+    const abortQuestion = new AbortController()
+    void ordinaryAgent.events.onPermission({
+      sessionId: ordinaryAgent.currentSessionId!,
+      toolCall: { toolCallId: 'question-1', title: '' },
+      options: [{ optionId: 'opt-a', name: 'Option A', kind: 'allow_once' }],
+    }, abortQuestion.signal)
+    await pass()
+
+    expect(rowTime('相談したい')?.className).toBe('bot-view__time is-waiting')
+    expect(rowTime('相談したい')?.textContent).toBe('許可待ち')
+    // Tab state dot stays unchanged
+    expect(p.find('.ai-chat__tab.is-active .ai-chat__state')?.className).toBe('ai-chat__state is-waiting')
+
+    setObsidianLanguage('en')
+    p.view['lastRows'] = ''
+    p.view['renderBotRows']()
+    expect(rowTime('相談したい')?.textContent).toBe('Needs permission')
+
+    // Interrupted chat is not shown as waiting for permission
+    abortQuestion.abort()
+    ordinaryAgent.die('crashed')
+    await pass()
+    expect(rowTime('相談したい')?.className).toBe('bot-view__time')
+  } finally {
+    setObsidianLanguage('en')
+  }
+})

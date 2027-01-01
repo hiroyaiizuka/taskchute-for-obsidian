@@ -1138,3 +1138,16 @@ test('how a schedule does the work is broken beside its "·", and not within a J
   // The times are as before.
   expect(css).not.toMatch(/\.bot-row__when[^{}]*\{[^}]*word-break/)
 })
+
+test('waiting chats in the left Bot list share the schedule waiting color and clip without overlapping close', () => {
+  const css = styles()
+  expect(readRule(css, '.bot-view__time.is-waiting {')).toContain('color: var(--tc-waiting-color);')
+  expect(readRule(css, '.bot-view__time.is-working::before,')).toContain('.bot-view__time.is-waiting::before')
+  const chatButton = readRule(css, '.bot-view__chat-line > button.bot-view__chat {')
+  expect(chatButton).toMatch(/flex:\s*1 1 0;/)
+  expect(chatButton).toMatch(/min-width:\s*0;/)
+  expect(chatButton).toMatch(/overflow:\s*hidden;/)
+  const nameRule = readRule(css, '.bot-view__name {')
+  expect(nameRule).toMatch(/min-width:\s*0;/)
+  expect(nameRule).toMatch(/text-overflow:\s*ellipsis;/)
+})
