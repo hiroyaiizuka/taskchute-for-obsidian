@@ -61,6 +61,9 @@ test.describe("Reply to a question on its card", () => {
     await page.setViewportSize({ width: 800, height: 768 })
     await expect(side).toBeHidden()
     await botView(page).getByRole("button", { name: "Open the right column" }).click()
+    const fold = side.locator('[data-section="done"] .bot-section__fold')
+    await expect(fold).toHaveAttribute("aria-expanded", "false")
+    await fold.press("Enter")
     await row.click()
     await expect(card).toContainText("Friday it is.")
     const second = respond("Next week it is.")
@@ -80,7 +83,6 @@ test.describe("Reply to a question on its card", () => {
     await expect(side).toBeHidden()
 
     await botView(page).getByRole("button", { name: "Open the right column" }).click()
-    const fold = side.locator('[data-section="done"] .bot-section__fold')
     await fold.click()
     await expect(fold).toHaveAttribute("aria-expanded", "false")
     await rows.filter({ hasText: cards[1].question }).click()
