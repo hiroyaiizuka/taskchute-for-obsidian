@@ -2752,8 +2752,6 @@ export class AiTaskManager {
     if (chat.queue.length || !thread?.project || thread.task || thread.bot || thread.goal || thread.role === 'coordinator' || record.taskPath) return
     const left = chat.deliveries.filter(row => row.evidence !== 'received')
     if (!left.length || !left.every(row => row.handed && row.evidence === 'unknown')) return
-    const kinds = chat.items.map(item => item.kind)
-    if (Math.max(kinds.lastIndexOf('reply'), kinds.lastIndexOf('tool')) > kinds.lastIndexOf('user')) return
     this.prepareChatClose({ ...this.ownerAtClose(run), runId: record.id }, undefined, 'stopped')
   }
 
