@@ -133,9 +133,39 @@ export class AiTaskLinkSync {
     if (!isAiTask(inst) || this.isSyncing(inst)) return
     const partner = this.partnerOf(inst, 'idle')
     if (!partner || partner.state === 'running') return
-    await this.applyToPartner(inst, partner, () =>
-      this.host.startInstance(partner),
-    )
+    const partnerInitialState = partner.state
+    const partnerInitialStart = partner.startTime?.getTime()
+    let pending: Promise<void>
+    this.syncing.add(partner.instanceId)
+    try {
+      pending = this.host.startInstance(partner)
+    } catch (error) {
+      console.error('[AiTaskLinkSync] Failed to keep the linked task in step', error)
+      return
+    } finally {
+      this.syncing.delete(partner.instanceId)
+    }
+    try {
+      await pending
+    } catch (error) {
+      console.error('[AiTaskLinkSync] Failed to keep the linked task in step', error)
+      return
+    }
+    const rows = this.host.getTaskInstances()
+    const sourceNow = rows.find((row) => row.instanceId === inst.instanceId) ?? inst
+    const partnerNow = rows.find((row) => row.instanceId === partner.instanceId) ?? partner
+    if (sourceNow.state === 'done' && partnerNow.state === 'running' && this.partnerOf(sourceNow, 'running') === partnerNow) {
+      await this.applyToPartner(sourceNow, partnerNow, () => this.host.stopInstance(partnerNow))
+    } else if (inst.state === 'idle' && partnerNow.state === 'running' && this.partnerOf(sourceNow, 'running') === partnerNow) {
+      await this.applyToPartner(sourceNow, partnerNow, () => this.host.resetToIdle(partnerNow))
+    } else if (
+      partnerNow.state === 'done' &&
+      (partnerInitialState === 'idle' || partnerNow.startTime?.getTime() !== partnerInitialStart) &&
+      sourceNow.state === 'running' &&
+      this.partnerOf(partnerNow, 'running') === sourceNow
+    ) {
+      await this.applyToPartner(partnerNow, sourceNow, () => this.host.stopInstance(sourceNow))
+    }
   }
 
   /** Either side stopped (finished): finish the other. */
