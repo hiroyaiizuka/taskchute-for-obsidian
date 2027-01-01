@@ -24,6 +24,7 @@ export interface ThreadRun {
   role?: Chat['role']
   previous?: boolean
   resumed?: boolean
+  restored?: boolean
   live?: Pick<ChatConversation, 'host' | 'sessionId' | 'items' | 'needsUser' | 'phase'>
 }
 
@@ -149,8 +150,9 @@ export function threadSources(input: ThreadInput): ThreadSource[] {
     const sameTask = (r: Run) => !!first && r.taskPath === first.taskPath && r.taskId === first.taskId &&
       r.instanceId === first.instanceId
     // A verified resume can own the conversation without owning the original timer or its reports.
-    const continuation = current?.resumed && local?.startedAt === chat.startedAt &&
-      current.record.origin?.task === chat.task && !!current.record.instanceId && !!current.record.taskId &&
+    const continuation = current && local?.startedAt === chat.startedAt &&
+      (current.restored ? runs.length === 1 : current.resumed && current.record.origin?.task === chat.task) &&
+      !!current.record.instanceId && !!current.record.taskId &&
       (first ? first.taskId === current.record.taskId : !runs.some(run => run.record.id === id))
     const verified = !local?.sessions && current && valid.includes(current) && owners.get(currentRunId(current.record)) === id &&
       (!current.record.taskPath || sameTask(current.record) || continuation) ? current : undefined

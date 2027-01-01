@@ -5,7 +5,7 @@ import { isAiTaskFeatureAvailable } from '@/features/ai-task/availability'
 import type { ChatItem } from '@/features/ai-task/chat/ChatTranscript'
 import { chatAgentName, permissionText, toolTitle } from '@/features/ai-task/chat/chatWording'
 import { actionButton, mountThreadPanel, showQuestion } from './ThreadPanel'
-import { THREAD_GROUPS } from './projectThreads'
+import { groupOf, THREAD_GROUPS } from './projectThreads'
 import { applyThreadAction, readThreadItems, sameThreadAction, watchProjectThreads, type ThreadAction } from './threadFeed'
 import type { ThreadList, ThreadRow } from './threadList'
 
@@ -98,14 +98,14 @@ export function mountProjectThreadPanel(slot: HTMLElement, plugin: TaskChutePlug
       if (confirmation) {
         review = { target: detail?.target, row, action }
         if (!await showConfirmModal(plugin.app, { ...confirmation, destructive: true, cancelText: t('common.cancel') })) return
-        source = detail?.row ?? row
         if (disposed || !review || review.target !== detail?.target ||
             (detail && (!detail.target.isConnected || detail.target.closest('[hidden]'))) ||
             (action.kind === 'permission' && !detail?.items?.includes(action.item)) ||
-            (valid && !valid()) || !sameThreadAction(plugin, project, row, source)) {
+            (valid && !valid()) || !sameThreadAction(plugin, project, row, review.row)) {
           feedback = t('threadPanel.stale')
           return
         }
+        source = review.row
         review = undefined
         panel.actionStatus(t('threadPanel.applying'), true)
       }
@@ -172,8 +172,11 @@ export function mountProjectThreadPanel(slot: HTMLElement, plugin: TaskChutePlug
     waitingForList = false
     if (!pending) panel.actionStatus(feedback, false)
     panel.update(list)
-    if (review && (!detail || review.target !== detail.target ||
-        !sameThreadAction(plugin, project, review.row, detail.row))) review = undefined
+    if (!review) return
+    const { target, row } = review
+    const latest = target ? detail?.row : list.groups[groupOf(row)].find(next => next.chat.id === row.chat.id)
+    if (!latest || target !== detail?.target || !sameThreadAction(plugin, project, row, latest)) review = undefined
+    else review.row = latest
   }
   const stop = watchProjectThreads(plugin, project, onList, fail)
   return () => {

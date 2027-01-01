@@ -370,21 +370,41 @@ test('requires explicit confirmation to stop the selected task and handles an un
   expect(button('Back')).toBe(document.activeElement)
 })
 
-test.each(['unchanged', 'refreshed', 'visited detail'])('a list confirmation stays with its original row: %s', async change => {
+test.each(['unchanged', 'refreshed', 'reordered'])('a list confirmation resolves only the current matching row: %s', async change => {
   const { update } = mount()
+  const thread = row('one')
+  const namesake = row('two')
+  const latest = change === 'reordered' ? { ...thread } : thread
+  update(list({ resting: [thread, namesake] }))
+  same.mockImplementation((_plugin, _project, before, after) => before.chat.id === after.chat.id)
+  confirm.mockResolvedValue(true)
+  button('Resolve').click()
+  if (change === 'refreshed') update(list({ resting: [thread, namesake] }))
+  if (change === 'reordered') update(list({ resting: [namesake, latest] }))
+  await confirm.mock.results[0].value
+  expect(apply).toHaveBeenCalledTimes(1)
+  expect(apply).toHaveBeenCalledWith(plugin, project, latest, { kind: 'resolve' })
+  expect(apply.mock.calls[0][2]).toBe(latest)
+})
+
+test.each(['namesake', 'renamed', 'removed', 'failed read', 'visited detail'])('cancels a list confirmation: %s', async change => {
+  const { update, fail } = mount()
   const thread = row('one')
   const snapshot = list({ resting: [thread] })
   update(snapshot)
-  same.mockReturnValue(true)
   confirm.mockResolvedValue(true)
   button('Resolve').click()
-  if (change === 'refreshed') update(snapshot)
+  if (change === 'namesake') update(list({ resting: [row('two')] }))
+  if (change === 'renamed') update(list({ resting: [{ ...thread, chat: { ...thread.chat, name: 'Changed' } }] }))
+  if (change === 'removed') update(list({}))
+  if (change === 'failed read') fail()
   if (change === 'visited detail') {
     button('Release').click()
     button('Back').click()
   }
+  if (change === 'failed read' || change === 'renamed') update(snapshot)
   await confirm.mock.results[0].value
-  expect(apply).toHaveBeenCalledTimes(change === 'unchanged' ? 1 : 0)
+  expect(apply).not.toHaveBeenCalled()
 })
 
 test('uses the refreshed pin state and reports a changed target or an unexpected failure without retry', async () => {

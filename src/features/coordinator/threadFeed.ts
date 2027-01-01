@@ -49,12 +49,14 @@ function snapshot(
       !thread?.bot && !origin?.bot && thread?.role !== 'coordinator' && origin?.role !== 'coordinator'
       ? manager.getConversation(id) : undefined
     const active = thread && manager.liveRunOf(chatId, sessionId)
-    // After a stop liveRunOf is empty. Only the records already superseded at the click stay historical.
     const resumed = !!live && !!thread && chatId !== id && active === record &&
       manager.isResumedFromThread(id, live, thread) &&
       !records.some(other => other !== record && other.host === host && other.sessionId === sessionId &&
         ACTIVE_STATUSES.has(other.status))
-    runs.push({ chatId, record, live, resumed,
+    const restored = !!live && !!thread && chatId !== id && !active && record.status === 'interrupted' &&
+      manager.isResumedFromThread(id, live, thread)
+    // After a stop liveRunOf is empty. Only the records already superseded at the click stay historical.
+    runs.push({ chatId, record, live, resumed, restored,
       previous: active ? active !== record : !!previous?.has(record) && !ACTIVE_STATUSES.has(record.status) })
   }
   return { project, local, shared: chatsToShow(plugin), runs }
