@@ -384,7 +384,7 @@ export class BotView extends ItemView {
   private botRow(parent: HTMLElement, bot: Bot, isShown: boolean): void {
     const row = this.row(parent, `🤖 ${bot.name}`, isShown, () => this.showBot(bot.id))
     row.dataset.bot = bot.id
-    drawBadge(row.createSpan({ cls: 'bot-badge' }), this.service.runner.waitingCount(bot.id))
+    drawBadge(row.createSpan({ cls: 'bot-badge' }), this.service.store.waiting(bot.id))
     this.menuButton(row, () => this.botMenu(bot))
     const chat = this.chat
     if (isShown && chat?.botChats) drawBotChats(row, chat, this.folded.has(bot.id), () => {
@@ -618,7 +618,7 @@ export class BotView extends ItemView {
     }
     void this.memo?.update()
     const badge = this.mainEl.querySelector<HTMLElement>('.bot-view__open-list .bot-badge')
-    if (badge) drawBadge(badge, this.service.runner.waitingCount())
+    if (badge) drawBadge(badge, this.service.store.waiting())
     this.drawWaiting()
   }
 
@@ -807,7 +807,7 @@ export class BotView extends ItemView {
   private drawWaiting(): void {
     const badge = this.sideButton?.querySelector<HTMLElement>('.bot-badge')
     const bot = this.shownBot()
-    if (badge && bot) drawBadge(badge, this.isSideOpen ? 0 : this.service.runner.waitingCount(bot.id))
+    if (badge && bot) drawBadge(badge, this.isSideOpen ? 0 : this.service.store.waiting(bot.id))
   }
 
   private resizeHandle(parent: HTMLElement, column: Column): void {
@@ -881,7 +881,6 @@ export class BotView extends ItemView {
       goalOf: (about) => this.goalOf(about),
       makeTask: (shownBot, suggestion) => this.makeTask(shownBot, suggestion),
       openNote: (path) => void this.openNote(path),
-      openChat: (chatRunId) => this.openChat(chatRunId),
     })
     this.home.draw(bot)
   }
@@ -917,15 +916,6 @@ export class BotView extends ItemView {
       throw error
     }
     new Notice(t('bot.taskMade', 'Added "{title}" to today', { title: suggestion.title }))
-  }
-
-  /** In the middle; what tells of it goes out of the way where it is over the chat. */
-  private openChat(chatRunId: string): void {
-    if (!this.chat?.openBotRun(chatRunId)) {
-      new Notice(t('bot.task.noChat', 'This chat cannot be opened here. It was deleted, or it is on another computer.'))
-      return
-    }
-    if (!this.isWide && this.isDrawerOpen) this.toggleSide()
   }
 
   private async openNote(path: string): Promise<void> {

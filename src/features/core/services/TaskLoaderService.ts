@@ -100,6 +100,7 @@ export interface TaskLoaderHost {
   dayStateManager: DayStateStoreService
   tasks: TaskData[]
   taskInstances: TaskInstance[]
+  loadFailed?: boolean
   /** Non-due linked AI routines kept out of the visible daily list. */
   linkedAiTaskCandidates?: TaskInstance[]
   renderTaskList: () => void
@@ -289,6 +290,7 @@ export async function loadTasksForContext(context: TaskLoaderHost): Promise<void
   context.tasks = []
   context.taskInstances = []
   context.linkedAiTaskCandidates = []
+  context.loadFailed = false
 
   const dateKey = context.getCurrentDateString()
 
@@ -398,6 +400,7 @@ export async function loadTasksForContext(context: TaskLoaderHost): Promise<void
     await addDuplicatedInstances(context, dateKey, executions)
     context.renderTaskList()
   } catch (error) {
+    context.loadFailed = true
     console.error('Failed to load tasks', error)
     new Notice(t('taskChuteView.notices.taskLoadFailed', 'Failed to load tasks'))
   }
