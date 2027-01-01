@@ -3,14 +3,20 @@ import { setObsidianLanguage } from '@tests/utils/locale'
 import { BotStore } from '@/features/bot/BotStore'
 import { BotHome, type BotHomeHost } from '@/features/bot/ui/BotHome'
 import { BotView } from '@/features/bot/ui/BotView'
+import { BotJobModal } from '@/features/bot/ui/BotJobModal'
 import { BotVault } from './botVault'
 
 jest.mock('obsidian', () => ({
   ...jest.requireActual<Record<string, unknown>>('obsidian'),
+  Menu: class {
+    addItem = jest.fn()
+    addSeparator = jest.fn()
+    showAtPosition = jest.fn()
+  },
   stringifyYaml: (value: unknown) => jest.requireActual<{ stringify: (value: unknown) => string }>('yaml').stringify(value),
 }))
 
-async function setup() {
+async function setup(goals: BotHomeHost['goals'] = () => []) {
   const vault = new BotVault()
   const app = Object.assign(vault.app, { loadLocalStorage: jest.fn(), saveLocalStorage: jest.fn() })
   const store = new BotStore(app, vault.paths)
@@ -22,7 +28,7 @@ async function setup() {
   const el = drawer.createDiv()
   const makeTask = jest.fn().mockResolvedValue(undefined)
   const home = new BotHome(el, {
-    app, store, runner: { host: 'elsewhere' }, goals: () => [], makeTask,
+    app, store, runner: { host: 'elsewhere' }, goals, makeTask,
   } as unknown as BotHomeHost)
   const draw = () => home.draw(bot)
   store.onChange(draw)
@@ -72,17 +78,85 @@ test('only the Home list has section spacing across cards, redraws, tabs and bot
   expect(side.querySelector('.tc-bot-item-row')).not.toBeNull()
 })
 
-test('suggestions and schedule come before completed items', async () => {
+test('Home opens only questions and suggestions, with completed items last', async () => {
   const { el } = await setup()
-  expect(Array.from(el.querySelectorAll<HTMLElement>('[data-section]'), (section) => section.dataset.section))
-    .toEqual(['items', 'suggestions', 'schedule', 'done', 'runs'])
+  expect(Array.from(el.querySelectorAll<HTMLElement>('[data-section]'), (section) => [
+    section.dataset.section, section.querySelector('button')?.getAttribute('aria-expanded'),
+  ])).toEqual([
+    ['items', 'true'], ['suggestions', 'true'], ['schedule', 'false'], ['runs', 'false'], ['done', 'false'],
+  ])
+})
+
+test('saved open and closed sections override only their own defaults across redraws', async () => {
+  const { app, draw, find } = await setup()
+  const key = 'taskchute-plus.bot-folded.v1'
+  const saved = { schedule: false, suggestions: true }
+  app.loadLocalStorage.mockReturnValue(saved)
+  draw()
+  const toggle = (name: string) => find(`[data-section="${name}"] .bot-section__fold`)
+  expect(app.loadLocalStorage).toHaveBeenCalledWith(key)
+  expect(toggle('schedule').getAttribute('aria-expanded')).toBe('true')
+  expect(toggle('suggestions').getAttribute('aria-expanded')).toBe('false')
+  expect(toggle('done').getAttribute('aria-expanded')).toBe('false')
+  toggle('done').click()
+  expect(app.saveLocalStorage).toHaveBeenCalledWith(key, { ...saved, done: false })
+  app.loadLocalStorage.mockReturnValue(app.saveLocalStorage.mock.calls[0][1])
+  draw()
+  expect(toggle('done').getAttribute('aria-expanded')).toBe('true')
+})
+
+test('each toggle keeps its count immediately before its arrow when open and closed', async () => {
+  const { el, store, itemId, find } = await setup()
+  const buttons = el.querySelectorAll<HTMLButtonElement>('.bot-section__fold')
+  for (const [index, button] of Array.from(buttons).entries()) {
+    for (const expanded of [index < 2, index >= 2]) {
+      expect(button.getAttribute('aria-expanded')).toBe(String(expanded))
+      const arrow = button.querySelector('[data-icon="chevron-down"]')
+      expect(arrow?.previousElementSibling?.textContent).toBe(String([1, 0, 2, 0, 0][index]))
+      button.click()
+    }
+  }
+  expect(find('[data-section="items"] .tc-section-heading__badge').textContent).toBe('1')
+  await store.answer(itemId, 'Yes')
+  expect(find('[data-section="items"] .tc-section-heading__count').textContent).toBe('0')
+  expect(el.querySelector('.tc-section-heading__badge')).toBeNull()
+})
+
+test('only a failed latest run marks the folded heading with an accessible warning', async () => {
+  const { store, find } = await setup()
+  const [bot] = store.bots
+  const heading = () => find('[data-section="runs"] .bot-section__fold')
+  const warning = () => heading().querySelector('[role="img"][aria-label="Failed"]')
+  expect(warning()).toBeNull()
+  const id = await store.addRun(bot, { kind: 'patrol', status: 'failed', skipped: null })
+  expect(warning()?.getAttribute('data-icon')).toBe('circle-x')
+  expect(heading().getAttribute('aria-expanded')).toBe('false')
+  for (const status of ['running', 'skipped', 'done'] as const) {
+    await store.endRun(bot, id, { status, text: '' })
+    expect(warning()).toBeNull()
+  }
+})
+
+test('the goal menu and add schedule button leave their sections open and closed respectively', async () => {
+  const { app, find } = await setup(() => [{ name: 'Course', path: 'course' }])
+  const open = jest.spyOn(BotJobModal.prototype, 'open').mockImplementation(() => undefined)
+  try {
+    find('.bot-goal').click()
+    find('.bot-schedule__add').click()
+    expect(open).toHaveBeenCalledTimes(1)
+    expect(app.saveLocalStorage).not.toHaveBeenCalled()
+    expect(find('[data-section="items"] .bot-section__fold').getAttribute('aria-expanded')).toBe('true')
+    expect(find('[data-section="schedule"] .bot-section__fold').getAttribute('aria-expanded')).toBe('false')
+  } finally {
+    open.mockRestore()
+  }
 })
 
 test('the Japanese schedule heading is shorter than the default note name', async () => {
   setObsidianLanguage('ja')
   try {
     const { find } = await setup()
-    expect(find('[data-section="schedule"] .bot-section__fold').textContent).toBe('予定')
+    expect(find('[data-section="schedule"] .bot-section__fold > span:first-child').textContent).toBe('予定')
     expect(t('bot.schedule.title')).toBe('スケジュール')
   } finally {
     setObsidianLanguage('en')
@@ -166,6 +240,7 @@ test('option, completed history, and free follow-up use the same item', async ()
   expect(el.textContent).toContain('Understood.')
   find('.tc-bot-item-card__back').click()
   expect(row().closest('[data-section]')?.getAttribute('data-section')).toBe('done')
+  find('[data-section="done"] .bot-section__fold').click()
   row().click()
   expect(Array.from(el.querySelectorAll('.tc-bot-item-card__turn-text'), (node) => node.textContent)).toEqual(['Yes', 'Understood.'])
   input().value = 'After lunch'

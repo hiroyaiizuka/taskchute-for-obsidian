@@ -81,6 +81,7 @@ test("a text a Bot was asked for is read from its run, and a folded part stays f
   await botView(page).locator('[data-tab="home"]').click()
   await expect(suggestions.locator(".bot-section__body")).toBeHidden()
 
+  await botView(page).locator('[data-section="runs"] .bot-section__fold').click()
   await run.getByRole("button", { name: "Read" }).click()
   await expect(page.locator(".workspace-leaf.mod-active")).toContainText("Two things were done.")
 

@@ -62,6 +62,8 @@
    property uses it. So every token built out of a core variable is declared
    here, on the same element that publishes them. */
 body {
+  --tc-waiting-color: color-mix(in srgb, var(--color-orange) 70%, var(--text-normal));
+
   /* Shared modal metrics. `--tc-modal-gutter` is the inset every plugin dialog
      uses for its content and for Obsidian's floating close button, so the two
      line up.
@@ -14682,7 +14684,7 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
 }
 
 .bot-view__content.is-home.has-sections {
-  gap: 14px;
+  gap: 0;
   padding: 0 12px;
 }
 
@@ -14705,56 +14707,94 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   --bot-row-height: var(--input-height);
 }
 
-.bot-section.is-folded > .bot-section__body,
-.bot-section:not(.is-folded) .bot-section__count {
+.bot-section + .bot-section,
+.bot-runner + .bot-section {
+  margin-top: 12px;
+}
+
+.bot-section.is-folded + .bot-section {
+  margin-top: 4px;
+}
+
+.bot-section.is-folded > .bot-section__body {
   display: none;
 }
 
-.bot-section__title > button.bot-section__fold {
-  --taskchute-icon-size: 12px;
-
+.tc-section-heading {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
   gap: 7px;
-  height: 28px;
-  padding: 0;
-  background: transparent;
-  box-shadow: none;
-  color: inherit;
-  font-size: inherit;
-  font-weight: inherit;
+  min-height: 30px;
+  list-style: none;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-semibold);
+  line-height: 1;
 }
 
-.bot-section__fold > .taskchute-icon {
+.is-mobile .tc-section-heading {
+  min-height: var(--input-height);
+}
+
+body:not(.is-mobile) .tc-section-heading {
+  font-size: max(var(--font-ui-smaller), calc(var(--font-text-size) * 12 / 16));
+}
+
+.tc-section-heading__count {
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-normal);
+}
+
+.tc-section-heading__badge {
+  padding: 0 7px;
+  border-radius: 9px;
+  background: var(--tc-waiting-color);
+  color: var(--background-primary);
+  font-size: 11px;
+  line-height: 17px;
+}
+
+.tc-section-heading__failure {
+  --taskchute-icon-size: 15px;
+
+  color: var(--text-error);
+}
+
+.tc-section-heading__arrow {
+  --taskchute-icon-size: 12px;
+
   transition: transform 100ms ease;
 }
 
-.bot-section.is-folded .bot-section__fold > .taskchute-icon {
+.tc-section-heading[aria-expanded="false"] > .tc-section-heading__arrow,
+details:not([open]) > summary.tc-section-heading > .tc-section-heading__arrow {
   transform: rotate(-90deg);
 }
 
+.bot-section__title > button.bot-section__fold {
+  width: 100%;
+  height: auto;
+  padding: 0 8px;
+  background: transparent;
+  box-shadow: none;
+}
+
 @media (hover: hover) {
-  body:not(.is-mobile) .bot-section:not(.is-folded) .bot-section__head:not(:hover) .bot-section__fold:not(:focus-visible) > .taskchute-icon,
   body:not(.is-mobile) .bot-row:not(:hover):not(:focus-within) > .clickable-icon {
     opacity: 0;
   }
-}
-
-.bot-section__head > .bot-schedule__add {
-  margin-inline-start: auto;
 }
 
 .bot-section__head {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0 7px;
-  min-height: 28px;
-  padding-inline-start: 8px;
 }
 
 .bot-section__head > .bot-section__title {
   display: flex;
-  font-size: var(--font-ui-smaller);
-  line-height: 1;
+  flex: 1 0 auto;
 }
 
 .bot-section__head .clickable-icon,
@@ -14822,20 +14862,6 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
 
 .bot-section__none {
   color: var(--text-muted);
-}
-
-.bot-section__count {
-  color: var(--text-muted);
-  font-size: var(--font-ui-smaller);
-}
-
-.bot-section__badge {
-  padding: 0 7px;
-  border-radius: 9px;
-  background: var(--interactive-accent);
-  color: var(--text-on-accent);
-  font-size: 11px;
-  line-height: 17px;
 }
 
 .bot-goal__name {
@@ -15003,10 +15029,6 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
 .bot-row__when.is-wrong,
 .bot-row > span[data-icon="triangle-alert"] {
   color: var(--text-error);
-}
-
-body:not(.is-mobile) .bot-section__head > .bot-section__title {
-  font-size: max(var(--font-ui-smaller), calc(var(--font-text-size) * 12 / 16));
 }
 
 body:not(.is-mobile) .bot-view__side :is(span.bot-section__title, .bot-card__title, .bot-suggestion__title, .bot-row__name) {
@@ -15333,7 +15355,10 @@ body:not(.is-mobile) .bot-view__side :is(.bot-row__reason, .bot-row__when, .bot-
   color: var(--text-muted);
 }
 
-.tc-bot-item-row.is-needs_you > .tc-bot-item-row__kind,
+.tc-bot-item-row.is-needs_you > .tc-bot-item-row__kind {
+  color: var(--tc-waiting-color);
+}
+
 .tc-bot-item-row.is-in_progress > .tc-bot-item-row__kind {
   color: var(--interactive-accent);
 }

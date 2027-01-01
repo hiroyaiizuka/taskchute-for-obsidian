@@ -1,5 +1,6 @@
 import { Menu, Notice, Platform, type App } from 'obsidian'
 import { t } from '@/i18n'
+import { drawSectionHeading } from '@/ui/components/sectionHeading'
 import { createIconSpan } from '@/ui/icons'
 import { iconButton, textButton } from '@/features/ai-task/ui/chat/chatDom'
 import { openMenuAt } from '@/features/ai-task/ui/chat/chatPicker'
@@ -114,8 +115,8 @@ export class BotHome {
     this.drawItems(bot, now)
     this.drawSuggestions(bot, now)
     this.drawSchedule(bot)
-    this.drawDoneItems(bot, now)
     this.drawRuns(bot, now)
+    this.drawDoneItems(bot, now)
 
     if (focusedRowId) this.focusRow(focusedRowId)
   }
@@ -146,24 +147,19 @@ export class BotHome {
     if (this.el.ownerDocument.activeElement !== row) this.el.focus({ preventScroll: true })
   }
 
-  /** Folded, only its heading is left, with what is counted there. */
-  private section(name: Section, title: string, count: number): { head: HTMLElement; body: HTMLElement } {
+  private section(name: Section, title: string, count: number, failed = false): { head: HTMLElement; body: HTMLElement } {
     const { app } = this.host
     const folded = (app.loadLocalStorage(FOLDED_STORAGE_KEY) ?? {}) as Partial<Record<Section, boolean>>
-    const isFolded = folded[name] === true
+    const isFolded = folded[name] ?? (name === 'schedule' || name === 'runs' || name === 'done')
     const section = this.el.createDiv({ cls: `bot-section${isFolded ? ' is-folded' : ''}`, attr: { 'data-section': name } })
     const head = section.createDiv({ cls: 'bot-section__head' })
     const button = head.createEl('h3', { cls: 'bot-section__title' }).createEl('button', {
       cls: 'bot-section__fold',
       attr: { type: 'button', 'aria-expanded': String(!isFolded) },
     })
-    button.createSpan({ text: title })
-    if (name === 'items' && count > 0) button.createSpan({ cls: 'bot-section__badge', text: String(count) })
-    if (name !== 'items') head.createSpan({ cls: 'bot-section__count', text: String(count) })
-    createIconSpan(button, 'chevron-down')
+    drawSectionHeading(button, { title, count, waiting: name === 'items', failed })
     button.addEventListener('click', () => {
-      const isNowFolded = !section.hasClass('is-folded')
-      section.toggleClass('is-folded', isNowFolded)
+      const isNowFolded = section.classList.toggle('is-folded')
       button.setAttr('aria-expanded', String(!isNowFolded))
       const saved = (app.loadLocalStorage(FOLDED_STORAGE_KEY) ?? {}) as Partial<Record<Section, boolean>>
       app.saveLocalStorage(FOLDED_STORAGE_KEY, { ...saved, [name]: isNowFolded })
@@ -402,7 +398,7 @@ export class BotHome {
   private drawRuns(bot: Bot, now: Date): void {
     const { store } = this.host
     const [run] = store.runs(bot.id)
-    const { body } = this.section('runs', t('bot.runs', 'Last run'), run ? 1 : 0)
+    const { body } = this.section('runs', t('bot.runs', 'Last run'), run ? 1 : 0, run?.status === 'failed')
     if (!run) {
       this.none(body)
       return
