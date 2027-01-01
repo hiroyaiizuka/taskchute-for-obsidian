@@ -2011,10 +2011,24 @@ export class AiTaskManager {
     return run?.resumedChat === true && !run.hasOwnTimer
   }
 
-  /** The session mapping can change. Verify the exact card captured at resume. */
+  /** Verify the conversation independently of which run owns the timer. */
   isResumedFromThread(runId: string, chat: ChatConversation, thread: ChatThread): boolean {
-    return this.isResumedChat(runId) && this.runs.get(runId)?.chat === chat &&
-      this.resumedOrigins.get(chat)?.thread === thread
+    const run = this.runs.get(runId)
+    if (!run || run.chat !== chat) return false
+    const { record } = run
+    if (!run.exited) {
+      const past = this.resumedOrigins.get(chat)
+      if (!run.resumedChat || past?.thread !== thread) return false
+      return !past.file || !record.taskPath || (this.deps.app.vault.getAbstractFileByPath?.(record.taskPath) === past.file &&
+        this.readTaskId(past.file) === record.taskId)
+    }
+
+    // Reload loses the live card reference. Check both persisted records and the task note.
+    return record.status === 'interrupted' && !record.viewClosed && chat.phase.kind === 'ended' &&
+      !!thread.task && record.taskPath === thread.task && record.host === thread.host &&
+      record.sessionId === thread.sessionId && this.deps.chatThreads?.find(record.host, record.sessionId) === thread &&
+      this.deps.sessionState?.matchesRun?.(record) === true &&
+      this.original({ ...this.ownerOf(run), runId: thread.id, tabId: thread.id, project: thread.project })
   }
 
   canPlayWithPastChats(app: App, path: string, name: string, options: { close?: boolean; earlier?: string } = {}): boolean {

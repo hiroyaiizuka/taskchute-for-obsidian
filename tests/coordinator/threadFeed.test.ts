@@ -518,7 +518,8 @@ test.each(['released', 'retained', 'foreign', 'replacement'] as const)('a resume
   expect((await answer).outcome).toBe('selected')
 })
 
-test.each(['recover timer', 'during follow-up', 'after reply', 'different task', 'different task id'] as const)(
+test.each(['recover timer', 'during follow-up', 'after reply', 'different task', 'different task id',
+  'no saved run', 'no saved thread', 'other run', 'replaced card', 'missing note', 'replaced live task'] as const)(
   'a restarted task keeps the original chat without granting control over its timer: %s', async state => {
     const file = files.add(task, '')
     const marks = new ThreadMarkStore(files.app.vault, () => chats, files.paths.ensureFolderExists)
@@ -543,7 +544,7 @@ test.each(['recover timer', 'during follow-up', 'after reply', 'different task',
     world.processes[0].reply()
     await world.pass(300)
     const session = first.sessionId!
-    const recoveringTimer = state === 'recover timer'
+    const recoveringTimer = state === 'recover timer' || state === 'replaced card' || state === 'replaced live task'
     if (recoveringTimer) {
       world.reload()
       manager = connect()
@@ -584,6 +585,19 @@ test.each(['recover timer', 'during follow-up', 'after reply', 'different task',
       expect(manager.getConversation(run.id)!.items).toContainEqual(expect.objectContaining({ kind: 'user', text: 'Follow-up' }))
       if (state === 'different task') manager.getRun(run.id)!.taskPath = 'Tasks/Other.md'
       if (state === 'different task id') manager.getRun(run.id)!.taskId = 'tc-task-2'
+      if (state === 'no saved run') manager['deps'].sessionState!.matchesRun = undefined
+      if (state === 'no saved thread') manager['deps'].sessionState!.matchesThread = () => false
+      if (state === 'missing note') await files.app.fileManager.trashFile(file)
+      if (state === 'other run') {
+        const [restored] = manager.getRuns()
+        jest.spyOn(manager, 'getRuns').mockReturnValue([restored, { ...restored, id: 'ai-run-2-2' }])
+      }
+    } else if (state === 'replaced card') {
+      const threads = manager.getChatThreads()!
+      jest.spyOn(threads, 'find').mockReturnValue({ ...threads.find(host, session)! })
+    } else if (state === 'replaced live task') {
+      await files.app.fileManager.trashFile(file)
+      files.add(task, '')
     }
     const halt = jest.spyOn(manager, 'stopRun')
     const stopTimer = jest.fn()
@@ -607,7 +621,7 @@ test.each(['recover timer', 'during follow-up', 'after reply', 'different task',
     const text = items?.some(item => item.kind === 'user' && item.text === 'Follow-up')
     expect(world.processes).toHaveLength(2)
     expect(agent.messages).toEqual(['Follow-up'])
-    if (state === 'different task' || state === 'different task id') {
+    if (state !== 'recover timer' && state !== 'during follow-up' && state !== 'after reply') {
       expect(items).toBeUndefined()
       expect(pin).toBe('unverified')
       expect(pinned).toBe(false)

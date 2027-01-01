@@ -141,6 +141,8 @@ export function bindActions(
       await marks.setPinned(id, at)
       return (await marks.read(id)).pinnedAt === (at ?? undefined) ? 'saved' : 'failed'
     }
+    // A completion mark from before a follow-up cannot settle its interrupted timer.
+    if (task && run?.status === 'interrupted') return 'unverified'
     const group = groupOf(row)
     if (group === 'waiting' || group === 'closed') return 'stale'
     const completed = Math.max(row.completedAt ?? -1, row.closedAt ?? -1) >= startedAt
@@ -202,7 +204,7 @@ export function bindActions(
       if (ACTIVE_STATUSES.has(run.status) || chat.phase.kind !== 'ended' || held()) return 'unverified'
     } else if (task && !completed) {
       // A reply status or an interrupted session says nothing about the end of its timer.
-      if (!run || run.id !== id || run.taskPath !== task || !instanceId || !taskId || run.status === 'interrupted' ||
+      if (!run || run.id !== id || run.taskPath !== task || !instanceId || !taskId ||
           run.endedAt === undefined || !Number.isSafeInteger(run.endedAt) || run.endedAt < startedAt ||
           manager.hasTaskRunLifecycle(task)) return 'unverified'
       const timers = new RunningTasksService(plugin)
