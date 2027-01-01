@@ -120,8 +120,8 @@ test("a Bot uses its tools for what the user asks, once the user allows it", asy
   await enableAiTasks(page, agent.cli)
   await makeBot(page)
   await startChat(page)
-  await expect(chat(page).locator(".ai-chat-mode__trigger")).toHaveText("Auto")
   await chat(page).locator("textarea").fill("Show me my tasks with tco")
+  await expect(chat(page).locator(".ai-chat-mode__trigger")).toHaveText("Auto")
   await chat(page).locator("textarea").press("Enter")
   const card = page.locator(".ai-chat__card", { hasText: "tco list" })
   await expect(card).toBeVisible()
@@ -286,6 +286,7 @@ test("the chat and what waits are side by side, and where it is narrow the rest 
   await expect(botView(page).locator(".tc-bot-item-row")).toHaveCount(1)
   await botView(page).locator(".tc-bot-item-row").click()
   await startChat(page)
+  await chat(page).locator("textarea").fill("Draft for the bot")
   const pickers = chat(page).locator(".ai-chat__pickers")
   await expect(pickers.locator(".ai-chat-mode__trigger")).toHaveText("Auto")
 
