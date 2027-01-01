@@ -799,6 +799,11 @@ export class ChatView extends ItemView {
     const threads = this.manager?.getChatThreads()?.list().filter((known) => known.id === id) ?? []
     if (this.thread && threads.some(t => t.project !== this.thread?.project || t.bot || t.goal)) return
     if (!threads.length) {
+      const starting = this.thread && this.manager?.getConversation(id)
+      if (starting && !starting.sessionId) {
+        if (this.matchesThread(starting)) this.openRun(id)
+        return
+      }
       this.openElsewhere(id)
       return
     }
@@ -3796,7 +3801,16 @@ export class ChatView extends ItemView {
 
   private matchesThread(chat: ChatConversation): boolean {
     if (!this.thread) return true
-    const thread = chat.sessionId && this.manager?.getChatThreads()?.find(chat.host, chat.sessionId)
+    // The project list can show the first prompt before the agent assigns a session.
+    if (!chat.sessionId) {
+      const run = this.manager?.getRun(this.thread.id)
+      const origin = run?.origin
+      return !!run && run.id === this.thread.id && run.mode === 'chat' && LIVE.has(run.status) &&
+        !run.sessionId && run.host === chat.host && this.manager?.getConversation(run.id) === chat &&
+        origin?.project === this.thread.project && origin.bot === undefined && origin.goal === undefined &&
+        origin.role !== 'coordinator' && openViews.has(this)
+    }
+    const thread = this.manager?.getChatThreads()?.find(chat.host, chat.sessionId)
     return !!thread && thread.id === this.thread.id && thread.project === this.thread.project &&
       thread.sessionId === chat.sessionId && thread.host === chat.host &&
       !thread.bot && !thread.goal && thread.role !== 'coordinator' && openViews.has(this)

@@ -462,3 +462,43 @@ test.each(['answer', 'cancel'])('the thread shows progress again after question 
   expect(input.placeholder).toBe('Sent when Claude is done')
   await view.onClose()
 })
+
+test.each(['read', 'draft', 'send'])('a fresh project thread stays open before and after session assignment: %s', async action => {
+  const { FakeAcpClient } = await import('@tests/features/ai-task/chat/fakeAcpClient')
+  const { view, main } = await openCenter()
+  let ready!: () => void
+  jest.spyOn(FakeAcpClient.prototype, 'start').mockImplementationOnce(function (this: InstanceType<typeof FakeAcpClient>) {
+    return new Promise<void>(resolve => { ready = () => { this.isRunning = true; resolve() } })
+  })
+  const record = await world.manager!.startAgentSession({
+    project, host: 'claude', name: 'Fresh', cwd: '/vault', prompt: 'Begin',
+  })
+  await world.pass(300)
+  const row = Array.from(main.querySelectorAll<HTMLButtonElement>('.tc-threads__open'))
+    .find(button => button.textContent?.includes('Fresh'))!
+  row.click()
+  await world.pass(500)
+  const slot = main.querySelector('.tc-threads__slot')!
+  expect(record.sessionId).toBeUndefined()
+  expect(slot.textContent).toContain('Begin')
+  const input = slot.querySelector('textarea')!
+  expect(input.disabled).toBe(false)
+  if (action !== 'read') {
+    input.value = 'Follow up'
+    input.dispatchEvent(new Event('input'))
+    if (action === 'send') input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  }
+  expect(world.processes[0].messages).toEqual([])
+  ready()
+  await world.pass(600)
+  expect(record.sessionId).toBeTruthy()
+  expect(world.processes[0].messages).toEqual(['Begin'])
+  world.processes[0].reply()
+  await world.pass(1000)
+  expect(main.querySelector('.tc-threads__slot textarea')).toBe(input)
+  expect(input.value).toBe(action === 'draft' ? 'Follow up' : '')
+  expect(slot.textContent).toContain('Reply 1')
+  expect(world.processes).toHaveLength(1)
+  expect(world.processes[0].messages).toEqual(action === 'send' ? ['Begin', 'Follow up'] : ['Begin'])
+  await view.onClose()
+})

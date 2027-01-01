@@ -599,3 +599,27 @@ test('sharing a non-task connection after the first pane closes does not start a
   expect(manager.getRun(second['chatTab']!.runId!)?.taskPath).toBe('')
   expect(w.processes.flatMap(agent => agent.messages)).toEqual(['plain reply'])
 })
+
+test.each(['other project', 'bot', 'goal', 'coordinator'])('a fresh run for %s cannot open as the fixed project thread', async kind => {
+  let ready!: () => void
+  jest.spyOn(FakeAcpClient.prototype, 'start').mockImplementationOnce(function (this: FakeAcpClient) {
+    return new Promise<void>(resolve => { ready = () => { this.isRunning = true; resolve() } })
+  })
+  const project = 'Projects/Test.md'
+  const run = await w.manager!.startAgentSession({ project, host: 'claude', name: 'Fresh', cwd: '/vault', prompt: 'Private' })
+  await w.pass(300)
+  Object.assign(run.origin!, kind === 'other project' ? { project: 'Other.md' }
+    : kind === 'coordinator' ? { role: 'coordinator' } : { [kind]: 'Elsewhere' })
+  const host = w['host']()
+  const view = new ChatView({ app: host.app } as unknown as WorkspaceLeaf, host, undefined, {
+    id: run.id, project, permission: jest.fn(),
+  })
+  views.push(view)
+  document.body.append(view.containerEl)
+  await view.onOpen()
+  await w.pass(300)
+  expect(run.sessionId).toBeUndefined()
+  expect(view.contentEl.textContent).not.toContain('Private')
+  expect(view.contentEl.querySelector('textarea')).toBeNull()
+  ready()
+})
