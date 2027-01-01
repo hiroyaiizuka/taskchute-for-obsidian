@@ -171,7 +171,7 @@ function device(s: State) {
       if (details.length) await setImmediate()
       const texts = (el: Element, css: string) => Array.from(el.querySelectorAll(css), node => node.textContent)
       return {
-        draft: input.value, sent: texts(root, '.ai-chat__messages .ai-chat__user-text'),
+        draft: input.value, sent: texts(root, '.ai-chat__messages .ai-chat__user-text, .ai-chat__queued-text'),
         previous: details.map(el => texts(el, 'pre').sort()).filter(group => group.length).sort(),
       }
     }
@@ -400,9 +400,9 @@ test.each([
   d.notify(path(s, 'A'), path(s, 'B'))
   const ui = await d.open('B')
   const live = links(d.app).filter(l => !l.deleted && l.path === path(s, 'B'))
-  expect({ ...await ui.read(), blocked: ui.input.readOnly || ui.send.disabled, live: live.length, sentToAI: d.deliveries })
+  expect({ ...await ui.read(), readOnly: ui.input.readOnly, sendDisabled: ui.send.disabled, live: live.length, sentToAI: d.deliveries })
     .toEqual({ draft: a === 'draft' ? 'A1' : '', sent: a === 'sent' ? ['A1'] : [],
-      previous: [['B2']], blocked: false, live: 1, sentToAI: [] })
+      previous: [['B2']], readOnly: false, sendDisabled: a === 'sent', live: 1, sentToAI: [] })
   ui.dispose()
 })
 
@@ -435,7 +435,8 @@ test.each([...folderRenames, 'notesOnly' as const].flatMap(order =>
   await step(s, 'restart')
   const reopened = device(s)
   const next = await reopened.open('B')
-  expect(next.input.readOnly || next.send.disabled).toBe(false)
+  expect(next.input.readOnly).toBe(false)
+  expect(next.send.disabled).toBe(state !== 'draft')
   expect(await next.read()).toEqual({
     draft: state === 'draft' ? 'source' : '', sent: state === 'draft' ? [] : ['source'], previous: [['B1']],
   })
@@ -456,12 +457,12 @@ test.each(['rename draft', 'rename sent', 'delete draft'])('review 2: index unav
   const a = await d.open('A')
   const b = rename ? await d.open('B') : undefined
   expect({
-    draft: a.input.value, blocked: a.input.readOnly || a.send.disabled, choice: !!a.button(fresh),
-    moved: b && await b.read(), blockedB: b && (b.input.readOnly || b.send.disabled), sentToAI: d.deliveries,
+    draft: a.input.value, readOnly: a.input.readOnly, sendDisabled: a.send.disabled, choice: !!a.button(fresh),
+    moved: b && await b.read(), readOnlyB: b?.input.readOnly, sendDisabledB: b?.send.disabled, sentToAI: d.deliveries,
   }).toEqual({
-    draft: '', blocked: !rename, choice: !rename,
+    draft: '', readOnly: !rename, sendDisabled: true, choice: !rename,
     moved: rename ? { draft: delivered ? '' : 'A1', sent: delivered ? ['A1'] : [], previous: [] } : undefined,
-    blockedB: rename ? false : undefined, sentToAI: [],
+    readOnlyB: rename ? false : undefined, sendDisabledB: rename ? delivered : undefined, sentToAI: [],
   })
   a.dispose()
   b?.dispose()
@@ -479,8 +480,8 @@ test('1B: reusing the vacated name cannot offer another project’s session or l
   const ui = await d.open('A')
   const offered = ui.button(resume)
   offered?.click()
-  expect({ offered: !!offered, readOnly: ui.input.readOnly, blocked: ui.send.disabled, escape: !!ui.button(fresh) })
-    .toEqual({ offered: false, readOnly: false, blocked: false, escape: false })
+  expect({ offered: !!offered, readOnly: ui.input.readOnly, sendDisabled: ui.send.disabled, escape: !!ui.button(fresh) })
+    .toEqual({ offered: false, readOnly: false, sendDisabled: true, escape: false })
   ui.dispose()
 })
 
@@ -573,7 +574,7 @@ async function inspect(s: State) {
         const next = await probe.open(name)
         next.button(fresh)!.click()
         await setImmediate()
-        check(name + ' new editor', [next.input.readOnly, next.send.disabled], [false, false])
+        check(name + ' new editor', [next.input.readOnly, next.send.disabled], [false, true])
         check(name + ' after new', await next.read(), {
           draft: '', sent: [], previous: archive(p.current ? [p.current, ...p.previous] : p.previous),
         })
@@ -590,7 +591,7 @@ async function inspect(s: State) {
           const recovered = copy(s)
           await step(recovered, 'recoverIndex')
           await inspect(recovered)
-        } else check(name + ' editor', [ui.input.readOnly, ui.send.disabled], [false, false])
+        } else check(name + ' editor', [ui.input.readOnly, ui.send.disabled], [false, !p.current?.draft])
         check(name + ' transcript', await ui.read(), {
           draft: p.current?.draft ?? '', sent: [...p.current?.sent ?? [], ...p.current?.waiting ? [p.current.waiting] : []],
           previous: archive(p.previous),

@@ -1927,7 +1927,7 @@ test.each(['close', 'takeover', 'editing'] as const)('a verified receipt after %
   first.agents[0].say('got it')
   first.agents[0].finish()
   await flush()
-  const waiting = () => Array.from(other.root.querySelectorAll('.ai-chat__end .ai-chat__user-text'), el => el.textContent)
+  const waiting = () => Array.from(other.root.querySelectorAll('.ai-chat__end .ai-chat__queued-text'), el => el.textContent)
   expect(waiting()).toEqual(['still waiting'])
   expect(document.activeElement).toBe(input)
   expect([input.value, input.selectionStart, input.selectionEnd, input.selectionDirection]).toEqual([text, 1, 4, 'backward'])
@@ -3553,5 +3553,58 @@ describe('project composer', () => {
       HTMLElement.prototype.scrollIntoView = scroll
       await view.onClose()
     }
+  })
+})
+
+describe('project queue layout', () => {
+  test('disables an empty send except for a saved image that needs reattaching', async () => {
+    const { root, view, write, mount, open } = await center('claude')
+    const send = (el: HTMLElement) => el.querySelector<HTMLButtonElement>('.ai-chat__send')!
+    expect(send(root).disabled).toBe(true)
+    write('message')
+    expect(send(root).disabled).toBe(false)
+    write('   ')
+    expect(send(root).disabled).toBe(true)
+    await attachImage(root, 'draft.png')
+    expect(send(root).disabled).toBe(false)
+    await view.onClose()
+    const again = await mount()
+    expect(send(again.root).disabled).toBe(false)
+    again.click('Send')
+    expect(again.root.querySelector('[role=alert]')?.textContent).toContain('Attach the image again')
+    expect(open).not.toHaveBeenCalled()
+    await again.view.onClose()
+  })
+
+  test('shows the settings wait and cancel on the affected row, also after a draft edit', async () => {
+    const { root, view, chat, submit, click, write } = await center('claude')
+    jest.spyOn(chat, 'coordinatorSettings').mockReturnValue('pending')
+    submit('check my settings')
+    write('next draft')
+    const row = () => root.querySelector('.ai-chat__queue > .ai-chat__queued')
+    expect(row()?.querySelector('.ai-chat__queued-label')?.textContent).toBe('Applying settings')
+    expect(row()?.querySelector('.ai-chat__queued-text')?.textContent).toBe('check my settings')
+    expect(row()?.textContent).toContain('Cancel')
+    click('Cancel')
+    expect(row()?.querySelector('.ai-chat__queued-label')?.textContent).toBe('Not sent')
+    expect(row()?.textContent).not.toContain('Cancel')
+    expect(chat.sendCoordinator).not.toHaveBeenCalled()
+    await view.onClose()
+  })
+
+  test('keeps delivery status and actions on the right message and wraps the takeover button', async () => {
+    const { root, view, submit, phase, mount } = await center('claude')
+    submit('first')
+    submit('second')
+    phase({ kind: 'idle' })
+    const rows = root.querySelectorAll('.ai-chat__queue > .ai-chat__queued')
+    expect(Array.from(rows, row => Array.from(row.children, el => el.textContent))).toEqual([
+      ['Delivery unconfirmed', 'first', 'Resend', 'Discard'],
+      ['Not sent', 'second', 'Send now', 'Discard'],
+    ])
+    const other = await mount()
+    expect(other.root.querySelector('.ai-chat__queue-send button')?.textContent).toBe('Take over here')
+    await other.view.onClose()
+    await view.onClose()
   })
 })

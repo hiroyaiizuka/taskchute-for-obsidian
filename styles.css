@@ -14901,6 +14901,35 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   min-height: 100%;
 }
 
+/* A project row also holds attachment checks and a cancel action. */
+.project-conversation .ai-chat__queue:not(:empty) {
+  margin-block-start: var(--ai-chat-space);
+}
+
+.project-conversation .ai-chat__queued {
+  flex-wrap: wrap;
+  height: auto;
+  min-height: 34px;
+}
+
+.project-conversation .ai-chat__queued-text {
+  flex-basis: 2.5em;
+}
+
+.project-conversation .ai-chat__queue button {
+  height: auto;
+  min-height: 44px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  body:not(.is-mobile) .project-conversation .ai-chat__queue button {
+    min-height: 24px;
+  }
+}
+
 .bot-view__main.has-threads .bot-view__side {
   flex: 0 0 min(350px, 48%);
   min-width: 0;

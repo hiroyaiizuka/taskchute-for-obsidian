@@ -57,6 +57,7 @@ export class ChatComposer {
   private attachments: ChatAttachment[] = []
   private destroyed = false
   private imageRequest?: symbol
+  private missingImage = false
 
   constructor(
     parent: HTMLElement,
@@ -192,6 +193,7 @@ export class ChatComposer {
 
   /** Restore the saved revision without writing it back or moving an unchanged caret. */
   replaceDraft(draft: ChatDraft): void {
+    this.missingImage = !!draft.hadImages
     if (this.input.value !== draft.text) {
       this.closeMenus()
       this.input.value = draft.text
@@ -264,7 +266,7 @@ export class ChatComposer {
     const label = stops ? t('aiChat.stop', 'Stop') : manual ? t('projectConversation.hold')
       : working ? t('aiChat.sendLater', 'Send later') : t('aiChat.send', 'Send')
     // A manual draft may still have a saved image marker after a reload.
-    const disabled = this.locked || (!stops && (!!this.imageRequest || (!this.options.manualQueue && this.isEmpty)))
+    const disabled = this.locked || (!stops && (!!this.imageRequest || (this.isEmpty && !this.missingImage)))
     if (this.sendButton.getAttribute('aria-label') === label && this.sendButton.disabled === disabled) return
     applyIcon(this.sendButton, stops ? 'square' : 'arrow-up')
     this.sendButton.setAttr('aria-label', label)

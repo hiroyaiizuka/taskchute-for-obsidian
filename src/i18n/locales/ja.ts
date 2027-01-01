@@ -2189,7 +2189,7 @@ export const ja = {
     hold: "待つ文に追加",
     replaceImage: "画像を差し替える",
     imageReplaced: "最後の画像だけを添付しました。1件につき1枚まで送れます。",
-    applying: "AI が設定を反映したか確認しています。",
+    applying: "反映待ち",
     modelUnconfirmed: "選んだモデルの反映を確認できませんでした。モデルを選び直してください。",
     reload: "送信前に設定を確認するため、Obsidian を再読み込みしてください。",
   },
