@@ -494,9 +494,11 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
       else known = false
     }
     for (const option of item.options) {
-      if (option.kind !== 'reject_once' && !(known && option.kind === 'allow_once')) continue
+      const planChoice = active.host === 'claude' && option.kind === 'allow_always' &&
+        ['exit-plan-auto', 'exit-plan-accept-edits', 'exit-plan-bypass'].includes(option.optionId)
+      if (option.kind !== 'reject_once' && !(known && (option.kind === 'allow_once' || planChoice))) continue
       if (!option.optionId.trim() || item.options.filter(o => o.optionId === option.optionId).length !== 1) continue
-      const action = t(option.kind === 'allow_once' ? 'aiChat.permission.allow' : 'aiChat.permission.reject')
+      const action = t(option.kind === 'reject_once' ? 'aiChat.permission.reject' : 'aiChat.permission.allow')
       const detail = permissionText(option, item.options)
       const choice = textButton(card, !detail || detail === action ? action : action + ' · ' + detail, () => {
         if (!run || !view || readOnly || !log.contains(card) || chat !== active || active.phase.kind !== 'working' ||

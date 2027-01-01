@@ -2318,7 +2318,7 @@ export class ChatConversation {
     this.questions.delete(id)
     if (!chosen && outcome.outcome === 'selected' && this.host === 'claude' && this.deps.coordinatorCurrent &&
         this.client === client && this.turn === turn && !signal.aborted && !turn.noContinuation &&
-        options.some(o => o.optionId === outcome.optionId && o.kind === 'allow_once')) {
+        options.some(o => o.optionId === outcome.optionId && o.kind !== 'reject_once' && o.kind !== 'reject_always')) {
       turn.approvedMode = PLAN_APPROVALS.get(outcome.optionId)
       if (!this.coordinatorChoices?.has('mode') && this.options_.some(o => o.category === 'mode' && o.currentValue === 'plan')) {
         this.chooseForCoordinator('mode', 'plan')

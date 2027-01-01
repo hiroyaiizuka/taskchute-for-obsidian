@@ -15024,6 +15024,18 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   outline: none;
 }
 
+/* Use two pixels of each mobile margin without enlarging the visible square. */
+.is-mobile .project-conversation .ai-chat__send[data-icon="square"] {
+  position: relative;
+}
+
+.is-mobile .project-conversation .ai-chat__send[data-icon="square"]::after {
+  position: absolute;
+  inset: 0 -2px;
+  border-radius: inherit;
+  content: "";
+}
+
 /* A project row also holds attachment checks and a cancel action. */
 .project-conversation .ai-chat__queue:not(:empty) {
   margin-block-start: var(--ai-chat-space);
@@ -16180,6 +16192,11 @@ body:not(.is-mobile) .bot-view__side :is(.bot-row__reason, .bot-row__when, .bot-
 @container composer-tools (max-width: 290px) {
   .ai-chat__composer-tools > .ai-chat__icon-button {
     align-self: flex-start;
+  }
+
+  .project-conversation .ai-chat__composer-tools > .ai-chat__icon-button[data-icon="square"] {
+    align-self: flex-end;
+    margin-block-end: var(--size-4-1);
   }
 
   .ai-chat__composer-tools > .ai-chat__send {

@@ -1,4 +1,5 @@
 import { Component, MarkdownRenderer, Notice, TFile, TFolder } from 'obsidian'
+import type { PermissionOption } from '@agentclientprotocol/sdk'
 import { ChatList, type ActiveChat } from '@/features/ai-task/ui/chat/ChatList'
 import { FoldedProjects } from '@/features/ai-task/ui/chat/foldedProjects'
 import { projectMenuActions } from '@/features/project/projectMenuActions'
@@ -3716,19 +3717,30 @@ describe('project settings across turns', () => {
     client.events.onConfig?.(client.configOptions, value)
   }
 
-  async function approvePlan(optionId: string) {
+  async function answerPlan(optionId: string, rejectMapped = false) {
     const screen = await started()
     const { client, root, submit } = screen
     chooseMode(root, 'plan')
     await flush()
     submit('make a plan')
     await flush()
+    const options: PermissionOption[] = [
+      { optionId: 'exit-plan-auto', name: 'Auto', kind: rejectMapped ? 'reject_once' : 'allow_always' },
+      { optionId: 'exit-plan-bypass', name: 'Bypass permissions', kind: 'allow_always' },
+      { optionId: 'exit-plan-default', name: 'Manual', kind: 'allow_once' },
+      { optionId: 'reject', name: 'Keep planning', kind: 'reject_once' },
+    ]
+    if (optionId === 'exit-plan-accept-edits') options[0] = { optionId, name: 'Accept edits', kind: 'allow_always' }
+    if (optionId === 'other') options[0] = { optionId, name: 'Other', kind: 'allow_once' }
     const answer = client.events.onPermission({
       sessionId: 'session-1', toolCall: { toolCallId: 'plan', title: 'ExitPlanMode' },
-      options: [{ optionId, name: 'Approve', kind: 'allow_once' }],
+      options,
     }, new AbortController().signal)
     await flush()
-    root.querySelector<HTMLButtonElement>('.ai-chat__permission button')!.click()
+    const buttons = Array.from(root.querySelectorAll<HTMLButtonElement>('.ai-chat__permission button'))
+    expect(buttons.map(button => button.textContent)).toEqual(options.map(option =>
+      (option.kind === 'reject_once' ? 'Do not allow' : 'Allow') + ' · ' + option.name))
+    buttons[options.findIndex(option => option.optionId === optionId)].click()
     expect(await answer).toEqual({ outcome: 'selected', optionId })
     return screen
   }
@@ -3736,7 +3748,7 @@ describe('project settings across turns', () => {
   test.each([
     ['exit-plan-auto', 'auto'], ['exit-plan-accept-edits', 'acceptEdits'], ['exit-plan-default', 'default'],
   ])('plan card %s sends once with the approved mode', async (id, mode) => {
-    const { client, submit, view, manager } = await approvePlan(id)
+    const { client, submit, view, manager } = await answerPlan(id)
     notifyMode(client, mode)
     client.say('done')
     client.finish()
@@ -3759,9 +3771,9 @@ describe('project settings across turns', () => {
     ['different mode', 'exit-plan-default'], ['full access', 'exit-plan-bypass'],
     ['unknown option', 'other'], ['second change', 'exit-plan-auto'],
     ['after reply', 'exit-plan-auto'], ['after reconnect', 'exit-plan-auto'],
-    ['display mismatch', 'exit-plan-default'],
+    ['display mismatch', 'exit-plan-default'], ['keep planning', 'reject'], ['mapped rejection', 'exit-plan-auto'],
   ])('plan card cannot authorize %s', async (reason, id) => {
-    const { client, agents, root, submit, view, manager } = await approvePlan(id)
+    const { client, agents, root, submit, view, manager } = await answerPlan(id, reason === 'mapped rejection')
     client.say('working')
     if (reason === 'after reconnect') {
       client.die()
