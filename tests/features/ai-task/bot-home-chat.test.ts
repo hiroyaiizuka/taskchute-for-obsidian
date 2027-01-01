@@ -1179,3 +1179,321 @@ test('a carried image attachment still sends when Start fresh returns Home to an
   expect(codex?.messages).toEqual(['For Codex next'])
   expect(codex?.prompts[0]?.some(block => block.type === 'image')).toBe(false)
 })
+
+const notices = () => jest.mocked(Notice).mock.calls.map(([text]) => text)
+const restartedNotice = 'Started a new chat. The previous chat is in history.'
+
+test.each(['replied', 'working', 'reopened', 'reopened past'] as const)(
+  'Cursor Home announces Start fresh once after checking history (%s)',
+  async shape => {
+    let p = await open()
+    await useBotAi('cursor')
+    await send(p, 'Cursor question')
+    if (shape === 'working') {
+      world.processes[0].say('thinking')
+      await pass()
+    } else {
+      world.processes[0].reply()
+      await pass()
+    }
+    if (shape === 'reopened' || shape === 'reopened past') {
+      if (shape === 'reopened past') {
+        world.manager!.stopRun(world.manager!.getRuns()[0].id)
+        await pass()
+      }
+      world.reload()
+      await pass()
+      p = world.pane!
+      await useBotAi('cursor')
+    }
+
+    jest.mocked(Notice).mockClear()
+    restart(p).click()
+    await pass()
+    if (shape === 'working') await answer('Start fresh')
+    expect(notices()).toEqual([restartedNotice])
+    expect(history(p).textContent).toContain('2')
+  },
+)
+
+test('Cursor Home omits the notice when absent from history and never blocks typing, sending, focus, or closing while checking', async () => {
+  const p = await open()
+  await useBotAi('cursor')
+
+  // 1. Missing on disk -> no notice.
+  await send(p, 'Vanished talk')
+  const firstSession = world.processes[0].currentSessionId!
+  world.processes[0].reply()
+  await pass()
+  world.sessions.delete(firstSession)
+  jest.mocked(Notice).mockClear()
+  restart(p).click()
+  await pass()
+  expect(notices()).toEqual([])
+
+  // 2. While botHistory is checking: closing lock is free, focus is already on input, user can type/send, and later notice does not steal focus.
+  await send(p, 'Checked talk')
+  world.processes.at(-1)!.reply()
+  await pass()
+  const sessionHistory = world.manager!.getSessionHistory()!.history
+  let releaseCheck!: () => void
+  const originalCursorChats = sessionHistory.cursorChats.bind(sessionHistory)
+  jest.spyOn(sessionHistory, 'cursorChats').mockImplementationOnce(async (folder, ids) => {
+    await new Promise<void>(resolve => { releaseCheck = resolve })
+    return originalCursorChats(folder, ids)
+  })
+  jest.mocked(Notice).mockClear()
+  restart(p).focus()
+  restart(p).click()
+  await world.settle()
+  expect(p.view['closing'].size).toBe(0)
+  expect(document.activeElement).toBe(p.input)
+  expect(notices()).toEqual([])
+
+  await send(p, 'Sent while checking')
+  world.processes.at(-1)!.reply()
+  await pass()
+  const plus = p.find('.ai-chat__new')!
+  plus.focus()
+  expect(document.activeElement).toBe(plus)
+  releaseCheck()
+  await pass()
+  expect(notices()).toEqual([restartedNotice])
+  expect(document.activeElement).toBe(plus)
+})
+
+test('Cursor Home suppresses stale, failed, timed-out, closed, or Bot-switched history notices', async () => {
+  let p = await open()
+  await useBotAi('cursor')
+  const sessionHistory = () => world.manager!.getSessionHistory()!.history
+
+  // 1. Consecutive Start fresh: older slow check resolves after newer check without duplicating.
+  await send(p, 'First Cursor chat')
+  world.processes.at(-1)!.reply()
+  await pass()
+  const baseCursorChats = sessionHistory().cursorChats.bind(sessionHistory())
+  let releaseFirst!: () => void
+  jest.spyOn(sessionHistory(), 'cursorChats').mockImplementationOnce(async (folder, ids) => {
+    await new Promise<void>(resolve => { releaseFirst = resolve })
+    return baseCursorChats(folder, ids)
+  })
+  jest.mocked(Notice).mockClear()
+  restart(p).click()
+  await world.settle()
+  await send(p, 'Second Cursor chat')
+  world.processes.at(-1)!.reply()
+  await pass()
+  restart(p).click()
+  await pass()
+  expect(notices()).toEqual([restartedNotice])
+  releaseFirst()
+  await pass()
+  expect(notices()).toEqual([restartedNotice])
+
+  // 2. Check fails with error -> no notice, no error toast.
+  await send(p, 'Failing check chat')
+  world.processes.at(-1)!.reply()
+  await pass()
+  jest.spyOn(sessionHistory(), 'cursorChats').mockRejectedValueOnce(new Error('disk offline'))
+  jest.mocked(Notice).mockClear()
+  restart(p).click()
+  await pass()
+  expect(notices()).toEqual([])
+
+  // 3. Check takes too long -> times out quietly even if it resolves later.
+  await send(p, 'Slow check chat')
+  world.processes.at(-1)!.reply()
+  await pass()
+  let releaseSlow!: () => void
+  jest.spyOn(sessionHistory(), 'cursorChats').mockImplementationOnce(async (folder, ids) => {
+    await new Promise<void>(resolve => { releaseSlow = resolve })
+    return baseCursorChats(folder, ids)
+  })
+  jest.mocked(Notice).mockClear()
+  restart(p).click()
+  await world.pass(6_000)
+  releaseSlow()
+  await pass()
+  expect(notices()).toEqual([])
+
+  // 4. Bot changes while waiting -> no notice.
+  await send(p, 'Bot switch chat')
+  world.processes.at(-1)!.reply()
+  await pass()
+  let releaseSwitch!: () => void
+  jest.spyOn(sessionHistory(), 'cursorChats').mockImplementationOnce(async (folder, ids) => {
+    await new Promise<void>(resolve => { releaseSwitch = resolve })
+    return baseCursorChats(folder, ids)
+  })
+  jest.mocked(Notice).mockClear()
+  restart(p).click()
+  await world.settle()
+  world.bot = { ...world.bot, id: 'switched', room: 'Bots/Switched' }
+  releaseSwitch()
+  await pass()
+  expect(notices()).toEqual([])
+
+  // 5. Pane closes while waiting -> no notice.
+  world.closePane()
+  p = await open()
+  await useBotAi('cursor')
+  await send(p, 'Closing pane chat')
+  world.processes.at(-1)!.reply()
+  await pass()
+  let releaseClosed!: () => void
+  const currentHistory = sessionHistory()
+  const currentBase = currentHistory.cursorChats.bind(currentHistory)
+  jest.spyOn(currentHistory, 'cursorChats').mockImplementationOnce(async (folder, ids) => {
+    await new Promise<void>(resolve => { releaseClosed = resolve })
+    return currentBase(folder, ids)
+  })
+  jest.mocked(Notice).mockClear()
+  restart(p).click()
+  await world.settle()
+  world.closePane()
+  releaseClosed()
+  await pass()
+  expect(notices()).toEqual([])
+})
+
+test('a carried draft and image survive an endRun or redraw exception in one place and are sent zero times until Enter', async () => {
+  const p = await open()
+  await send(p, 'Before failure')
+  world.processes[0].reply()
+  await pass()
+
+  write(p, 'Precious draft')
+  await picture(p)
+  await pass()
+  expect(sent()).toEqual(['Before failure'])
+
+  jest.spyOn(p.view['host'], 'stop').mockRejectedValueOnce(new Error('stop failed'))
+  const onlyBot = p.view['onlyBot']!
+  const originalChanged = onlyBot.chatsChanged?.bind(onlyBot)
+  let threw = false
+  onlyBot.chatsChanged = () => {
+    if (!threw) {
+      threw = true
+      throw new Error('redraw failed')
+    }
+    originalChanged?.()
+  }
+
+  restart(p).click()
+  await pass()
+
+  expect(p.view['closing'].size).toBe(0)
+  expect(document.activeElement).toBe(p.input)
+  expect([p.input?.value, images(p)]).toEqual(['Precious draft', 1])
+  expect(sent()).toEqual(['Before failure'])
+
+  // Editing the carried draft warms up the new Home agent but still sends zero prompts.
+  write(p, 'Precious draft edited')
+  await pass()
+  expect(sent()).toEqual(['Before failure'])
+
+  // The previous chat in history holds zero copies of the draft or image.
+  world.processes[0].stop()
+  await pass()
+  await p.fromHistory('Before failure')
+  expect([p.input?.value, images(p)]).toEqual(['', 0])
+
+  await toHome(p)
+  expect([p.input?.value, images(p)]).toEqual(['Precious draft edited', 1])
+  expect(sent()).toEqual(['Before failure'])
+
+  p.input!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
+  await pass()
+  expect(sent()).toEqual(['Before failure', 'Precious draft edited'])
+})
+
+type Draft = { text: string; attachments: readonly { name: string }[] }
+const parts = (draft?: Draft) => [...(draft?.text.split('\n') ?? []), ...(draft?.attachments ?? []).map(item => item.name)].filter(Boolean)
+const held = (p: Pane) => parts(p.view['screen']?.composer.draft)
+/** On screen, and set aside for a chat that is not. */
+const everywhere = (a: Pane, b: Pane) => [...held(a), ...held(b), ...[...a.view['drafts'].values()].flatMap(parts)].sort()
+
+test.each(['the open tabs are not saved', 'leaving the chat throws', 'opening the new Home throws'] as const)(
+  'different drafts in two panes stay in one place each when %s', async fault => {
+    const a = await open()
+    await send(a, 'Before')
+    world.processes[0].reply()
+    await pass()
+    const b = await open()
+    const before = a.shown
+    write(a, 'From A')
+    await picture(a, 'a.png')
+    write(b, 'From B')
+    await picture(b, 'b.png')
+    jest.spyOn(console, 'error').mockImplementation(() => undefined)
+    const storage = world['storage']
+    const save = storage.set.bind(storage)
+    const broken = () => { throw Error('broken') }
+    const fail = jest.spyOn(storage, 'set')
+    if (fault === 'the open tabs are not saved') {
+      fail.mockImplementation((key, value) => key === tabsKey ? broken() : save(key, value))
+    } else if (fault === 'leaving the chat throws') jest.spyOn(a.view as unknown as { leaveChat(): void }, 'leaveChat').mockImplementationOnce(broken)
+    else jest.spyOn(a.view as unknown as { openTab(): void }, 'openTab').mockImplementationOnce(broken)
+    jest.mocked(Notice).mockClear()
+    restart(a).click()
+    await pass()
+
+    const all = ['From A', 'From B', 'a.png', 'b.png']
+    expect(everywhere(a, b)).toEqual(all)
+    expect(sent()).toEqual(['Before'])
+    fail.mockRestore()
+    if (fault === 'the open tabs are not saved') {
+      // Nothing has moved: each pane still has its own, and the button works once there is room.
+      expect([a.shown, b.shown]).toEqual([before, before])
+      expect([held(a), held(b)]).toEqual([['From A', 'a.png'], ['From B', 'b.png']])
+      expect(notices()).toHaveLength(1)
+      expect(notices()).not.toContain(restartedNotice)
+      restart(a).click()
+      await pass()
+    }
+    await toHome(a)
+    await toHome(b)
+    expect(a.shown).not.toBe(before)
+    expect(b.shown).toBe(a.shown)
+    expect(everywhere(a, b)).toEqual(all)
+    const owner = held(a).length ? a : b
+    const other = owner === a ? b : a
+    await other.fromHistory('Before')
+    expect(held(other)).toEqual([])
+    expect(sent()).toEqual(['Before'])
+
+    owner.input!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
+    await pass()
+    expect(sent()).toEqual(['Before', 'From A\nFrom B'])
+    expect(world.processes.at(-1)!.prompts.at(-1)!.filter(block => block.type === 'image')).toHaveLength(2)
+  },
+)
+
+test('drafts wait for the new Home when neither the open tabs nor the previous Home can be saved', async () => {
+  const a = await open()
+  await send(a, 'Before')
+  world.processes[0].reply()
+  await pass()
+  const b = await open()
+  write(a, 'From A')
+  write(b, 'From B')
+  await picture(b, 'b.png')
+  jest.spyOn(console, 'error').mockImplementation(() => undefined)
+  const storage = world['storage']
+  const save = storage.set.bind(storage)
+  let homes = 0
+  const fail = jest.spyOn(storage, 'set').mockImplementation((key, value) => {
+    if (key === tabsKey || (key === homeKey && ++homes > 1)) throw Error('full')
+    return save(key, value)
+  })
+  restart(a).click()
+  await pass()
+  expect(everywhere(a, b)).toEqual(['From A', 'From B', 'b.png'])
+  fail.mockRestore()
+  while (world.pane) world.closePane()
+  const again = await open()
+  await toHome(again)
+  expect(held(again).sort()).toEqual(['From A', 'From B', 'b.png'])
+  expect([...again.view['drafts'].values()].flatMap(parts)).toEqual([])
+  expect(sent()).toEqual(['Before'])
+})
