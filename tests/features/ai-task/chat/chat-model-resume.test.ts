@@ -1256,8 +1256,8 @@ async function checkedPermission(value = fullAccess) {
   jest.spyOn(FakeAcpClient.prototype, 'resumeSession').mockImplementation(async function (this: FakeAcpClient, id) {
     const result = await load.call(this, id)
     this.configOptions.push({
-      id: 'mode', name: 'Mode', type: 'select', category: 'mode', currentValue: 'default',
-      options: ['default', 'auto', 'acceptEdits', fullAccess].map(mode => ({ name: mode, value: mode })),
+      id: 'mode', name: 'Mode', type: 'select', category: 'mode', currentValue: value === 'default' ? 'auto' : 'default',
+      options: ['default', 'plan', 'auto', 'acceptEdits', fullAccess].map(mode => ({ name: mode, value: mode })),
     })
     this.events.onConfig?.(this.configOptions)
     return result
@@ -1516,4 +1516,59 @@ test('an existing Bot tab can restore a returned draft without the in-memory tex
   expect(world.pane!.input!.value).toBe('Waiting question\n/')
   expect(storedBotDraft()).toEqual(saved)
   expect(world.processes.flatMap(agent => agent.messages)).toEqual(['First question'])
+})
+
+describe.each(['plan', 'default', 'auto', 'acceptEdits', fullAccess])('retry with %s', value => {
+  test.each(['restart error', 'model refusal', 'stop', 'model refusal on the new run'])('only full access expires after %s', async reason => {
+    const { pane, resume, set } = await checkedPermission(value)
+    let finish: (() => void) | undefined
+    if (reason === 'restart error') resume.mockRejectedValueOnce(new Error('No restart'))
+    else if (reason === 'model refusal on the new run') {
+      await pick(pane)
+      set.mockRejectedValueOnce(new AcpRequestError(-32602, 'Unavailable'))
+    } else {
+      const wait = new Promise<void>(resolve => { finish = resolve })
+      const preview = world.processes[1]
+      const apply = preview.setConfigOption.bind(preview)
+      preview.setConfigOption = async (id, value) => {
+        await wait
+        if (reason === 'model refusal') throw new AcpRequestError(-32602, 'Unavailable')
+        await apply(id, value)
+      }
+      await pick(pane)
+    }
+    await send(pane, 'Try again')
+    if (reason === 'stop') pane.find('.ai-chat__send[aria-label="Stop"]')!.click()
+    finish?.()
+    await pass()
+    expect(pane.input!.value).toBe('Try again')
+    expect(world.processes.slice(1).flatMap(agent => agent.messages)).toEqual([])
+    const label = permissionButton(pane).textContent
+    set.mockClear()
+    await send(pane, 'Try again')
+    const full = value === fullAccess
+    expect(label).toBe(full ? unconfirmedPermission : value)
+    expect(world.processes.slice(1).flatMap(agent => agent.messages)).toEqual(full ? [] : ['Try again'])
+    expect(set.mock.calls.filter(([id]) => id === 'mode').map(([, mode]) => mode)).toEqual(full ? [] : [value])
+    if (full) expect(pane.input!.value).toBe('Try again')
+    else expect(calls.at(-1)?.split('/').at(-1)).toBe(value)
+  })
+})
+
+test('a newer permission picked in a second pane survives a failed restart', async () => {
+  const { pane, resume } = await checkedPermission()
+  const other = await open()
+  other.view.openRun(pane.view['chatTab']!.runId!)
+  await pass()
+  let fail!: () => void
+  resume.mockImplementationOnce(() => new Promise(resolve => { fail = () => resolve(null) }))
+  await send(pane, 'Use the second choice')
+  await choosePermission(other, 'auto')
+  fail()
+  await pass()
+  expect(pane.input!.value).toBe('Use the second choice')
+  expect(permissionButton(pane).textContent).toBe('auto')
+  await send(pane, 'Use the second choice')
+  expect(world.processes.slice(1).flatMap(agent => agent.messages)).toEqual(['Use the second choice'])
+  expect(calls.at(-1)).toBe('prompt sonnet/low/auto')
 })
