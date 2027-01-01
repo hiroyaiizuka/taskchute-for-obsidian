@@ -27,6 +27,62 @@ const settle = async (): Promise<void> => {
 }
 
 describe('the chats in the vault', () => {
+  test('reload never reads chats from the marks subtree', async () => {
+    const vault = new BotVault()
+    const store = storeOf(vault)
+    const read = jest.spyOn(vault.app.vault, 'read')
+    const add = (path: string, id: string) => vault.add(`${FOLDER}/${path}.json`, JSON.stringify({ version: 1, ...chat({ id }) }))
+    add('marks/one', 'hidden')
+    add('marks', 'marks')
+    add('marks-old/two', 'two')
+    add('archive/marks/three', 'three')
+
+    await store.reload()
+    expect(store.list().map(({ id }) => id).sort()).toEqual(['marks', 'three', 'two'])
+    expect(read).toHaveBeenCalledTimes(3)
+
+    read.mockClear()
+    add('marks/nested/four', 'four')
+    await store.reload()
+    expect(read).not.toHaveBeenCalled()
+  })
+
+  test('watch ignores marks changes and follows the current chat folder', async () => {
+    const vault = new BotVault()
+    let folder = FOLDER
+    const store = new SharedChatStore(vault.app, () => folder, (path) => vault.paths.ensureFolderExists(path))
+    const reload = jest.spyOn(store, 'reload')
+    jest.useFakeTimers()
+    const stop = store.watch()
+    try {
+      await jest.runOnlyPendingTimersAsync()
+      expect(reload).toHaveBeenCalledTimes(1)
+      reload.mockClear()
+
+      const mark = vault.add(`${folder}/marks/one.json`, '{}')
+      vault.write(mark.path, '{"pinnedAt":1}')
+      await vault.app.fileManager.trashFile(mark)
+      const marks = vault.app.vault.getAbstractFileByPath(`${folder}/marks`)
+      if (!marks) throw new Error('Missing marks folder')
+      await vault.app.fileManager.trashFile(marks)
+      await jest.runOnlyPendingTimersAsync()
+      expect(reload).not.toHaveBeenCalled()
+
+      folder = 'Elsewhere/AI/Chats'
+      vault.add(`${FOLDER}/one.json`, '{}')
+      vault.add(`${folder}/marks/nested/two.json`, '{}')
+      await jest.runOnlyPendingTimersAsync()
+      expect(reload).not.toHaveBeenCalled()
+
+      vault.add(`${folder}/marks.json`, JSON.stringify({ version: 1, ...chat({ id: 'marks' }) }))
+      await jest.runOnlyPendingTimersAsync()
+      expect(store.list()).toEqual([chat({ id: 'marks' })])
+    } finally {
+      stop()
+      jest.useRealTimers()
+    }
+  })
+
   test('another device reads what one wrote, the last talked in first', async () => {
     const vault = new BotVault()
     const store = storeOf(vault)
