@@ -678,8 +678,8 @@ function experiment() {
     }
     return { state, trace, count: branch.count, key }
   }
-  function finish(count: number) {
-    console.debug(`Project conversations: ${count} sequences, ${checked.size} distinct snapshots`)
+  function finish(count: number, complete = true) {
+    if (complete) console.debug(`Project conversations: ${count} sequences, ${checked.size} distinct snapshots`)
     if (failed) throw new Error([
       `${count} sequences, ${checked.size} distinct snapshots, ${failed} failed checks`,
       ...failures.values(),
@@ -766,10 +766,9 @@ test.each([
   await inspect(await run('createA', 'writeA', ...steps as Action[]))
 })
 
-test.each(seeds.map(seed => ({ seed })))('all length-four sequences after $seed', async ({ seed }) => {
-  const { advance, finish } = experiment()
+async function splitBranches(seed: Action[], advance: ReturnType<typeof experiment>['advance'], parts: number) {
   let branches: Branch[] = [{ state: await run(...seed), trace: seed, count: 1 }]
-  for (let depth = 1; depth <= 4; depth++) {
+  for (let depth = 1; depth <= 3; depth++) {
     // Unavailable actions leave the state unchanged. Merge only complete, identical snapshots.
     const next = new Map<string, Branch>()
     for (const branch of branches) for (const action of actions) {
@@ -782,8 +781,31 @@ test.each(seeds.map(seed => ({ seed })))('all length-four sequences after $seed'
     branches = [...next.values()]
     expect(branches.reduce((sum, b) => sum + b.count, 0)).toBe(actions.length ** depth)
   }
-  finish(branches.reduce((sum, b) => sum + b.count, 0))
-}, 60000)
+  const boundary = (i: number) => Math.floor(branches.length * i / parts)
+  const groups = Array.from({ length: parts }, (_, i) => branches.slice(boundary(i), boundary(i + 1)))
+  expect(groups.flat()).toEqual(branches)
+  return groups
+}
+
+describe.each(seeds.map(seed => ({ seed })))('all length-four sequences after $seed', ({ seed }) => {
+  const { advance, finish } = experiment()
+  const parts = Array.from({ length: 10 }, (_, i) => i + 1)
+  let groups: Branch[][] | undefined
+  let count = 0
+  let completed = 0
+
+  test.each(parts)('part %i', async part => {
+    // Any part can run first, including when selected alone with -t.
+    groups ??= await splitBranches(seed, advance, parts.length)
+    for (const branch of groups[part - 1]) for (const action of actions) {
+      const result = await advance(branch, action)
+      count += result.count
+    }
+    const complete = ++completed === parts.length
+    if (complete) expect(count).toBe(actions.length ** 4)
+    finish(count, complete)
+  }, 60000)
+})
 
 test('2048 eight-action sequences, seed 310', async () => {
   const { advance, finish } = experiment()
