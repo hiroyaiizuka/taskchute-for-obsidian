@@ -41,6 +41,7 @@ Preconditions: each spec has a home folder of its own, puts the synthetic Claude
 - **Not covered yet: `Past 2 weeks` and `Older`, and more than 50 chats under `Sessions`.** The specs use the `New chat` over the list, the ＋ beside `Projects` and the ＋ beside a goal. The ＋ beside a project is in [Chat with an AI](./ai-chat.md).
 - **Not covered yet: the ⋯ of a project, and the order of the projects.** No spec presses the ⋯ here, drags a name or uses the keys. A pinned project should not move below one that is not, and nothing moves while searching. The order is kept on this device only. Only `tests/project-screen/project-tabs-and-menu.test.ts` and `tests/project-screen/project-order.test.ts` check this.
 - **Not covered yet: a row for text that was not sent.** What it should show is in [Chat with an AI](./ai-chat.md).
+- **Not covered yet: Threads in the project conversation.** See the drawer, group and focus checks in [Project screen](./project-screen.md).
 - **Not covered yet: what stays after Obsidian reloads.** No spec looks at the archive or at folded projects after a reload.
 - **Not covered yet: when something is missing.** No spec opens a chat whose file or folder is gone, runs the command without AI, or presses `Cancel` in the dialog of `Stop and close`.
 - **Not covered yet: the heading `Tasks`.** No spec looks under `All` for the chat of a task without a project or goal.
