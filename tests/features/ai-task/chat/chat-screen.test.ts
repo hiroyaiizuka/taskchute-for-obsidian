@@ -482,7 +482,7 @@ describe('the list', () => {
   const threeHoursAgo = Date.now() - 3 * 3_600_000
   const past = (id: string, over: Partial<AgentSessionListItem> = {}) =>
     ({ id, host: 'claude', title: `Past ${id}`, cwd: '/vault', archived: false, updatedAt: threeHoursAgo, ...over }) as AgentSessionListItem
-  const running: ActiveChat = { runId: 'run', host: 'codex', title: 'Running', snippet: 'on it', startedAt: Date.now(), state: 'waiting', sessionId: 'a', onScreen: true }
+  const running: ActiveChat = { runId: 'run', host: 'codex', title: 'Running', snippet: 'on it', startedAt: Date.now(), state: 'waiting', sessionId: 'a' }
 
   function setUp(items: AgentSessionListItem[], over: Partial<ChatListHost> = {}) {
     const folded = new Set<string>()
@@ -508,8 +508,6 @@ describe('the list', () => {
       openElsewhere: jest.fn(),
       projectName: (path) => path.replace(/^.*\/|\.md$/gu, ''),
       goalName: (path) => path.replace(/^.*\/|\.md$/gu, ''),
-      screenName: () => '📁 Course',
-      create: jest.fn(),
       createIn: jest.fn(),
       createForGoal: jest.fn(),
       chooseProject: jest.fn(),
@@ -536,7 +534,7 @@ describe('the list', () => {
   })
 
   test('a chat of another computer stands among the past ones, and is found by its name', async () => {
-    const elsewhere = { id: 'far', host: 'codex' as const, title: 'Compare the prices', updatedAt: Date.now() - 4 * 3_600_000, onScreen: false }
+    const elsewhere = { id: 'far', host: 'codex' as const, title: 'Compare the prices', updatedAt: Date.now() - 4 * 3_600_000 }
     const { list, titles, host } = setUp([past('b'), past('c', { updatedAt: Date.now() - 5 * 3_600_000 })], { active: () => [], elsewhere: () => [elsewhere] })
     await list.refresh()
     expect(titles()).toEqual(['Past b', 'Compare the prices', 'Past c'])
@@ -569,8 +567,8 @@ describe('the list', () => {
   const course = 'Projects/Course.md'
   const known = () =>
     new Map<string, ChatPlace & { name: string }>([
-      ['claude:b', { name: 'Named by its task', project: course, onScreen: false }],
-      ['claude:c', { name: '', onScreen: true }],
+      ['claude:b', { name: 'Named by its task', project: course }],
+      ['claude:c', { name: '' }],
     ])
 
   const headings = (list: ChatList) =>
@@ -581,10 +579,10 @@ describe('the list', () => {
     const places = () =>
       new Map<string, ChatPlace & { name: string }>([
         ...known(),
-        ['claude:g', { name: '', goal, isTask: true, onScreen: false }],
+        ['claude:g', { name: '', goal, isTask: true }],
         // A project's chat, though it has a goal and is a task's.
-        ['claude:p', { name: '', project: course, goal, isTask: true, onScreen: false }],
-        ['claude:t', { name: '', isTask: true, onScreen: false }],
+        ['claude:p', { name: '', project: course, goal, isTask: true }],
+        ['claude:t', { name: '', isTask: true }],
       ])
     const updatedAt = Date.now() - 3 * 3_600_000
     const { list, titles, host } = setUp(['b', 'c', 'd', 'g', 'p', 't'].map((id) => past(id, { updatedAt })), {
@@ -623,7 +621,8 @@ describe('the list', () => {
   })
 
   test('the one list starts chats without a project even beside a project', async () => {
-    const { list, titles, host } = setUp([past('b'), past('c')], { active: () => [], known })
+    const host = { active: () => [], known, create: jest.fn(), createIn: jest.fn() }
+    const { list, titles } = setUp([past('b'), past('c')], host)
     await list.refresh()
     expect(list.el.querySelector('.ai-chat__list-tabs')).toBeNull()
     expect(titles()).toEqual(['Named by its task', 'Past c'])
@@ -673,14 +672,12 @@ describe('the list', () => {
   })
 
   test('a waiting chat off screen marks its hidden kind without a second tab bar', async () => {
-    let onScreen = false
-    const { list } = setUp([past('b')], { active: () => [{ ...running, onScreen }], known })
+    const { list } = setUp([past('b')], { known })
     await list.refresh()
     expect(list.el.querySelector('.ai-chat__badge')).toBeNull()
     expect(visible(list)).toEqual(['projects'])
     expect(kind(list, 'sessions').getAttribute('aria-label')).toContain('Needs you')
     expect(kind(list, 'sessions').querySelector('.ai-chat__kind-mark')?.textContent).toBe('?')
-    onScreen = true
     list.render()
     expect(visible(list)).toEqual(['projects'])
     kind(list, 'sessions').click()
@@ -692,7 +689,7 @@ describe('the list', () => {
     let shown = 'b'
     const { list, titles } = setUp([past('b'), past('c')], {
       active: () => [],
-      known: () => new Map(['b', 'c', 'x'].map((id) => [`claude:${id}`, { name: '', onScreen: id === shown }])),
+      known: () => new Map([[`claude:${shown}`, { name: '' }]]),
     })
     await list.refresh()
     expect(titles()).toEqual(['Past b', 'Past c'])
@@ -721,7 +718,7 @@ describe('the list', () => {
       known,
       active: () => [{ ...running, goal: 'Goal.md' }],
       selected: () => selected,
-      elsewhere: () => [{ id: 'far', isTask: true, onScreen: false, updatedAt: threeHoursAgo, title: 'Task', host: 'codex' }],
+      elsewhere: () => [{ id: 'far', isTask: true, updatedAt: threeHoursAgo, title: 'Task', host: 'codex' }],
     })
     await list.refresh()
     expect(visible(list)).toEqual(['projects'])
@@ -1017,7 +1014,7 @@ describe('the list', () => {
     let selected: ReturnType<ChatListHost['selected']> = { sessionId: 'p' }
     const { list } = setUp([past('p')], {
       active: () => [running, { ...running, runId: 'w', state: 'working' }, { ...running, runId: 'i', state: 'interrupted' }],
-      elsewhere: () => [{ id: 'far', host: 'codex', title: 'Far', updatedAt: threeHoursAgo, onScreen: false }],
+      elsewhere: () => [{ id: 'far', host: 'codex', title: 'Far', updatedAt: threeHoursAgo }],
       selected: () => selected,
     })
     await list.refresh()
@@ -1292,5 +1289,93 @@ describe('the list', () => {
     expect(row.scrollIntoView).toHaveBeenCalledTimes(action === 'scroll after clearing' ? 0 : 1)
     expect(row.closest('.is-folded')).toBeNull()
     expect(host.folded.has(course)).toBe(true)
+  })
+
+  test.each([
+    ['en', 'Projects · Needs you: 1 · Interrupted: 1 · Working: 2'],
+    ['ja', 'プロジェクト · 返事待ち 1件 · 中断 1件 · 作業中 2件'],
+  ])('the kind labels count chats in %s without repeating the symbols', async (locale, expected) => {
+    const { getLanguage } = await import('obsidian')
+    const { initializeLocaleManager } = await import('@/i18n')
+    jest.mocked(getLanguage).mockReturnValueOnce(locale)
+    initializeLocaleManager()
+    try {
+      const active = (['working', 'waiting', 'working', 'interrupted'] as const).map((state, id): ActiveChat => ({
+        ...running, runId: String(id), project: course, state,
+      }))
+      const { list } = setUp([], { active: () => active })
+      await list.refresh()
+      const projects = list.el.querySelector('[data-kind="projects"]')!
+      expect(projects.getAttribute('aria-label')).toBe(expected)
+      expect(projects.getAttribute('title')).toBe(expected)
+      expect(projects.querySelector('.ai-chat__kind-mark')?.textContent).toBe('?!…')
+    } finally {
+      initializeLocaleManager()
+    }
+  })
+
+  test('a new goal does not displace the project list shown after archiving the last session', async () => {
+    const active: ActiveChat[] = []
+    const { list } = setUp([past('b'), past('s')], { active: () => active, known })
+    await list.refresh()
+    kind(list, 'sessions').click()
+    list.el.querySelector<HTMLElement>('[data-session="s"] button')!.click()
+    expect(visible(list)).toEqual(['projects'])
+    const rows = scroller(list)
+    rows.scrollTop = 400
+    rows.dispatchEvent(new Event('scroll'))
+    active.push({ ...running, goal: 'Goals/Ship.md' })
+    list.render()
+    expect([visible(list), rows.scrollTop]).toEqual([['projects'], 400])
+  })
+
+  test.each([
+    ['first page', 10, []],
+    ['second page', 80, [50]],
+    ['third page', 130, [50, 100]],
+    ['manual scroll', 130, [50]],
+    ['removed', 130, [50, 100, 150]],
+  ] as const)('clearing a search reads only up to the opened session: %s', async (action, hit, cursors) => {
+    const items = Array.from({ length: 200 }, (_, index) => past(String(index + 1)))
+    const requested: number[] = []
+    const read = pause()
+    const page = async ({ cursor = 0, query, limit = 50 }: AgentSessionPageRequest) => {
+      if (query) return { items: [items[hit - 1]], nextCursor: null }
+      if (cursor) {
+        requested.push(cursor)
+        await read.pending
+      }
+      const end = cursor + limit
+      return { items: items.slice(cursor, end), nextCursor: end < items.length ? end : null }
+    }
+    const selected: ReturnType<ChatListHost['selected']> = {}
+    const history = { page, refresh: async () => {}, prepareSearch: async () => {} }
+    const { list } = setUp([], {
+      active: () => [],
+      selected: () => selected,
+      openPast: item => { selected.sessionId = item.id },
+      history: () => ({ history: history as unknown as AgentSessionHistory, folder: '/vault' }),
+    })
+    const rows = scroller(list)
+    Object.defineProperties(rows, { clientHeight: { value: 300 }, scrollHeight: { value: 1500 } })
+    const input = list.el.querySelector('input')!
+    input.value = 'needle'
+    await list.refresh()
+    list.el.querySelector<HTMLElement>('[data-session] .ai-chat__row-self')!.click()
+    list.render()
+    if (action === 'removed') items.splice(hit - 1, 1)
+    input.value = ''
+    await list.refresh()
+    if (action === 'manual scroll') {
+      rows.scrollTop = 240
+      rows.dispatchEvent(new Event('scroll'))
+    }
+    read.resume()
+    await flush()
+    list.render()
+    expect(requested).toEqual(cursors)
+    expect(rows.scrollTop).toBe(action === 'manual scroll' ? 240 : 0)
+    const opened = rows.querySelector('.ai-chat__row-self.is-active')?.closest<HTMLElement>('[data-session]')
+    expect(opened?.dataset.session).toBe(action === 'removed' || action === 'manual scroll' ? undefined : String(hit))
   })
 })

@@ -1941,6 +1941,7 @@ export const en = {
     createProject: "Create a new project",
     emptyScreen: "“{name}” has no chats yet.",
     waiting: "Needs you",
+    stateCount: "{state}: {count}",
     passed: "Given to the AI",
     noInstructions: "No instructions yet",
     writeInstructions: "Write",
