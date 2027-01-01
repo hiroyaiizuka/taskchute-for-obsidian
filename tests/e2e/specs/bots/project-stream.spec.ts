@@ -56,7 +56,10 @@ async function observeParentRename(page: Page) {
 }
 
 test("central project stream keeps formatted blocks visible through the last line", async ({ obsidian: { page }, home }) => {
-  const turns = chunks.flatMap((chunk, i) => i ? [{ waitMs: 650 }, reply(chunk)] : [reply(chunk)])
+  const parts = chunks.flatMap((chunk, i) => [chunk, ...Array.from({ length: i === chunks.length - 1 ? 0 : 22 },
+    (_, n) => `確認項目 ${i + 1} / ${n + 1} ${sections[i][0]}の結果を担当者と共有します。\n\n`)])
+  const turns = parts.flatMap((part, i) => i ? [{ waitMs: 12 }, reply(part)] : [reply(part)])
+  console.log("TC310_STREAM_CHUNKS", parts.length, "interval_ms", 12)
   const agent = writeFakeAgent(home!, { turns: [turns] })
   await enableAiTasks(page, agent.cli)
   await openTaskChute(page)
