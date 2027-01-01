@@ -1,5 +1,5 @@
-name: Repeat the row alignment spec before and after
-# Repeats the alignment spec in the commit named below and in the one before it. Lives on verify/320-full only.
+name: Before and after shots of the today list
+# Draws one made-up day in the commit named below and in the one before it. Lives on verify/320-full only.
 on:
   push:
     branches: [verify/320-full]
@@ -10,16 +10,16 @@ concurrency:
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: 3ba1fc43cc81ceafb513666ecb07c213915594dc
+  PRODUCT_SHA: ceae292a2e1154602b7cd465ea2c01687c3117e8
 jobs:
   full:
-    name: align-${{ matrix.side }}
+    name: shots-${{ matrix.side }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        side: [before-1, before-2, after-1, after-2]
+        side: [before, after]
     env:
       SIDE: ${{ matrix.side }}
       BEFORE_SHA: 91eec7aae3b50b0824e9f64921e4c8f951bdea11
@@ -49,30 +49,120 @@ jobs:
           unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
           node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
           npm ci --no-fund --no-audit --ignore-scripts
-          [[ "$SIDE" == after-* ]] || git checkout "$BEFORE_SHA" -- src styles.css tests package.json package-lock.json
+          [[ "$SIDE" == after ]] || git checkout "$BEFORE_SHA" -- src styles.css tests package.json package-lock.json
           npm run build
           export TASKCHUTE_E2E_SKIP_BUILD=1
           sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
-          grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
+          cat > tests/e2e/specs/today/shots.spec.ts <<'SPEC'
+          import fs from "node:fs"
+          import { expect, test } from "../../fixtures"
+          import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, rowState, showBoard, taskRow, todayKey } from "../../helpers/aiTask"
+          import { writeFakeAgent } from "../../helpers/fakeAgent"
+          import { createNotes, setEstimates, setListWidth } from "../../helpers/taskRows"
+
+          test.use({ language: "ja" })
+
+          const goal = 'goal: "[[架空の目標]]"'
+          const bell = 'reminder_time: "23:58"'
+          const recipe = 'recipe: "[[TaskChute/Recipes/架空のレシピ.md]]"'
+          const action = ["task_actions:", "  - type: open_url", "    url: https://example.com/"]
+          const site = 'project: "[[架空の講座サイトを作る]]"'
+          const at = (t: string, m: number) => ['scheduled_time: "' + t + '"', "estimatedMinutes: " + m]
+          const LONG = "来月の講座で使う資料を全部読み直して足りない所をまとめ、参加者に送る案内の文と当日の進め方も一緒に書き出しておく、とても長い名前のタスク"
+          const DAY: [string, string[]][] = [
+            ["月のふり返り", at("09:00", 30)],
+            ["講座の準備で先に決めること", [...at("09:00", 60), goal, site]],
+            ["朝のノート", at("09:20", 15)],
+            ["週のレビュー", [...at("09:45", 30), ...action]],
+            ["散歩 15分", [...at("10:00", 15), recipe]],
+            ["来月の講座で使う資料を読み直して、足りない所を書き出す", [...at("11:00", 90), goal, recipe, site, ...action]],
+            ["メールの返信", ["estimatedMinutes: 20"]],
+            ["電話", [...at("13:00", 10), site]],
+            ["参考資料の下書き", [...at("13:10", 20), "ai_task: true", "ai_task_host: claude"]],
+            ["動画の構成を考える", [...at("14:30", 60), goal, bell, recipe, ...action, 'project: "[[動画]]"']],
+            [LONG, [...at("15:00", 120), goal, site]],
+          ]
+
+          test("shots of one made-up day", async ({ obsidian: { page }, home }, info) => {
+            test.setTimeout(4 * 60_000)
+            await page.evaluate((id) => {
+              const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
+              Object.assign(plugin.settings, { projectsFolder: "Projects", goalFeatureEnabled: true, goalsFolder: "Goals", recipeFeatureEnabled: true, estimateEnabled: false })
+            }, PLUGIN_ID)
+            await enableAiTasks(page, writeFakeAgent(home!).cli)
+            await showBoard(page, "mixed")
+            const file = (name: string) => TASK_FOLDER + "/" + name + ".md"
+            const task = ["---", "tags:", "  - task", 'target_date: "' + (await todayKey(page)) + '"']
+            await createNotes(page, {
+              "Goals/架空の目標.md": ["---", "status: in-progress", "---", ""],
+              "Projects/架空の講座サイトを作る.md": ["---", "status: todo", "---", ""],
+              "Projects/動画.md": ["---", "status: todo", "---", ""],
+              "TaskChute/Recipes/架空のレシピ.md": ["---", "taskchute_recipe: true", "---", "", "- [ ] 資料を開く", ""],
+              ...Object.fromEntries(DAY.map(([name, extra]) => [file(name), [...task, ...extra, "---", ""]])),
+            })
+            await openTaskChute(page)
+            for (const [name, end] of [["メールの返信", "done"], ["電話", "running"]]) {
+              const row = taskRow(page, file(name))
+              await row.locator(".play-stop-button").click()
+              await expect.poll(() => rowState(row)).toBe("running")
+              if (end === "done") {
+                await row.locator(".play-stop-button").click()
+                await expect.poll(() => rowState(row)).toBe("done")
+              }
+            }
+            const cdp = await page.context().newCDPSession(page)
+            const list = page.locator(".taskchute-view-root .task-list")
+            const gaps: Record<string, unknown> = {}
+            const shoot = async (width: number, name: string) => {
+              await setListWidth(page, cdp, width, 1000)
+              await page.mouse.move(2, 2)
+              await page.waitForTimeout(500)
+              await list.screenshot({ path: info.outputPath(name + ".png") })
+              gaps[name] = await list.evaluate((el) => Array.from(el.querySelectorAll<HTMLElement>(".task-item"), (row) => {
+                const title = row.querySelector<HTMLElement>(".task-name")!
+                const range = document.createRange()
+                range.selectNodeContents(title)
+                const nameEnd = Math.min(range.getBoundingClientRect().right, title.getBoundingClientRect().right)
+                const first = row.querySelector(".reminder-icon, .recipe-task-badge, .task-actions-badge, .task-goal-badge, .ai-task-controls")
+                const clock = row.querySelector<HTMLElement>(".task-time-range")!
+                const left = el.getBoundingClientRect().left + el.clientLeft
+                const x = (q: string) => { const r = row.querySelector(q)?.getBoundingClientRect(); return r && r.width ? Math.round((r.left - left) * 10) / 10 : null }
+                const end = (q: string) => { const r = row.querySelector(q)?.getBoundingClientRect(); return r && r.width ? Math.round((r.right - left) * 10) / 10 : null }
+                return { task: (row.dataset.taskPath ?? "").slice(-16), gap: first ? Math.round((first.getBoundingClientRect().left - nameEnd) * 10) / 10 : null,
+                  clock: clock.textContent, clockSeen: getComputedStyle(clock).opacity, inner: el.clientWidth, name: x(".task-name"), time: x(".task-time-range"), project: x(".taskchute-project-display"), projectEnd: end(".taskchute-external-link") ?? end(".taskchute-project-display"), estimate: x(".tc-estimate"), measured: x(".task-duration, .task-timer-display, .tc-estimate-actual"), comment: x(".comment-button"), routine: x(".routine-button"), settings: x(".settings-task-button") }
+              }))
+            }
+            for (const width of [1680, 1560, 1559, 1440, 1360, 1359, 1280, 1100, 1040, 900, 850, 800, 799, 760, 575, 440]) await shoot(width, "off-" + width)
+            await setListWidth(page, cdp, 1440, 1000)
+            await taskRow(page, file("朝のノート")).hover()
+            await page.waitForTimeout(500)
+            await list.screenshot({ path: info.outputPath("off-1440-hover.png") })
+            await page.evaluate(() => document.body.classList.replace("theme-light", "theme-dark"))
+            await shoot(1440, "off-1440-dark")
+            await page.evaluate(() => document.body.classList.replace("theme-dark", "theme-light"))
+            await setEstimates(page, true)
+            for (const width of [1680, 1560, 1440, 1360, 1280, 1040, 900, 850, 800, 799]) await shoot(width, "on-" + width)
+            await page.evaluate((id) => {
+              const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
+              plugin.settings.rowCommentsEnabled = true
+            }, PLUGIN_ID)
+            await setEstimates(page, false)
+            await shoot(1440, "off-1440-comment")
+            await setEstimates(page, true)
+            await shoot(1440, "on-1440-comment")
+            fs.writeFileSync(info.outputPath("gaps.json"), JSON.stringify(gaps, null, 1))
+          })
+          SPEC
           mkdir -p proof
-          npm run test:e2e -- --list > proof/all.txt
-          npm run test:e2e -- --list tests/e2e/specs/today/align-task-rows.spec.ts -g "with a mouse every row" --repeat-each=12 > proof/list.txt
-          tail -n 1 proof/all.txt
-          tail -n 1 proof/list.txt
-          grep -Eq '^Total: 12 tests in ' proof/list.txt
-          export PLAYWRIGHT_JSON_OUTPUT_NAME="$PWD/proof/results.json"
           code=0
-          xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:e2e -- tests/e2e/specs/today/align-task-rows.spec.ts -g "with a mouse every row" --repeat-each=12 --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
-          if [ "$code" != 0 ]; then
-            mkdir -p proof/failed
-            cp -R e2e-results/output proof/failed/ || true
-            find proof/failed -type d \( -name run -o -name home \) -prune -exec rm -rf {} +
-          fi
+          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- tests/e2e/specs/today/shots.spec.ts --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
+          find e2e-results/output -type f \( -name 'off-*.png' -o -name 'on-*.png' -o -name gaps.json -o -name error-context.md \) -exec cp {} proof/ \; || true
+          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- tests/e2e/specs/today/align-task-rows.spec.ts --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/align.txt || code=$?
           exit "$code"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: align-${{ matrix.side }}
+          name: shots-${{ matrix.side }}
           path: proof/
           retention-days: 14
           if-no-files-found: error

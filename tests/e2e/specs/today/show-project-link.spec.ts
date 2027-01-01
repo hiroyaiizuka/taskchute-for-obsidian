@@ -109,7 +109,9 @@ for (const { width, height, layout, shown } of [
           (window.app.workspace as unknown as { getActiveFile(): { path: string } | null }).getActiveFile()?.path ?? null,
       )
 
-    // Wider than 900px the unseen "Set project" can still be tapped here.
+    await expect(row.locator(".taskchute-project-name")).toBeVisible({ visible: width >= 800 })
+
+    // Even with "Set project" available, the blank space just before the clock stays inert.
     if (width <= 900) {
       const before = await activeFile()
       const spot = await taskRow(page, unassigned).evaluate((el) => {

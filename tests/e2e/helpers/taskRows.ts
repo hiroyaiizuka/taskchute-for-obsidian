@@ -174,11 +174,12 @@ export function readRows(elapsed: string | null) {
   const round = (n: number) => Math.round(n * 10) / 10
   if (elapsed) document.querySelectorAll(".task-timer-display").forEach((el) => (el.textContent = elapsed))
   const list = document.querySelector(".taskchute-view-root .task-list")!
-  const origin = list.getBoundingClientRect().left
+  const origin = list.getBoundingClientRect().left + list.clientLeft
   const firstTop = list.querySelector(".task-item")!.getBoundingClientRect().top
   return Array.from(list.querySelectorAll<HTMLElement>(".task-item"), (row) => {
     const box = row.getBoundingClientRect()
     const starts: Record<string, number> = {}
+    const widths: Record<string, number> = {}
     const shown: Array<[string, DOMRect]> = []
     const see = (name: string, el: Element | null) => {
       const rect = el?.getBoundingClientRect()
@@ -188,7 +189,10 @@ export function readRows(elapsed: string | null) {
     }
     for (const [name, selector] of Object.entries(parts)) {
       const rect = see(name, row.querySelector(selector))
-      if (rect) starts[name] = round(rect.left - origin)
+      if (rect) {
+        starts[name] = round(rect.left - origin)
+        widths[name] = round(rect.width)
+      }
     }
     // What the end of the name's box cuts off is not there, to the eye or to a press.
     const nameBox = row.querySelector(".task-name-container")!
@@ -204,11 +208,14 @@ export function readRows(elapsed: string | null) {
       if (right > cut) cutBadges++
       if (right <= left || left >= cut) continue
       if (el.classList.contains("ai-task-controls")) {
-        const robot = document.createRange()
-        robot.selectNodeContents(el.querySelector(".ai-task-edit-button")!)
+        const robot = el.querySelector(".ai-task-edit-button")!.getBoundingClientRect()
         const link = el.querySelector("svg")?.getBoundingClientRect()
+        const previous = el.previousElementSibling?.getBoundingClientRect()
+        if (previous && Math.abs(left - previous.right - 4) > 1) wrong.push("unexpected space before AI controls")
         if (link && Math.abs(link.left - left) > 1) wrong.push("extra space before AI link")
-        if (Math.abs(robot.getBoundingClientRect().left - (link ? link.right + 4 : left)) > 1) wrong.push("unexpected space before robot")
+        if (Math.abs(robot.left - (link ? link.right + 4 : left)) > 1) wrong.push("unexpected space before robot button")
+        const next = el.nextElementSibling?.getBoundingClientRect()
+        if (next && Math.abs(next.left - robot.right - 4) > 1) wrong.push("unexpected space after robot button")
       }
       badges.push(new DOMRect(left, top, Math.min(right, cut) - left, height))
     }
@@ -247,6 +254,7 @@ export function readRows(elapsed: string | null) {
       nameWidth: round(nameRect.width),
       nameCut,
       nameBoxEnd: round(contentRight - origin),
+      widths,
       badgeGap: badges.length ? round(badges[0].left - visibleEnd) : null,
       cutBadges,
       height: round(box.height),
