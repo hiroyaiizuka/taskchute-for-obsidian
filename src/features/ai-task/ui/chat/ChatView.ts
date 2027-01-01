@@ -1858,7 +1858,10 @@ export class ChatView extends ItemView {
       return
     }
     tab.warnedDisabled = false
-    if (draft) local.submitted.push(draft)
+    if (draft) {
+      local.submitted.push(draft)
+      if (tab.origin?.bot) this.scheduleDraw()
+    }
     if (local.starting || (local.attempted && !draft)) return
     local.attempted = true
     local.starting = true
@@ -3860,16 +3863,7 @@ export class ChatView extends ItemView {
     else screen.queueEl.empty()
     this.drawEnd(conversation)
     this.containerEl.toggleClass('has-quota', screen.quota.draw(conversation))
-    const options = this.composerOptions(conversation)
-    if (botName !== undefined && chatTab?.local) {
-      // Local submissions wait for startup without a conversation change event.
-      const onSend = options.onSend.bind(options)
-      options.onSend = draft => {
-        onSend(draft)
-        this.scheduleDraw()
-      }
-    }
-    screen.composer.setOptions(options)
+    screen.composer.setOptions(this.composerOptions(conversation))
     screen.messages.follow()
   }
 
