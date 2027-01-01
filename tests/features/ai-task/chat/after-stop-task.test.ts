@@ -933,15 +933,16 @@ test.each(['Manual', 'Bypass permissions', 'refused', 'disconnected', 'not appli
     await drawn()
     expect(preview.prompts).toEqual([])
     expect([startsBeforeConfirmation, beforeConfirmation]).toEqual([0, []])
-    if (choice === 'Manual') {
+    if (choice === 'Manual' || full) {
+      const value = full ? 'bypassPermissions' : 'default'
       expect(resume).toHaveBeenCalledTimes(1)
-      expect(change.mock.calls.map(([id, value]) => [id, value])).toEqual([['mode', 'default'], ['mode', 'default']])
+      expect(change.mock.calls.map(([id, value]) => [id, value])).toEqual([['mode', value], ['mode', value]])
       expect(sent()).toEqual([REQUEST, 'Review this'])
       expect(days.timers()).toEqual(['Report 16 09:00'])
       return
     }
-    expect(resume).toHaveBeenCalledTimes(full ? 1 : 0)
-    if (!full) expect(Notice).toHaveBeenCalledWith('Permissions: Unconfirmed — select again')
+    expect(resume).not.toHaveBeenCalled()
+    expect(Notice).toHaveBeenCalledWith('Permissions: Unconfirmed — select again')
     expect(change).toHaveBeenCalledTimes(1)
     expect(days.timers()).toEqual([])
     expect(sent()).toEqual([REQUEST])

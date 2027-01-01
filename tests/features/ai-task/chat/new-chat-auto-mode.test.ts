@@ -1,4 +1,4 @@
-import type { App, WorkspaceLeaf } from 'obsidian'
+import { type App, Notice, type WorkspaceLeaf } from 'obsidian'
 import type { SessionConfigOption } from '@agentclientprotocol/sdk'
 import { resolveAcpLaunch } from '@/features/ai-task/acp/acpAgents'
 import { isSafeAiModelId } from '@/features/ai-task/config/AiTaskAdvancedOptions'
@@ -120,6 +120,7 @@ class FakeAcpPeer {
   readonly prompts: unknown[] = []
   readonly receivedModels: unknown[] = []
   readonly receivedEfforts: unknown[] = []
+  ignoreMode = false
   ignoreModel = false
   meta: unknown
   private write: (chunk: string) => void = () => undefined
@@ -262,7 +263,7 @@ class FakeAcpPeer {
             }
             return
           }
-          if (configId !== 'model' || !this.ignoreModel) option.currentValue = value
+          if (!(configId === 'model' && this.ignoreModel || configId === 'mode' && this.ignoreMode)) option.currentValue = value
           const modelMode = configId === 'model' ? this.config.modeByModel?.[value] : undefined
           if (modelMode) {
             const mode = this.options?.find((item) => item.category === 'mode')
@@ -3729,4 +3730,138 @@ test.each([
   button.click()
   expect(document.querySelector('.ai-chat-mode')).toBeNull()
   expect(peers[0].setConfigCalls).toEqual([])
+})
+
+async function checkedTaskWindow(host: 'claude' | 'codex') {
+  const { device, manager, peers, openView } = setup({ replyText: 'Done.', holdReopen: 'session/load' })
+  const file = taskFile('TaskChute/Task/Checked.md')
+  Object.assign(manager['deps'].app.vault, { getAbstractFileByPath: (path: string) => path === file.path ? file : null })
+  device.frontmatter.set(file.path, { ai_task: true, ai_task_host: host })
+  const run = await manager.startRun(file, { mode: 'chat' })
+  const view = await openView({ defaultHost: host })
+  const resume = jest.spyOn(view['host'], 'resumeTask').mockImplementation(async chat => {
+    const session = { prompt: '', cwd: chat.cwd, resumeSessionId: chat.sessionId }
+    const prepared = await manager.prepareSessionRun(file, { host: chat.host, modelId: '', effort: 'automatic', mode: 'brainstorm', session })
+    return (await manager.startPreparedRun(prepared, {})).id
+  })
+  view.openRun(run.id)
+  await drawPickers(view)
+  manager.stopRun(run.id)
+  await drawPickers(view)
+  openModePicker(view)
+  document.querySelector<HTMLButtonElement>('.ai-chat-mode__actions button')!.click()
+  await drawPickers(view)
+  const open = async (peer: FakeAcpPeer, missing = false) => {
+    if (host === 'claude') {
+      const modes: Record<string, string> = { default: 'Manual' }
+      if (!missing) Object.assign(modes, { auto: 'Auto', acceptEdits: 'Accept edits', bypassPermissions: 'Bypass permissions' })
+      peer['options']![1] = select('mode', 'default', modes)
+    }
+    peer.releaseOpening()
+    await drawPickers(view)
+  }
+  await open(peers[1])
+  const input = view.contentEl.querySelector<HTMLTextAreaElement>('.ai-chat__input')!
+  const send = async () => {
+    jest.mocked(Notice).mockClear()
+    input.value = 'Next'
+    input.dispatchEvent(new Event('input'))
+    view.contentEl.querySelector<HTMLButtonElement>('.ai-chat__send')!.click()
+    await drawPickers(view)
+    expect(resume).toHaveBeenCalledTimes(1)
+  }
+  return { view, peers, input, open, send, manager, file, device }
+}
+
+test.each([
+  ['claude', 'Auto', 'auto', 'apply'],
+  ['claude', 'Accept edits', 'acceptEdits', 'apply'],
+  ['claude', 'Bypass permissions', 'bypassPermissions', 'apply'],
+  ['codex', 'Auto review', 'agent', 'apply'],
+  ['codex', 'Full access', 'agent-full-access', 'apply'],
+  ['claude', 'Auto', 'auto', 'missing'],
+  ['claude', 'Auto', 'auto', 'refused'],
+  ['claude', 'Bypass permissions', 'bypassPermissions', 'refused'],
+  ['claude', 'Bypass permissions', 'bypassPermissions', 'mismatch'],
+] as const)('the task receives the permission selected in the check window (%s %s %s %s)', async (host, label, value, outcome) => {
+  const { view, peers, input, open, send } = await checkedTaskWindow(host)
+  openModePicker(view)
+  const rows = Array.from(document.querySelectorAll<HTMLButtonElement>('.ai-chat-mode__row'))
+  rows.find(row => row.firstElementChild?.firstElementChild?.textContent === label)!.click()
+  if (value === 'bypassPermissions' || value === 'agent-full-access') {
+    expect(peers[1].setConfigCalls).toEqual([])
+    document.querySelector<HTMLButtonElement>('.ai-chat-mode__actions .mod-warning')!.click()
+  }
+  await drawPickers(view)
+  const request = [{ configId: 'mode', value }]
+  expect(peers[1].setConfigCalls).toEqual(request)
+  expect(pickerLabels(view)).toContain(label)
+  await send()
+  peers[2].ignoreMode = outcome === 'mismatch'
+  peers[2].holdNextConfig = true
+  peers[2].rejectNextConfig = outcome === 'refused'
+  await open(peers[2], outcome === 'missing')
+  expect(peers[2].setConfigCalls).toEqual(outcome === 'missing' ? [] : request)
+  expect(peers.slice(1).flatMap(peer => peer.prompts)).toEqual([])
+  if (outcome === 'refused') peers[2].releaseRejection()
+  if (outcome === 'apply' || outcome === 'mismatch') peers[2].releaseConfig()
+  await drawPickers(view)
+  expect(peers[1].prompts).toEqual([])
+  if (outcome === 'apply') {
+    expect(peers[2].prompts).toEqual([{ mode: value, prompt: [{ type: 'text', text: 'Next' }] }])
+  } else {
+    expect(peers[2].prompts).toEqual([])
+    expect(input.value).toBe('Next')
+    expect(Notice).toHaveBeenCalledWith('Permissions: Unconfirmed — select again')
+  }
+})
+
+test.each(['back', 'close', 'replace'])('a cancelled or replaced full-access choice does not reach the resumed task (%s)', async action => {
+  const { view, peers, send, open } = await checkedTaskWindow('claude')
+  openModePicker(view)
+  const allow = modeChoice('Bypass permissions')
+  if (action === 'replace') {
+    allow()
+    await drawPickers(view)
+    pickMode(view, 'Accept edits')
+  } else {
+    if (action === 'back') document.querySelector<HTMLButtonElement>('.ai-chat-mode__actions button')!.click()
+    document.querySelector<HTMLButtonElement>('.ai-chat-mode__header button')!.click()
+    allow()
+  }
+  await drawPickers(view)
+  const replace = action === 'replace'
+  expect(peers[1].setConfigCalls.map(call => call.value)).toEqual(replace ? ['bypassPermissions', 'acceptEdits'] : [])
+  await send()
+  await open(peers[2])
+  expect(peers[2].setConfigCalls.map(call => call.value)).toEqual(replace ? ['acceptEdits'] : [])
+  expect(peers[2].prompts).toEqual([{ mode: replace ? 'acceptEdits' : 'default', prompt: [{ type: 'text', text: 'Next' }] }])
+})
+
+test('the confirmed permission stays with one task handoff and expires when the task is reopened', async () => {
+  const { view, peers, send, open, manager, file, device } = await checkedTaskWindow('claude')
+  pickMode(view, 'Bypass permissions')
+  await drawPickers(view)
+  await send()
+  await open(peers[2])
+  expect(peers[2].prompts).toEqual([{ mode: 'bypassPermissions', prompt: [{ type: 'text', text: 'Next' }] }])
+  manager.stopRun(manager.getActiveRunForTask(file.path)!.id)
+  await drawPickers(view)
+  openModePicker(view)
+  document.querySelector<HTMLButtonElement>('.ai-chat-mode__actions button')!.click()
+  await drawPickers(view)
+  await open(peers[3])
+  expect(peers[3].setConfigCalls).toEqual([])
+  expect(pickerLabels(view)).toContain('Manual')
+  const other = taskFile('TaskChute/Task/Other.md')
+  device.frontmatter.set(other.path, { ai_task: true, ai_task_host: 'claude' })
+  await manager.startRun(other, { mode: 'chat' })
+  await drawPickers(view)
+  expect(peers[4].setConfigCalls).toEqual([])
+  expect(peers[4].mode).toBe('default')
+  const launch = defaultAiLaunch(view['host'].settings())
+  await manager.startAgentSession({ host: launch.host, extraArgs: launch.args, cwd: '/vault', name: 'New', prompt: 'Start' })
+  await drawPickers(view)
+  expect(peers[5].setConfigCalls).toEqual([{ configId: 'mode', value: 'auto' }])
+  expect(peers[5].mode).toBe('auto')
 })

@@ -3794,8 +3794,10 @@ export class ChatView extends ItemView {
       const started = manager.getConversation(id)
       if (!record || record.taskPath !== task.taskPath || record.host !== task.host || record.sessionId !== task.sessionId) return
       if (record !== active) created = record
-      if (!current(id) || !started || record.cwd !== task.cwd ||
-          !await started.matchCheckedSettings(preview) || !current(id) || manager.getConversation(id) !== started) return
+      if (!current(id) || !started || record.cwd !== task.cwd) return
+      const match = await started.matchCheckedSettings(preview)
+      if (match === 'mode') failure = t('aiChat.permissions.unconfirmed', 'Permissions: Unconfirmed — select again')
+      if (match !== 'matched' || !current(id) || manager.getConversation(id) !== started) return
       created = undefined
       tab.resuming = undefined
       manager.stopRun(runId)

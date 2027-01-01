@@ -48,7 +48,10 @@ interface OpeningMode {
   reports?: ModeReport[]
 }
 
+type ModeSource = 'menu' | 'picker' | 'handoff' | 'recheck'
+
 interface ModeChange extends OpeningMode {
+  source: ModeSource
   outcome?: 'confirmed' | 'refused'
   /** The exact Manual restriction still in force while confirming a notified Plan. */
   replacesManual?: OpeningMode
@@ -290,6 +293,7 @@ export class ChatConversation {
   private generation = 0
   private reopeningGeneration?: number
   private modeSelection = 0
+  private modeForTask?: string
   private modeMenu = 0
   /** The reply that is being written, for the log. */
   private replyText = ''
@@ -616,9 +620,12 @@ export class ChatConversation {
   }
 
   /** The timer belongs to a fresh run. Confirm its settings before handing over the first message. */
-  async matchCheckedSettings(checked: ChatConversation): Promise<boolean> {
+  async matchCheckedSettings(checked: ChatConversation): Promise<'matched' | 'mode' | 'settings'> {
+    if (checked.host !== this.host || checked.deps.cwd !== this.deps.cwd || !checked.sessionId) return 'settings'
+    const { modeForTask, modeSelection, generation } = checked
+    checked.modeForTask = undefined
     await this.whenOpened()
-    if (!this.settled || !checked.settled) return false
+    if (!this.settled || !checked.settled || this.sessionId !== checked.sessionId) return 'settings'
     const valueOf = (chat: ChatConversation, category: ChatSettingCategory) =>
       chat.options_.find(option => option.category === category && option.type === 'select')
     const categories = ['model', 'thought_level', 'mode'] as const
@@ -626,13 +633,17 @@ export class ChatConversation {
     for (const { category, value } of wanted) {
       const option = valueOf(this, category)
       if (value === option?.currentValue) continue
-      if (!option || typeof value !== 'string' || !choicesOf(option).some(choice => choice.value === value)) return false
-      if (category === 'mode' && !this.canRetryMode(value)) return false
-      await this.setOption(option.id, value)
-      if (!this.settled || !checked.settled) return false
+      const failure = category === 'mode' ? 'mode' : 'settings'
+      if (!option || typeof value !== 'string' || !choicesOf(option).some(choice => choice.value === value)) return failure
+      if (category === 'mode' && !this.canRetryMode(value) &&
+          (modeForTask !== value || checked.modeSelection !== modeSelection || checked.generation !== generation ||
+           valueOf(checked, category)?.currentValue !== value)) return 'mode'
+      await this.setOption(option.id, value, 'handoff')
+      if (!this.settled || !checked.settled || valueOf(this, category)?.currentValue !== value) return failure
     }
-    return wanted.every(({ category, value }) =>
-      valueOf(this, category)?.currentValue === value && valueOf(checked, category)?.currentValue === value)
+    const mismatch = wanted.find(({ category, value }) =>
+      valueOf(this, category)?.currentValue !== value || valueOf(checked, category)?.currentValue !== value)
+    return !mismatch ? 'matched' : mismatch.category === 'mode' ? 'mode' : 'settings'
   }
 
   /** What the user can choose: not the mode, where it may only answer. */
@@ -1213,7 +1224,7 @@ export class ChatConversation {
     }
   }
 
-  async setOption(id: string, value: string): Promise<void> {
+  async setOption(id: string, value: string, source: Exclude<ModeSource, 'recheck'> = 'menu'): Promise<void> {
     const option = this.options_.find((candidate) => candidate.id === id)
     if (option === MANUAL_MODE_OPTION || (option?.category === 'mode' && this.deps.isReplyOnly)) return
     if (option?.category === 'model' && this.needsModelConfirmation) {
@@ -1222,6 +1233,7 @@ export class ChatConversation {
     }
     if (option?.category === 'mode') {
       this.modeSelection++
+      this.modeForTask = undefined
       this.manualRefusal = value === 'plan' && this.notifiedPlan() ? 'checking' : undefined
     }
     const client = this.client
@@ -1247,7 +1259,7 @@ export class ChatConversation {
       return
     }
     if (option?.category === 'mode' && client) {
-      return this.changeMode(client, id, value, option.currentValue)
+      return this.changeMode(client, id, value, option.currentValue, source)
     }
     try {
       if (client) await this.setOtherOption(client, id, value)
@@ -1262,13 +1274,14 @@ export class ChatConversation {
     this.changed()
   }
 
-  private async changeMode(client: AcpClient, id: string, value: string, previous: string | boolean, rechecking = false): Promise<void> {
+  private async changeMode(client: AcpClient, id: string, value: string, previous: string | boolean, source: ModeSource): Promise<void> {
+    const rechecking = source === 'recheck'
     const previousRestriction = this.openingMode
     const previousPick = this.changingMode
     const reports = [...this.settingReports]
     const earlier = reports.length
     const pick: ModeChange = {
-      value, previous, sendFrom: previousPick?.sendFrom, reports, conflict: false,
+      source, value, previous, sendFrom: previousPick?.sendFrom, reports, conflict: false,
       replacesManual: this.manualRefusal === 'checking' && value === 'plan' ? previousRestriction : undefined,
     }
     const restriction = this.canRetryMode(value)
@@ -1334,7 +1347,7 @@ export class ChatConversation {
     } finally {
       this.settingReports.delete(report)
     }
-    const settled = this.confirmMode(client, id, pick, earlier, rechecking)
+    const settled = this.confirmMode(client, id, pick, earlier)
     // A caller may still be waiting to complete its earlier request.
     if (earlier) void settled
     else await settled
@@ -1363,7 +1376,8 @@ export class ChatConversation {
       choicesOf(mode).some((item) => item.value === value)
   }
 
-  private async confirmMode(client: AcpClient, id: string, pick: ModeChange, earlier: number, rechecking: boolean): Promise<void> {
+  private async confirmMode(client: AcpClient, id: string, pick: ModeChange, earlier: number): Promise<void> {
+    const rechecking = pick.source === 'recheck'
     const { value } = pick
     let repeat = false
     for (const [index, report] of pick.reports.entries()) {
@@ -1381,7 +1395,7 @@ export class ChatConversation {
     if (repeat && rechecking) pick.conflict = true
     if (repeat && selected && !pick.conflict && this.changingMode === pick) {
       // A fresh restriction after all competing writes is the only safe basis for sending.
-      const verify = () => this.changeMode(client, id, value, value, true)
+      const verify = () => this.changeMode(client, id, value, value, 'recheck')
       // With no message, a later choice or a new connection can make the check unnecessary.
       if (!this.modeUnconfirmed && this.phase_.kind === 'idle' && !this.queue_.length && !this.finishSettingsCheck) {
         pick.recheck = () => { void verify() }
@@ -1396,7 +1410,7 @@ export class ChatConversation {
       this.modeUnconfirmed = true
       delete this.wantedSettings.mode
       this.holdQueue()
-      if (retry && pick.restriction) await this.changeMode(client, id, pick.restriction, pick.restriction, true)
+      if (retry && pick.restriction) await this.changeMode(client, id, pick.restriction, pick.restriction, 'recheck')
       return
     }
     const confirmed = !pick.conflict && selected
@@ -1408,6 +1422,8 @@ export class ChatConversation {
       this.openingMode = undefined
       this.manualRefusal = undefined
       if (this.changingMode === pick) {
+        const full = value === getAcpAgent(this.host).modes?.['skip-permissions']
+        if (pick.source === 'picker' || (pick.source === 'menu' && !full)) this.modeForTask = value
         this.modeUnconfirmed = false
         this.needsModeCheck = false
       }
@@ -1573,6 +1589,9 @@ export class ChatConversation {
       onConfig: (options, changedMode) => {
         if (this.client !== client) return
         this.options_ = options
+        if (this.modeForTask && !options.some(option => option.category === 'mode' && option.currentValue === this.modeForTask)) {
+          this.modeForTask = undefined
+        }
         if (this.phase_.kind === 'interrupted' && this.modeUnconfirmed && this.hasModeChoices()) {
           this.setPhase({ kind: 'idle' })
           if (this.modelPending && !this.changingModel) void this.changeModel(client)
@@ -2262,6 +2281,7 @@ export class ChatConversation {
   }
 
   private leaveClient(): void {
+    this.modeForTask = undefined
     if (this.handing.size) {
       this.queue_ = this.queue_.map(draft => this.handing.get(draft.id) === 'pending'
         ? { ...draft, isHeld: true, deliveryWarning: deliveryWarning() } : draft)

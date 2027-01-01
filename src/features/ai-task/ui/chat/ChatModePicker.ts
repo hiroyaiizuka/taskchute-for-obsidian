@@ -197,7 +197,7 @@ export class ChatModePicker {
       const allowed = chat.checkModeSelection(option)
       const refresh = drawChoices(list.createDiv(), choices, current, value => finish(() => {
         if (current?.full && current.value === value) return
-        if (allowed(value)) void chat.setOption(option.id, value)
+        if (allowed(value)) void chat.setOption(option.id, value, 'picker')
       }), confirm)
       if (state.kind === 'pending' || chat.permissionChange?.kind === 'pending') this.refresh = refresh
     }
