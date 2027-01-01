@@ -188,4 +188,33 @@ describe('TaskRowController', () => {
       'Duration (Cross-day task)',
     )
   })
+
+  describe.each([true, false])('with estimates enabled: %s', (enabled) => {
+    describe.each(['13:00', undefined])('with scheduled time %s', (scheduledTime) => {
+      test.each(['idle', 'running', 'done'] as const)('shows the correct times for %s', (state) => {
+        const host = createHost({ isEstimateEnabled: () => enabled })
+        const inst = createInstance({
+          state,
+          startTime: state === 'idle' ? undefined : new Date(2026, 0, 1, 8, 15),
+          stopTime: state === 'done' ? new Date(2026, 0, 1, 9, 30) : undefined,
+        })
+        inst.task.scheduledTime = scheduledTime
+        const main = document.createElement('div')
+        new TaskRowController(host).renderTimeRangeDisplay(main, inst)
+
+        const start = main.querySelector<HTMLElement>('.task-time-start')!
+        const stop = main.querySelector<HTMLElement>('.task-time-stop')!
+        const placeholder = state === 'idle'
+        expect(start.textContent).toBe(placeholder ? '--:--' : '08:15')
+        expect(start.classList.contains('is-scheduled')).toBe(false)
+        expect(start.classList.contains('idle-placeholder')).toBe(placeholder)
+        expect(start.title).toBe('Start time')
+        expect(main.querySelector('.time-hidden') !== null).toBe(placeholder)
+        expect(stop.classList.contains('is-hidden')).toBe(state === 'idle')
+        expect(stop.textContent).toBe(state === 'done' ? '09:30' : state === 'running' ? '--:--' : '')
+        start.click()
+        expect(host.showStartTimePopup).toHaveBeenCalledWith(inst, start)
+      })
+    })
+  })
 })

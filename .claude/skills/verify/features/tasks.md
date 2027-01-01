@@ -14,7 +14,7 @@ A person puts a task on the day's list by name, then changes it from its row: co
 - Run the command `Open TaskChute` and press + (`Add new task`). The [goal tree](./goal-tree.md) and the [project screen](./project-screen.md) have their own +.
 - Press ⋯ (`Task settings`) on a row: `Duplicate task`, `Delete task`, `📁 Set project`, `🎯 Set goal` or `🎯 Change goal`, `🕐 Set start time`, `🗓️ Register calendar`.
 - Right-click a row: `Start` or `Stop`, `Reset to not started`, `Duplicate task`, `Delete task`.
-- On the row itself, press `Set project`, the project's name or 🎯. A list of 900px or less has no `Set project`, and shows a project without its name: press 📁 instead. Under 760px neither is there. Pressing the task's name opens its note, where it is renamed.
+- On the row itself, press `Set project`, the project's name or 🎯. A list narrower than 800px has no `Set project`. On touch-only screens it stays hidden through 900px. From 760px to under 800px, press 📁 instead of the hidden project name. Below 760px both are hidden. Pressing the task's name opens its note, where it is renamed.
 - Click an empty part of a row, then run `Duplicate selected task`, `Delete selected task` or `Reset selected task`.
 - Settings: `Enable goal feature` for goals, `Show advanced settings in the task creation modal` for the start time, reminder and calendar in the dialog, the switch for calendar registration for `🗓️ Register calendar`.
 
@@ -49,4 +49,4 @@ Preconditions: each spec makes its own notes and sets the project folder, goals 
 - Enter in the name box of the add-task dialog does not save. Press `Save`.
 - `Open calendar` in `Register to Google Calendar`, and `Save` with `Register to calendar:` ticked, leave Obsidian for the browser. In a test, put a stand-in for `window.open` in the page first and read the address from it. The 🗓️ and the date over the list have the same name but only pick a day, so look for the button inside the dialog.
 - A narrow pane hides the project's name, then the whole project. Widen the window to 1440 before you look for a project on a row.
-- The start time on a row not started yet starts the task when you save it. On a computer its box has no save button: press Enter or click outside it. Only `🕐 Set start time` plans the task.
+- Hover over a task that has not started and click `--:--` to enter its actual start time. Saving it starts the task. Only `🕐 Set start time` plans the task. The row keeps the planned time hidden even when estimates are on.

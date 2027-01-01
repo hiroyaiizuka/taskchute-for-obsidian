@@ -221,9 +221,12 @@ describe('style regressions', () => {
   })
 
   test('Obsidian-linked AI task icon keeps space from the task title', () => {
-    const linkIcon = readRule(styles(), '.ai-task-obsidian-link-icon {')
+    const css = styles()
+    const badges = readRule(css, '.task-name-badges:not(:empty) {')
+    const linkIcon = readRule(css, '.ai-task-obsidian-link-icon {')
 
-    expect(linkIcon).toMatch(/padding-left:\s*5px;/)
+    expect(badges).toMatch(/margin-left:\s*8px;/)
+    expect(linkIcon).not.toMatch(/(?:padding|margin)(?:-left|-inline(?:-start)?)?\s*:/)
   })
 
   test('AI task automatic reasoning keeps the budget field visually hidden', () => {
@@ -1118,4 +1121,13 @@ test('waiting thread icons use the same theme color as waiting Bot icons', () =>
   const css = styles()
   expect(readRule(css, '.tc-bot-item-row.is-needs_you > .tc-bot-item-row__kind {')).toContain('color: var(--tc-waiting-color);')
   expect(readRule(css, '.tc-threads__icon.is-waiting {')).toContain('color: var(--tc-waiting-color);')
+})
+
+test('the project offer stays hidden after taps in 800–900px lists only when no pointer can hover', () => {
+  const css = styles()
+  const touch = readRule(css, '@media (hover: none) and (any-hover: none)')
+  expect(touch).toContain('@container taskchute-list (800px <= width <= 900px)')
+  expect(touch).toMatch(/\.task-item \.taskchute-project-placeholder\s*\{\s*visibility:\s*hidden;/)
+  expect(readRule(css, '.taskchute-project-placeholder {')).not.toContain('visibility: hidden')
+  expect(readRule(css, '.taskchute-project-placeholder {')).not.toContain('pointer-events: none')
 })

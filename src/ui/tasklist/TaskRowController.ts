@@ -220,16 +220,8 @@ export default class TaskRowController {
       attr: { title: this.host.tv('tooltips.stopTime', 'End time') },
     })
 
-    const scheduledTime = inst.state === 'idle' ? inst.task.scheduledTime : undefined
-    // Determine if we have time values to show
-    const hasTimeValues = Boolean(inst.startTime || inst.stopTime || scheduledTime)
-
     if (inst.startTime) {
       startSpan.textContent = formatTime(inst.startTime)
-    } else if (scheduledTime) {
-      startSpan.textContent = scheduledTime
-      startSpan.classList.add('is-scheduled')
-      startSpan.setAttribute('title', this.host.tv('tooltips.scheduledTime', 'Scheduled start time'))
     } else {
       startSpan.textContent = '--:--'
       startSpan.classList.add('idle-placeholder')
@@ -249,7 +241,7 @@ export default class TaskRowController {
     }
 
     // Hide time range by default, show on row hover (unless has values)
-    if (!hasTimeValues) {
+    if (!inst.startTime && !inst.stopTime) {
       timeRangeEl.classList.add('time-hidden')
     }
 
