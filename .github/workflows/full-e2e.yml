@@ -1,5 +1,5 @@
-name: Before and after shots of the chats
-# Draws made-up chats in the commit named below and in the one before it. Lives on verify/320-full only.
+name: Full desktop suite on Linux Obsidian
+# Runs every spec of tests/e2e once against the commit named below. Lives on verify/320-full only.
 on:
   push:
     branches: [verify/320-full]
@@ -13,16 +13,15 @@ env:
   PRODUCT_SHA: 73a74cf80e6cdd0a4efc9a74be3f52f47fbe3df1
 jobs:
   full:
-    name: shots-${{ matrix.side }}
+    name: full-${{ matrix.part }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        side: [before, after]
+        part: [1, 2, 3, 4, 5, 6]
     env:
-      SIDE: ${{ matrix.side }}
-      BEFORE_SHA: b6ef6c4e62a1e627257b5b992b9d456c166c1010
+      PART: ${{ matrix.part }}
       TZ: Asia/Tokyo
     steps:
       - uses: actions/checkout@v7
@@ -49,121 +48,41 @@ jobs:
           unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
           node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
           npm ci --no-fund --no-audit --ignore-scripts
-          [[ "$SIDE" == after ]] || git checkout "$BEFORE_SHA" -- src styles.css tests package.json package-lock.json
           npm run build
           export TASKCHUTE_E2E_SKIP_BUILD=1
           sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
-          mkdir -p tmp
-          cat > tmp/shots845.config.ts <<'SPEC'
-          import base from "../tests/e2e/playwright.config"
-          export default { ...base, testDir: ".", testMatch: "shots845.spec.ts", outputDir: "../e2e-results/output", reporter: "list", globalSetup: "../tests/e2e/global-setup.ts" }
-          SPEC
-          cat > tmp/shots845.spec.ts <<'SPEC'
-          import { expect, test } from "../tests/e2e/fixtures"
-          import { enableAiTasks, openTaskChute, PLUGIN_ID, TASK_FOLDER, taskRow, todayKey } from "../tests/e2e/helpers/aiTask"
-          import { botView, makeBot, PROJECT } from "../tests/e2e/helpers/bots"
-          import { reply, writeFakeAgent, type FakeStep } from "../tests/e2e/helpers/fakeAgent"
-          import { createNotes } from "../tests/e2e/helpers/vault"
-
-          test.use({ isolatedHome: true, language: "ja" })
-          const prompt = "春の講座の公開前に、確認することをまとめてください。"
-          const answer = "公開前に確認するのは次の3点です。\n\n- 申込フォームの送信先\n- 初回の案内メールの日時\n- 動画の視聴期限\n\nまずはテスト用の申込みを1件送ってみましょう。"
-          const before = process.env.TC_BEFORE === "1"
-          const read = (name: string, status: "completed" | "in_progress" | "failed"): FakeStep => ({
-            update: { sessionUpdate: "tool_call", title: "Read " + name, toolCallId: name, kind: "read", status,
-              content: [{ type: "content", content: { type: "text", text: status === "failed" ? "ファイルが見つかりません。" : "春の講座・申込みの流れ" } }] },
-          })
-          for (const area of ["bot", "project", "thread", "sidebar"]) {
-            test(area, async ({ obsidian: { page }, home }) => {
-              const agent = writeFakeAgent(home!, { turns: [[
-                { update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "申込みから受講までの手順を照合します。" } } },
-                read("SKILL.md", "completed"), reply("講座の案内も確認します。"),
-                { update: {sessionUpdate: "tool_call", title: "Search FAQ", toolCallId: "search", kind: "search", status: "completed"} },
-                read("受講ガイド.md", "in_progress"), { waitMs: 5500 },
-                { update: {sessionUpdate: "tool_call_update", toolCallId: "受講ガイド.md", status: "completed"} }, reply(answer),
-              ], [read("追加資料.md", "failed"), reply("追加資料が見つかりませんでした。ファイル名を確認してください。")]] })
-              await enableAiTasks(page, agent.cli)
-              const theme = async (dark: boolean) => page.evaluate((dark) => {
-                document.body.classList.toggle("theme-dark", dark)
-                document.body.classList.toggle("theme-light", !dark)
-              }, dark)
-              await theme(true)
-              const shot = async (state: string) => page.screenshot({path:test.info().outputPath(area+"-"+state+".png"), animations:"disabled"})
-              const view = botView(page)
-              let chat = view.locator(".ai-chat__chat")
-              if (area === "sidebar") {
-                await page.setViewportSize({width:1440,height:900})
-                const path = TASK_FOLDER + "/公開前の確認.md"
-                await createNotes(page, { [path]: ["---","tags: [task]", "target_date: \"" + await todayKey(page) + "\"","ai_task: true","ai_task_host: claude","---","","## Prompt","",prompt,""].join("\n") })
-                await openTaskChute(page)
-                await taskRow(page,path).locator(".play-stop-button").click()
-                chat = page.locator(".mod-right-split .ai-chat__chat")
-              } else {
-                await makeBot(page)
-                await page.evaluate(async id => {
-                  const plugin = window.app.plugins.plugins[id] as {bots:{runner:{stopHere():Promise<void>}}}
-                  await plugin.bots.runner.stopHere()
-                },PLUGIN_ID)
-                if (area === "bot") await view.getByRole("button",{name:"Bot に話しかける"}).click()
-                else {
-                  await view.locator('.bot-view__row[data-project="'+PROJECT+'"] .bot-view__open').click()
-                  chat = view.locator(".project-conversation")
-                  await expect(chat.getByRole("textbox")).toBeEditable()
-                  if (area === "thread") {
-                    await page.evaluate(async ({id, project,prompt}) => {
-                      const { aiTaskManager } = window.app.plugins.plugins[id] as { aiTaskManager: { startAgentSession(options: Record<string,string>):Promise<unknown> } }
-                      const cwd = (window.app.vault.adapter as unknown as {getBasePath():string}).getBasePath()
-                      await aiTaskManager.startAgentSession({project,host:"claude",name:"公開前チェック",cwd,prompt})
-                    },{id:PLUGIN_ID,project:PROJECT,prompt})
-                    await view.locator(".tc-threads__open").filter({hasText:"公開前チェック"}).first().click()
-                    chat = view.locator(".tc-threads__detail")
-                  }
-                }
-              }
-              const input = chat.locator(".ai-chat__input")
-              const say = async (value:string) => { await input.fill(value); await input.press("Enter") }
-              if (area === "bot" || area === "project") await say(prompt)
-              if (area !== "sidebar") {
-                if (before) await expect(chat).toContainText("講座の案内も確認します。")
-                else await expect(chat.locator(".ai-chat__work > summary.ai-chat__working")).toContainText("受講ガイド.md")
-                await shot("working")
-              }
-              await expect(chat.locator(".ai-chat__reply").last()).toContainText("初回の案内メール",{timeout:20000})
-              if (!before) await expect(chat.locator(".ai-chat__work > summary")).toContainText("作業 3件")
-              await shot("done")
-              if (area === "sidebar") return
-              const fold = chat.locator(".ai-chat__work > summary")
-              if (!before) await fold.click()
-              else await chat.locator(".ai-chat__messages details").evaluateAll(els => els.forEach(el => el.setAttribute("open","")))
-              await shot("open")
-              if (!before) await fold.click()
-              else await chat.locator(".ai-chat__messages details").evaluateAll(els => els.forEach(el => el.removeAttribute("open")))
-              await say("追加資料も確認してください。")
-              await expect(chat.locator(".ai-chat__reply").last()).toContainText("追加資料が見つかりませんでした。")
-              if (!before) await expect(chat.locator(".ai-chat__failure")).toBeVisible()
-              await shot("failure")
-              if (area === "bot") {
-                await input.fill("講座のお知らせ案\n・受講の準備\n・当日の流れ\n・質問の送り方\nを短くまとめてください。")
-                await shot("five-lines")
-                await input.fill("")
-                await theme(false)
-                await shot("light")
-              }
-            })
-          }
-          SPEC
+          grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
           mkdir -p proof
-          [[ "$SIDE" == after ]] || export TC_BEFORE=1
+          npm run test:e2e -- --list > proof/all.txt
+          npm run test:e2e -- --list --shard="$PART/6" > proof/list.txt
+          tail -n 1 proof/all.txt
+          tail -n 1 proof/list.txt
+          grep -Eq '^Total: [1-9][0-9]* tests? in ' proof/list.txt
+          export PLAYWRIGHT_JSON_OUTPUT_NAME="$PWD/proof/results.json"
           code=0
-          xvfb-run -a -s "-screen 0 1800x1100x24" node_modules/.bin/playwright test -c tmp/shots845.config.ts --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
-          find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
-            d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
-          done || true
+          xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:e2e -- --shard="$PART/6" --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
+          mkdir -p proof/screens
+          find e2e-results/output -type f -name '*markdown.png' -exec cp {} proof/screens/ \; || true
+          if [ "$code" != 0 ]; then
+            mkdir -p proof/failed
+            cp -R e2e-results/output proof/failed/ || true
+            # What Obsidian had on disk once it had closed: whether a switch made in the failed test was saved.
+            (cd e2e-results/output && find . -type f \( -path '*/.obsidian/plugins/taskchute-plus/data.json' -o -path '*/.obsidian/community-plugins.json' \) -print0) |
+              while IFS= read -r -d '' file; do
+                root=${file#./}
+                root=${root%%/*}
+                [ -e "e2e-results/output/$root/error-context.md" ] || continue
+                mkdir -p "proof/saved-settings/$(dirname "$file")"
+                cp "e2e-results/output/$file" "proof/saved-settings/$file"
+                echo "SAVED $file $(tr -d '\n' < "e2e-results/output/$file" | cut -c1-2000)"
+              done || true
+            find proof/failed -type d \( -name run -o -name home \) -prune -exec rm -rf {} +
+          fi
           exit "$code"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: shots-${{ matrix.side }}
+          name: full-${{ matrix.part }}
           path: proof/
           retention-days: 14
           if-no-files-found: error
