@@ -4962,6 +4962,11 @@ test('the project center folds progress, leaving failures and one copy action on
   const fold = log.querySelector<HTMLDetailsElement>('.ai-chat__work')!
   expect(fold.open).toBe(false)
   fold.open = true
+  items.push({ kind: 'plan', id: 5, entries: [{ content: 'Pending plan', priority: 'high', status: 'pending' }] },
+    { kind: 'tool', id: 6, callId: 'y', toolKind: 'read', title: 'Read a.md', status: 'completed', content: [] })
+  phase({ kind: 'working' })
+  expect(log.querySelectorAll('.ai-chat__work')).toHaveLength(1)
+  expect(log.textContent).not.toContain('Pending plan')
   items.push({ kind: 'tool', id: 3, callId: 'x', toolKind: 'read', title: 'Read plan.md', status: 'failed', content: [] },
     { kind: 'reply', id: 4, text: 'No access' })
   phase({ kind: 'idle' })

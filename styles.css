@@ -13736,6 +13736,7 @@ body:not(.is-mobile) .ai-chat__group-head.tree-item-self {
 
 .ai-chat__fold-summary {
   display: flex;
+  min-height: 26px;
   align-items: center;
   gap: var(--size-4-2);
   color: var(--text-muted);
@@ -13751,7 +13752,6 @@ body:not(.is-mobile) .ai-chat__group-head.tree-item-self {
 .ai-chat__work details > summary,
 details.ai-chat__failure > summary {
   cursor: pointer;
-  min-height: 26px;
 }
 
 .ai-chat__work-label {
@@ -13759,10 +13759,6 @@ details.ai-chat__failure > summary {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-}
-
-.ai-chat__work-check {
-  color: var(--text-success);
 }
 
 .ai-chat__working .ai-chat__work-check {
@@ -13781,7 +13777,7 @@ details.ai-chat__failure > summary {
 .ai-chat__failure {
   margin-top: var(--size-4-2);
   padding: var(--size-2-2) var(--size-4-2);
-  border: 1px solid var(--background-modifier-error);
+  border: 1px solid var(--color-orange);
   border-radius: var(--tc-radius-sm);
 }
 
@@ -13816,7 +13812,11 @@ details.ai-chat__failure > summary {
 }
 
 .ai-chat__tool-status.is-failed {
-  color: var(--text-error);
+  color: var(--color-orange);
+}
+
+.theme-light .ai-chat__tool-status.is-failed {
+  color: color-mix(in srgb, var(--color-orange) 56%, var(--text-normal));
 }
 
 .ai-chat__tool-status.is-in_progress svg,
@@ -14067,7 +14067,7 @@ button.ai-product:hover {
   display: flex;
   flex-direction: column;
   gap: var(--size-2-2);
-  /* Below: Obsidian's status bar, as high with any text size. */
+  /* Retain the original bottom inset on mobile. */
   padding: calc(0.5 * var(--ai-chat-space)) var(--ai-chat-gutter) var(--size-4-12);
 }
 
@@ -14210,6 +14210,13 @@ body:not(.is-mobile) .ai-chat__composer {
   font-size: var(--font-text-size);
   line-height: var(--line-height-normal);
   resize: none;
+}
+
+.ai-chat__composer > textarea.ai-chat__input:placeholder-shown,
+.ai-chat__composer > textarea.ai-chat__input::placeholder {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .ai-chat__composer > input.ai-chat__file-input {
@@ -16655,6 +16662,10 @@ body:not(.is-mobile) .bot-view__side :is(.bot-row__reason, .bot-row__when, .bot-
 
 .tc-threads__slot .ai-chat__bottom {
   padding-block-end: 12px;
+}
+
+body:not(.is-mobile, .is-phone, .is-tablet) :is(.ai-chat__bottom:not(:only-child), .project-conversation) {
+  padding-block-end: var(--ai-chat-clearance, 12px);
 }
 
 .tc-threads__slot > .tc-threads__requests:not(:empty) {

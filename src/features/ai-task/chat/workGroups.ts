@@ -9,6 +9,11 @@ function aside(text: string): boolean {
     !/(?:^|\n)(?: {4}|\t|\s*(?:#|>|[-*+]\s|\d+[.)]\s|[=-]+\s*$))|\||`{3}|~{3}|!\[|<\w+/mu.test(text)
 }
 
+/** Project chats omit plan lists. An invisible list must not divide the work or displace a product. */
+export function withoutPlans(items: readonly ChatItem[]) {
+  return items.filter(item => item.kind !== 'plan')
+}
+
 /** Look ahead only within this user's turn. A later tool can turn a short reply into a progress note. */
 export function workGroups(items: readonly ChatItem[], working: boolean, waiting = false) {
   const lastReplies = new Set<number>()

@@ -11,6 +11,7 @@ import { ChatMentionMenu } from './ChatMentionMenu'
 import { ChatSlashMenu } from './ChatSlashMenu'
 import { attachmentPreview } from './ChatMessages'
 import { iconButton } from './chatDom'
+import { observeClearance } from './composerClearance'
 import { openMenuAt } from './chatPicker'
 
 export interface ChatComposerOptions extends ChatModelPickerOptions {
@@ -58,6 +59,7 @@ export class ChatComposer {
   private readonly signInHint: HTMLElement
   private readonly slash: ChatSlashMenu
   private readonly mention: ChatMentionMenu
+  private readonly stopClearance: () => void
   private readonly resizing: ResizeObserver
   private attachments: ChatAttachment[] = []
   private destroyed = false
@@ -156,6 +158,7 @@ export class ChatComposer {
     // The height follows the text, also when the pane gets narrower.
     this.resizing = new ResizeObserver(() => this.fitHeight())
     this.resizing.observe(this.boxEl)
+    this.stopClearance = observeClearance(this.boxEl, options.app)
     this.render()
   }
 
@@ -165,6 +168,7 @@ export class ChatComposer {
     this.modelPicker.close()
     this.modePicker.close()
     this.resizing.disconnect()
+    this.stopClearance()
   }
 
   focus(): void {

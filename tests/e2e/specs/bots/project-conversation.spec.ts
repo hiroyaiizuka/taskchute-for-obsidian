@@ -2,6 +2,7 @@ import type { Locator, Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, enableAiTasks, openTaskChute, processAlive } from "../../helpers/aiTask"
 import { PROJECT, botView, makeBot } from "../../helpers/bots"
+import { expectClearComposer } from "../../helpers/chatComposer"
 import { reply, writeFakeAgent, type FakeStep } from "../../helpers/fakeAgent"
 
 test.use({ isolatedHome: true, language: "ja" })
@@ -45,6 +46,7 @@ const sendButton = (chat: Locator) => chat.locator(".ai-chat__composer").getByRo
 async function expectReplyFinished(chat: Locator) {
   await expect(chat.getByRole("button", { name: "停止", exact: true })).toBeHidden()
   await expect(sendButton(chat)).toBeDisabled()
+  await expectClearComposer(chat)
 }
 
 test.describe("Comparison on the previous build", () => {

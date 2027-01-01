@@ -8,7 +8,7 @@ import { productsByTurn } from '@/features/ai-task/chat/chatProducts'
 import { replyBlocksOf, splitReply, type ReplyBlock } from '@/features/ai-task/chat/replyBlocks'
 import { chatAgentName, permissionText, toolTitle } from '@/features/ai-task/chat/chatWording'
 import { copyButton, iconButton, textButton, workingDots } from './chatDom'
-import { workGroups, type Work } from '@/features/ai-task/chat/workGroups'
+import { withoutPlans, workGroups, type Work } from '@/features/ai-task/chat/workGroups'
 import { arrange, image, readingPosition, readingWork, toolContent, WorkRows } from './WorkRows'
 import { removeMarks, safeMarkdown } from './safeMarkdown'
 import { productKind, productRow } from './productRow'
@@ -105,7 +105,8 @@ export class ChatMessages extends Component {
   }
 
   render(waiting = false): void {
-    const { items, phase } = this.conversation
+    const { phase } = this.conversation
+    const items = this.threadPermission ? withoutPlans(this.conversation.items) : this.conversation.items
     const restore = readingPosition(this.el, this.atEnd && !readingWork(this.el))
     const { rows, lastReplies, active } = workGroups(items, phase.kind === 'working', waiting)
     this.activeWork = active
@@ -117,11 +118,11 @@ export class ChatMessages extends Component {
       el.remove()
       this.drawn.delete(id)
     }
-    this.drawProducts()
+    this.drawProducts(items)
     const order: HTMLElement[] = []
     for (const row of rows) {
       if (row.kind === 'work') order.push(groups.get(row)!)
-      else if (!this.threadPermission || row.kind !== 'plan') {
+      else {
         this.draw(row)
         const drawn = this.drawn.get(row.id)!
         if (row.kind === 'reply') {
@@ -169,8 +170,8 @@ export class ChatMessages extends Component {
   }
 
   /** Below each reply what was made in it, once the reply is over. */
-  private drawProducts(): void {
-    const { items, phase } = this.conversation
+  private drawProducts(items: readonly ChatItem[]): void {
+    const { phase } = this.conversation
     const turns = productsByTurn(items, (path) => vaultPathOf(path, this.vaultFolder, !Platform.isLinux))
     const lastId = items[items.length - 1]?.id
     const shown = phase.kind === 'working' ? turns.filter(({ after }) => after !== lastId) : turns
@@ -372,7 +373,7 @@ export function attachmentPreview(el: HTMLElement, attachment: ChatAttachment): 
   el.createSpan({ cls: 'ai-chat__attachment-name', text: attachment.name, attr: { title: attachment.path } })
 }
 
-export function fillPlan(el: HTMLElement, entries: readonly PlanEntry[]): void {
+function fillPlan(el: HTMLElement, entries: readonly PlanEntry[]): void {
   const plan = el.createDiv({ cls: 'ai-chat__plan' })
   for (const { status, content } of entries) {
     const row = plan.createDiv({ cls: `ai-chat__plan-entry is-${status}` })

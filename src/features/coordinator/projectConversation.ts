@@ -15,9 +15,9 @@ import type { ConversationRecord, ConversationTarget } from '@/features/ai-task/
 import { ChatCommandStore, type ChatConnectionState } from '@/features/ai-task/chat/ChatCommandStore'
 import { ChatComposer, type ChatComposerOptions } from '@/features/ai-task/ui/chat/ChatComposer'
 import { localChat } from '@/features/ai-task/ui/chat/LocalChat'
-import { workGroups, type Work } from '@/features/ai-task/chat/workGroups'
+import { withoutPlans, workGroups, type Work } from '@/features/ai-task/chat/workGroups'
 import { arrange, image, readingPosition, readingWork, WorkRows } from '@/features/ai-task/ui/chat/WorkRows'
-import { drawChatGreeting, fillPlan, workingRow } from '@/features/ai-task/ui/chat/ChatMessages'
+import { drawChatGreeting, workingRow } from '@/features/ai-task/ui/chat/ChatMessages'
 import { copyButton, textButton } from '@/features/ai-task/ui/chat/chatDom'
 import { removeMarks, safeMarkdown } from '@/features/ai-task/ui/chat/safeMarkdown'
 import { signInCard, setupCard } from '@/features/ai-task/ui/chat/ChatCards'
@@ -262,10 +262,12 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
         const session = old.sessionId ?? (thread?.role === 'coordinator' && thread.project === old.path &&
           thread.host === old.host && !thread.bot && !thread.task && !thread.goal ? thread.sessionId : undefined)
         void (items?.length ? Promise.resolve(items) : historyFor(session, old.host)).then(history => {
-          const { rows, lastReplies } = workGroups(history, false)
+          const { rows, lastReplies } = workGroups(withoutPlans(history), false)
           const folds = new WorkRows().render(rows.filter((item): item is Work => item.kind === 'work'))
           for (const item of rows) {
             if (item.kind === 'work') transcript.append(folds.get(item)!)
+            else if (item.kind === 'image') image(transcript, item)
+            else if (item.kind === 'notice') transcript.createDiv({ cls: 'ai-chat__notice', text: item.text })
             else if (item.kind === 'user' || item.kind === 'reply') {
               transcript.createEl('pre', { text: item.text })
               if (lastReplies.has(item.id)) copyButton(transcript, () => item.text)
@@ -581,7 +583,7 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     renderComposer()
     const follow = nearEnd()
     const restore = readingPosition(messages, follow)
-    const { rows: ordered, lastReplies, active } = workGroups(chat?.items.length ? chat.items : past, chat?.phase.kind === 'working')
+    const { rows: ordered, lastReplies, active } = workGroups(withoutPlans(chat?.items.length ? chat.items : past), chat?.phase.kind === 'working')
     const groups = work.render(ordered.filter((item): item is Work => item.kind === 'work'))
     const items = ordered.filter((item): item is ChatItem => item.kind !== 'work')
     let keep = 0
@@ -600,7 +602,6 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
       const el = drawn[i]?.el ?? log.createDiv({ cls: 'ai-chat__item', attr: { 'data-kind': item.kind } })
       drawn[i] ??= { item, el, chat }
       if (item.kind === 'image') { image(el, item); continue }
-      if (item.kind === 'plan') { fillPlan(el, item.entries); continue }
       if (item.kind !== 'reply') {
         if (item.kind !== 'user' && item.kind !== 'notice') continue
         el.createDiv({ cls: item.kind === 'user' ? 'ai-chat__user-text' : 'ai-chat__reply', text: item.text })
