@@ -1,5 +1,6 @@
 import { setIcon } from 'obsidian'
 import { getCurrentLocale, t } from '@/i18n'
+import { drawSectionHeading } from '@/ui/components/sectionHeading'
 import { THREAD_GROUPS as groups, type ThreadGroup as Group } from './projectThreads'
 import type { ThreadRow } from './threadList'
 import type { ThreadQuestion as Question } from './threadQuestions'
@@ -120,6 +121,7 @@ export function mountThreadPanel<T extends PanelThread>(
   const feedback = panel.createDiv({ cls: 'tc-threads__feedback', attr: { role: 'status' } })
   const list = panel.createDiv('tc-threads__list')
   const sections = new Map<Group, HTMLDetailsElement>()
+  const expanded = new Map<Group, boolean>()
   const rows = new Map<string, { open: HTMLButtonElement; group: Group; thread: T }>()
   let selected: {
     key: string; detail: HTMLElement; bar: HTMLElement; back: HTMLButtonElement
@@ -227,15 +229,14 @@ export function mountThreadPanel<T extends PanelThread>(
     const focused = Array.from(rows).find(([, row]) => row.open.parentElement?.contains(active))?.[0]
     const heading = Array.from(sections).find(([, section]) => section.firstElementChild === active)?.[0]
     const scroll = list.scrollTop
+    for (const [group, section] of sections) expanded.set(group, section.open)
+    sections.clear()
     list.replaceChildren()
     rows.clear()
     const now = Date.now()
     for (const group of groups) {
       const items = threads.groups[group]
-      if (!items.length) {
-        sections.delete(group)
-        continue
-      }
+      if (!items.length) continue
       if (group === 'closed' && !rows.size) {
         list.createDiv({
           cls: 'tc-threads__empty',
@@ -243,16 +244,10 @@ export function mountThreadPanel<T extends PanelThread>(
         })
       }
       const section = list.createEl('details', { cls: `tc-threads__${group}` })
-      section.open = sections.get(group)?.open ?? group !== 'closed'
+      section.open = expanded.get(group) ?? (group !== 'resting' && group !== 'closed')
       sections.set(group, section)
       const count = group === 'waiting' ? threads.waiting : items.length
-      const summary = section.createEl('summary')
-      const heading = summary.createSpan({ cls: 'tc-threads__heading', text: label(group) })
-      heading.createSpan({ cls: 'tc-threads__sr-only', text: ' · ' })
-      heading.createSpan({ cls: 'tc-threads__count', text: String(count) })
-      if (group === 'closed') {
-        setIcon(summary.createSpan({ cls: 'tc-threads__arrow', attr: { 'aria-hidden': 'true' } }), 'chevron-right')
-      }
+      drawSectionHeading(section.createEl('summary'), { title: label(group), count, waiting: group === 'waiting' })
       for (const thread of items) addThread(section, group, thread, now)
     }
     if (!rows.size) list.createDiv({ cls: 'tc-threads__empty', text: t('threadPanel.empty') })

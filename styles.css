@@ -15936,6 +15936,10 @@ body:not(.is-mobile) .bot-view__side :is(.bot-row__reason, .bot-row__when, .bot-
 }
 
 @media (hover: hover) and (pointer: fine) {
+  body:not(.is-mobile) .tc-threads__list {
+    --tc-thread-action-gap: 0px;
+  }
+
   body:not(.is-mobile) .tc-threads__choices > button {
     min-height: 30px;
     padding-block: 3px;
@@ -16074,53 +16078,20 @@ body:not(.is-mobile) .bot-view__side :is(.bot-row__reason, .bot-row__when, .bot-
 }
 
 .tc-threads__list > details + details {
-  margin-top: 14px;
+  margin-top: 4px;
 }
 
-.tc-threads__heading {
-  display: flex;
-  align-items: center;
-  gap: 7px;
+.tc-threads__list > details[open] + details {
+  margin-top: 12px;
 }
 
 .tc-threads__list > details > summary {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  min-height: 28px;
   padding-inline: 8px;
-  color: var(--text-muted);
-  font-size: var(--font-ui-smaller);
-  font-weight: var(--font-semibold);
   cursor: var(--cursor);
-  list-style: none;
 }
 
-.tc-threads__list > details > summary:hover {
-  color: var(--text-normal);
-}
-
-.tc-threads__count {
-  font-size: 11px;
-  font-weight: var(--font-normal);
-}
-
-.tc-threads__waiting .tc-threads__count {
-  padding: 0 7px;
-  border-radius: 9px;
-  background: var(--interactive-accent);
-  color: var(--text-on-accent);
-  line-height: 17px;
-}
-
-.tc-threads__arrow {
-  --icon-size: 12px;
-
-  display: flex;
-}
-
-.tc-threads__closed[open] .tc-threads__arrow {
-  transform: rotate(90deg);
+:is(.tc-threads__pinned, .tc-threads__resting) > .tc-threads__row + .tc-threads__row {
+  margin-top: var(--tc-thread-action-gap, 3px);
 }
 
 .tc-threads__row {
@@ -16168,7 +16139,7 @@ body:not(.is-mobile) .bot-view__side :is(.bot-row__reason, .bot-row__when, .bot-
 }
 
 .tc-threads__icon.is-waiting {
-  color: var(--color-orange);
+  color: var(--tc-waiting-color);
 }
 
 .tc-threads__closed .tc-threads__row {

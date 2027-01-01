@@ -45,10 +45,11 @@ afterEach(() => document.body.replaceChildren())
 test('keeps the supplied order and counts waiting threads, including a permission without a question note', () => {
   render()
   const sections = Array.from(document.querySelectorAll('details'))
-  expect(sections.map(section => section.querySelector('summary')?.firstChild?.textContent)).toEqual([
-    'Waiting for you · 2', 'Pinned · 1', 'Working · 1', 'Ready to review · 1', 'Resolved · 2',
+  expect(sections.map(section => section.open)).toEqual([true, true, true, false, false])
+  expect(sections.map(section => section.querySelector('summary')?.firstElementChild?.textContent)).toEqual([
+    'Waiting for you', 'Pinned', 'Working', 'Ready to review', 'Resolved',
   ])
-  expect(sections.map(section => section.open)).toEqual([true, true, true, true, false])
+  expect(sections[0].querySelector('.tc-section-heading__badge')?.textContent).toBe('2')
   expect(sections[0].textContent).toMatch(/News.*Permission/)
   expect(button('Beta').textContent).toContain('Two fixes left')
   expect(button('Video').textContent).toContain('Summary unavailable')
@@ -179,13 +180,13 @@ test('shows a pinned working thread’s full title, activity and summary on hove
 
 test('keeps resolved threads available below the no-active-threads hint', () => {
   const { dispose } = render()
-  expect(document.querySelector('.tc-threads__waiting summary .tc-threads__count')?.textContent).toBe('2')
+  expect(document.querySelector('.tc-threads__waiting summary .tc-section-heading__badge')?.textContent).toBe('2')
   dispose.update({ groups: { waiting: [], pinned: [], working: [], resting: [], closed: groups.closed }, waiting: 0 })
   expect(document.querySelector('.tc-threads__empty')?.textContent).toBe('There are no threads in progress.')
   const resolved = document.querySelector('details')!
   expect(resolved.open).toBe(false)
-  expect(resolved.querySelector('summary .tc-threads__count')?.textContent).toBe('2')
-  expect(resolved.querySelector('summary [data-icon="chevron-right"]')).not.toBeNull()
+  expect(resolved.querySelector('summary .tc-section-heading__count')?.textContent).toBe('2')
+  expect(resolved.querySelector('summary .tc-section-heading__arrow[data-icon="chevron-down"]')).not.toBeNull()
   resolved.querySelector('summary')!.click()
   expect(resolved.open).toBe(true)
   button('Archive').click()
@@ -203,4 +204,49 @@ test('keeps the selected summary when only another thread changes', () => {
   expect(selection.toString()).toBe('Two fixes left')
   dispose.update({ groups: { ...groups, pinned: [{ ...pinned, summary: undefined }] }, waiting: 2 })
   expect(summary.textContent).toBe('')
+})
+
+test('every heading keeps its count and arrow in both positions', () => {
+  render()
+  const headings = Array.from(document.querySelectorAll('summary'))
+  const counts = ['2', '1', '1', '1', '2']
+  for (const open of [false, true]) {
+    headings.forEach((heading, index) => {
+      const section = heading.closest('details')!
+      if (section.open !== open) heading.click()
+      expect(section.open).toBe(open)
+      const count = heading.children[1]
+      expect(count?.classList.contains(index ? 'tc-section-heading__count' : 'tc-section-heading__badge')).toBe(true)
+      expect(count.textContent).toBe(counts[index])
+      expect(count.nextElementSibling?.getAttribute('data-icon')).toBe('chevron-down')
+    })
+  }
+})
+
+test('keeps fold choices across refreshes and temporary empty groups until the panel closes', () => {
+  const { dispose } = render()
+  const sections = () => Array.from(document.querySelectorAll('details'))
+  const chosen = [false, false, false, true, true]
+  sections().forEach((section, index) => {
+    if (section.open !== chosen[index]) section.querySelector('summary')!.click()
+  })
+  dispose.update({ groups, waiting: 2 })
+  expect(sections().map(section => section.open)).toEqual(chosen)
+  dispose.update({ groups: { ...groups, pinned: [], closed: [] }, waiting: 2 })
+  expect(sections()).toHaveLength(3)
+  dispose.update({ groups, waiting: 2 })
+  expect(sections().map(section => section.open)).toEqual(chosen)
+  dispose()
+  render()
+  expect(sections().map(section => section.open)).toEqual([true, true, true, false, false])
+})
+
+test('opens the folded review group when the focused working thread moves there', () => {
+  const { dispose } = render()
+  const review = () => document.querySelector<HTMLDetailsElement>('.tc-threads__resting')!
+  expect(review().open).toBe(false)
+  button('Video').focus()
+  dispose.update({ groups: { ...groups, working: [], resting: [resting, ...groups.working] }, waiting: 2 })
+  expect(review().open).toBe(true)
+  expect(document.activeElement).toBe(button('Video'))
 })
