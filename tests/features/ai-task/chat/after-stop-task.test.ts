@@ -906,7 +906,7 @@ test('a task interrupted by a window reload keeps its timer until explicitly sto
 })
 
 describe('after checking a task connection', () => {
-  async function check(wait = false) {
+  async function check(wait = false, extra = false) {
     heal()
     await started()
     await reply()
@@ -914,6 +914,7 @@ describe('after checking a task connection', () => {
       await write('First')
       days.app.agents.at(-1)!.say('Partial reply')
       await write('Waiting')
+      if (extra) await write('Another')
       days.chat().stopReply()
       await drawn()
     }
@@ -1161,5 +1162,83 @@ describe('after checking a task connection', () => {
     expect([pane.input.value, ...waiting(), ...copies()].join(' ').split('Waiting')).toHaveLength(opens ? 1 : 2)
     expect(kept.filter(text => text === 'Waiting')).toHaveLength(opens ? 0 : 1)
     expect(sent()).toEqual([])
+  })
+
+  test.each(['switch', 'switch with another', 'close', 'stop'])('Send now during startup after checking (%s)', async action => {
+    Object.defineProperty(FakeAcpClient.prototype, 'currentSessionId', { configurable: true, get: () => 'session-1' })
+    const switched = action.startsWith('switch')
+    const extra = action === 'switch with another'
+    const resume = await check(true, extra)
+    const ready = delayStart()
+    const own = pane.tabs.find(name => name !== 'New chat')!
+    await sendNow('Waiting')
+    expect(days.timers()).toHaveLength(1)
+    if (switched) {
+      pane.view.openNew({ host: 'claude' })
+      await drawn()
+      expect(pane.screen).toBe('chat New chat')
+    } else if (action === 'close') {
+      await pane.press(own, 'close')
+      await press('Stop and close', document.body)
+    } else {
+      const view = days.app.views[0]
+      await view.stopInstance(view.taskInstances.find(row => row.state === 'running')!)
+      await drawn()
+    }
+    ready()
+    await drawn()
+    expect(resume).toHaveBeenCalledTimes(1)
+    expect(sent()).toEqual(switched ? [REQUEST, 'First', 'Waiting'] : [REQUEST, 'First'])
+    expect(days.timers()).toHaveLength(switched ? 1 : 0)
+    if (switched) {
+      await pane.press(own)
+      await reply()
+      expect(waiting()).toEqual(['Delivery unconfirmed: First', ...(extra ? ['Not sent: Another'] : [])])
+      expect(sent()).toEqual([REQUEST, 'First', 'Waiting'])
+      expect(days.app.manager.chatRecoveries().flatMap(copy => copy.rows.map(row => row.text))).not.toContain('Waiting')
+    }
+  })
+
+  test.each([true, false])('a confirmed close during checked startup closes only with a safe copy (saved: %s)', async saved => {
+    Object.defineProperty(FakeAcpClient.prototype, 'currentSessionId', { configurable: true, get: () => 'session-1' })
+    const { deps } = (days.app as unknown as { window: Window }).window
+    const file = { host: 'claude' as const, id: 'session-1', path: '/s/session-1.jsonl', size: 1, mtimeMs: 1 }
+    const source: AgentSessionSource = {
+      listFiles: async () => [file], lastMessageAt: async () => 1, resumeArgs: () => [],
+      summarize: async () => ({ ...file, cwd: '/vault', title: 'Report' }),
+    }
+    deps.sessionHistory = new AgentSessionHistory(memorySessionFs('/home/me', { [file.path]: { content: 'x' } }, ['/vault']).fs,
+      new Map([['claude', source]]), new SessionArchiveStore({}))
+    await check()
+    const ready = delayStart()
+    const own = pane.tabs.find(name => name !== 'New chat')!
+    await write('New message')
+    if (!saved) jest.spyOn(days.app.manager, 'prepareChatClose').mockReturnValue('unsaved')
+    await pane.press(own, 'close')
+    await press('Stop and close', document.body)
+    ready()
+    await drawn()
+    expect(days.timers()).toEqual([])
+    expect(days.live()).toEqual([])
+    expect(sent()).toEqual([REQUEST])
+    if (!saved) {
+      expect(pane.tabs).toContain(own)
+      expect(pane.view['chatTab']?.isEnded).not.toBe(true)
+      expect(waiting()).toEqual(['Not sent: New message'])
+      return
+    }
+    expect(pane.tabs).not.toContain(own)
+    const copies = days.app.manager.chatRecoveries()
+    expect(copies.flatMap(copy => [copy.draft, ...copy.rows.map(row => row.text)]).filter(text => text === 'New message')).toHaveLength(1)
+    const recover = () => pane.view['activeChats']().find(row => row.recover)!.recover!()
+    recover()
+    await drawn()
+    await press('Resume conversation')
+    await drawn()
+    recover()
+    await drawn()
+    expect(pane.input.value).toBe('New message')
+    await press('Send draft')
+    expect(sent()).toEqual([REQUEST, 'New message'])
   })
 })

@@ -336,6 +336,7 @@ export class ChatView extends ItemView {
   private readonly copyTargets = new WeakMap<PaneChat, { thread: object; path: string; cwd: string }>()
   private surface?: DraftSurface
   private selectedGrant?: () => boolean
+  private sendingHeld?: { tab: PaneChat; message: symbol }
   private stopWatchingCopy?: () => void
   private unwatchManager: (() => void) | null = null
   private unwatchConversation: (() => void) | null = null
@@ -615,6 +616,13 @@ export class ChatView extends ItemView {
     this.surface?.release()
   }
 
+  // Send now selected this row before the task started. Its tab may now be in the background.
+  private selectedForSend(): PaneChat | undefined {
+    const tab = this.sendingHeld?.tab
+    return tab && !tab.isEnded && this.paneTabs.includes(tab) && openViews.has(this) &&
+      this.manager === this.host.manager() ? tab : this.currentDraftTab()
+  }
+
   // Only a person selecting the displayed row may acquire a grant.
   private selectDraft(tab: PaneChat, record: AiRunRecord): boolean {
     const manager = this.manager
@@ -622,7 +630,7 @@ export class ChatView extends ItemView {
     const thread = manager?.getChatThreads()?.find(tab.host, tab.sessionId)
     if (thread && tab.origin && !('id' in tab.origin) && thread.goal === tab.origin.goal && thread.project === tab.origin.project &&
         thread.task === tab.origin.task && thread.bot === tab.origin.bot) tab.origin = thread
-    if (!manager?.draftGrant || !this.surface || !record.sessionId || this.currentDraftTab() !== tab ||
+    if (!manager?.draftGrant || !this.surface || !record.sessionId || this.selectedForSend() !== tab ||
         manager.getRun(record.id) !== record || tab.record !== record || tab.runId !== record.id ||
         tab.host !== record.host || tab.sessionId !== record.sessionId ||
         manager.getConversation(record.id) !== tab.conversation ||
@@ -633,7 +641,7 @@ export class ChatView extends ItemView {
       this.surface.release()
       return false
     }
-    this.selectedGrant = () => this.currentDraftTab() === tab && this.manager === manager &&
+    this.selectedGrant = () => this.selectedForSend() === tab && this.manager === manager &&
       manager.draftGrant?.(tab, grant) === generation
     return true
   }
@@ -3188,14 +3196,14 @@ export class ChatView extends ItemView {
     // A chat that gave up its number, and is in a copy already. What is in its box stays by that number, and joins the copy when that is opened.
     const isInCopy = !!held && held.sessionId === undefined && !pendingStart && !isUnsaved && this.isCopied(held)
     if (tab && !this.onlyBot && !tab.origin?.bot && !tab.recovery && held?.phase.kind === 'ended' && !isInCopy &&
-        held.queue.length && (!record || !LIVE.has(record.status)) && (pendingStart || isUnsaved || (held.sessionId !== undefined && hasMoreThanPictures(typed)) || held.queue.some(d => d.deliveryWarning))) {
+        (held.queue.length || pendingStart?.cancel) && (!record || !LIVE.has(record.status)) && (pendingStart || isUnsaved || (held.sessionId !== undefined && hasMoreThanPictures(typed)) || held.queue.some(d => d.deliveryWarning))) {
       if (pendingStart !== tab.resuming || manager !== this.host.manager() || !this.paneTabs.includes(tab)) return
       const rows = held.queue.map(d => ({ text: d.text, unknown: !!d.deliveryWarning }))
       if (isUnsaved) rows.unshift(...held.deliveries.filter(d => d.handed && d.evidence !== 'received' && !held.isTaskPrompt?.(d.message) &&
         !held.queue.some(q => bound(held, q) === d)).map(d => ({ text: d.text, unknown: true })))
       if (pendingStart) {
         rows.push({ text: pendingStart.draft.text, unknown: false })
-        tab.isEnded = true
+        tab.isEnded = !pendingStart.cancel
         tab.resuming = undefined
       }
       tab.unsaved = { rows, waiting: held.queue, draft: writing,
@@ -3851,7 +3859,7 @@ export class ChatView extends ItemView {
     } finally {
       checked.starting = false
       const pane = this.paneOf(tab)
-      if (tab.resuming === request) {
+      if (tab.resuming === request && !tab.isEnded) {
         if (created && tab.runId === created.id && current(created.id)) {
           const record = manager.getRun(runId)
           Object.assign(tab, { runId, record, conversation: preview })
@@ -4032,6 +4040,7 @@ export class ChatView extends ItemView {
           if (isCutOff || checked) {
             if (checked?.starting || this.conversation !== conversation || tab?.resuming || !conversation.queue.includes(draft)) return
             if (checked && moved && delivery && tab && this.manager) {
+              if (this.currentDraftTab() !== tab || !this.chatEl.contains(row)) return
               tab.resuming = { draft, manager: this.manager, held: delivery.message }
               this.draw()
               void this.resumeCheckedTask(tab, conversation, checked, tab.resuming)
@@ -4087,7 +4096,15 @@ export class ChatView extends ItemView {
   private async sendHeld(tab: PaneChat, run: AiRunRecord, chat: ChatConversation, message: symbol): Promise<void> {
     const row = chat.queue.find(draft => bound(chat, draft)?.message === message)
     const delivery = row && bound(chat, row)
-    if (delivery) await this.resendLive(tab, run, chat, delivery, undefined, row)
+    if (!delivery || this.sendingHeld || this.cancelResend) return
+    if (this.currentDraftTab() === tab) return this.resendLive(tab, run, chat, delivery, undefined, row)
+    this.sendingHeld = { tab, message }
+    try { await this.resendLive(tab, run, chat, delivery, undefined, row) }
+    finally {
+      this.sendingHeld = undefined
+      this.surface?.release()
+      this.selectedGrant = undefined
+    }
   }
 
   private async resendLive(tab: PaneChat, run: AiRunRecord, chat: ChatConversation,
@@ -4096,9 +4113,11 @@ export class ChatView extends ItemView {
     const manager = this.manager
     const session = chat.sessionId
     const current = () => !!manager && this.manager === manager &&
-      (this.currentDraftTab() === tab || (!!tab.origin?.bot && this.chatTab === tab && this.contentEl.hasClass('is-chat'))) &&
+      ((held && !button && this.sendingHeld?.message === delivery.message && this.selectedForSend() === tab) ||
+        (this.conversation === chat && (this.currentDraftTab() === tab ||
+          (!!tab.origin?.bot && this.chatTab === tab && this.contentEl.hasClass('is-chat'))))) &&
       tab.record === run && tab.runId === run.id && tab.host === chat.host && tab.conversation === chat &&
-      this.conversation === chat && manager.getConversation(run.id) === chat && manager.getRun(run.id) === run &&
+      manager.getConversation(run.id) === chat && manager.getRun(run.id) === run &&
       run.status === 'running' && !!session && chat.sessionId === session && run.sessionId === session &&
       this.liveRun(chat.host, session) === run && !closedHere.has(run) && !isShownElsewhere(run.id, this)
     if (!manager || (button && (button.disabled || !this.chatEl.contains(button))) || this.cancelResend || !current() ||
@@ -4406,7 +4425,7 @@ export class ChatView extends ItemView {
             this.contentEl.hasClass('is-chat') && this.paneTabs.includes(tab) && !tab.origin?.bot &&
             this.manager === drafts && this.host.manager() === drafts && this.closePort() === retry.port &&
             tab.runId === retry.owner.runId && tab.record?.id === tab.runId && tab.host === retry.owner.host) return tab
-        return this.currentDraftTab()
+        return this.selectedForSend()
       })
     }
     // AI was turned off: what was on its way is not sent any more.
