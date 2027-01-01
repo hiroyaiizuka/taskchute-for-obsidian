@@ -328,12 +328,16 @@ export async function bootstrapPlugin(
   plugin.app.workspace.onLayoutReady(() => {
     if (!unloaded) plugin.register(sharedChats.watch())
   })
+  function followProject(from: string, to?: string) {
+    try { moveConversation(plugin.app, from, to, plugin.aiTaskManager) }
+    catch (error) { plugin._log?.("warn", "Failed to update the project chat index", error) }
+  }
   plugin.registerEvent(
     plugin.app.vault.on("rename", (file, oldPath) => {
       // Also while AI is off: the chats are there again once it is on.
       const threads = plugin.aiTaskManager?.getChatThreads() ?? chatThreadStoreOf(plugin.app)
       threads.rename(oldPath, file.path)
-      moveConversation(plugin.app, oldPath, file.path)
+      followProject(oldPath, file.path)
       ChatView.renameRightTabs(plugin.app, oldPath, file.path)
       sharedChats.rename(oldPath, file.path).catch((error: unknown) => console.error("[AiTask] Could not follow a rename in the chats", error))
       chatScreenChanged(plugin.app)
@@ -343,7 +347,7 @@ export async function bootstrapPlugin(
   // Before the views that Obsidian brings back.
   const bots = new BotService(plugin)
   plugin.bots = bots
-  plugin.registerEvent(plugin.app.vault.on("delete", file => moveConversation(plugin.app, file.path, undefined, plugin.aiTaskManager)))
+  plugin.registerEvent(plugin.app.vault.on("delete", file => followProject(file.path)))
   plugin.registerView(VIEW_TYPE_BOT, (leaf) => new BotView(leaf, plugin, bots,
     (chatLeaf, bot) => new ChatView(chatLeaf, chatHost, bot),
     selection => projectConversation(plugin, selection, () => chatHost.openSettings())))

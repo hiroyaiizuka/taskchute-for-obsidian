@@ -197,6 +197,227 @@ async function board({ twoLogs = false, before, settings = {} }: {
   }
 }
 
+describe('a timer started before the upgrade', () => {
+  const legacy = async () => {
+    const b = await board({ before: app => {
+      jest.spyOn(app.plugin.app.vault, 'on')
+      app.vault.put(PATH, noteText(undefined, `project: ${LINK}\nai_task: true\nai_task_host: claude`))
+    } })
+    const { adapter } = b.app.plugin.app.vault
+    adapter.process = async (path, change) => {
+      const next = change(await adapter.read(path))
+      await adapter.write(path, next)
+      return next
+    }
+    b.saveTimer(undefined, { isRoutine: false })
+    return b
+  }
+
+  const createEvent = (b: Board, ready: boolean) => {
+    const { vault, workspace } = b.app.plugin.app
+    const calls = jest.mocked(vault.on).mock.calls as unknown as [string, (file: TFile) => void][]
+    const create = calls.find(([event]) => event === 'create')![1]
+    Object.assign(workspace, { layoutReady: ready })
+    create(b.app.vault.files.get(PATH)!.file)
+    Object.assign(workspace, { layoutReady: true })
+  }
+
+  test('the vault reports an existing note as created before layout is ready', async () => {
+    const b = await legacy()
+    b.app.wait(1)
+    createEvent(b, false)
+    await new TaskIdManager(b.app.plugin).ensureAllTaskIds()
+    const view = await b.app.openView()
+    expect(b.rows(view)).toEqual([[expect.any(String), 'running', 'note']])
+    expect(b.timers()[0].taskId).toBe(b.running(view).task.taskId)
+    expect(await b.stop(view)).toEqual([expect.objectContaining({ project_path: PROJECT })])
+  })
+
+  test.each(['before', 'after'])('a rename reported %s assignment completes keeps earlier runs with the note', async when => {
+    const b = await legacy()
+    const day = '2026-12-15'
+    const moved = `${TASKS}/Moved.md`
+    b.app.vault.put('TaskChute/Log/2026-12-tasks.json', JSON.stringify({ taskExecutions: { [day]: [{
+      taskPath: PATH, taskTitle: 'Work', instanceId: 'past', startTime: '07:00:00', stopTime: '07:10:00', durationSec: 600,
+    }] } }))
+    const open = when === 'before' ? await b.app.openView() : undefined
+    const manager = b.app.plugin.app.fileManager
+    const write = manager.processFrontMatter.bind(manager)
+    jest.spyOn(manager, 'processFrontMatter').mockImplementationOnce(async (file, change) => {
+      await write(file, change)
+      await b.app.vault.rename(PATH, moved)
+    })
+    await new TaskIdManager(b.app.plugin).ensureAllTaskIds()
+    const view = open ?? await b.app.openView()
+    if (!open) await view['handleFileRename'](b.app.vault.files.get(moved)!.file, PATH)
+    await settled(view)
+    expect(b.runs(day)).toEqual([expect.objectContaining({ taskPath: moved })])
+    const id = parseFrontmatterFromContent(b.text(moved)!)?.taskId
+    expect(id).toEqual(expect.any(String))
+    expect(b.timers()).toEqual([expect.objectContaining({ taskPath: moved, taskId: id })])
+  })
+
+  const changedAfterStart = (b: Board, ...changed: string[]) => {
+    const { adapter } = b.app.plugin.app.vault
+    const stat = adapter.stat.bind(adapter)
+    jest.spyOn(adapter, 'stat').mockImplementation(async path => {
+      const original = await stat(path)
+      return original && changed.includes(path) ? { ...original, mtime: Date.now() } : original
+    })
+  }
+
+  test('editing the running note before upgrading keeps one linked row', async () => {
+    const b = await legacy()
+    b.app.wait(1)
+    b.app.vault.put(PATH, b.text() + 'Meeting notes\n')
+    changedAfterStart(b, PATH, '/')
+    await new TaskIdManager(b.app.plugin).ensureAllTaskIds()
+    const view = await b.app.openView()
+    expect(b.rows(view)).toEqual([[expect.any(String), 'running', 'note']])
+    expect(b.timers()[0].taskId).toBe(b.running(view).task.taskId)
+    expect(b.text()).toContain('Meeting notes')
+  })
+
+  test.each([['Current', TASKS], ['Task', 'TaskChute']])(
+    'replacing the %s folder while closed leaves the timer off the backup note', async (_, parent) => {
+      const b = await legacy()
+      const taskPath = `${TASKS}/Current/Notes/Work.md`
+      b.saveTimer(undefined, { taskPath, instanceId: `${taskPath}_${b.app.today}_base`, isRoutine: false })
+      b.app.wait(1)
+      b.app.vault.put(taskPath, noteText(undefined, 'project: "[[TaskChute/Project/Other]]"'))
+      changedAfterStart(b, parent)
+      await new TaskIdManager(b.app.plugin).ensureAllTaskIds()
+      expect(parseFrontmatterFromContent(b.text(taskPath)!)?.taskId).toEqual(expect.any(String))
+      expect(b.timers()[0].taskId).toBeUndefined()
+    })
+
+  test.each(['Other/Task', '/'])('a note in %s shares no top-level folder with the timer', async folder => {
+    const b = await legacy()
+    const taskPath = folder === '/' ? 'Work.md' : `${folder}/Work.md`
+    const file = b.app.vault.put(taskPath, noteText(undefined))
+    if (folder === '/') {
+      Object.assign(b.app.plugin.app.vault, { getRoot: () => Object.assign(new TFolder(), { path: '/', children: [file] }) })
+    }
+    const peek = b.pm.peekGroupFolderPath.bind(b.pm)
+    jest.spyOn(b.pm, 'peekGroupFolderPath').mockImplementation(kind => kind === 'task' ? folder : peek(kind))
+    b.saveTimer(undefined, { taskPath, instanceId: `${taskPath}_${b.app.today}_base`, isRoutine: false })
+    await new TaskIdManager(b.app.plugin).ensureAllTaskIds()
+    expect(parseFrontmatterFromContent(b.text(taskPath)!)?.taskId).toEqual(expect.any(String))
+    expect(b.timers()[0].taskId).toBeUndefined()
+  })
+
+  test.each(['create after layout', 'later folder change', 'different routine'])(
+    'an older replacement is kept separate on evidence of a %s', async when => {
+      const b = await legacy()
+      b.app.wait(1)
+      b.app.vault.files.delete(PATH)
+      b.app.vault.put(PATH, noteText(undefined, `isRoutine: ${when === 'different routine'}`))
+      if (when === 'create after layout') createEvent(b, true)
+      if (when === 'later folder change') changedAfterStart(b, TASKS)
+      await new TaskIdManager(b.app.plugin).ensureAllTaskIds()
+      expect(b.timers()[0].taskId).toBeUndefined()
+      const view = await b.app.openView()
+      expect(b.running(view).task.file).toBeNull()
+    })
+
+  test('the startup ID keeps one running row through a rename and stop', async () => {
+    const b = await legacy()
+    await new TaskIdManager(b.app.plugin).ensureAllTaskIds()
+    const id = parseFrontmatterFromContent(b.text()!)?.taskId
+    expect(id).toEqual(expect.any(String))
+    const view = await b.app.openView()
+    expect(b.rows(view)).toEqual([[id, 'running', 'note']])
+    expect(b.running(view).task.projectPath).toBe(PROJECT)
+    expect(matchesAiTaskBoardView(b.running(view), 'ai')).toBe(true)
+    const moved = `${TASKS}/Moved.md`
+    await b.app.vault.rename(PATH, moved)
+    await b.reload(view)
+    expect(b.running(view).task.path).toBe(moved)
+    expect(await b.stop(view)).toEqual([expect.objectContaining({ taskPath: moved, taskId: id, project_path: PROJECT })])
+    expect(b.timers()).toEqual([])
+    await b.reload(view)
+    expect(matchesAiTaskBoardView(b.app.row(moved, view), 'ai')).toBe(true)
+  })
+
+  test('earlier unnumbered runs keep their project and AI board', async () => {
+    const b = await legacy()
+    const day = '2026-12-15'
+    b.app.vault.put('TaskChute/Log/2026-12-tasks.json', JSON.stringify({ taskExecutions: { [day]: [{
+      taskPath: PATH, taskTitle: 'Work', instanceId: 'past', startTime: '07:00:00', stopTime: '07:10:00', durationSec: 600,
+    }] } }))
+    await new TaskIdManager(b.app.plugin).ensureAllTaskIds()
+    await b.app.openView()
+    const past = await b.app.openView(new Date(2026, 11, 15, 10))
+    const done = past.taskInstances.find(row => row.state === 'done')!
+    expect(done.task.projectPath).toBe(PROJECT)
+    expect(matchesAiTaskBoardView(done, 'ai')).toBe(true)
+    expect(b.runs(day)[0].taskId).toBeUndefined()
+  })
+
+  test('two timers on the same note keep their own starts and the same new ID', async () => {
+    const b = await legacy()
+    const [first] = b.timers()
+    const second = { ...first, instanceId: 'copy', startTime: new Date(Date.now() - 60000).toISOString() }
+    b.app.vault.put('TaskChute/Log/running-task.json', JSON.stringify([first, second]))
+    await new TaskIdManager(b.app.plugin).ensureAllTaskIds()
+    const id = parseFrontmatterFromContent(b.text()!)?.taskId
+    expect(id).toEqual(expect.any(String))
+    expect(b.timers()).toEqual([{ ...first, taskId: id }, { ...second, taskId: id }])
+  })
+
+  test('a view reading the timer during assignment can still stop it after reload', async () => {
+    const b = await legacy()
+    const view = await b.app.openView()
+    const manager = b.app.plugin.app.fileManager
+    const write = manager.processFrontMatter.bind(manager)
+    jest.spyOn(manager, 'processFrontMatter').mockImplementationOnce(async (file, change) => {
+      await write(file, change)
+      await b.reload(view)
+    })
+    await new TaskIdManager(b.app.plugin).ensureAllTaskIds()
+    await b.reload(view)
+    expect(b.rows(view)).toEqual([[expect.any(String), 'running', 'note']])
+    expect(await b.stop(view)).toEqual([expect.objectContaining({ project_path: PROJECT })])
+  })
+
+  test('a timer replaced during assignment stays untouched', async () => {
+    const b = await legacy()
+    const manager = b.app.plugin.app.fileManager
+    const write = manager.processFrontMatter.bind(manager)
+    const newer = { ...b.timers()[0], startTime: new Date(Date.now() + 60000).toISOString() }
+    jest.spyOn(manager, 'processFrontMatter').mockImplementationOnce(async (file, change) => {
+      await write(file, change)
+      b.saveTimer(undefined, newer)
+    })
+    await new TaskIdManager(b.app.plugin).ensureAllTaskIds()
+    expect(b.timers()).toEqual([newer])
+  })
+
+  test.each(['numbered', 'newer', 'observed deletion', 'during assignment'])('the replacement cannot inherit the timer (%s)', async when => {
+    const b = await legacy()
+    if (when === 'numbered') b.replace('tc-B')
+    if (when === 'observed deletion') b.replace(undefined)
+    if (when === 'newer') {
+      b.app.vault.files.delete(PATH)
+      b.make(undefined)
+    }
+    if (when === 'during assignment') {
+      const manager = b.app.plugin.app.fileManager
+      const write = manager.processFrontMatter.bind(manager)
+      jest.spyOn(manager, 'processFrontMatter').mockImplementationOnce(async (file, change) => {
+        await write(file, change)
+        b.replace(undefined)
+      })
+    }
+    await new TaskIdManager(b.app.plugin).ensureAllTaskIds()
+    const view = await b.app.openView()
+    expect(b.running(view).task.file).toBeNull()
+    expect(b.running(view).task.projectPath).toBeUndefined()
+    expect(b.timers()[0].noteId).toBeUndefined()
+    expect(b.timers()[0].taskId).toBeUndefined()
+  })
+})
+
 test('a legacy timer stays visible on the AI board without taking control of the note or its new timer', async () => {
   const b = await board({ before: app => { app.aiTask('Work', 'tc-A') } })
   const yesterday = new Date(2026, 11, 15, 10)
