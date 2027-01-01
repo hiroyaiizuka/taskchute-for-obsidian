@@ -2334,6 +2334,79 @@ test('project replies use safe Markdown and keep a selection above a streaming r
   await view.onClose()
 })
 
+test('a streaming project reply keeps rendered Markdown until the newest render finishes', async () => {
+  const { root, submit, items, phase, view } = await center('claude')
+  submit('question')
+  const messages = root.querySelector<HTMLElement>('.ai-chat__messages')!
+  const selection = window.getSelection()!
+  selection.selectAllChildren(messages.querySelector('.ai-chat__user-text')!)
+  const heading = () => messages.querySelector('h2')?.textContent
+  Object.defineProperties(messages, {
+    clientHeight: { value: 100 },
+    scrollHeight: { get: () => heading() === 'latest' ? 800 : 500 },
+  })
+  messages.scrollTop = 25
+  function stream(title: string) {
+    let finish!: () => void
+    jest.mocked(MarkdownRenderer.render).mockImplementationOnce((_app, markdown, el) => new Promise<void>(done => {
+      finish = () => { el.createEl('h2', { text: markdown.slice(3) }); done() }
+    }))
+    items[1] = { id: 1, kind: 'reply', text: '## ' + title }
+    phase({ kind: 'working' })
+    return finish
+  }
+  stream('first')()
+  await flushAsync()
+  const slow = stream('older')
+  const latest = stream('latest')
+  expect(messages.textContent).not.toContain('##')
+  expect(heading()).toBe('first')
+  expect(messages.scrollTop).toBe(25)
+  messages.scrollTop = 395
+  latest()
+  await flushAsync()
+  expect(heading()).toBe('latest')
+  expect(messages.scrollTop).toBe(800)
+  messages.scrollTop = 50
+  slow()
+  await flushAsync()
+  expect(heading()).toBe('latest')
+  expect(messages.scrollTop).toBe(50)
+  expect(selection.toString()).toBe('question')
+  const afterClose = stream('closed')
+  const last = messages.querySelector('h2')!.parentElement!.parentElement!
+  await view.onClose()
+  afterClose()
+  await flushAsync()
+  expect(last.textContent).toBe('latest')
+})
+
+test.each(['ja', 'en'] as const)('an interrupted project reply reports uncertain delivery in %s', async locale => {
+  setObsidianLanguage(locale)
+  const { submit, phase, root, items, chat, view } = await center('codex')
+  submit('question')
+  items.push({ id: 1, kind: 'reply', text: 'partial answer' })
+  phase({ kind: 'working' })
+  phase({ kind: 'interrupted' })
+  await flushAsync()
+  const status = root.querySelector('.ai-chat__end')!.textContent
+  expect(status).not.toMatch(/送っていません|No message was sent/)
+  expect(status).toMatch(locale === 'ja' ? /送.*確認できません/ : /confirm.*sent/i)
+  expect(root.querySelector('[role=log]')?.textContent).toContain('partial answer')
+  expect(root.querySelector('.ai-chat__end:last-child')?.textContent).toContain('question')
+  expect(chat.sendCoordinator).toHaveBeenCalledTimes(1)
+  await view.onClose()
+})
+
+test('an interruption before project handoff still explains that nothing was sent', async () => {
+  const { submit, phase, root, chat, view } = await center('claude')
+  phase({ kind: 'interrupted' })
+  submit('question')
+  expect(root.querySelector('.ai-chat__end')?.textContent).toContain('No message was sent')
+  expect(chat.sendCoordinator).not.toHaveBeenCalled()
+  await view.onClose()
+})
+
 test('after Stop the next submit explains how to release the held message without sending it', async () => {
   const { submit, click, root, chat, view, receipts } = await center('codex')
   submit('first')
