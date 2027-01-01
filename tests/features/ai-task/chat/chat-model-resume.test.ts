@@ -622,3 +622,35 @@ test('a connection check leaves held and unconfirmed messages in the same chat w
   ])
   expect(pane.input!.value).toBe('/')
 })
+
+test.each(['new', 'history', 'bot'])('checking commands in a %s chat leads to the sign-in card without sending', async source => {
+  world.isNarrow = true
+  if (source === 'bot') world.reopenBotThread()
+  world.openPane(source === 'bot')
+  await pass()
+  const pane = world.pane!
+  if (source === 'new') pane.view.openNew({ host: 'claude' })
+  if (source === 'history') await history(pane, 'row:a')
+  await pass()
+  jest.spyOn(FakeAcpClient.prototype, 'authState').mockImplementationOnce(async function (this: FakeAcpClient) {
+    this.signInMethods = [{ id: 'browser', name: 'In the browser' }]
+    return 'unauthenticated'
+  })
+  const signIn = jest.spyOn(FakeAcpClient.prototype, 'signIn')
+  writeCommand(pane, '/')
+  expect(world.processes).toHaveLength(0)
+  checkButton(pane)!.click()
+  await pass()
+  const button = pane.find<HTMLButtonElement>('.ai-chat__end .is-sign-in .mod-cta')
+  expect(button?.textContent).toBe('Sign in')
+  expect(menuText(pane)).toContain('Close this list with ×')
+  pane.find('.ai-chat__slash-close')!.click()
+  expect(menuText(pane)).toBeUndefined()
+  button!.click()
+  await pass()
+  expect(signIn).toHaveBeenCalledTimes(1)
+  expect(pane.view['screen']!.composer['options'].connection?.kind).toBe('connected')
+  expect(pane.find('.is-sign-in')).toBeUndefined()
+  expect(pane.input!.value).toBe('/')
+  expect(world.processes.flatMap(agent => [...agent.prompts, ...agent.steered])).toEqual([])
+})

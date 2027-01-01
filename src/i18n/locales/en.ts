@@ -2072,7 +2072,7 @@ export const en = {
     connectToCheck: "Connect to check",
     checkCommands: "No commands received yet. Connect to see suggestions. No message will be sent.",
     commandsConnecting: "Connecting to the AI…",
-    commandsSignIn: "Waiting for sign-in.",
+    commandsSignIn: "Waiting for sign-in. Close this list with × and follow the instructions at the end of the chat.",
     commandsFailed: "Could not connect to the AI.",
     commandsRetry: "Try again",
     commandsNotReceived: "Connected. No command list received yet.",

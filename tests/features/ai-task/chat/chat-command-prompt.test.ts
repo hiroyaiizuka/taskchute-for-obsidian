@@ -102,3 +102,28 @@ test('the coordinator hands a Claude command to ACP once after the note, with no
     { type: 'text', text: `<context ref="${uri}">\ntext of Notes/a.md\n</context>` }, block,
   ]])
 })
+
+describe.each(AI_TASK_HOSTS)('%s command and attachment order', host => {
+  test.each([
+    ['no attachments', []],
+    ['note', [note]],
+    ['image', [image]],
+    ['note and image', [note, image]],
+  ] as const)('%s with and without initial instructions', async (_, attachments) => {
+    for (const rules of [undefined, 'Initial rules']) {
+      const { chat, clients } = fakeConversation({ host, instructions: rules ? async () => rules : undefined })
+      chat.start()
+      chat.send({ ...command, attachments: [...attachments] })
+      await flush()
+      const attached = attachments.map(item => {
+        if (item.kind === 'image') return { type: 'image', mimeType: item.mimeType, data: item.data }
+        return host === 'claude'
+          ? { type: 'text', text: `<context ref="${uri}">\ntext of Notes/a.md\n</context>` }
+          : { type: 'resource', resource: { uri, text: 'text of Notes/a.md', mimeType: 'text/markdown' } }
+      })
+      expect(clients[0].prompts).toEqual([host === 'claude' ? [...attached, block] : [block, ...attached]])
+      clients[0].finish()
+      await flush()
+    }
+  })
+})

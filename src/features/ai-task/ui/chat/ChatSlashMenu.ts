@@ -154,7 +154,7 @@ function commandStatus(list: ChatCommandList | undefined, available: number, mat
       messages.push(t('aiChat.commandsConnecting', 'Connecting to the AI…'))
       break
     case 'signIn':
-      messages.push(t('aiChat.commandsSignIn', 'Waiting for sign-in.'))
+      messages.push(t('aiChat.commandsSignIn', 'Waiting for sign-in. Close this list with × and follow the instructions at the end of the chat.'))
       break
     case 'failed':
       messages.push(t('aiChat.commandsFailed', 'Could not connect to the AI.'))
