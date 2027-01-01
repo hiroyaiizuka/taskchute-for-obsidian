@@ -13251,6 +13251,35 @@ body:not(.is-mobile) .ai-chat__row:not(:hover, :focus-within) .ai-chat__row-acti
   padding: var(--size-4-2) var(--ai-chat-gutter) var(--size-4-12);
 }
 
+.ai-chat__start-screen.ai-chat__messages {
+  display: flex;
+  flex-direction: column;
+  padding-block: min(var(--ai-chat-space), 2vh);
+}
+
+.ai-chat__start-screen > .ai-chat__start {
+  padding: 0;
+}
+
+.ai-chat__start-greeting {
+  margin: auto;
+  padding-inline: var(--size-4-2);
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+
+.ai-chat__start-name {
+  font-size: var(--font-ui-small);
+}
+
+.ai-chat__start-question {
+  margin-top: var(--size-2-3);
+  font-size: 1.25em;
+  font-weight: var(--font-medium);
+  line-height: 1.5;
+}
+
 .ai-chat__start > button.ai-chat__start-button {
   justify-content: flex-start;
   height: auto;
@@ -13271,7 +13300,7 @@ body:not(.is-mobile) .ai-chat__row:not(:hover, :focus-within) .ai-chat__row-acti
   gap: var(--size-4-1);
   height: 38px;
   padding-inline: var(--size-4-2);
-  border-bottom: 1px solid var(--divider-color);
+  border-bottom: 1px solid var(--background-modifier-border);
   background-color: var(--background-secondary);
 }
 
@@ -13306,9 +13335,7 @@ body:not(.is-mobile) .ai-chat__row:not(:hover, :focus-within) .ai-chat__row-acti
   background-color: var(--background-modifier-hover);
 }
 
-/* Its lower edge covers the line under the row. */
 .ai-chat__tab.is-active {
-  margin-bottom: -1px;
   background-color: var(--background-primary);
   color: var(--text-normal);
 }
@@ -13350,6 +13377,12 @@ body:not(.is-mobile) .ai-chat__tab:not(.is-active, :hover, :focus-within) > .ai-
 
 body:not(.is-mobile) .ai-chat > :is(.ai-chat__tabs, .ai-chat__pane-tabs) {
   height: max(30px, calc(var(--font-text-size) * 1.5 + 6px));
+}
+
+body:not(.is-mobile) .bot-view__main.is-bot.is-wide .bot-view__side-top {
+  align-items: stretch;
+  height: max(30px, calc(var(--font-text-size) * 1.5 + 6px));
+  margin-top: -8px;
 }
 
 body:not(.is-mobile) .ai-chat button:is(.ai-chat__open-tab-button, .ai-chat__tab-one) {
@@ -14878,10 +14911,7 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
 
 .project-conversation__empty {
   align-content: center;
-  height: 100%;
-  color: var(--text-muted);
-  font-size: var(--font-ui-small);
-  text-align: center;
+  min-height: 100%;
 }
 
 .bot-view__main.has-threads .bot-view__side {

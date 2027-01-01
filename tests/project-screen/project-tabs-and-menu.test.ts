@@ -3091,7 +3091,8 @@ test('project chat shows the project and a hint outside the empty log until the 
   const chat = root.querySelector('.project-conversation')!
   expect(chat.querySelector('.project-conversation__header strong')?.textContent).toBe('Alpha')
   expect(chat.querySelector('.project-conversation__header [data-icon="folder"]')).not.toBeNull()
-  expect(chat.querySelector('.project-conversation__empty')?.textContent).toBe('You can discuss how to move this project forward.')
+  expect(chat.querySelector('.project-conversation__empty .ai-chat__start-name')?.textContent).toBe('Alpha')
+  expect(chat.querySelector('.project-conversation__empty .ai-chat__start-question')?.textContent).toBe('What would you like to work on?')
   expect(chat.querySelector('[role="log"]')?.textContent).toBe('')
   expect(open).not.toHaveBeenCalled()
   submit('What comes first?')

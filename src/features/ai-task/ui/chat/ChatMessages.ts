@@ -77,6 +77,12 @@ interface Drawn {
   owner?: Component
 }
 
+export function drawChatGreeting(parent: HTMLElement, name: string, question: string): void {
+  const greeting = parent.createDiv({ cls: 'ai-chat__start-greeting' })
+  greeting.createDiv({ cls: 'ai-chat__start-name', text: name })
+  greeting.createDiv({ cls: 'ai-chat__start-question', text: question })
+}
+
 /** What was said, drawn again only where it changed. */
 export class ChatMessages extends Component {
   readonly el: HTMLElement
