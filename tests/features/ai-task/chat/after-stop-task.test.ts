@@ -1407,44 +1407,7 @@ describe('after checking a task connection', () => {
     const copies = storedWords().filter(word => word === 'Waiting')
     await pane.close()
     days.app.manager.prepareForRendererReload()
-    const saved = JSON.parse(JSON.stringify([...device.stored])) as [string, unknown][]
-    days.end()
-    await jest.isolateModulesAsync(async () => {
-      const fresh = jest.requireActual<typeof import('../earlierChatHarness')>('../earlierChatHarness')
-      const { ChatPane: FreshPane } = jest.requireActual<typeof import('./chatPane')>('./chatPane')
-      const { ChatView: FreshView } = jest.requireActual<typeof import('@/features/ai-task/ui/chat/ChatView')>('@/features/ai-task/ui/chat/ChatView')
-      const { ChatThreadStore: Threads } = jest.requireActual<typeof import('@/features/ai-task/chat/ChatThreadStore')>('@/features/ai-task/chat/ChatThreadStore')
-      const { FakeAcpClient: Agent } = jest.requireActual<typeof import('./fakeAcpClient')>('./fakeAcpClient')
-      Object.defineProperty(Agent.prototype, 'currentSessionId', { configurable: true, get: () => 'session-1' })
-      days = new fresh.EarlierChat()
-      const { app } = days
-      app.aiTask('Report', 'tc-report', days.daily())
-      const next = historyOnDevice()
-      for (const [key, value] of saved) next.stored.set(key, value)
-      const { sessionHistory } = (app as unknown as { window: Window }).window.deps
-      next.more = () => ({ sessionHistory, chatThreads: new Threads(next.storage()), listTaskNotes: () => app.vault.app.vault.getMarkdownFiles() })
-      await app.reload({ crash: true, view: false })
-      days['ready']()
-      await app.openView()
-      pane = new FreshPane()
-      Object.assign(pane, { app: app.vault.app })
-      pane.manager = app.manager
-      const register = FreshView.prototype.registerEvent
-      jest.spyOn(FreshView.prototype, 'registerEvent').mockImplementation(function (this: ChatView, ref) {
-        register.call(this, typeof ref === 'function' ? ref : () => app.vault.app.vault.offref(ref))
-      })
-      Object.assign(app.vault.app.metadataCache, { on: () => () => undefined })
-      const { workspace } = app.vault.app
-      const leaves = workspace.getLeavesOfType.bind(workspace)
-      Object.assign(workspace, { offref: () => undefined, iterateAllLeaves: () => undefined,
-        getLeavesOfType: (type: string) => type === VIEW_TYPE_AI_CHAT ? [{ view: pane.view }] : leaves(type) })
-      await pane.open()
-      const { resumeChatTask: resume } = jest.requireActual<typeof import('@/features/goal/resumeSessionTask')>('@/features/goal/resumeSessionTask')
-      pane.view['host'].resumeTask = chat => resume(app.plugin, chat)
-      const recover = async () => {
-        pane.view['activeChats']().find(row => row.recover)!.recover!()
-        await drawn()
-      }
+    await withFreshChat(device, async recover => {
       await recover()
       expect({ copies, input: pane.input.value, rows: rows().map(textOf), sent: sent() })
         .toEqual({ copies: ['Waiting'], input: '', rows: ['First', 'Waiting'], sent: [] })
@@ -1616,4 +1579,107 @@ describe('after checking a task connection', () => {
     await drawn()
     if (replaced) expect(days.logged()).toEqual(before)
   })
+
+  async function withFreshChat(device: Device, verify: (recover: () => Promise<void>) => Promise<void>) {
+    const saved = JSON.parse(JSON.stringify([...device.stored])) as [string, unknown][]
+    days.end()
+    await jest.isolateModulesAsync(async () => {
+      const fresh = jest.requireActual<typeof import('../earlierChatHarness')>('../earlierChatHarness')
+      const { ChatPane: FreshPane } = jest.requireActual<typeof import('./chatPane')>('./chatPane')
+      const { ChatView: FreshView } = jest.requireActual<typeof import('@/features/ai-task/ui/chat/ChatView')>('@/features/ai-task/ui/chat/ChatView')
+      const { ChatThreadStore: Threads } = jest.requireActual<typeof import('@/features/ai-task/chat/ChatThreadStore')>('@/features/ai-task/chat/ChatThreadStore')
+      const { FakeAcpClient: Agent } = jest.requireActual<typeof import('./fakeAcpClient')>('./fakeAcpClient')
+      Object.defineProperty(Agent.prototype, 'currentSessionId', { configurable: true, get: () => 'session-1' })
+      days = new fresh.EarlierChat()
+      const { app } = days
+      app.aiTask('Report', 'tc-report', days.daily())
+      const next = historyOnDevice()
+      for (const [key, value] of saved) next.stored.set(key, value)
+      const { sessionHistory } = (app as unknown as { window: Window }).window.deps
+      next.more = () => ({ sessionHistory, chatThreads: new Threads(next.storage()), listTaskNotes: () => app.vault.app.vault.getMarkdownFiles() })
+      await app.reload({ crash: true, view: false })
+      days['ready']()
+      await app.openView()
+      pane = new FreshPane()
+      Object.assign(pane, { app: app.vault.app })
+      pane.manager = app.manager
+      const register = FreshView.prototype.registerEvent
+      jest.spyOn(FreshView.prototype, 'registerEvent').mockImplementation(function (this: ChatView, ref) {
+        register.call(this, typeof ref === 'function' ? ref : () => app.vault.app.vault.offref(ref))
+      })
+      Object.assign(app.vault.app.metadataCache, { on: () => () => undefined })
+      const { workspace } = app.vault.app
+      const leaves = workspace.getLeavesOfType.bind(workspace)
+      Object.assign(workspace, { offref: () => undefined, iterateAllLeaves: () => undefined,
+        getLeavesOfType: (type: string) => type === VIEW_TYPE_AI_CHAT ? [{ view: pane.view }] : leaves(type) })
+      await pane.open()
+      const { resumeChatTask: resume } = jest.requireActual<typeof import('@/features/goal/resumeSessionTask')>('@/features/goal/resumeSessionTask')
+      pane.view['host'].resumeTask = chat => resume(app.plugin, chat)
+      const recover = async () => {
+        pane.view['activeChats']().find(row => row.recover)!.recover!()
+        await drawn()
+      }
+      await verify(recover)
+    })
+  }
+
+  test.each(['list quit', 'list crash', 'run crash', 'pane closed', 'Remove', 'Edit'])(
+    'Send now has one owner away from the original queue (%s)', async action => {
+      Object.defineProperty(FakeAcpClient.prototype, 'currentSessionId', { configurable: true, get: () => 'session-1' })
+      const device = historyOnDevice()
+      await check(true)
+      const list = action.startsWith('list')
+      if (list) Object.assign(days.app.vault.app.workspace, { getMostRecentLeaf: () => days.app.views[0].leaf })
+      let fail!: (error: Error) => void
+      jest.spyOn(FakeAcpClient.prototype, 'start').mockImplementationOnce(() => new Promise<void>((_, reject) => { fail = reject }))
+      const original = pane.view['conversation']!
+      await sendNow('Waiting')
+      expect(original.queue.map(row => row.text)).toContain('Waiting')
+      if (list) {
+        await pane.showList()
+        await drawn()
+      } else if (action === 'run crash') {
+        await pane.openRun(days.live().find(run => run.taskPath)!.id)
+        await drawn()
+      } else {
+        if (action === 'pane closed') await pane.close()
+        else {
+          const row = rows().find(each => textOf(each) === 'Waiting')!
+          row.querySelector<HTMLElement>(`[aria-label="${action}"]`)!.click()
+          await drawn()
+        }
+        fail(new Error('offline'))
+        await drawn()
+        if (!pane.isOpen) {
+          await openPane()
+          await pane.openRun(days.live()[0].id)
+          await drawn()
+        }
+      }
+      const edited = action === 'Edit'
+      const kept = !edited && action !== 'Remove'
+      expect(original.queue.filter(row => row.text === 'Waiting')).toHaveLength(kept ? 1 : 0)
+      const before = pane.view.contentEl.querySelector<HTMLTextAreaElement>('.ai-chat__input')?.value ?? ''
+      expect(sent()).toEqual([REQUEST, 'First'])
+      if (!action.endsWith('crash')) {
+        await pane.close()
+        days.app.manager.prepareForRendererReload()
+      }
+      await withFreshChat(device, async recover => {
+        const box = pane.input.value
+        await recover()
+        expect({ before, box, waiting: rows().map(textOf), sent: sent() }).toEqual({
+          before: edited ? 'Waiting' : '', box: edited ? 'Waiting' : '',
+          waiting: kept ? ['First', 'Waiting'] : ['First'], sent: [],
+        })
+        if (kept) {
+          await press('Resume conversation')
+          await recover()
+          await sendNow('Waiting')
+          await reply()
+          expect(sent()).toEqual(['Waiting'])
+          expect(storedWords()).not.toContain('Waiting')
+        }
+      })
+    })
 })

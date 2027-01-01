@@ -258,10 +258,9 @@ interface PaneChat {
   isEnded?: boolean
 }
 
-/** A stopped queue rewraps each row but keeps the same message identity. */
-function startingDraft({ resuming, conversation }: PaneChat): ChatDraft | undefined {
-  if (resuming?.held && conversation?.queue.some(row => row === resuming.draft || bound(conversation, row)?.message === resuming.held)) return
-  return resuming?.draft
+/** Send now belongs to the original queue even when this tab shows another run. */
+function startingDraft({ resuming }: PaneChat): ChatDraft | undefined {
+  return resuming?.held ? undefined : resuming?.draft
 }
 
 /** A terminal that runs; its id is that of its run. */
