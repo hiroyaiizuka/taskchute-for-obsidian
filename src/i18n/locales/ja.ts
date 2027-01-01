@@ -2190,7 +2190,18 @@ export const ja = {
     copied: "コピーしました",
   },
   projectConversation: {
+    planQuestion: "この計画で進めますか？",
+    proceed: "進める · {mode}",
+    keepPlanning: "計画を続ける",
     greeting: "何を進めますか？",
+    waitingHint: "「今すぐ送る」を押すまで送信を保留します。",
+    hold: "待つ文に追加",
+    replaceImage: "画像を差し替える",
+    imageReplaced: "最後の画像だけを添付しました。1件につき1枚まで送れます。",
+    applying: "反映待ち",
+    dontSend: "送信をやめる",
+    modelUnconfirmed: "選んだモデルの反映を確認できませんでした。モデルを選び直してください。",
+    reload: "送信前に設定を確認するため、Obsidian を再読み込みしてください。",
   },
   threadPanel: {
     noActive: "進行中のスレッドはありません。",

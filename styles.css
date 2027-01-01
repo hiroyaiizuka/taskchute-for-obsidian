@@ -14091,6 +14091,7 @@ body:not(.is-mobile) .ai-chat__composer {
   color: var(--text-normal);
 }
 
+.ai-chat__composer-tools > .ai-chat__icon-button[data-icon="square"] svg,
 .ai-chat__send[data-icon="square"] svg {
   width: 10px;
   height: 10px;
@@ -15020,6 +15021,52 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
 .project-conversation__empty {
   align-content: center;
   min-height: 100%;
+}
+
+/* The composer already shows focus on its outer edge. */
+.project-conversation .ai-chat__composer > textarea.ai-chat__input:focus {
+  outline: none;
+}
+
+/* Use two pixels of each mobile margin without enlarging the visible square. */
+.is-mobile .project-conversation .ai-chat__send[data-icon="square"] {
+  position: relative;
+}
+
+.is-mobile .project-conversation .ai-chat__send[data-icon="square"]::after {
+  position: absolute;
+  inset: 0 -2px;
+  border-radius: inherit;
+  content: "";
+}
+
+/* A project row also holds attachment checks and a cancel action. */
+.project-conversation .ai-chat__queue:not(:empty) {
+  margin-block-start: var(--ai-chat-space);
+}
+
+.project-conversation .ai-chat__queued {
+  flex-wrap: wrap;
+  height: auto;
+  min-height: 34px;
+}
+
+.project-conversation .ai-chat__queued-text {
+  flex-basis: 2.5em;
+}
+
+.project-conversation .ai-chat__queue button {
+  height: auto;
+  min-height: 44px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  body:not(.is-mobile) .project-conversation .ai-chat__queue button {
+    min-height: 24px;
+  }
 }
 
 .bot-view__main.has-threads .bot-view__side {
@@ -16151,6 +16198,11 @@ body:not(.is-mobile) .bot-view__side :is(.bot-row__reason, .bot-row__when, .bot-
     align-self: flex-start;
   }
 
+  .project-conversation .ai-chat__composer-tools > .ai-chat__icon-button[data-icon="square"] {
+    align-self: flex-end;
+    margin-block-end: var(--size-4-1);
+  }
+
   .ai-chat__composer-tools > .ai-chat__send {
     align-self: flex-end;
   }
@@ -16175,6 +16227,11 @@ body:not(.is-mobile) .bot-view__side :is(.bot-row__reason, .bot-row__when, .bot-
     justify-self: end;
     margin-inline-start: 0;
     max-width: calc(100cqi - 40px);
+  }
+
+  .project-conversation .ai-chat__composer-mode {
+    /* The second row can use the space under +, but not the stop button. */
+    max-width: calc(100% + 28px);
   }
 }
 

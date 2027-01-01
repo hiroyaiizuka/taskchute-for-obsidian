@@ -210,6 +210,12 @@ export interface ChatConversationDeps {
 
 const AUTH_REPLY = /please run \/login|not logged in|invalid api key|oauth token (?:has )?expired/iu
 const AUTH_REPLY_LENGTH = 200
+// claude-agent-acp 0.119.0. Full access still requires the separate confirmation.
+const PLAN_APPROVALS = new Map([
+  ['exit-plan-auto', 'auto'],
+  ['exit-plan-accept-edits', 'acceptEdits'],
+  ['exit-plan-default', 'default'],
+])
 
 export function deliveryWarning(): string {
   return t('aiChat.unsent.warning', 'Delivery unconfirmed. Resending may create a duplicate.')
@@ -260,6 +266,7 @@ export class ChatConversation {
   private mentions: string[] = []
   /** What was handed over in the middle of this turn: after a stop nobody knows whether the agent read it. */
   private turn: {
+    approvedMode?: string
     injected: QueuedDraft[]; stopped?: true; failed?: true; isHeld?: true; noContinuation?: true
     received?: () => void
     userReceipt?: (attempt: Delivery) => void
@@ -575,7 +582,7 @@ export class ChatConversation {
     const restoring = this.openingMode?.explicit || (opening && this.client?.currentSessionId)
     const value = this.changingMode?.value ?? (restoring ? this.openingSettings.mode : undefined)
     if (value) return { kind: 'pending', value } as const
-    if (this.modeUnconfirmed) return { kind: 'unconfirmed' } as const
+    if (this.modeUnconfirmed || this.unapprovedCoordinatorAccess) return { kind: 'unconfirmed' } as const
   }
 
   async whenOpened(): Promise<void> {
@@ -689,6 +696,9 @@ export class ChatConversation {
       const offline = !this.client?.currentSessionId && this.phase_.kind !== 'idle' && this.phase_.kind !== 'working'
       const signIn = this.phase_.kind === 'signIn' && this.phase_.state !== 'checking' && value === getAcpAgent(this.host).modes?.['skip-permissions']
       if (sameSnapshot && (offline || signIn) && !this.openingMode?.explicit) return true
+      const choice = this.coordinatorChoices?.get('mode')
+      if (sameSnapshot && !this.changingMode && !offline && mode.currentValue === value &&
+          (this.unapprovedCoordinatorAccess || (choice && (choice.refused || choice.value !== value)))) return true
       if (value === 'plan' && drawn.currentValue === value) {
         return menu === this.modeMenu && mode.currentValue === value && notified !== undefined && notified === this.notifiedPlan()
       }
@@ -809,6 +819,112 @@ export class ChatConversation {
 
   isUserDraft(draft: ChatDraft): boolean {
     return this.entry(draft)?.source === 'user'
+  }
+
+  // Project sends live outside this conversation's queue. Keep the last explicit
+  // choices separate from wantedSettings, which also follows agent notifications.
+  private coordinatorChoices?: Map<ChatSettingCategory, { value: string; refused?: boolean; used?: boolean }>
+
+  private get unapprovedCoordinatorAccess(): boolean {
+    if (!this.deps.coordinatorCurrent) return false
+    const full = getAcpAgent(this.host).modes?.['skip-permissions']
+    const choice = this.coordinatorChoices?.get('mode')
+    return !!full && (choice?.value !== full || !!choice.refused) &&
+      this.options_.some(option => option.category === 'mode' && option.currentValue === full)
+  }
+
+  /** Called only for a replacement of the same project run, before its session opens. */
+  resumeCoordinatorSettings(previous: ChatConversation): void {
+    if (!this.deps.coordinatorCurrent || !previous.deps.coordinatorCurrent || this.host !== previous.host ||
+        this.deps.cwd !== previous.deps.cwd || this.sessionId !== previous.sessionId || !previous.coordinatorChoices) return
+    this.coordinatorChoices = new Map()
+    const pending = previous.permissionChange
+    const mismatch = pending?.kind === 'pending' && pending.value !== previous.coordinatorChoices.get('mode')?.value
+    if (previous.modeUnconfirmed || mismatch) this.requireModeSelection()
+    const pick = previous.modelPending?.modelSource === 'explicit'
+      ? previous.recoverySelection(previous.modelPending.model ?? '') : undefined
+    for (const [category, choice] of previous.coordinatorChoices) {
+      if (category === 'mode' && (mismatch || (previous.modeUnconfirmed && pending?.kind !== 'pending'))) continue
+      if (category === 'thought_level' && pick) continue
+      const { value } = choice
+      const full = category === 'mode' && value === getAcpAgent(this.host).modes?.['skip-permissions']
+      // A full-access pick passed the picker confirmation. It belongs to this session alone.
+      if (full && !this.sessionId) continue
+      this.coordinatorChoices.set(category, { ...choice })
+      if (choice.refused) continue
+      if (category === 'mode') this.openingMode = { value, explicit: true }
+      else this.wantedSettings[category] = value
+    }
+    if (pick?.thought_level) {
+      this.chooseForCoordinator('thought_level', pick.thought_level)
+      this.wantedSettings.thought_level = pick.thought_level
+    }
+  }
+
+  private followCoordinatorRestriction(value: string): void {
+    const approved = this.turn.approvedMode
+    delete this.turn.approvedMode
+    const choice = this.coordinatorChoices?.get('mode')
+    if (!choice || choice.refused || this.changingMode || this.modeUnconfirmed) return
+    if (approved === value && this.phase_.kind === 'working' && !this.turn.stopped) {
+      this.chooseForCoordinator('mode', value)
+      return
+    }
+    const { modes, replyOnly } = getAcpAgent(this.host)
+    const previous = choice.value
+    const automatic = (mode: string) => mode === modes?.auto || (this.host === 'claude' && mode === 'acceptEdits')
+    const full = previous === modes?.['skip-permissions']
+    const broader = full || automatic(previous)
+    const narrowest = this.host === 'claude' ? 'plan' : replyOnly?.mode
+    if ((full && automatic(value)) || (broader && value === modes?.manual) ||
+        ((broader || previous === modes?.manual) && value === narrowest)) {
+      this.chooseForCoordinator('mode', value)
+    }
+  }
+
+  private chooseForCoordinator(category: ChatSettingCategory, value: string): void {
+    if (!this.deps.coordinatorCurrent) return
+    if (!value) this.coordinatorChoices?.delete(category)
+    else (this.coordinatorChoices ??= new Map()).set(category, { value })
+  }
+
+  private rememberCoordinatorModel(pick: ChatModelSelection): void {
+    if (!this.deps.coordinatorCurrent || pick.fromDefaults) return
+    if (pick.model !== undefined && (!pick.modelSource || pick.modelSource === 'explicit')) {
+      this.chooseForCoordinator('model', pick.model)
+    }
+    if (pick.thought_level !== undefined && (!pick.effortSource || pick.effortSource === 'explicit')) {
+      this.chooseForCoordinator('thought_level', pick.thought_level)
+    }
+  }
+
+  private coordinatorWrite(client: AcpClient, id: string) {
+    const category = this.coordinatorChoices && client.configOptions.find(option => option.id === id)?.category
+    return category === 'model' || category === 'thought_level' ? this.coordinatorChoices?.get(category) : undefined
+  }
+
+  /** Check synchronously before ConversationStore marks a row unconfirmed. */
+  coordinatorSettings(): 'ready' | 'pending' | 'disconnected' | ChatSettingCategory {
+    const { client } = this
+    if (!this.deps.coordinatorCurrent || !client?.isRunning || !this.sessionId ||
+        client.currentSessionId !== this.sessionId || this.ended) return 'disconnected'
+    if (this.changingMode) {
+      this.changingMode.recheck?.()
+      return 'pending'
+    }
+    if (this.modeUnconfirmed || this.unapprovedCoordinatorAccess || this.coordinatorChoices?.get('mode')?.refused) return 'mode'
+    if (this.recoveryModel === null) return 'model'
+    if (this.changingModel || this.modelPending || this.settingReports.size || this.permissionChange?.kind === 'pending') return 'pending'
+    if (!this.coordinatorChoices) return 'ready'
+    for (const [category, choice] of this.coordinatorChoices) {
+      const option = client.configOptions.find(item => item.category === category)
+      if (choice.refused || option?.type !== 'select') return category
+      if (category === 'mode' && this.options_.find(o => o.category === 'mode')?.currentValue !== choice.value) return category
+      if (option.currentValue === choice.value) continue
+      const wanted = { [category]: choice.value }
+      if (category !== 'model' || missingSettings([option], wanted).length || nextSetting([option], wanted, new Set())) return category
+    }
+    return 'ready'
   }
 
   /** ConversationStore owns waiting lines. Only a receipt puts one in the run history. */
@@ -1161,6 +1277,7 @@ export class ChatConversation {
 
   /** An omitted model keeps the pending one. An empty model explicitly clears it. */
   setWantedSettings({ model, thought_level, modelSource, effortSource, fromDefaults }: ChatModelSelection): void {
+    this.rememberCoordinatorModel({ model, thought_level, modelSource, effortSource, fromDefaults })
     const previous = this.pendingSettings
     const source = fromDefaults ? 'saved' : 'explicit'
     this.modelPending = {
@@ -1217,11 +1334,13 @@ export class ChatConversation {
     }
   }
 
-  private async setOtherOption(client: AcpClient, id: string, value: string): Promise<void> {
+  private async setOtherOption(client: AcpClient, id: string, value: string, replacingModel = false): Promise<void> {
     // As in setOption, permission writes can overlap only on an open session.
     if (this.deps.isReplyOnly || !client.currentSessionId) return client.setConfigOption(id, value)
     const pick = this.modelPending
     let mode: string | undefined
+    const choice = this.coordinatorWrite(client, id)
+    const effort = replacingModel && choice && this.coordinatorChoices?.get('thought_level')
     const request = client.setConfigOption(id, value, (reported) => { mode = reported })
     // A refusal has no snapshot. The original request still reports the error to its caller.
     const report = request.then(() => mode ?? null, () => undefined)
@@ -1230,10 +1349,17 @@ export class ChatConversation {
     if (this.openingMode?.explicit) this.openingMode.reports?.push(report)
     try {
       await request
+      if (effort && this.client === client && this.coordinatorChoices?.get('thought_level') === effort &&
+          this.coordinatorChoices.get('model') === choice && client.configOptions.some(o => o.id === id && o.currentValue === value) &&
+          !client.configOptions.some(o => o.category === 'thought_level')) {
+        this.coordinatorChoices.delete('thought_level')
+        delete this.wantedSettings.thought_level
+      }
       if (pick === this.modelPending && this.finishSettingsCheck && !client.configOptions.some(option => option.id === id && option.currentValue === value)) {
         this.finishSettingsCheck(false)
       }
     } catch (error) {
+      if (choice && this.client === client && error instanceof AcpRequestError) choice.refused = true
       if (pick === this.modelPending) this.finishSettingsCheck?.(false)
       throw error
     } finally {
@@ -1244,12 +1370,16 @@ export class ChatConversation {
   async setOption(id: string, value: string, source: Exclude<ModeSource, 'recheck'> = 'menu'): Promise<void> {
     const option = this.options_.find((candidate) => candidate.id === id)
     if (option === MANUAL_MODE_OPTION || (option?.category === 'mode' && this.deps.isReplyOnly)) return
+    if (option?.category === 'mode' || option?.category === 'model' || option?.category === 'thought_level') {
+      this.chooseForCoordinator(option.category, value)
+    }
     if (option?.category === 'model' && this.needsModelConfirmation) {
       if (choicesOf(option).some((choice) => choice.value === value)) this.setWantedSettings(this.recoverySelection(value))
       return
     }
     if (option?.category === 'mode') {
       this.modeSelection++
+      delete this.turn.approvedMode
       this.modeForTask = undefined
       this.manualRefusal = value === 'plan' && this.notifiedPlan() ? 'checking' : undefined
     }
@@ -1277,10 +1407,15 @@ export class ChatConversation {
       return
     }
     if (option?.category === 'mode' && client) {
+      if (this.openingMode?.explicit && !this.canRetryMode(this.openingMode.value)) {
+        this.openingMode = undefined
+        this.modeUnconfirmed = true
+      }
       return this.changeMode(client, id, value, option.currentValue, source)
     }
     try {
-      if (client) await this.setOtherOption(client, id, value)
+      if (client) await this.setOtherOption(client, id, value, option?.category === 'model' && option.currentValue !== value)
+      if (this.deps.coordinatorCurrent && this.client !== client) return
       // Kept for when the agent has to be started again.
       const category = option?.category
       if (category === 'model' || category === 'thought_level' || category === 'mode') {
@@ -1330,6 +1465,8 @@ export class ChatConversation {
       }
       if (refused) pick.outcome = 'refused'
       if (this.changingMode !== pick) return
+      const choice = this.coordinatorChoices?.get('mode')
+      if (choice) choice.refused = true
       if (refused && this.host === 'claude' && value === 'default' && this.openingMode === pick && !rechecking) {
         this.manualRefusal = 'refused'
       }
@@ -1339,7 +1476,10 @@ export class ChatConversation {
       else if (!refused && !authOnly && this.openingMode !== pick) this.requireModeSelection()
       if (rechecking || this.needsModeCheck) this.modeUnconfirmed = true
       this.holdQueue()
-      this.addError(error)
+      if (this.deps.coordinatorCurrent && error instanceof AcpAuthRequiredError && this.phase_.kind === 'idle') {
+        this.requireModeSelection()
+        this.askSignIn(error, false)
+      } else this.addError(error)
       // Even after refusal an older write can still take effect.
       if (earlier || priorWrites) {
         void Promise.all(reports).then((modes) => {
@@ -1417,12 +1557,15 @@ export class ChatConversation {
       // With no message, a later choice or a new connection can make the check unnecessary.
       if (!this.modeUnconfirmed && this.phase_.kind === 'idle' && !this.queue_.length && !this.finishSettingsCheck) {
         pick.recheck = () => { void verify() }
+        if (this.deps.coordinatorCurrent) this.changed()
       } else await verify()
       return
     }
     if ((pick.conflict || !selected) && this.changingMode === pick) {
       // A changed restriction can be checked with a fresh request. Never replay an escalation.
-      const retry = !rechecking && !this.modeUnconfirmed && pick.restriction && actual?.currentValue === pick.restriction &&
+      // In projects, confirming a different value would leave the original pick available for reconnect.
+      const retry = !this.deps.coordinatorCurrent && !rechecking && !this.modeUnconfirmed &&
+        pick.restriction && actual?.currentValue === pick.restriction &&
         choicesOf(actual).some((choice) => choice.value === pick.restriction)
       this.changingMode = undefined
       this.modeUnconfirmed = true
@@ -1617,6 +1760,7 @@ export class ChatConversation {
         }
         // Only a live agent's change supersedes the requested mode, never the opening snapshot.
         const live = this.phase_.kind === 'idle' || this.phase_.kind === 'working'
+        if (live && this.deps.coordinatorCurrent && changedMode !== undefined) this.followCoordinatorRestriction(changedMode)
         if (live && !this.deps.isReplyOnly && this.wantedSettings.mode !== undefined && changedMode !== undefined &&
             !(changedMode === 'plan' && this.manualRefusal) &&
             (!this.changingMode || this.canRetryMode(changedMode))) {
@@ -1781,7 +1925,8 @@ export class ChatConversation {
       let unavailable = !next && missingSettings(options, wanted).length > 0
       if (next) {
         try {
-          await this.setOtherOption(client, next.id, next.value)
+          const replacingModel = category === 'model' && source === 'explicit' && pick.effortSource !== 'explicit'
+          await this.setOtherOption(client, next.id, next.value, replacingModel)
         } catch (error) {
           if (source === 'explicit' || !(error instanceof AcpRequestError) || !client.isRunning) throw error
           unavailable = true
@@ -2021,7 +2166,7 @@ export class ChatConversation {
       const instructions = retry ? retry.instructions : owed ? await this.deps.instructions?.() : undefined
       if (this.client !== client) return
       if ((client.currentSessionId !== undefined && client.currentSessionId !== this.sessionId) || (retry && !retry.restored && !retry.check()) ||
-          (this.deps.coordinatorCurrent && (this.turn.stopped || this.changingMode || this.modeUnconfirmed ||
+          (this.deps.coordinatorCurrent && (this.turn.stopped || this.changingMode || this.modeUnconfirmed || this.unapprovedCoordinatorAccess ||
             this.turn.isHeld || !this.deps.coordinatorCurrent('handoff')))) {
         this.record(draft, { evidence: retry?.uncertain ? 'unknown' : 'notDelivered', intent: 'stopped' })
         if (retry?.uncertain) this.signInHold = { draft, delivery: true }
@@ -2047,6 +2192,8 @@ export class ChatConversation {
       this.isBlank = false
       this.replyText = ''
       this.given = draft
+      const permission = this.coordinatorChoices?.get('mode')
+      if (permission && permission.value === getAcpAgent(this.host).modes?.['skip-permissions']) permission.used = true
       this.record(draft, { evidence: 'unknown', handed: true })
       const saved = this.deps.onWaiting?.()
       onHanded?.(saved === true)
@@ -2063,6 +2210,7 @@ export class ChatConversation {
         }
       }
       reason = await client.prompt(prompt, () => {
+        delete turn.approvedMode
         if (this.client !== client || this.sessionId !== client.currentSessionId || this.turn !== turn || turn.stopped ||
             this.given !== draft || this.unsent !== draft || this.entry(draft)?.view !== attempt) return
         if (this.mayBeSignInNotice()) return
@@ -2250,12 +2398,21 @@ export class ChatConversation {
     })
     const answer = this.deps.isReplyOnly ? 'reject_once' : this.deps.allowsEverything ? 'allow_once' : undefined
     const chosen = answer && options.find(({ kind }) => kind === answer)
+    const turn = this.turn
     const outcome: RequestPermissionOutcome = chosen ? { outcome: 'selected', optionId: chosen.optionId } : this.deps.isReplyOnly ? { outcome: 'cancelled' } : await new Promise<RequestPermissionOutcome>((resolve) => {
       this.questions.set(id, resolve)
       signal.addEventListener('abort', () => resolve({ outcome: 'cancelled' }))
       this.changed()
     })
     this.questions.delete(id)
+    if (!chosen && outcome.outcome === 'selected' && this.host === 'claude' && this.deps.coordinatorCurrent &&
+        this.client === client && this.turn === turn && !signal.aborted && !turn.noContinuation &&
+        options.some(o => o.optionId === outcome.optionId && o.kind !== 'reject_once' && o.kind !== 'reject_always')) {
+      turn.approvedMode = PLAN_APPROVALS.get(outcome.optionId)
+      if (!this.coordinatorChoices?.has('mode') && this.options_.some(o => o.category === 'mode' && o.currentValue === 'plan')) {
+        this.chooseForCoordinator('mode', 'plan')
+      }
+    }
     this.transcript.answerPermission(id, outcome.outcome === 'selected' ? outcome.optionId : null)
     this.changed()
     return outcome
@@ -2300,6 +2457,7 @@ export class ChatConversation {
   }
 
   private leaveClient(): void {
+    delete this.turn.approvedMode
     this.modeForTask = undefined
     if (this.handing.size) {
       this.queue_ = this.queue_.map(draft => this.handing.get(draft.id) === 'pending'
@@ -2347,6 +2505,10 @@ export class ChatConversation {
       const explicit = this.openingMode?.explicit && this.openingMode.value === value && !this.openingMode.result
       this.openingMode = value ? { value, explicit } : undefined
     }
+    // Drop stale retries before the offline picker can record a fresh choice.
+    if (this.deps.coordinatorCurrent && (client || this.phase_.kind === 'opening') &&
+        (this.modeUnconfirmed || this.coordinatorChoices?.get('mode')?.used ||
+          (fullAccess && this.openingMode?.value === fullAccess))) this.requireModeSelection()
     client?.stop()
   }
 
@@ -2380,6 +2542,7 @@ export class ChatConversation {
   }
 
   private setPhase(phase: ChatPhase): void {
+    if (phase.kind !== 'working') delete this.turn.approvedMode
     this.phase_ = phase
     this.changed()
   }

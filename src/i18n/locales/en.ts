@@ -2197,7 +2197,18 @@ export const en = {
     copied: "Copied",
   },
   projectConversation: {
+    planQuestion: "Proceed with this plan?",
+    proceed: "Proceed · {mode}",
+    keepPlanning: "Keep planning",
     greeting: "What would you like to work on?",
+    waitingHint: "Waiting messages stay here until you send them.",
+    hold: "Add to waiting messages",
+    replaceImage: "Replace image",
+    imageReplaced: "Only the last image is attached. You can send one image per message.",
+    applying: "Applying settings",
+    dontSend: "Don't send",
+    modelUnconfirmed: "The AI did not confirm the selected model. Choose a model again.",
+    reload: "To check the settings before sending, reload Obsidian.",
   },
   threadPanel: {
     noActive: "There are no threads in progress.",
