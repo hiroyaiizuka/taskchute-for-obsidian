@@ -1,4 +1,4 @@
-import { Component, Notice, TFile, TFolder } from 'obsidian'
+import { Component, MarkdownRenderer, Notice, TFile, TFolder } from 'obsidian'
 import { ChatList, type ActiveChat } from '@/features/ai-task/ui/chat/ChatList'
 import { FoldedProjects } from '@/features/ai-task/ui/chat/foldedProjects'
 import { projectMenuActions } from '@/features/project/projectMenuActions'
@@ -1827,7 +1827,7 @@ async function throughManager(host: 'claude' | 'codex') {
     plugin.aiTaskManager = win.manager
     return { ...await mount(), manager: win.manager, agents: win.agents }
   }
-  return { device, launch, mount, app, renameFileInVault }
+  return { device, launch, mount, app, renameFileInVault, plugin }
 }
 
 test.each(['claude', 'codex'] as const)('%s project screen delivers through the manager, then reopens after reload', async host => {
@@ -2304,6 +2304,113 @@ test('reconfirming a restored note binds the chosen file to that row only', asyn
     text, attachments: [{ kind: 'note', path: 'Brief.md', name: 'Brief' }],
   }])
   await again.view.onClose()
+})
+
+test('project replies use safe Markdown and keep a selection above a streaming reply', async () => {
+  const { root, submit, items, phase, view } = await center('claude')
+  submit('question')
+  const answer = ['## Plan', '', '- one', '- two', '', '```ts', 'const n = 1', '```', '',
+    '| A | B |', '| --- | --- |', '| 1 | 2 |', '', 'line one  ', 'line two'].join('\n')
+  const render = jest.mocked(MarkdownRenderer.render).mockClear()
+  items.push({ id: 1, kind: 'reply', text: answer })
+  phase({ kind: 'working' })
+  await flushAsync()
+  expect(render.mock.calls.map(call => call[1])).toEqual([answer])
+  const messages = root.querySelector<HTMLElement>('.ai-chat__messages')!
+  const first = messages.querySelector('.ai-chat__reply.markdown-rendered')!
+  const selection = window.getSelection()!
+  selection.selectAllChildren(first)
+  Object.defineProperties(messages, { clientHeight: { value: 100 }, scrollHeight: { value: 500 } })
+  messages.scrollTop = 25
+  items.push({ id: 2, kind: 'reply', text: 'partial' })
+  phase({ kind: 'working' })
+  items[2] = { id: 2, kind: 'reply', text: 'partial ![remote](https://example.invalid/a.png)' }
+  phase({ kind: 'working' })
+  await flushAsync()
+  expect(render.mock.calls.at(-1)?.[1]).not.toContain('![')
+  expect(messages.querySelectorAll('.ai-chat__reply')[1].textContent).toBe(items[2].text)
+  expect(selection.toString()).toBe(answer)
+  expect(messages.scrollTop).toBe(25)
+  await view.onClose()
+})
+
+test('after Stop the next submit explains how to release the held message without sending it', async () => {
+  const { submit, click, root, chat, view, receipts } = await center('codex')
+  submit('first')
+  click('Stop')
+  submit('revised')
+  const warning = root.querySelector('[role=alert]')!
+  expect(warning.textContent).toMatch(/unconfirmed/i)
+  expect(warning.textContent).toMatch(/resend/i)
+  expect(warning.textContent).toMatch(/discard/i)
+  expect(root.querySelector('.ai-chat__end:last-child')?.textContent).toContain('revised')
+  receipts[0]()
+  expect(warning.textContent).toBe('')
+  expect(chat.sendCoordinator.mock.calls.map(([draft]) => draft.text)).toEqual(['first'])
+  await view.onClose()
+})
+
+test('starting fresh stops only the working project and preserves the previous partial answer', async () => {
+  const { launch, mount, plugin } = await throughManager('claude')
+  const first = await launch()
+  first.submit('previous question')
+  await flush()
+  first.agents[0].say('answer so far')
+  await flush()
+  const [thread] = first.manager.getChatThreads()!.list()
+  const stop = jest.spyOn(first.manager, 'stopRun')
+  await first.view.onClose()
+  plugin.settings.aiTaskEnabledHosts = ['codex']
+  const next = await mount()
+  expect(stop).not.toHaveBeenCalled()
+  next.click('Start a new conversation')
+  await flush()
+  expect(stop.mock.calls).toEqual([[thread.id]])
+  expect(first.manager.getRun(thread.id)?.status).toBe('interrupted')
+  expect(next.root.querySelector('[role=log]')?.textContent).toBe('')
+  const old = next.root.querySelector('details')!
+  old.dispatchEvent(new Event('toggle'))
+  await flushAsync()
+  expect(old.textContent).toContain('previous question')
+  expect(old.textContent).toContain('answer so far')
+  expect(first.agents).toHaveLength(1)
+  expect(first.agents[0].prompts).toHaveLength(1)
+  await next.view.onClose()
+  Object.assign(first.manager, {
+    getConversation: () => undefined,
+    getSessionHistory: () => ({ history: { refresh: jest.fn(), page: () => ({ items: [{ host: 'claude', id: thread.sessionId }] }) } }),
+    readPastChat: () => ({ items: [{ kind: 'reply', id: 1, text: 'answer so far' }] }),
+  })
+  const again = await mount()
+  const previous = again.root.querySelector('details')!
+  previous.dispatchEvent(new Event('toggle'))
+  await flushAsync()
+  expect(previous.textContent).toContain('answer so far')
+  await again.view.onClose()
+  first.manager.dispose()
+})
+
+test.each(['role', 'project', 'host'])('starting fresh never stops a run with a different %s', async conflict => {
+  const { launch, mount, plugin } = await throughManager('claude')
+  const first = await launch()
+  first.submit('old request')
+  await flush()
+  const id = first.manager.getChatThreads()!.list()[0].id
+  const run = first.manager.getRun(id)!
+  const stop = jest.spyOn(first.manager, 'stopRun')
+  await first.view.onClose()
+  plugin.settings.aiTaskEnabledHosts = ['codex']
+  const next = await mount()
+  const other = { ...run, origin: { ...run.origin } }
+  if (conflict === 'role') other.origin.role = 'asked'
+  if (conflict === 'project') other.origin.project = zeta
+  if (conflict === 'host') other.host = 'codex'
+  const lookup = jest.spyOn(first.manager, 'getRun').mockReturnValue(other)
+  next.click('Start a new conversation')
+  expect(stop).not.toHaveBeenCalled()
+  lookup.mockRestore()
+  await next.view.onClose()
+  first.manager.dispose()
 })
 
 test('the stop button survives reply chunks between press and release', async () => {

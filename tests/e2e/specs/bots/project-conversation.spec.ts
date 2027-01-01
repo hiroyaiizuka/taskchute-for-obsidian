@@ -11,8 +11,8 @@ const answer = "よくある質問に、受講開始日と動画の視聴期限�
 const followUp = "視聴期限は受講開始から90日です。掲載文を一文でお願い。"
 const continuation = "講座の動画は、受講開始日から90日間ご覧いただけます。"
 
-async function openProject(page: Page, home: string) {
-  const agent = writeFakeAgent(home, { readable: true, turns: [[reply(answer)], [reply(continuation)]] })
+async function openProject(page: Page, home: string, firstReply = answer) {
+  const agent = writeFakeAgent(home, { readable: true, turns: [[reply(firstReply)], [reply(continuation)]] })
   await enableAiTasks(page, agent.cli)
   await makeBot(page)
   await page.evaluate(async (id) => {
@@ -111,6 +111,28 @@ test("the central project conversation continues after viewing details", async (
   const sessions = agent.received().filter(entry => entry.method === "session/prompt").map(entry => entry.params.sessionId)
   expect(sessions[0]).toBeTruthy()
   expect(sessions[1]).toBe(sessions[0])
+})
+
+test("the central project conversation renders a structured reply", async ({ obsidian: { page }, home }) => {
+  const markdown = [
+    "## 公開までの手順", "", "- 受講開始日を決める", "- 視聴期限を示す", "",
+    "公開前に確認  ", "公開後に案内", "",
+    "```text", "days = 90", "```", "",
+    "| 項目 | 期限 |", "| --- | --- |", "| 動画 | 90日 |",
+  ].join("\n")
+  const { view, agent } = await openProject(page, home!, markdown)
+  const chat = view.locator(".project-conversation")
+  await chat.getByRole("textbox").fill(question)
+  await chat.getByRole("button", { name: "送信", exact: true }).click()
+  const body = chat.getByRole("log").locator(".ai-chat__reply")
+  await expect(body.locator("h2")).toHaveText("公開までの手順")
+  await expect(body.locator("li")).toHaveText(["受講開始日を決める", "視聴期限を示す"])
+  await expect(body.locator("p", { hasText: "公開前に確認" }).locator("br")).toHaveCount(1)
+  await expect(body.locator("pre code")).toHaveText("days = 90")
+  await expect(body.locator("tbody td")).toHaveText(["動画", "90日"])
+  await expect(chat.getByRole("button", { name: "停止", exact: true })).toBeHidden()
+  await capture(view, "markdown")
+  expect(agent.messages()).toEqual([expect.stringContaining(question)])
 })
 
 test("count live fake AI processes after replies in three projects", async ({ obsidian: { page }, home }) => {
