@@ -99,7 +99,7 @@ jobs:
                 })
                 host.prepend(own)
               }, [PLUGIN_ID, process.env.VARIANT] as const)
-              await preferences.locator("#e2e-write").click()
+              await preferences.locator("#e2e-write").evaluate((el) => { (el as HTMLElement).click() })
               await expect(preferences.locator("#e2e-write")).toHaveAttribute("data-done", "1")
               await preferences.locator("#e2e-write").evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
               console.log("CORE " + process.env.VARIANT)
