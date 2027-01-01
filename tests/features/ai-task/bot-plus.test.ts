@@ -24,7 +24,6 @@ afterEach(() => {
   while (world.pane) world.closePane()
   world.turnOff()
   World.leave = 'handled'
-  jest.restoreAllMocks()
   jest.useRealTimers()
 })
 
@@ -204,27 +203,29 @@ test.each(['handled', 'quit', 'killed'] as const)('Bot and right shells survive 
 })
 
 function rows(pane: Pane) {
-  return Array.from(pane.list.querySelectorAll<HTMLButtonElement>('.bot-view__chat:not(.bot-view__home)'))
+  return Array.from(pane.list.querySelectorAll<HTMLButtonElement>('.bot-view__chat'))
 }
 
 test.each([true, false])('a closed chat opens from its own row only once, loading from the AI only if needed (readable=%s)', async readable => {
   world.canRead = readable
   const bot = await open()
-  expect(rows(bot)).toHaveLength(0)
+  expect(rows(bot)).toHaveLength(1)
   expect(bot.find('[aria-label="Past chats"]')).toBeUndefined()
   expect(world.processes).toHaveLength(0)
-  await bot.fromHistory('past-bot')
+  rows(bot)[0].click()
+  await world.pass(500)
   expect(bot.shown).toBe('bot-run')
   expect(rows(bot)[0].getAttribute('aria-current')).toBe('true')
   expect(bot.el.textContent).toContain('Question of past-bot')
   expect(world.processes).toHaveLength(readable ? 0 : 1)
   rows(bot)[0].click()
   await world.pass(500)
-  expect(bot.tabs).toHaveLength(2)
-  bot.tabs[1].close!.click()
+  expect(bot.tabs).toHaveLength(1)
+  bot.tabs[0].close!.click()
   await world.pass(500)
-  expect(rows(bot)).toHaveLength(0)
-  await bot.fromHistory('past-bot')
+  expect(rows(bot)[0].hasAttribute('aria-current')).toBe(false)
+  rows(bot)[0].click()
+  await world.pass(500)
   expect(bot.shown).toBe('bot-run')
   expect(bot.el.textContent).toContain('Question of past-bot')
   // The unchanged replay is now cached, even if the file itself was unreadable.
@@ -247,7 +248,7 @@ test.each(['Cursor', 'Antigravity'])('%s replays a closed chat once without send
   for (let i = 0; i < 2; i++) bot.list.querySelector<HTMLButtonElement>('.bot-view__fold')!.click()
   await world.pass(500)
   expect(world.processes).toHaveLength(1)
-  await bot.fromHistory('Show my earlier answer')
+  rows(bot).find(row => row.title === 'Show my earlier answer')!.click()
   await world.pass(500)
   expect(bot.el.textContent).toContain('Reply 1')
   expect(world.processes).toHaveLength(2)
@@ -262,15 +263,17 @@ test.each(['Cursor', 'Antigravity'])('%s replays a closed chat once without send
   expect(replay.sent).toEqual([])
 })
 
-test('the open chats have times, a toggle and history, updated on send and close', async () => {
+test('only the latest five are shown with times, a toggle and search, updated on send and close', async () => {
   const bot = await open()
-  expect(bot.list.querySelector('.bot-view__all-chats')?.textContent).toContain('1')
+  expect(bot.list.querySelector('.bot-view__all-chats')).toBeNull()
   for (let n = 1; n <= 5; n++) {
     await add(bot)
     await send(bot, 'Question ' + n)
     world.processes[n - 1].reply()
     await world.pass(800)
     expect(rows(bot)[0].title).toBe('Question ' + n)
+    bot.tabs.find(t => t.id === bot.shown)!.close!.click()
+    await world.pass(500)
   }
   expect(rows(bot).map(row => row.title)).toEqual([5,4,3,2,1].map(n => 'Question ' + n))
   expect(bot.list.querySelectorAll('.bot-view__time')).toHaveLength(5)
@@ -278,10 +281,6 @@ test('the open chats have times, a toggle and history, updated on send and close
   expect(rows(bot)).toHaveLength(0)
   bot.list.querySelector<HTMLButtonElement>('.bot-view__fold')!.click()
   expect(rows(bot)).toHaveLength(5)
-  bot.tabs.find(t => t.id === bot.shown)!.close!.click()
-  await world.pass(500)
-  expect(rows(bot)).toHaveLength(4)
-  expect(bot.list.querySelector('.bot-view__all-chats')?.textContent).toContain('2')
   bot.list.querySelector<HTMLButtonElement>('.bot-view__all-chats')!.click()
   await world.pass(500)
   expect(world.processes).toHaveLength(5)
@@ -344,7 +343,8 @@ test('putting a command into a terminal still targets the sidebar when a Bot she
   const bot = await open()
   const id = await add(bot, 'New terminal')
   await world.pass(800)
-  await bot.fromHistory('past-bot')
+  rows(bot)[0].click()
+  await world.pass(500)
   bot.find('.ai-chat__to-terminal')!.click()
   await world.pass(1800)
   expect(bot.shown).toBe('bot-run')
@@ -356,7 +356,6 @@ test('putting a command into a terminal still targets the sidebar when a Bot she
 
 test.each(['close neighbor', 'reload then hold instructions'])('the selected blank is the only recipient after %s', async action => {
   let pane = await open()
-  if (action === 'close neighbor') await add(pane)
   const blank = await add(pane, 'Codex')
   if (action === 'reload then hold instructions') {
     world.reload()
@@ -371,7 +370,7 @@ test.each(['close neighbor', 'reload then hold instructions'])('the selected bla
   const active = pane.tabs[at].id
   expect(world.manager!.getRun(active)?.host).toBe('codex')
   if (action === 'close neighbor') {
-    pane.tabs[1].close!.click()
+    pane.tabs[0].close!.click()
     await world.pass(500)
   }
   expect(pane.shown).toBe(active)
@@ -384,7 +383,7 @@ test.each(['close neighbor', 'reload then hold instructions'])('the selected bla
   if (action !== 'close neighbor') {
     world.holding = null
     expect(world.processes.map(agent => agent.host)).toEqual(['codex'])
-    await pane.fromHistory('past-bot')
+    rows(pane).find(row => row.title === 'past-bot')!.click()
     await world.pass(500)
     expect(pane.el.textContent).toContain('Question of past-bot')
     expect(world.processes[1].currentSessionId).toBe('past-bot')
@@ -403,17 +402,17 @@ test.each(['close neighbor', 'reload then hold instructions'])('the selected bla
 test.each(['handled', 'quit', 'killed'] as const)('the order of Bot chats, their replies and blank inputs survive %s', async leave => {
   world.canRead = true
   const bot = await open()
-  const home = bot.shown
-  await bot.fromHistory('past-bot')
+  rows(bot)[0].click()
+  await world.pass(500)
   const a = await add(bot)
   const b = await add(bot, 'Codex')
   await select(bot, a)
-  expect(bot.tabs.map(tab => tab.id)).toEqual([home, 'bot-run', a, b])
+  expect(bot.tabs.map(tab => tab.id)).toEqual(['bot-run', a, b])
   World.leave = leave
   world.reload()
   await world.pass(1200)
   const reopened = world.pane!
-  expect(reopened.tabs.map(tab => tab.id)).toEqual([home, 'bot-run', a, b])
+  expect(reopened.tabs.map(tab => tab.id)).toEqual(['bot-run', a, b])
   expect(reopened.shown).toBe(a)
   await select(reopened, b)
   expect(reopened.input!.value).toBe('')
@@ -422,14 +421,12 @@ test.each(['handled', 'quit', 'killed'] as const)('the order of Bot chats, their
   expect(world.processes).toHaveLength(0)
 })
 
-test('an empty Bot has an empty history and cannot show the first Bot’s conversation', async () => {
+test('an empty Bot has no history controls and cannot show the first Bot’s conversation', async () => {
   world.bot = { ...world.bot, id: 'other', room: 'Bots/Other' }
   const bot = await open()
-  expect(bot.list.querySelector('.bot-view__all-chats')?.textContent).toContain('0')
-  expect(bot.list.textContent).not.toContain('past-bot')
+  expect(bot.list.querySelector('button')).toBeNull()
   await add(bot)
-  expect(bot.list.querySelector('.bot-view__all-chats')?.textContent).toContain('0')
-  expect(bot.list.textContent).not.toContain('past-bot')
+  expect(bot.list.querySelector('button')).toBeNull()
 })
 
 async function picture(pane: Pane) {
@@ -479,7 +476,7 @@ test.each([true, false])('the Talk to the bot draft after AI is turned off and o
   const start = jest.spyOn(AgentProcess.prototype, 'newSession')
   if (starting) start.mockImplementationOnce(() => new Promise(() => undefined))
   const bot = await open()
-  bot.startBotChat()
+  bot.find('.ai-chat__start-button')!.click()
   await world.pass(500)
   write(bot, 'Keep this note')
   await picture(bot)
@@ -518,8 +515,6 @@ test('typing starts the Bot without changing the input, selection or picture and
   expect([pane.input!.value, images(pane)]).toEqual(['draft one', ['sheet.png']])
   pane.tabs.find(tab => tab.id === first)!.close!.click()
   await world.pass(800)
-  Array.from(world.confirm!.querySelectorAll('button')).find(b => b.textContent === 'Close')!.click()
-  await world.pass(500)
   await select(pane, second)
   expect([pane.input!.value, images(pane)]).toEqual(['draft two', []])
   expect(world.processes.map(p => p.isAlive)).toEqual([false, true])
@@ -540,20 +535,19 @@ test.each([true, false])('an existing thread can continue after an unannounced r
 test('the left rows omit chats archived on the right while both panes are open', async () => {
   const pane = await open()
   const right = await open(false)
-  expect(pane.view.botHistoryCount()).toBe(1)
+  expect(rows(pane)).toHaveLength(1)
   right.find('[data-session="past-bot"] [aria-label="Archive"]')!.click()
   await world.pass(500)
-  expect(pane.view.botHistoryCount()).toBe(0)
+  expect(rows(pane)).toHaveLength(0)
 })
 
 test('the left rows omit a record found missing on open', async () => {
   const next = await open()
-  expect(next.view.botHistoryCount()).toBe(1)
+  expect(rows(next)).toHaveLength(1)
   world.sessions.delete('past-bot')
-  next.view.openBotChat('bot-run')
+  rows(next)[0].click()
   await world.pass(500)
   expect(rows(next)).toHaveLength(0)
-  expect(next.view.botHistoryCount()).toBe(0)
 })
 
 test('a draft started by typing stays with its Bot across another Bot and another pane', async () => {
@@ -593,7 +587,7 @@ test('an unconfirmed picture stays out of plus and disappears from both panes on
     expect(bot.find('.ai-chat__queued-label')?.textContent).toBe('Delivery unconfirmed')
     expect([bot.input!.value, images(bot)]).toEqual(['', []])
     expect(right.el.querySelectorAll('[data-run]')).toHaveLength(1)
-    expect(rows(bot)).toHaveLength(bot.tabs.length - 1)
+    expect(rows(bot)).toHaveLength(1)
     expect(rows(bot)[0].getAttribute('aria-current')).toBe('true')
   }
   check()
@@ -617,8 +611,9 @@ test('an unconfirmed picture stays out of plus and disappears from both panes on
   await close('Close without saving')
   expect(bot.tabs.map(tab => tab.id)).not.toContain(id)
   expect(right.find('[data-run]')).toBeUndefined()
-  expect(rows(bot).map(row => row.title)).toEqual(['New chat'])
-  await bot.fromHistory('past-bot')
+  expect(rows(bot)).toHaveLength(1)
+  expect(rows(bot)[0].hasAttribute('aria-current')).toBe(false)
+  rows(bot)[0].click()
   await world.pass(500)
   expect([bot.input!.value, images(bot), pending()]).toEqual(['', [], []])
   await add(bot)
@@ -733,7 +728,7 @@ async function closeCursorChat() {
 
 test('a Cursor chat with only ACP metadata reopens from the left and continues the same session once', async () => {
   const { bot, id, session } = await closeCursorChat()
-  await bot.fromHistory('Cursor question')
+  rows(bot).find(row => row.title === 'Cursor question')!.click()
   await world.pass(800)
   expect(bot.el.textContent).toContain('Reply 1')
   expect(bot.shown).toBe(id)
@@ -750,9 +745,6 @@ test.each(['another vault', 'another Bot'])('a closed Cursor chat from %s is nei
   else world.bot = { ...world.bot, id: 'second', room: 'Bots/Second' }
   const next = await open()
   expect(rows(next).map(row => row.title)).not.toContain('Cursor question')
-  next.list.querySelector<HTMLButtonElement>('.bot-view__all-chats')!.click()
-  await world.pass(500)
-  expect(next.list.textContent).not.toContain('Cursor question')
   next.view.openBotChat(id)
   await world.pass(500)
   expect(next.el.textContent).not.toContain('Reply 1')
@@ -771,17 +763,14 @@ test('a failed Cursor history read tries again only on the next redraw', async (
   for (const update of world.botUpdates) update()
   await world.pass(500)
   expect(read).toHaveBeenCalledTimes(2)
-  expect(pane.view.botHistoryCount()).toBe(2)
-  pane.list.querySelector<HTMLButtonElement>('.bot-view__all-chats')!.click()
-  await world.pass(500)
-  expect(pane.list.querySelector('.bot-view__history')?.textContent).toContain('Cursor question')
+  expect(rows(pane).map(row => row.title)).toContain('Cursor question')
   expect(world.processes).toHaveLength(1)
 })
 
 test('See all finds a temporarily missing chat again without starting an AI', async () => {
   world.canRead = true
   const session = world.sessions.get('past-bot')!
-  for (let n = 1; n <= 11; n++) {
+  for (let n = 1; n <= 6; n++) {
     const id = 'older-' + n
     const startedAt = session.at - n * 1000
     world.sessions.set(id, { ...session, id, at: startedAt })
@@ -789,17 +778,15 @@ test('See all finds a temporarily missing chat again without starting an AI', as
   }
   const bot = await open()
   world.sessions.delete(session.id)
-  bot.view.openBotChat('bot-run')
+  rows(bot)[0].click()
   await world.pass(500)
   expect(rows(bot).map(row => row.title)).not.toContain('past-bot')
   world.sessions.set(session.id, session)
   bot.list.querySelector<HTMLButtonElement>('.bot-view__all-chats')!.click()
   await world.pass(500)
-  bot.list.querySelector<HTMLButtonElement>('.bot-view__history-more')!.click()
-  await world.pass(500)
+  expect(rows(bot)[0].title).toBe('past-bot')
   expect(chooseFirst()).toBe(true)
   await world.pass(500)
-  expect(rows(bot)[0].title).toBe('past-bot')
   expect(bot.el.textContent).toContain('Question of past-bot')
   expect(world.processes).toHaveLength(0)
 })
@@ -809,7 +796,7 @@ test('a temporarily missing chat returns to the left when resumed on the right',
   const bot = await open()
   const session = world.sessions.get('past-bot')!
   world.sessions.delete(session.id)
-  bot.view.openBotChat('bot-run')
+  rows(bot)[0].click()
   await world.pass(500)
   expect(rows(bot)).toHaveLength(0)
   world.sessions.set(session.id, session)
@@ -938,7 +925,7 @@ async function closeFirstBotMessages(stage: string, second: boolean) {
   const pane = await open()
   const startup = jest.spyOn(AgentProcess.prototype, 'newSession')
   if (stage === 'opening') startup.mockImplementationOnce(() => new Promise(() => {}))
-  pane.startBotChat()
+  pane.find('.ai-chat__start-button')!.click()
   await world.pass(500)
   startup.mockRestore()
   const chat = pane.view['conversation']!

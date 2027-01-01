@@ -17,10 +17,10 @@ import type { AgentSessionSource, SessionFileSystem } from '@/features/ai-task/s
 import { SessionArchiveStore } from '@/features/ai-task/sessions/SessionArchiveStore'
 import type { AiTaskHost } from '@/features/ai-task/types'
 import { ChatView, type ChatViewHost } from '@/features/ai-task/ui/chat/ChatView'
-import { drawBotChats, redrawBotList } from '@/features/bot/ui/botChatRows'
+import { drawBotChats } from '@/features/bot/ui/botChatRows'
 import type { TaskChuteSettings } from '@/types'
 import { FakeAcpClient, READY } from '../chat/fakeAcpClient'
-import { chooseFirst, forgetElements } from './fakeObsidian'
+import { forgetElements } from './fakeObsidian'
 import { FakeBroker, xtermIn, type FakeShell, type FakeXterm } from './fakeShells'
 
 const VAULT = '/vault'
@@ -136,10 +136,6 @@ export class Pane {
   private folded = false
 
   private drawList(): void {
-    redrawBotList(this.list, () => this.drawRows())
-  }
-
-  private drawRows(): void {
     this.list.empty()
     drawBotChats(this.list.createDiv(), this.view, this.folded, () => {
       this.folded = !this.folded
@@ -165,25 +161,6 @@ export class Pane {
 
   settingsChanged(): void {
     this.view.onAiTaskSettingsChanged()
-  }
-
-  /** Start an ordinary Bot chat when a test needs a live agent before its first prompt. */
-  startBotChat(): void {
-    this.view.openNew({ bot: this.world.bot.room })
-  }
-
-  async fromHistory(title?: string): Promise<void> {
-    const toggle = this.list.querySelector<HTMLElement>('.bot-view__all-chats')!
-    if (toggle.getAttribute('aria-expanded') !== 'true') toggle.click()
-    await this.world.pass(500)
-    const match = Array.from(this.list.querySelectorAll<HTMLButtonElement>('.bot-view__history-chat')).find(row => !title || row.title === title)
-    if (match) match.click()
-    else {
-      this.list.querySelector<HTMLElement>('.bot-view__history-more')!.click()
-      await this.world.pass(500)
-      expect(chooseFirst(title)).toBe(true)
-    }
-    await this.world.pass(500)
   }
 
   openBot(): void {

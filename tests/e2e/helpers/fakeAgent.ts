@@ -38,6 +38,8 @@ export interface FakeAgentOptions {
   past?: Readonly<Record<string, readonly SessionUpdate[]>>
   /** The models it offers, the first one chosen. */
   models?: readonly string[]
+  /** The permission mode the user's own settings have it begin in. It asks when left out. */
+  mode?: "default" | "auto" | "bypassPermissions"
   /** What is left of the plan, told once a conversation is open, as Claude Code does. It cannot say so when left out. */
   quota?: readonly QuotaPool[]
   /** Takes messages in the middle of a turn, and goes on with an "until-stopped" one then. */
@@ -84,7 +86,7 @@ export const writes = (file: string, text: string): FakeStep[] => [
 const AGENT_SOURCE = String.raw`
 const fs = require("node:fs")
 const path = require("node:path")
-const { readable, turns, answersTo, signedIn, steers, log, sessions, projects, models, quota, startsWith, cursorHome, host } = JSON.parse(fs.readFileSync(CONFIG, "utf8"))
+const { readable, turns, answersTo, signedIn, steers, log, sessions, projects, models, mode: firstMode, quota, startsWith, cursorHome, host } = JSON.parse(fs.readFileSync(CONFIG, "utf8"))
 const record = (entry) => fs.appendFileSync(log, JSON.stringify(entry) + "\n")
 const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n")
 record({
@@ -97,7 +99,7 @@ if (process.argv.includes("login")) {
   const config = [
     { id: "model", category: "model", name: "Model", type: "select", currentValue: models[0], options: models.map((value) => ({ value, name: value[0].toUpperCase() + value.slice(1) })) },
     { id: "effort", category: "thought_level", name: "Effort", type: "select", currentValue: "high", options: [{ value: "low", name: "Low" }, { value: "medium", name: "Medium" }, { value: "high", name: "High" }] },
-    { id: "mode", category: "mode", name: "Mode", type: "select", currentValue: "default", options: [{ value: "default", name: "Manual" }, { value: "auto", name: "Auto" }, { value: "bypassPermissions", name: "Bypass permissions" }] },
+    { id: "mode", category: "mode", name: "Mode", type: "select", currentValue: firstMode, options: [{ value: "default", name: "Manual" }, { value: "auto", name: "Auto" }, { value: "bypassPermissions", name: "Bypass permissions" }] },
   ]
   if (host === "codex") {
     const mode = config.find(item => item.id === "mode")
@@ -264,6 +266,7 @@ export function writeFakeAgent(home: string, options: FakeAgentOptions = {}): Fa
       signedIn: options.signedIn ?? true,
       steers: options.steers ?? false,
       models: options.models ?? ["opus", "sonnet"],
+      mode: options.mode ?? "default",
       quota: options.quota,
       startsWith: options.startsWith,
       version: options.version ?? "2.9.0",

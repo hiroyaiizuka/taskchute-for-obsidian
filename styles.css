@@ -13736,7 +13736,6 @@ body:not(.is-mobile) .ai-chat__group-head.tree-item-self {
 
 .ai-chat__fold-summary {
   display: flex;
-  min-height: 26px;
   align-items: center;
   gap: var(--size-4-2);
   color: var(--text-muted);
@@ -13748,58 +13747,7 @@ body:not(.is-mobile) .ai-chat__group-head.tree-item-self {
   display: none;
 }
 
-.ai-chat__work > summary,
-.ai-chat__work details > summary,
-details.ai-chat__failure > summary {
-  cursor: pointer;
-}
-
-.ai-chat__work-label {
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.ai-chat__work-check.is-failed {
-  color: var(--color-orange);
-}
-
-.ai-chat__working .ai-chat__work-check {
-  display: none;
-}
-
-.ai-chat__work > .ai-chat__working::before {
-  content: "";
-  flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background-color: var(--color-orange);
-}
-
-.ai-chat__failure {
-  margin-top: var(--size-4-2);
-  padding: var(--size-2-2) var(--size-4-2);
-  border: 1px solid var(--color-orange);
-  border-radius: var(--tc-radius-sm);
-}
-
-.ai-chat__tool-status {
-  flex: none;
-}
-
-:is(.is-mobile, .is-phone) :is(.ai-chat__work, .ai-chat__failure) .ai-chat__fold-summary {
-  min-height: 44px;
-}
-
-@media (pointer: coarse) {
-  :is(.ai-chat__work, .ai-chat__failure) .ai-chat__fold-summary {
-    min-height: 44px;
-  }
-}
-
-:is(.ai-chat__work, .ai-chat__thought)[open] > summary > .ai-chat__fold-mark {
+.ai-chat__thought[open] .ai-chat__fold-mark {
   transform: rotate(90deg);
 }
 
@@ -13816,11 +13764,7 @@ details.ai-chat__failure > summary {
 }
 
 .ai-chat__tool-status.is-failed {
-  color: var(--color-orange);
-}
-
-.theme-light .ai-chat__tool-status.is-failed {
-  color: color-mix(in srgb, var(--color-orange) 56%, var(--text-normal));
+  color: var(--text-error);
 }
 
 .ai-chat__tool-status.is-in_progress svg,
@@ -13838,7 +13782,6 @@ details.ai-chat__failure > summary {
 }
 
 .ai-chat__plain {
-  user-select: text;
   white-space: pre-wrap;
 }
 
@@ -14071,7 +14014,7 @@ button.ai-product:hover {
   display: flex;
   flex-direction: column;
   gap: var(--size-2-2);
-  /* Retain the original bottom inset on mobile. */
+  /* Below: Obsidian's status bar, as high with any text size. */
   padding: calc(0.5 * var(--ai-chat-space)) var(--ai-chat-gutter) var(--size-4-12);
 }
 
@@ -14214,13 +14157,6 @@ body:not(.is-mobile) .ai-chat__composer {
   font-size: var(--font-text-size);
   line-height: var(--line-height-normal);
   resize: none;
-}
-
-.ai-chat__composer > textarea.ai-chat__input:placeholder-shown,
-.ai-chat__composer > textarea.ai-chat__input::placeholder {
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 
 .ai-chat__composer > input.ai-chat__file-input {
@@ -14849,35 +14785,6 @@ body:not(.is-mobile) .ai-chat__composer {
   padding-inline-start: 0;
 }
 
-.bot-view__chat-line {
-  display: flex;
-  align-items: center;
-}
-
-.bot-view__chat-line > button.bot-view__chat-close {
-  flex: none;
-  width: 28px;
-  height: 28px;
-  color: var(--text-faint);
-  --icon-size: var(--icon-xs);
-}
-
-.bot-view__chat-line > button.bot-view__chat-close:hover {
-  color: var(--text-normal);
-}
-
-body.is-mobile .bot-view__chat-line > button.bot-view__chat-close {
-  width: 40px;
-  height: 40px;
-}
-
-.bot-view__history {
-  max-height: 36vh;
-  overflow-y: auto;
-}
-
-.bot-view__history > button,
-.bot-view__chats .bot-view__chat,
 .bot-view__chats > button {
   display: flex;
   gap: var(--size-4-1);
@@ -14892,64 +14799,13 @@ body.is-mobile .bot-view__chat-line > button.bot-view__chat-close {
   font-size: var(--font-ui-small);
 }
 
-.bot-view__history > button {
-  height: 28px;
-  padding-inline-start: 44px;
-}
-
-body.is-mobile .bot-view__history > button {
-  height: 44px;
-}
-
-.bot-view__history > button:hover,
-.bot-view__chats .bot-view__chat:hover,
 .bot-view__chats > button:hover {
   background: var(--background-modifier-hover);
 }
 
-.bot-view__chat-line.is-selected,
-.bot-view__chats > button.bot-view__home[aria-current] {
+.bot-view__chats > button[aria-current] {
   background: var(--background-modifier-active-hover);
-}
-
-.bot-view__chats .bot-view__chat[aria-current] {
   color: var(--text-normal);
-}
-
-.bot-view__chat-line > button.bot-view__chat {
-  min-width: 0;
-  padding-inline-end: 0;
-}
-
-.bot-view__chats > button.bot-view__home {
-  justify-content: flex-start;
-}
-
-.bot-view__time.is-working {
-  display: inline-flex;
-  gap: var(--size-4-1);
-  align-items: center;
-  color: var(--color-orange);
-}
-
-.bot-view__time.is-working::before {
-  content: "";
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: currentColor;
-}
-
-.bot-view .ai-chat__tab {
-  min-width: 0;
-}
-
-.bot-view .ai-chat__tab.is-home {
-  flex: 0 0 auto;
-}
-
-.bot-view__home .bot-view__time {
-  margin-inline-start: auto;
 }
 
 .bot-view__time {
@@ -15371,22 +15227,6 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   display: none;
 }
 
-.bot-view__main button.bot-view__restart {
-  flex: none;
-  margin-inline-start: auto;
-  font-size: var(--font-ui-smaller);
-  white-space: nowrap;
-}
-
-.bot-view__main button.bot-view__restart:not(.ai-chat__icon-button) {
-  padding-inline: var(--size-4-2);
-}
-
-body.is-mobile .bot-view__main button.bot-view__restart {
-  min-width: 44px;
-  min-height: 44px;
-}
-
 .ai-chat__tabs .bot-view__bar > button.ai-chat__icon-button,
 .ai-chat__tabs-end > button.ai-chat__icon-button {
   gap: 4px;
@@ -15755,6 +15595,115 @@ details:not([open]) > summary.tc-section-heading > .tc-section-heading__arrow {
   color: var(--text-error);
 }
 
+/* A schedule that does the work: its lines are under each other. */
+.bot-view__content .bot-section .bot-section__row.is-task {
+  flex-wrap: nowrap;
+  align-items: flex-start;
+  height: auto;
+  min-height: var(--bot-row-height);
+  padding-block: 6px;
+}
+
+.bot-row.is-task > .bot-row__text {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+}
+
+.bot-row.is-task > .bot-row__text > div {
+  flex: none;
+  max-width: 100%;
+  margin-inline-start: 0;
+}
+
+.bot-row.is-task > .bot-row__text > div:not(.bot-row__name) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.bot-row__how,
+.bot-run__head {
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+body:not(.is-mobile) .bot-view__side .bot-row__how,
+body:not(.is-mobile) .bot-view__side .bot-run__head {
+  font-size: max(11px, calc(var(--font-text-size) * 11 / 16));
+}
+
+.bot-row__play {
+  --taskchute-icon-size: 11px;
+
+  margin-inline-end: 5px;
+  color: var(--text-muted);
+}
+
+.bot-row__state {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-accent);
+  font-size: var(--font-ui-smaller);
+  white-space: nowrap;
+}
+
+.bot-row__state::before {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentcolor;
+  content: "";
+}
+
+.bot-row__state.is-waiting,
+.bot-run.is-waiting > .bot-run__icon,
+.bot-run.is-task.is-skipped > .bot-run__icon {
+  color: var(--tc-waiting-color);
+}
+
+.bot-run__body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+}
+
+.bot-run__body > .bot-run__text {
+  display: -webkit-box;
+  flex: none;
+  max-width: 100%;
+  color: var(--text-normal);
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 5;
+}
+
+.bot-run__body > button.bot-run__open {
+  height: auto;
+  padding: 2px 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-accent);
+  font-size: var(--font-ui-small);
+}
+
+.bot-run__body > button.bot-run__open:hover {
+  text-decoration: underline;
+}
+
+.bot-run__body > button.bot-run__open:focus-visible {
+  box-shadow: 0 0 0 2px var(--background-modifier-border-focus);
+}
+
+.is-mobile .bot-run__body > button.bot-run__open {
+  min-height: var(--input-height);
+}
+
 body:not(.is-mobile) .bot-view__side :is(span.bot-section__title, .bot-card__title, .bot-suggestion__title, .bot-row__name) {
   font-size: min(var(--font-text-size), max(13px, calc(var(--font-text-size) * 13 / 16)));
 }
@@ -15835,6 +15784,12 @@ body:not(.is-mobile) .bot-view__side :is(.bot-row__reason, .bot-row__when, .bot-
 
 /* Editing one schedule. */
 
+.bot-job-modal {
+  width: min(540px, calc(100vw - 24px));
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
 .bot-job-modal .modal-title {
   display: flex;
   align-items: center;
@@ -15843,6 +15798,72 @@ body:not(.is-mobile) .bot-view__side :is(.bot-row__reason, .bot-row__when, .bot-
 
 .bot-job-modal label.form-group {
   display: block;
+}
+
+.bot-job-modal__ways {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 8px;
+}
+
+.bot-job-modal__way {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  height: auto;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--tc-radius-lg);
+  background-color: var(--background-secondary);
+  color: var(--text-normal);
+  cursor: pointer;
+  text-align: left;
+  white-space: normal;
+}
+
+.bot-job-modal__way:hover {
+  border-color: var(--background-modifier-border-hover);
+}
+
+.bot-job-modal__way.is-selected {
+  border-color: var(--interactive-accent);
+  background-color: var(--background-modifier-hover);
+}
+
+.bot-job-modal__way-title {
+  font-size: var(--font-ui-small);
+  font-weight: var(--font-semibold);
+  line-height: 1.4;
+}
+
+.bot-job-modal__way-desc {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-normal);
+  line-height: 1.45;
+}
+
+.bot-job-modal__ai {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-bottom: 16px;
+}
+
+.bot-job-modal__ai[hidden] {
+  display: none;
+}
+
+.bot-job-modal .ai-task-agent-card {
+  height: auto;
+  min-width: 0;
+  white-space: normal;
+}
+
+.bot-job-modal__prompt {
+  position: relative;
 }
 
 .bot-job-modal textarea.form-input {
@@ -15886,6 +15907,22 @@ body:not(.is-mobile) .bot-view__side :is(.bot-row__reason, .bot-row__when, .bot-
 
 .bot-job-modal__error:empty {
   display: none;
+}
+
+@media (pointer: coarse) {
+  .bot-job-modal__way,
+  .bot-job-modal .ai-task-agent-card,
+  .bot-job-modal .ai-model-select__trigger,
+  .bot-job-modal select.form-input,
+  .bot-job-modal input.form-input,
+  .bot-job-modal__days > button {
+    min-height: 40px;
+  }
+
+  .bot-job-modal__times .clickable-icon {
+    min-width: 40px;
+    min-height: 40px;
+  }
 }
 
 /* Answers to press: only under what was said last. */
@@ -16762,10 +16799,6 @@ body:not(.is-mobile) .bot-view__side :is(.bot-row__reason, .bot-row__when, .bot-
 
 .tc-threads__slot .ai-chat__bottom {
   padding-block-end: 12px;
-}
-
-body:not(.is-mobile, .is-phone, .is-tablet) :is(.ai-chat__bottom:not(:only-child), .project-conversation) {
-  padding-block-end: var(--ai-chat-clearance, 12px);
 }
 
 .tc-threads__slot > .tc-threads__requests:not(:empty) {

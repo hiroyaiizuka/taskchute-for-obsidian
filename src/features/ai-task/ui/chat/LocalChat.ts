@@ -30,6 +30,6 @@ export function localChat(host: AiTaskHost, settings?: ChatModelSelection, sessi
     gateway: { spawnProcess: unavailable }, resolveLaunch: unavailable, checkSetup: unavailable,
     noteUri: unavailable, readNote: unavailable, noticeText: unavailable,
   })
-  if (settings) chat.setWantedSettings(settings, false)
+  if (settings) chat.setWantedSettings(settings)
   return chat
 }

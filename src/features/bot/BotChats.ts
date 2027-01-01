@@ -73,8 +73,8 @@ export class BotChats implements ChatBots {
     return host && getEnabledAiHosts(this.plugin.settings).includes(host) ? host : undefined
   }
 
-  /** What the Bot in `room` knows when a chat begins; undefined when it is gone. */
-  async instructions(room: string): Promise<string | undefined> {
+  /** What the Bot in `room` knows when the chat of `runId` begins; undefined when it is gone. */
+  async instructions(room: string, runId: string): Promise<string | undefined> {
     const bot = this.inRoom(room)
     if (!bot) return undefined
     // Not made while the plugin loads: making it settles the logs.
@@ -86,6 +86,7 @@ export class BotChats implements ChatBots {
       items: this.store.items(bot.id).filter((item) => item.status === 'needs_you' || item.status === 'in_progress'),
       suggestions: this.store.suggestions(bot.id).filter((suggestion) => suggestion.status === 'open'),
       jobs: bot.jobs.filter(({ id, problem }) => id !== '' && problem !== 'sameId'),
+      isUnattended: this.plugin.bots?.runner.isUnattended({ runId }) === true,
     })
   }
 
@@ -97,6 +98,8 @@ export class BotChats implements ChatBots {
 
   /** A Bot said in a chat what is to be in its notes. */
   writeNotes(room: string, blockId: string, code: string): void {
+    // What it read while nobody looked on is not to guide it from then on.
+    if (this.plugin.bots?.runner.isUnattended({ sessionId: blockId.slice(0, blockId.indexOf(':')) })) return
     const changes = readNoteChanges(code)
     if (!changes?.length) return
     this.writing = this.writing
