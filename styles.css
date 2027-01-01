@@ -62,6 +62,8 @@
    property uses it. So every token built out of a core variable is declared
    here, on the same element that publishes them. */
 body {
+  --tc-waiting-color: color-mix(in srgb, var(--color-orange) 93%, var(--text-normal));
+
   /* Shared modal metrics. `--tc-modal-gutter` is the inset every plugin dialog
      uses for its content and for Obsidian's floating close button, so the two
      line up.
@@ -87,6 +89,10 @@ body {
      never drew. `color-mix()` takes the accent as it is actually published. */
   --tc-focus-ring: 0 0 0 2px
     color-mix(in srgb, var(--interactive-accent) 20%, transparent);
+}
+
+body.theme-dark {
+  --tc-waiting-color: var(--color-orange);
 }
 
 /* On a phone core sizes the close button as a touch target
@@ -14558,15 +14564,55 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
 
 .bot-view__side-top {
   display: flex;
+  flex: none;
   align-items: center;
   justify-content: space-between;
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.bot-view__tabs {
+  display: flex;
+  gap: 4px;
+  min-width: 0;
+  overflow-x: auto;
+  margin-bottom: -1px;
+}
+
+.bot-view__tabs > button.bot-view__tab {
+  flex: none;
+  height: auto;
+  padding: 7px 9px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+  line-height: 1.4;
+}
+
+.bot-view__tabs > .bot-view__tab[aria-pressed="true"] {
+  border-bottom-color: var(--interactive-accent);
+  color: var(--text-normal);
+  font-weight: var(--font-semibold);
+}
+
+.bot-view__tabs > .bot-view__tab[aria-pressed="false"]:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.bot-view__tabs > .bot-view__tab:focus-visible {
+  outline: 2px solid var(--interactive-accent);
+  outline-offset: -2px;
 }
 
 .bot-view__main.is-bot .bot-view__side {
   flex: 0 0 min(var(--bot-side-width), calc(100% - 280px));
   overflow-y: auto;
   min-width: 0;
-  padding: 16px 20px 28px;
+  padding: 8px 0 14px;
   border-inline-start: 1px solid var(--background-modifier-border);
   background: var(--background-primary);
 }
@@ -14638,46 +14684,134 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   flex: 1 1 auto;
   flex-direction: column;
   gap: 32px;
-  padding-top: 8px;
+  padding: 8px 20px 14px;
 }
 
-.bot-section__body {
-  padding-top: 12px;
+.bot-view__content.is-home.has-sections {
+  gap: 0;
+  padding: 0 12px;
+}
+
+.bot-view__main.is-bot .bot-view__side-top {
+  padding-inline: 12px;
+}
+
+.bot-view__main:not(.is-bot) .bot-view__content {
+  padding-inline: 0;
+}
+
+.bot-section {
+  --bot-row-height: 30px;
+  --bot-row-inset: 8px;
+  --bot-row-icon: 15px;
+  --bot-row-gap: 10px;
+}
+
+.is-mobile .bot-section {
+  --bot-row-height: var(--input-height);
+}
+
+.bot-section + .bot-section,
+.bot-runner + .bot-section {
+  margin-top: 12px;
+}
+
+.bot-section.is-folded + .bot-section {
+  margin-top: 4px;
 }
 
 .bot-section.is-folded > .bot-section__body {
   display: none;
 }
 
-.bot-section__title > button.bot-section__fold {
-  gap: 4px;
-  height: 28px;
-  margin-inline-start: -4px;
-  padding: 0 4px;
-  background: transparent;
-  box-shadow: none;
-  color: inherit;
-  font-size: inherit;
-  font-weight: inherit;
+.bot-section__title > .tc-section-heading,
+.tc-section-heading {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 7px;
+  min-height: 30px;
+  list-style: none;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-semibold);
+  line-height: 1;
 }
 
-.bot-section__fold > .taskchute-icon {
+.is-mobile .tc-section-heading {
+  min-height: var(--input-height);
+}
+
+body:not(.is-mobile) .tc-section-heading {
+  font-size: max(var(--font-ui-smaller), calc(var(--font-text-size) * 12 / 16));
+}
+
+.tc-section-heading__count {
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-normal);
+}
+
+.tc-section-heading__badge {
+  padding: 0 7px;
+  border-radius: 9px;
+  background: var(--color-orange);
+  color: var(--text-normal);
+  font-size: 11px;
+  line-height: 17px;
+}
+
+.theme-dark .tc-section-heading__badge {
+  color: var(--background-primary);
+}
+
+.tc-section-heading__failure {
+  --taskchute-icon-size: 15px;
+
+  color: var(--text-error);
+}
+
+.tc-section-heading__arrow {
+  --taskchute-icon-size: 12px;
+
   transition: transform 100ms ease;
 }
 
-.bot-section.is-folded .bot-section__fold > .taskchute-icon {
+.tc-section-heading[aria-expanded="false"] > .tc-section-heading__arrow,
+details:not([open]) > summary.tc-section-heading > .tc-section-heading__arrow {
   transform: rotate(-90deg);
 }
 
-.bot-section__head > .bot-schedule__add {
-  margin-inline-start: auto;
+.bot-section__title > button.bot-section__fold {
+  width: 100%;
+  height: auto;
+  padding: 0 8px;
+  background: transparent;
+  box-shadow: none;
+}
+
+@media (hover: hover) {
+  body:not(.is-mobile) .bot-row:not(:hover):not(:focus-within) > .clickable-icon {
+    opacity: 0;
+  }
 }
 
 .bot-section__head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  min-height: 32px;
+}
+
+.bot-section__head > .bot-section__title {
+  display: flex;
+  flex: 1 0 auto;
+}
+
+.bot-section__head .clickable-icon,
+.bot-row > .clickable-icon {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 3px;
 }
 
 .bot-section__title {
@@ -14689,11 +14823,25 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
 
 .bot-section__right {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  max-width: 100%;
   align-items: center;
-  gap: 8px;
+  gap: 0 8px;
   margin-inline-start: auto;
   color: var(--text-muted);
   font-size: var(--font-ui-small);
+}
+
+.bot-section__filter {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 8px;
+}
+
+.bot-section__right > .ai-quota {
+  white-space: normal;
 }
 
 .ai-quota,
@@ -14722,14 +14870,7 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
 }
 
 .bot-section__none {
-  padding-block: 4px;
-  color: var(--text-faint);
-  font-size: var(--font-ui-small);
-}
-
-.bot-section__count {
   color: var(--text-muted);
-  font-size: var(--font-ui-small);
 }
 
 .bot-goal__name {
@@ -14741,7 +14882,7 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
 
 /* Set apart by the room between them, not by lines. */
 .bot-card,
-.bot-suggestion {
+.bot-suggestion__details:not([hidden]) {
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -14752,8 +14893,7 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
 }
 
 .bot-card.is-open:not(:first-child),
-.bot-card.is-open + .bot-card,
-.bot-suggestion + .bot-suggestion {
+.bot-card.is-open + .bot-card {
   margin-top: 24px;
 }
 
@@ -14812,10 +14952,23 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   white-space: normal;
 }
 
-.bot-row__text {
-  flex: 1 1 auto;
-  min-width: 0;
+.bot-suggestion__details {
+  padding: 4px 8px 12px;
+  padding-inline-start: calc(var(--bot-row-inset) + var(--bot-row-icon) + var(--bot-row-gap));
   overflow-wrap: anywhere;
+}
+
+.bot-suggestion__details > .bot-card__actions {
+  align-items: center;
+  margin-top: 4px;
+}
+
+.bot-row__text {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: var(--bot-row-gap);
+  min-width: 0;
 }
 
 .bot-card__state {
@@ -14823,14 +14976,46 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   font-size: var(--font-ui-small);
 }
 
-.bot-row {
+.bot-view__content .bot-section .bot-section__row {
+  --taskchute-icon-size: var(--bot-row-icon);
+
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--bot-row-gap);
+  width: 100%;
+  min-width: 0;
+  height: var(--bot-row-height);
+  padding: 0 var(--bot-row-inset);
+  border-radius: var(--radius-s);
+  font-size: var(--font-ui-small);
 }
 
-.bot-row + .bot-row {
-  margin-top: 16px;
+.bot-section .bot-suggestion__summary[aria-expanded="true"],
+.bot-section .bot-run:is(.is-failed, .is-skipped) {
+  height: auto;
+  min-height: var(--bot-row-height);
+  padding-block: 5px;
+}
+
+.bot-suggestion__summary[aria-expanded="true"] > .bot-suggestion__title,
+.bot-run:is(.is-failed, .is-skipped) > .bot-run__text {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.is-mobile .bot-row > .clickable-icon {
+  width: var(--input-height);
+  height: var(--input-height);
+}
+
+.bot-row > span.taskchute-icon,
+.bot-suggestion__summary > .taskchute-icon {
+  flex: none;
+  color: var(--text-muted);
+}
+
+.bot-row > .ai-chat__icon-button {
+  margin-inline: -4px -8px;
 }
 
 .bot-row__reason {
@@ -14838,17 +15023,24 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   font-size: var(--font-ui-small);
 }
 
-.bot-row__when {
-  margin-top: 2px;
+.bot-row__text > .bot-row__name {
+  flex-shrink: 0;
+  max-width: calc(100% - min(36%, 7em) - var(--bot-row-gap));
+}
+
+.bot-row__text > .bot-row__when {
+  flex: 0 1 auto;
+  margin-inline-start: auto;
   color: var(--text-muted);
   font-size: var(--font-ui-small);
 }
 
-.bot-row__when.is-wrong {
+.bot-row__when.is-wrong,
+.bot-row > span[data-icon="triangle-alert"] {
   color: var(--text-error);
 }
 
-body:not(.is-mobile) .bot-view__side :is(.bot-section__title, .bot-card__title, .bot-row__name) {
+body:not(.is-mobile) .bot-view__side :is(span.bot-section__title, .bot-card__title, .bot-suggestion__title, .bot-row__name) {
   font-size: min(var(--font-text-size), max(13px, calc(var(--font-text-size) * 13 / 16)));
 }
 
@@ -14856,25 +15048,24 @@ body:not(.is-mobile) .bot-view__side :is(.bot-row__reason, .bot-row__when, .bot-
   font-size: max(11px, calc(var(--font-text-size) * 11 / 16));
 }
 
-body:not(.is-mobile) .bot-view__side .bot-section__fold {
-  height: auto;
-  min-height: 28px;
-  white-space: normal;
-  text-align: start;
+.bot-run > button.bot-icon-button {
+  height: 26px;
+  padding: 0 6px;
+  font-size: var(--font-ui-smaller);
+  white-space: nowrap;
 }
 
-.bot-run {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 36px;
-  font-size: var(--font-ui-small);
+.bot-view__content .bot-run.is-failed {
+  flex-wrap: wrap;
+  row-gap: 4px;
 }
 
-.bot-run__text {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow-wrap: anywhere;
+.bot-section .bot-run.is-failed > .bot-run__text {
+  flex-basis: 12em;
+}
+
+.bot-run.is-failed > .bot-icon-button {
+  margin-inline-start: auto;
 }
 
 .bot-run:is(.is-done, .is-skipped) {
@@ -15147,30 +15338,18 @@ body:not(.is-mobile) .bot-view__side .bot-section__fold {
   font-size: var(--font-ui-small);
 }
 
-.tc-bot-item-list {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
+.bot-suggestion > .bot-suggestion__summary,
 .tc-bot-item-list > .tc-bot-item-row {
-  display: flex;
-  align-items: center;
   justify-content: flex-start;
-  gap: 8px;
-  width: 100%;
-  min-width: 0;
-  height: 32px;
-  padding: 4px 6px;
-  border-radius: var(--radius-s);
   background: transparent;
   box-shadow: none;
   color: var(--text-normal);
-  font-size: var(--font-ui-small);
   font-weight: var(--font-normal);
   text-align: start;
 }
 
+.bot-row:hover,
+.bot-suggestion > .bot-suggestion__summary:is(:hover, :focus-visible),
 .tc-bot-item-list > .tc-bot-item-row:hover,
 .tc-bot-item-list > .tc-bot-item-row:focus-visible {
   background: var(--background-modifier-hover);
@@ -15181,13 +15360,14 @@ body:not(.is-mobile) .bot-view__side .bot-section__fold {
 }
 
 .tc-bot-item-row__kind {
-  --taskchute-icon-size: 14px;
-
   flex: 0 0 auto;
   color: var(--text-muted);
 }
 
-.tc-bot-item-row.is-needs_you > .tc-bot-item-row__kind,
+.tc-bot-item-row.is-needs_you > .tc-bot-item-row__kind {
+  color: var(--tc-waiting-color);
+}
+
 .tc-bot-item-row.is-in_progress > .tc-bot-item-row__kind {
   color: var(--interactive-accent);
 }
@@ -15201,6 +15381,10 @@ body:not(.is-mobile) .bot-view__side .bot-section__fold {
   color: var(--color-green);
 }
 
+.bot-row__name,
+.bot-row__when,
+.bot-run__text,
+.bot-suggestion__title,
 .tc-bot-item-row__title {
   flex: 1 1 auto;
   min-width: 0;
@@ -15213,6 +15397,7 @@ body:not(.is-mobile) .bot-view__side .bot-section__fold {
   font-weight: var(--font-medium);
 }
 
+.bot-suggestion__time,
 .tc-bot-item-row__time {
   flex: 0 0 auto;
   color: var(--text-muted);
