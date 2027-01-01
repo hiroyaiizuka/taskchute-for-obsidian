@@ -1,7 +1,7 @@
 import { setImmediate } from 'node:timers/promises'
 import { TFile, type App } from 'obsidian'
 import type { ConversationRecord } from '@/features/ai-task/chat/ConversationRecord'
-import { ChatThreadStore, threadKey, type ChatThread } from '@/features/ai-task/chat/ChatThreadStore'
+import { ChatThreadStore, moveOrigin, threadKey, type ChatThread } from '@/features/ai-task/chat/ChatThreadStore'
 import type { ChatItem } from '@/features/ai-task/chat/ChatTranscript'
 import { projectConversation } from '@/features/coordinator/projectConversation'
 import { links, moveConversation } from '@/features/coordinator/projectLinks'
@@ -50,6 +50,7 @@ function device(s: State) {
   const writes: string[] = []
   const deliveries: string[][] = []
   let failIndex = false
+  const indexError = new Error('index write failed')
   const app = {
     vault: { getFileByPath: (p: string) => files.get(p) },
     metadataCache: { getFileCache: () => null },
@@ -58,7 +59,7 @@ function device(s: State) {
       if (failIndex && key === index) {
         failIndex = false
         writes.push('failed index')
-        throw new Error('index write failed')
+        throw indexError
       }
       writes.push(key)
       s.storage[key] = JSON.stringify(value)
@@ -70,7 +71,7 @@ function device(s: State) {
     const items = s.history[key] ?? []
     return {
       host, sessionId, items, phase: { kind: 'idle' },
-      run: { host, sessionId, origin: { role: 'coordinator', project } },
+      run: { host, sessionId, origin: { role: 'coordinator' as const, project } },
       onChange: () => () => {},
       stopReply: () => {},
       end() {
@@ -141,7 +142,31 @@ function device(s: State) {
     }
     return { input, send, button, write, read, dispose, root }
   }
-  return { app, threads, open, deliveries, writes, manager: plugin.aiTaskManager }
+  function notify(from: string, to?: string, fault = false) {
+    for (const [old, file] of [...files]) if (old === from || old.startsWith(from + '/')) {
+      files.delete(old)
+      if (to) {
+        file.path = to + old.slice(from.length)
+        files.set(file.path, file)
+      }
+    }
+    if (to) {
+      threads.rename(from, to)
+      for (const chat of active.values()) moveOrigin(chat.run.origin, from, to)
+    }
+    failIndex = fault
+    try {
+      moveConversation(app, from, to, plugin.aiTaskManager)
+    } catch (error) {
+      // The vault already changed. Handle only the injected error at the event boundary.
+      if (error !== indexError) throw error
+    } finally { failIndex = false }
+  }
+  function create(name: Name) {
+    const p = path(s, name)
+    files.set(p, Object.assign(new TFile(), { path: p, basename: name }))
+  }
+  return { app, threads, open, deliveries, writes, manager: plugin.aiTaskManager, notify, create }
 }
 
 const perFile = ['create', 'delete', 'rename', 'write', 'send', 'clear', 'continue', 'new', 'indexFault'] as const
@@ -243,6 +268,49 @@ async function run(...steps: Action[]) {
 const sent: Action[] = ['createA', 'writeA', 'sendA']
 const recreated: Action[] = [...sent, 'deleteA', 'createA']
 const switched: Action[] = [...recreated, 'newA']
+
+test.each([
+  ['draft', 'sent'], ['draft', 'draft'], ['sent', 'sent'], ['sent', 'draft'],
+])('review 1: A %s replaces offline-deleted B %s', async (a, b) => {
+  const s = await run('createA', 'writeA')
+  if (a === 'sent') await step(s, 'sendA')
+  await step(s, 'createB')
+  await step(s, 'writeB')
+  if (b === 'sent') await step(s, 'sendB')
+  s.projects.B.exists = false
+  await step(s, 'restart')
+  const d = device(s)
+  d.notify(path(s, 'A'), path(s, 'B'))
+  const ui = await d.open('B')
+  const live = links(d.app).filter(l => !l.deleted && l.path === path(s, 'B'))
+  expect({ ...await ui.read(), blocked: ui.input.readOnly || ui.send.disabled, live: live.length, sentToAI: d.deliveries })
+    .toEqual({ draft: a === 'draft' ? 'A1' : '', sent: a === 'sent' ? ['A1'] : [],
+      previous: [['B2']], blocked: false, live: 1, sentToAI: [] })
+  ui.dispose()
+})
+
+test.each(['rename draft', 'rename sent', 'delete draft'])('review 2: index unavailable on %s', async scenario => {
+  const s = await run('createA', 'writeA')
+  const delivered = scenario === 'rename sent'
+  if (delivered) await step(s, 'sendA')
+  const rename = scenario !== 'delete draft'
+  const d = device(s)
+  d.notify(path(s, 'A'), rename ? path(s, 'B') : undefined, true)
+  expect(d.writes).toContain('failed index')
+  d.create('A')
+  const a = await d.open('A')
+  const b = rename ? await d.open('B') : undefined
+  expect({
+    draft: a.input.value, blocked: a.input.readOnly || a.send.disabled, choice: !!a.button(fresh),
+    moved: b && await b.read(), blockedB: b && (b.input.readOnly || b.send.disabled), sentToAI: d.deliveries,
+  }).toEqual({
+    draft: '', blocked: !rename, choice: !rename,
+    moved: rename ? { draft: delivered ? '' : 'A1', sent: delivered ? ['A1'] : [], previous: [] } : undefined,
+    blockedB: rename ? false : undefined, sentToAI: [],
+  })
+  a.dispose()
+  b?.dispose()
+})
 
 test('1A: renaming a project keeps its previous transcript readable', async () => {
   const d = device(await run(...switched, 'renameA'))
