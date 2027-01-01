@@ -384,3 +384,81 @@ test('the empty thread composer stops only the project reply on screen', async (
   expect(unrelated.cancelled).toBe(0)
   await view.onClose()
 })
+
+async function workingThread(aiOff = false) {
+  const feed = jest.spyOn(await import('@/features/coordinator/threadFeed'), 'watchProjectThreads')
+  const { ThreadListStore } = await import('@/features/coordinator/threadList')
+  const lists = jest.spyOn(ThreadListStore.prototype, 'read')
+  const { view, main } = await openCenter()
+  const { agent } = await startTwoProjects()
+  if (aiOff) Object.assign(world, { hosts: ['codex'] })
+  const panel = main.querySelector<HTMLElement>('.tc-threads')!
+  Array.from(panel.querySelectorAll<HTMLButtonElement>('.tc-threads__open'))
+    .find(el => el.querySelector('.tc-threads__name')?.textContent === 'Review')!.click()
+  await world.pass(300)
+  const result = lists.mock.results.at(-1)!
+  if (result.type !== 'return') throw Error('Missing thread list')
+  const row = (await result.value)!.groups.working.find(entry => entry.chat.name === 'Review')!
+  const update = feed.mock.calls.at(-1)![2]
+  const questions = (count: number) => {
+    const pendingQuestions = Array.from({ length: count }, (_, i) => ({
+      runId: 'run', taskId: 'task', itemId: 'q' + i, question: 'Question ' + i, options: ['Yes', 'No'],
+    }))
+    update({ waiting: count ? 1 : 0, groups: {
+      waiting: count ? [{ ...row, questions: count, pendingQuestions }] : [],
+      working: count ? [] : [row], pinned: [], resting: [], closed: [],
+    } })
+  }
+  return { view, panel, input: panel.querySelector('textarea')!, questions, agent }
+}
+
+test('only one pending question invites a free reply while the thread is working', async () => {
+  const { view, input, questions, agent } = await workingThread()
+  expect(input.placeholder).toBe('Sent when Claude is done')
+  questions(1)
+  expect(input.placeholder).toBe('Reply in thread')
+  input.dispatchEvent(new Event('input'))
+  expect(input.placeholder).toBe('Reply in thread')
+  questions(2)
+  expect(input.placeholder).toBe('Sent when Claude is done')
+  questions(1)
+  expect(input.placeholder).toBe('Reply in thread')
+  questions(0)
+  expect(input.placeholder).toBe('Sent when Claude is done')
+  agent.reply()
+  await world.pass(300)
+  expect(input.placeholder).toBe('Reply in thread')
+  await view.onClose()
+})
+
+test('a disabled agent does not invite a free reply to a question', async () => {
+  const { view, input, questions } = await workingThread(true)
+  questions(1)
+  expect(input.readOnly).toBe(true)
+  expect(input.placeholder).toBe('Sent when Claude is done')
+  await view.onClose()
+})
+
+test.each(['answer', 'cancel'])('the thread shows progress again after question %s and keeps Stop available', async action => {
+  const apply = jest.spyOn(await import('@/features/coordinator/threadFeed'), 'applyThreadAction').mockResolvedValue('saved')
+  const { panel, input, questions, view } = await workingThread()
+  const working = () => panel.querySelector('.ai-chat__working')
+  expect(working()).not.toBeNull()
+  questions(2)
+  expect(working()).toBeNull()
+  questions(1)
+  expect(working()).toBeNull()
+  expect(panel.querySelector('.ai-chat__send[aria-label="Stop"]:enabled')).not.toBeNull()
+  if (action === 'answer') panel.querySelector<HTMLButtonElement>('.ai-chat__card .tc-threads__choice')!.click()
+  else {
+    input.value = 'Use another option'
+    input.dispatchEvent(new Event('input'))
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  }
+  await world.pass(300)
+  expect(apply.mock.calls[0][3].kind).toBe(action === 'answer' ? 'question' : 'cancelQuestion')
+  questions(0)
+  expect(working()).not.toBeNull()
+  expect(input.placeholder).toBe('Sent when Claude is done')
+  await view.onClose()
+})

@@ -16523,6 +16523,10 @@ body:not(.is-mobile) .bot-view__side :is(.bot-row__reason, .bot-row__when, .bot-
   user-select: text;
 }
 
+.ai-chat__messages .tc-threads__requests > .ai-chat__card > .tc-threads__question {
+  color: var(--text-normal);
+}
+
 .tc-threads__requests .tc-threads__question,
 .tc-threads__requests .tc-threads__choices {
   margin-inline-start: 0;

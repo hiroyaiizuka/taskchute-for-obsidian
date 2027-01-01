@@ -100,6 +100,7 @@ type CancelQuestion = (owns: () => boolean) => Promise<boolean>
 
 export interface FixedThread {
   questions?: HTMLElement
+  readonly questionCount?: number
   pendingQuestion?(): CancelQuestion | undefined
   id: string
   project: string
@@ -4045,6 +4046,7 @@ export class ChatView extends ItemView {
       catalog: this.manager?.getModelCatalog?.(),
       ...(this.thread ? {
         placeholder: t('threadPanel.reply'),
+        workingPlaceholder: () => this.thread?.questionCount === 1 ? t('threadPanel.reply') : undefined,
         readOnly: !this.threadEnabled(conversation) || !this.matchesThread(conversation),
         canStopWithDraft: () => !!record && conversation.canStop && this.conversation === conversation &&
           this.manager === this.host.manager() && this.manager?.getConversation(record.id) === conversation &&
@@ -4097,6 +4099,11 @@ export class ChatView extends ItemView {
     }, DRAW_EVERY_MS)
   }
 
+  refreshThreadQuestions(): void {
+    if (this.conversation) this.drawEnd(this.conversation)
+    this.screen?.composer.refreshPlaceholder()
+  }
+
   private draw(): void {
     const { conversation, screen } = this
     if (!conversation || !screen) return
@@ -4133,7 +4140,8 @@ export class ChatView extends ItemView {
     const record = this.shownRecord()
     const cutOff = record !== undefined && wasCutOff(record) && phase.kind === 'ended'
     const waiting = !!this.chatTab?.resuming?.cancelSettings
-    const state = JSON.stringify([phase, cutOff, this.chatTab?.resuming !== undefined, waiting])
+    const asking = !!this.thread?.questionCount
+    const state = JSON.stringify([phase, cutOff, this.chatTab?.resuming !== undefined, waiting, asking])
     if (state === screen.drawnEnd) return
     screen.drawnEnd = state
     const { endEl } = screen.messages
@@ -4157,7 +4165,7 @@ export class ChatView extends ItemView {
         text: t('aiChat.permissions.waitingFor', 'Pending: {name}', { name: t('aiChat.settings', 'Settings') }),
       })
     } else if (this.chatTab?.resuming || phase.kind === 'working' || (phase.kind === 'opening' && (this.shown?.kind === 'past' || hasMessages(conversation)))) {
-      workingRow(endEl, conversation)
+      if (!asking) workingRow(endEl, conversation)
     } else if (phase.kind === 'setup') setupCard(endEl, conversation, phase, cards)
     else if (phase.kind === 'signIn') signInCard(endEl, conversation, phase, cards)
     else if (phase.kind === 'interrupted') interruptedCard(endEl, phase.message, () => conversation.goOn(ask), cards)

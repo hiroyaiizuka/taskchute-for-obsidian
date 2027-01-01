@@ -122,6 +122,7 @@ export function mountProjectThreadPanel(slot: HTMLElement, plugin: TaskChutePlug
       const requests = target.createDiv('tc-threads__requests')
       const chat = createChat?.({
         id: row.chat.id, project, questions: requests,
+        get questionCount() { return current.row.pendingQuestions.length },
         pendingQuestion() {
           const source = current.row
           if (source.pendingQuestions.length !== 1) return
@@ -155,8 +156,10 @@ export function mountProjectThreadPanel(slot: HTMLElement, plugin: TaskChutePlug
       }
       let read = 0
       function refresh(next: ThreadRow) {
+        const count = current.row.pendingQuestions.length
         current.row = next
         if (chat) {
+          if (count !== next.pendingQuestions.length) chat.refreshThreadQuestions()
           requests.empty()
           for (const question of next.pendingQuestions) {
             const card = requests.createDiv('ai-chat__card')
