@@ -65,7 +65,7 @@ jobs:
             if (process.env.VARIANT === "core") {
               // The plugin has settled; then only a setting of Obsidian itself is switched in the same window.
               await page.waitForTimeout(1500)
-              await page.evaluate(() => (window.app.setting as unknown as { openTabById(id: string): void }).openTabById("editor"))
+              await page.evaluate(() => { (window.app.setting as unknown as { openTabById(id: string): void }).openTabById("editor") })
               const own = preferences.locator(".vertical-tab-content .checkbox-container").first()
               const before = await own.getAttribute("class")
               await own.click()
@@ -75,6 +75,13 @@ jobs:
                 await Promise.all(el.getAnimations({ subtree: true }).map((animation) => animation.finished))
               })
               console.log("CORE switched")
+            }
+            if (process.env.VARIANT === "tab") {
+              // Nothing is switched or saved: the settings window only draws another page.
+              await page.waitForTimeout(1500)
+              await page.evaluate(() => { (window.app.setting as unknown as { openTabById(id: string): void }).openTabById("editor") })
+              await expect(preferences.locator(".vertical-tab-content .checkbox-container").first()).toBeVisible()
+              console.log("CORE tab")
             }
             if (process.env.VARIANT === "save") {
               // The plugin saves again, without a click in the settings window.
@@ -98,7 +105,7 @@ jobs:
           grep -Eq '^Total: 60 tests in ' proof/list.txt
           export PLAYWRIGHT_JSON_OUTPUT_NAME="$PWD/proof/results.json"
           code=0
-          for v in plain core save plain core save; do
+          for v in plain core tab plain core tab; do
             echo "== variant $v"
             VARIANT=$v xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:e2e -- tests/e2e/specs/projects/project-comments.spec.ts -g "keeps the button only until explicitly switched off" --repeat-each=10 --workers=1 --retries=0 --max-failures=0 --reporter=list 2>&1 | tee -a proof/run.txt | grep -E "variant|passed|failed|PE306|CLOSE|CORE|Error:" || true
           done
