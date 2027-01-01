@@ -1,5 +1,5 @@
 import type { ChatConnectionState } from '@/features/ai-task/chat/ChatCommandStore'
-import { Menu, Notice, type App, type EventRef } from 'obsidian'
+import { Menu, Notice, type App } from 'obsidian'
 import { t } from '@/i18n'
 import { applyIcon } from '@/ui/icons'
 import { ChatModelPicker, type ChatModelPickerOptions } from './ChatModelPicker'
@@ -11,7 +11,6 @@ import { ChatMentionMenu } from './ChatMentionMenu'
 import { ChatSlashMenu } from './ChatSlashMenu'
 import { attachmentPreview } from './ChatMessages'
 import { iconButton } from './chatDom'
-import { observeClearance } from './composerClearance'
 import { openMenuAt } from './chatPicker'
 
 export interface ChatComposerOptions extends ChatModelPickerOptions {
@@ -59,8 +58,6 @@ export class ChatComposer {
   private readonly signInHint: HTMLElement
   private readonly slash: ChatSlashMenu
   private readonly mention: ChatMentionMenu
-  private readonly stopClearance: () => void
-  private readonly cssChange?: EventRef
   private readonly resizing: ResizeObserver
   private attachments: ChatAttachment[] = []
   private destroyed = false
@@ -70,7 +67,6 @@ export class ChatComposer {
   constructor(
     parent: HTMLElement,
     private options: ChatComposerOptions,
-    onResize?: () => void,
   ) {
     this.boxEl = parent.createDiv({ cls: 'ai-chat__composer' })
     this.slash = new ChatSlashMenu(this.boxEl, {
@@ -158,14 +154,8 @@ export class ChatComposer {
       else this.stop()
     })
     // The height follows the text, also when the pane gets narrower.
-    const refit = () => {
-      this.fitHeight()
-      onResize?.()
-    }
-    this.resizing = new ResizeObserver(refit)
+    this.resizing = new ResizeObserver(() => this.fitHeight())
     this.resizing.observe(this.boxEl)
-    this.cssChange = options.app.workspace?.on?.('css-change', refit)
-    this.stopClearance = observeClearance(this.boxEl, options.app, onResize)
     this.render()
   }
 
@@ -175,8 +165,6 @@ export class ChatComposer {
     this.modelPicker.close()
     this.modePicker.close()
     this.resizing.disconnect()
-    if (this.cssChange) this.options.app.workspace?.offref(this.cssChange)
-    this.stopClearance()
   }
 
   focus(): void {

@@ -15,21 +15,6 @@ async function buttonPosition(box: Locator) {
   })
 }
 
-export async function expectClearComposer(chat: Locator): Promise<void> {
-  const composer = chat.locator(".ai-chat__composer")
-  await expect(composer).toBeVisible()
-  await expect.poll(() => composer.evaluate((box) => {
-    const bar = box.ownerDocument.querySelector(".status-bar")
-    if (!bar || getComputedStyle(bar).visibility === "hidden") return false
-    const status = bar.getBoundingClientRect()
-    return Array.from(box.querySelectorAll("button")).some(button => {
-      const b = button.getBoundingClientRect()
-      return b.width > 0 && b.height > 0 && b.right > status.left && b.left < status.right &&
-        b.bottom > status.top && b.top < status.bottom
-    })
-  })).toBe(false)
-}
-
 export async function checkComposer(chat: Locator, agent: FakeAgent): Promise<void> {
   const box = chat.locator(".ai-chat__composer")
   const input = box.locator("textarea")
@@ -40,17 +25,11 @@ export async function checkComposer(chat: Locator, agent: FakeAgent): Promise<vo
       await chat.evaluate((el, { font, narrow }) => {
         el.style.setProperty("--font-text-size", `${font}px`)
         el.style.maxWidth = narrow ? "300px" : ""
-        ;(window.app.workspace as unknown as { trigger(name: string): void }).trigger("css-change")
       }, { font, narrow })
       await expect(input).toHaveCSS("font-size", `${font}px`)
       const width = async () => (await box.boundingBox())!.width
       if (narrow) await expect.poll(width).toBeLessThan(300)
       else await expect.poll(width).toBeGreaterThan(300)
-      await expectClearComposer(chat)
-      await expect.poll(() => input.evaluate(el => {
-        const style = getComputedStyle(el)
-        return Math.abs(el.clientHeight - parseFloat(style.lineHeight) - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom))
-      })).toBeLessThanOrEqual(1)
       const line = (await input.boundingBox())!.height
       await input.fill(narrow ? "Please review the draft. ".repeat(5) : "Review the draft.")
       if (narrow) {

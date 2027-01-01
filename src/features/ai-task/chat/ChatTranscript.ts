@@ -57,17 +57,6 @@ export type ChatItem =
 type WithoutId<T> = T extends unknown ? Omit<T, 'id'> : never
 export type NewChatItem = WithoutId<ChatItem>
 
-// Only the live view knows why an unfinished tool closed. Never serialize that inference.
-const stopped = new WeakSet<ChatItem>()
-export const wasStopped = (item: ChatItem): boolean => stopped.has(item)
-
-// A background update can arrive without another user message. Only the live view
-// knows where the previous answer finished.
-const finalReplies = new WeakSet<ChatItem>()
-export const wasFinalReply = (item: ChatItem): boolean => finalReplies.has(item)
-const idleReplies = new WeakSet<ChatItem>()
-export const wasIdleReply = (item: ChatItem): boolean => idleReplies.has(item)
-
 export class ChatTranscript {
   private list: ChatItem[] = []
   private nextId = 1
@@ -84,17 +73,6 @@ export class ChatTranscript {
   /** A new array after each change; an item that did not change stays the same object. */
   get items(): readonly ChatItem[] {
     return this.list
-  }
-
-  markFinalReply(): void {
-    for (let i = this.list.length - 1; i >= 0; i--) {
-      const item = this.list[i]
-      if (item.kind === 'user') break
-      if (item.kind === 'reply' && item.text.trim()) {
-        finalReplies.add(item)
-        break
-      }
-    }
   }
 
   /** An empty one whose items are none of those of this one. */
@@ -133,13 +111,12 @@ export class ChatTranscript {
   }
 
   /** Tool calls the agent will not report on any more. */
-  failOpenTools(interrupted = false): void {
-    this.list = this.list.map((item) => {
-      if (item.kind !== 'tool' || (item.status !== 'pending' && item.status !== 'in_progress')) return item
-      const closed: ChatItem = { ...item, status: 'failed' }
-      if (interrupted) stopped.add(closed)
-      return closed
-    })
+  failOpenTools(): void {
+    this.list = this.list.map((item) =>
+      item.kind === 'tool' && (item.status === 'pending' || item.status === 'in_progress')
+        ? { ...item, status: 'failed' }
+        : item,
+    )
   }
 
   /** The text of the last reply, when nothing came after it. */
@@ -156,12 +133,12 @@ export class ChatTranscript {
   }
 
   /** False when the update shows nothing. */
-  apply(update: SessionUpdate, idle = false): boolean {
+  apply(update: SessionUpdate): boolean {
     switch (update.sessionUpdate) {
       case 'user_message_chunk':
         return this.appendUser(update.content)
       case 'agent_message_chunk':
-        return this.appendReply(update.content, idle)
+        return this.appendReply(update.content)
       case 'agent_thought_chunk':
         return update.content.type === 'text' && this.appendText('thought', update.content.text)
       case 'tool_call':
@@ -198,28 +175,22 @@ export class ChatTranscript {
     return true
   }
 
-  private appendReply(content: ContentBlock, idle = false): boolean {
-    if (content.type === 'text') return this.appendText('reply', content.text, idle)
-    if (content.type === 'resource_link') return this.appendText('reply', `[${content.title ?? content.name}](${content.uri})`, idle)
+  private appendReply(content: ContentBlock): boolean {
+    if (content.type === 'text') return this.appendText('reply', content.text)
+    if (content.type === 'resource_link') return this.appendText('reply', `[${content.title ?? content.name}](${content.uri})`)
     if (content.type !== 'image') return false
     this.add({ kind: 'image', mimeType: content.mimeType, data: content.data })
     return true
   }
 
-  private appendText(kind: 'user' | 'reply' | 'thought', text: string, idle = false): boolean {
+  private appendText(kind: 'user' | 'reply' | 'thought', text: string): boolean {
     if (text.length === 0) return false
     const open = this.openItem()
     if (open?.kind === kind) {
-      this.change(open.id, () => {
-        const next = { ...open, text: open.text + text }
-        if (finalReplies.has(open)) finalReplies.add(next)
-        if (idle || idleReplies.has(open)) idleReplies.add(next)
-        return next
-      })
+      this.change(open.id, () => ({ ...open, text: open.text + text }))
       return true
     }
     const id = this.add(kind === 'user' ? { kind, text, attachments: [] } : { kind, text })
-    if (idle) idleReplies.add(this.list[this.list.length - 1])
     this.open = id
     return true
   }

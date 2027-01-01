@@ -363,7 +363,6 @@ export class ChatView extends ItemView {
   private conversation: ChatConversation | null = null
   /** The chat of another device on screen, instead of `shown`. */
   private elsewhere: SharedChat | null = null
-  private stopClearance?: () => void
   /** What is on screen of `conversation`. */
   private screen: { messages: ChatMessages; composer: ChatComposer; queueEl: HTMLElement; quota: ChatQuota; drawnStart: string | null; drawnEnd: string } | null = null
   private manager: AiTaskManager | undefined
@@ -878,7 +877,7 @@ export class ChatView extends ItemView {
   private fillElsewhere(chat: SharedChat): void {
     this.leaveChat()
     this.elsewhere = chat
-    this.stopClearance = drawSharedChat(this.chatEl, chat, {
+    drawSharedChat(this.chatEl, chat, {
       app: this.host.app,
       openFile: (path) => this.host.openNote(path),
       startedText: dayAndTime(chat.startedAt),
@@ -1795,6 +1794,13 @@ export class ChatView extends ItemView {
       const id = threads.get(threadKey(item.host, item.id))?.id
       if (id !== undefined) this.openBotChat(id)
     }).open()
+  }
+
+  /** The chat a run of a schedule had. False when there is none to open here: gone, archived, or of another computer. */
+  openBotRun(id: string): boolean {
+    if (!openViews.has(this) || !(this.runOf(id) || this.botThreads().some((thread) => thread.id === id))) return false
+    this.openTab(id, true)
+    return true
   }
 
   /** What is being written stays with its tab: called while that is the active one. */
@@ -3727,8 +3733,6 @@ export class ChatView extends ItemView {
     if (this.chatTab && last?.phase.kind === 'ended' && last.queue.length === 0 && last.sessionId !== undefined) this.chatTab.conversation = undefined
     this.chatTab = null
     this.elsewhere = null
-    this.stopClearance?.()
-    this.stopClearance = undefined
     this.chatEl.empty()
     this.containerEl.removeClass('has-quota')
   }
@@ -3746,7 +3750,7 @@ export class ChatView extends ItemView {
     const bottom = this.chatEl.createDiv({ cls: 'ai-chat__bottom' })
     const queueEl = bottom.createDiv({ cls: 'ai-chat__queue' })
     const quota = new ChatQuota(bottom, getAiQuotas(this.host.app))
-    const composer = new ChatComposer(bottom, this.composerOptions(conversation), () => this.screen?.messages.follow())
+    const composer = new ChatComposer(bottom, this.composerOptions(conversation))
     this.screen = { messages, composer, queueEl, quota, drawnStart: null, drawnEnd: '' }
   }
 
@@ -4137,7 +4141,6 @@ export class ChatView extends ItemView {
   }
 
   refreshThreadQuestions(added: boolean): void {
-    this.screen?.messages.render(!!this.thread?.questionCount)
     if (this.conversation) this.drawEnd(this.conversation)
     this.screen?.composer.refreshPlaceholder()
     if (added) this.screen?.messages.follow()
@@ -4162,7 +4165,7 @@ export class ChatView extends ItemView {
       screen.messages.el.toggleClass('ai-chat__start-screen', botName !== undefined)
       this.drawStart(screen.messages.startEl, conversation, botName)
     }
-    screen.messages.render(!!this.thread?.questionCount)
+    screen.messages.render()
     if (chatTab?.conversation) this.drawQueue(chatTab.conversation, screen.queueEl)
     else screen.queueEl.empty()
     this.drawEnd(conversation)
@@ -4180,7 +4183,7 @@ export class ChatView extends ItemView {
     const cutOff = record !== undefined && wasCutOff(record) && phase.kind === 'ended'
     const waiting = !!this.chatTab?.resuming?.cancelSettings
     const asking = !!this.thread?.questionCount
-    const state = JSON.stringify([phase, cutOff, this.chatTab?.resuming !== undefined, waiting, asking, screen.messages.activeWork])
+    const state = JSON.stringify([phase, cutOff, this.chatTab?.resuming !== undefined, waiting, asking])
     if (state === screen.drawnEnd) return
     screen.drawnEnd = state
     const { endEl } = screen.messages
@@ -4204,7 +4207,7 @@ export class ChatView extends ItemView {
         text: t('aiChat.permissions.waitingFor', 'Pending: {name}', { name: t('aiChat.settings', 'Settings') }),
       })
     } else if (this.chatTab?.resuming || phase.kind === 'working' || (phase.kind === 'opening' && (this.shown?.kind === 'past' || hasMessages(conversation)))) {
-      if (!asking && !screen.messages.activeWork) workingRow(endEl, conversation)
+      if (!asking) workingRow(endEl, conversation)
     } else if (phase.kind === 'setup') setupCard(endEl, conversation, phase, cards)
     else if (phase.kind === 'signIn') signInCard(endEl, conversation, phase, cards)
     else if (phase.kind === 'interrupted') interruptedCard(endEl, phase.message, () => conversation.goOn(ask), cards)

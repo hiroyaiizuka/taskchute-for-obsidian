@@ -1333,26 +1333,6 @@ describe('the chats with a Bot, in the middle', () => {
     at(middle)
   })
 
-  test('a Bot shows one active fold and keeps its proposal outside it', async () => {
-    await begin('A')
-    await at(middle).send('Check')
-    const agent = pane.agents[0]
-    agent.events.onUpdate({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Review' } })
-    await settle(300)
-    expect(middle.contentEl.querySelectorAll('.ai-chat__working')).toHaveLength(1)
-    const fold = middle.contentEl.querySelector<HTMLDetailsElement>('.ai-chat__work')!
-    expect(fold.open).toBe(false)
-    agent.say('Proposed\n```taskchute-choices\n["Go"]\n```')
-    agent.events.onUpdate({ sessionUpdate: 'tool_call', toolCallId: 't', title: 'Read', status: 'completed' })
-    agent.say('Ready')
-    agent.finish()
-    await settle(500)
-    expect(middle.contentEl.querySelectorAll('.ai-chat__work')).toHaveLength(2)
-    expect(middle.contentEl.querySelector('.ai-chat__working')).toBeNull()
-    expect(fold.parentElement!.nextElementSibling?.querySelector('.ai-chat__block')).toBe(middle.contentEl.querySelector('.ai-chat__block'))
-    expect(middle.contentEl.querySelectorAll('.ai-chat__block')).toHaveLength(1)
-  })
-
   test('a past one is there at once, without its AI, however it is opened', async () => {
     await begin('A', 'B')
     expect(pane.words).toEqual(['asked'])

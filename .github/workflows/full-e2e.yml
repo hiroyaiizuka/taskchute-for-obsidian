@@ -1,5 +1,5 @@
-name: Full desktop suite on Linux Obsidian
-# Runs every spec of tests/e2e once against the commit named below. Lives on verify/320-full only.
+name: Before and after shots of the chats
+# Draws made-up chats in the commit named below and in the one before it. Lives on verify/320-full only.
 on:
   push:
     branches: [verify/320-full]
@@ -10,18 +10,19 @@ concurrency:
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: a52f8e38448a923be84caf7eb789e1bc9d2c7471
+  PRODUCT_SHA: f8f2aff28de9ec7a5b99160365015a07dace6a97
 jobs:
   full:
-    name: full-${{ matrix.part }}
+    name: shots-${{ matrix.side }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6]
+        side: [after]
     env:
-      PART: ${{ matrix.part }}
+      SIDE: ${{ matrix.side }}
+      BEFORE_SHA: b6ef6c4e62a1e627257b5b992b9d456c166c1010
       TZ: Asia/Tokyo
     steps:
       - uses: actions/checkout@v7
@@ -48,41 +49,225 @@ jobs:
           unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
           node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
           npm ci --no-fund --no-audit --ignore-scripts
+          [[ "$SIDE" == after ]] || git checkout "$BEFORE_SHA" -- src styles.css tests package.json package-lock.json
           npm run build
           export TASKCHUTE_E2E_SKIP_BUILD=1
           sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
-          grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
+          cat > tests/e2e/specs/bots/shots848.spec.ts <<'SPEC'
+          // LEV-848 の撮影。コミットしない。流す時だけ tests/e2e/specs/bots/shots848.spec.ts へ写し、
+          //   npm run test:e2e -- specs/bots/shots848.spec.ts
+          // を打つ。画像は e2e-results/output/ の下。時計は12時に合わせて進め、予定は本物の BotRunner が時刻で始める。
+          import fs from "node:fs"
+          import path from "node:path"
+          import type { Page, TestInfo } from "@playwright/test"
+          import { expect, test } from "../../fixtures"
+          import { PLUGIN_ID, enableAiTasks } from "../../helpers/aiTask"
+          import { botView, makeBot } from "../../helpers/bots"
+          import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
+          import { NoonClock } from "../../helpers/noonClock"
+
+          test.use({ isolatedHome: true, language: "ja" })
+
+          const NAME = "終わったタスクの片付け"
+          const OTHER = "朝の資料集め"
+          const SAID = "2件を閉じました。1件は迷ったので、そのままにしています。"
+
+          type Bots = {
+            store: {
+              bots: { id: string; jobs: { id: string; name: string }[] }[]
+              addJob: (bot: unknown, job: unknown) => Promise<unknown>
+            }
+            runner: { isTicking: boolean }
+          }
+
+          const section = (page: Page, name: string) => botView(page).locator(`[data-section="${name}"]`)
+          const row = (page: Page, name: string) => section(page, "schedule").locator(".bot-row", { hasText: name })
+
+          async function theme(page: Page, name: "dark" | "light"): Promise<void> {
+            await page.evaluate((wanted) => {
+              ;(window.app as unknown as { changeTheme: (theme: string) => void }).changeTheme(wanted === "dark" ? "obsidian" : "moonstone")
+            }, name)
+            await expect(page.locator("body")).toHaveClass(new RegExp(`theme-${name}`))
+          }
+
+          const shooter = (page: Page, testInfo: TestInfo) => async (name: string): Promise<void> => {
+            for (const color of ["dark", "light"] as const) {
+              await theme(page, color)
+              await page.screenshot({ path: testInfo.outputPath(`${name}-${color}.png`) })
+            }
+          }
+
+          /** 12時の司令塔に Bot が1つ。時計は `look` と `comeTo` で進む（分は12時から）。 */
+          async function setUp(page: Page, home: string) {
+            const clock = new NoonClock()
+            await clock.set(page)
+            const agent = writeFakeAgent(home, {
+              readable: true,
+              turns: [[{ waitMs: 15_000 }, { ask: "タスク「資料の要約」を閉じる" }, { waitMs: 2_000 }, reply(SAID)]],
+            })
+            await enableAiTasks(page, agent.cli)
+            await makeBot(page)
+            await section(page, "runs").locator(".bot-section__fold").click()
+            const look = async (minutes: number): Promise<void> => {
+              await clock.set(page, { minutes })
+              await page.evaluate(async (id) => {
+                const { runner } = (window.app.plugins.plugins[id] as { bots: Bots }).bots
+                const pause = () => new Promise((resolve) => setTimeout(resolve, 50))
+                while (runner.isTicking) await pause()
+                window.dispatchEvent(new Event("focus"))
+                await pause()
+                while (runner.isTicking) await pause()
+              }, PLUGIN_ID)
+            }
+            return {
+              agent,
+              look,
+              /** その時刻が来る。長く見ていなかった後は1分近く待ってから始めるので、2分前に一度見る。 */
+              comeTo: async (minutes: number): Promise<void> => {
+                await look(minutes - 2)
+                await look(minutes)
+              },
+            }
+          }
+
+          async function addJob(page: Page, job: { name: string; prompt: string; times: string[]; aiHost: string; aiPermission: string }): Promise<void> {
+            await page.evaluate(async ({ id, job: added }) => {
+              const { store } = (window.app.plugins.plugins[id] as { bots: Bots }).bots
+              await store.addJob(store.bots[0], { ...added, on: true, days: [0, 1, 2, 3, 4, 5, 6], kind: "ai-task" })
+            }, { id: PLUGIN_ID, job })
+          }
+
+          test("the form and the list", async ({ obsidian, home }, testInfo) => {
+            test.setTimeout(150_000)
+            const { page } = obsidian
+            const shot = shooter(page, testInfo)
+            await setUp(page, home!)
+
+            // 編集画面：2つの動き方と、3つの権限の説明
+            await section(page, "schedule").locator(".bot-schedule__add").click()
+            const modal = page.locator(".bot-job-modal")
+            await expect(modal.locator('[data-way="look"]')).toHaveAttribute("aria-pressed", "true")
+            await shot("01-form-look")
+            await modal.locator('[data-way="ai-task"]').click()
+            await modal.locator('input[type="text"]').first().fill(NAME)
+            await modal.locator("textarea").fill("終わった AI タスクを閉じる。迷う物は閉じずに聞く。")
+            await shot("02-form-run")
+            const mode = modal.locator(".ai-task-exec-mode")
+            for (const value of ["manual", "skip-permissions", "auto"]) {
+              await mode.selectOption(value)
+              await expect(modal.locator(".bot-job-modal__mode-desc")).not.toBeEmpty()
+              await mode.scrollIntoViewIfNeeded()
+              await shot(`03-form-permission-${value}`)
+            }
+            await modal.locator('button[type="submit"]').click()
+            await expect(modal).toBeHidden()
+
+            // 一覧
+            await addJob(page, { name: OTHER, prompt: "今日の会議の資料を集める。", times: ["07:30", "22:00"], aiHost: "codex", aiPermission: "skip-permissions" })
+            await expect(row(page, NAME).locator(".bot-row__how")).toHaveText("作業まで実行 · Claude · オートモード")
+            // ノートの値だけでは、権限スキップにならない。
+            await expect(row(page, OTHER).locator(".bot-row__how")).toHaveText(/オートモード$/)
+            await shot("04-list")
+          })
+
+          test("from the time of a schedule to its last run", async ({ obsidian, home }, testInfo) => {
+            test.setTimeout(300_000)
+            const { page } = obsidian
+            const shot = shooter(page, testInfo)
+            const { agent, look, comeTo } = await setUp(page, home!)
+            await addJob(page, { name: NAME, prompt: "終わった AI タスクを閉じる。迷う物は閉じずに聞く。", times: ["12:10", "12:20", "12:30", "14:00", "15:30"], aiHost: "claude", aiPermission: "auto" })
+            await look(0)
+            const state = row(page, NAME).locator(".bot-row__state")
+            const waiting = section(page, "items").locator("[data-chat]")
+            const badge = botView(page).locator(".bot-view__row[data-bot] .bot-badge")
+            const allow = page.locator(".ai-chat__card-buttons button").first()
+            const run = botView(page).locator(".bot-run")
+            await expect(state).toHaveCount(0)
+
+            // 12:10 が来て、実行中
+            await comeTo(10)
+            await expect(state).toHaveText("実行中", { timeout: 20_000 })
+            await expect(run.locator(".bot-run__open")).toBeVisible({ timeout: 20_000 })
+            await shot("05-running")
+
+            // 許可待ち：「あなた待ち」に1件
+            await expect(state).toHaveText("許可待ち", { timeout: 40_000 })
+            await expect(waiting).toHaveCount(1)
+            await expect(badge).toHaveText("1")
+            await shot("06-waiting")
+            await waiting.click()
+            await expect(allow).toBeVisible()
+            await shot("07-waiting-chat")
+            await allow.click()
+            await expect(waiting).toHaveCount(0)
+            await expect(badge).toBeHidden()
+
+            // 終わった後
+            await expect(run.locator(".bot-run__text")).toHaveText(SAID, { timeout: 30_000 })
+            await expect(state).toHaveCount(0)
+            await shot("08-done")
+            await run.locator(".bot-run__open").click()
+            await expect(page.locator(".ai-chat__chat")).toContainText("2件を閉じました")
+            await shot("09-done-chat")
+
+            // 12:20 の回が許可を待っている間に、12:30 が来た
+            await comeTo(20)
+            await expect(state).toHaveText("許可待ち", { timeout: 40_000 })
+            await comeTo(30)
+            await expect(run.locator(".bot-run__text")).toHaveText("前の回がまだ動いていたので、始めませんでした")
+            await expect(run.locator(".bot-run__open")).toHaveText("動いている会話を開く ›")
+            await shot("10-skipped-busy")
+
+            // 狭い幅：許可待ちのまま。会話を開くと、右の列は退く。
+            await page.evaluate(() => (window.app.workspace as unknown as { leftSplit: { collapse(): void } }).leftSplit.collapse())
+            await page.setViewportSize({ width: 540, height: 800 })
+            await botView(page).getByRole("button", { name: "一覧を閉じる" }).click()
+            await page.setViewportSize({ width: 400, height: 800 })
+            const side = botView(page).locator(".bot-view__side")
+            await botView(page).getByRole("button", { name: "右の列を開く" }).click()
+            await expect(waiting).toBeVisible()
+            await shot("11-narrow-400")
+            expect(await side.evaluate((el) => el.scrollWidth - el.clientWidth), "nothing sticks out sideways").toBeLessThanOrEqual(1)
+            await row(page, NAME).scrollIntoViewIfNeeded()
+            await shot("12-narrow-400-schedule")
+            await waiting.click()
+            await expect(side).toBeHidden()
+            await allow.click()
+            await page.setViewportSize({ width: 1440, height: 900 })
+            await expect(waiting).toBeHidden()
+            await expect(state).toHaveCount(0, { timeout: 30_000 })
+
+            // 15:10 に見ると、14:00 の回から1時間より遅れている
+            await comeTo(190)
+            await expect(run.locator(".bot-run__text")).toHaveText("1時間より遅れたので、始めませんでした")
+            await shot("13-skipped-late")
+
+            // 15:30。AI が「オート」を持たなくなっていて、権限を切り替えられない。16:00 からは見回りの予定も動くので、その前に終える。
+            const adapter = path.join(home!, ".local", "bin", "claude-agent-acp.js")
+            const source = fs.readFileSync(adapter, "utf8")
+            const withoutAuto = source.replace('{ value: "auto", name: "Auto" }, ', "")
+            expect(withoutAuto).not.toBe(source)
+            fs.writeFileSync(adapter, withoutAuto)
+            const sent = agent.messages().length
+            await comeTo(210)
+            await expect(run.locator(".bot-run__text")).toHaveText("選んだ権限に切り替えられなかったので、始めませんでした", { timeout: 30_000 })
+            expect(agent.messages()).toHaveLength(sent)
+            await shot("14-permission-failed")
+          })
+          SPEC
+          true
           mkdir -p proof
-          npm run test:e2e -- --list > proof/all.txt
-          npm run test:e2e -- --list --shard="$PART/6" > proof/list.txt
-          tail -n 1 proof/all.txt
-          tail -n 1 proof/list.txt
-          grep -Eq '^Total: [1-9][0-9]* tests? in ' proof/list.txt
-          export PLAYWRIGHT_JSON_OUTPUT_NAME="$PWD/proof/results.json"
+          [[ "$SIDE" == after ]] || export TC_BEFORE=1
           code=0
-          xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:e2e -- --shard="$PART/6" --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
-          mkdir -p proof/screens
-          find e2e-results/output -type f -name '*markdown.png' -exec cp {} proof/screens/ \; || true
-          if [ "$code" != 0 ]; then
-            mkdir -p proof/failed
-            cp -R e2e-results/output proof/failed/ || true
-            # What Obsidian had on disk once it had closed: whether a switch made in the failed test was saved.
-            (cd e2e-results/output && find . -type f \( -path '*/.obsidian/plugins/taskchute-plus/data.json' -o -path '*/.obsidian/community-plugins.json' \) -print0) |
-              while IFS= read -r -d '' file; do
-                root=${file#./}
-                root=${root%%/*}
-                [ -e "e2e-results/output/$root/error-context.md" ] || continue
-                mkdir -p "proof/saved-settings/$(dirname "$file")"
-                cp "e2e-results/output/$file" "proof/saved-settings/$file"
-                echo "SAVED $file $(tr -d '\n' < "e2e-results/output/$file" | cut -c1-2000)"
-              done || true
-            find proof/failed -type d \( -name run -o -name home \) -prune -exec rm -rf {} +
-          fi
+          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- tests/e2e/specs/bots/shots848.spec.ts --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
+          find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
+            d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
+          done || true
           exit "$code"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: full-${{ matrix.part }}
+          name: shots-${{ matrix.side }}
           path: proof/
           retention-days: 14
           if-no-files-found: error
