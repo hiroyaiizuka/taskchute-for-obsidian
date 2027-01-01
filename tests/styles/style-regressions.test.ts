@@ -221,12 +221,9 @@ describe('style regressions', () => {
   })
 
   test('Obsidian-linked AI task icon keeps space from the task title', () => {
-    const css = styles()
-    const badges = readRule(css, '.task-name-badges:not(:empty) {')
-    const linkIcon = readRule(css, '.ai-task-obsidian-link-icon {')
+    const linkIcon = readRule(styles(), '.ai-task-obsidian-link-icon {')
 
-    expect(badges).toMatch(/margin-left:\s*8px;/)
-    expect(linkIcon).not.toMatch(/(?:padding|margin)(?:-left|-inline(?:-start)?)?\s*:/)
+    expect(linkIcon).toMatch(/padding-left:\s*5px;/)
   })
 
   test('AI task automatic reasoning keeps the budget field visually hidden', () => {

@@ -4788,6 +4788,10 @@ body.is-phone .taskchute-modal .modal-button-container {
   .task-item .taskchute-project-placeholder {
     display: none;
   }
+
+  .task-item .task-name-badges {
+    margin-left: auto;
+  }
 }
 
 @container taskchute-list (max-width: 759px) {
@@ -4869,7 +4873,7 @@ body.is-phone .taskchute-modal .modal-button-container {
 .task-list__rows {
   display: grid;
   grid-template-columns:
-    [grip] auto [play] auto [name] minmax(0, 1fr) [project] auto
+    [grip] auto [play] auto [name] minmax(0, 1fr) [badges] auto [project] auto
     [time] auto [estimate] auto [measured] auto [comment] auto [routine] auto
     [settings] auto;
 }
@@ -4944,6 +4948,16 @@ body.is-phone .taskchute-modal .modal-button-container {
   }
 
   @container taskchute-list (width > 900px) {
+    .task-list__rows .task-name-container {
+      display: grid;
+      grid-template-columns: subgrid;
+    }
+
+    .task-list__rows .task-name {
+      justify-self: start;
+      max-width: 100%;
+    }
+
     .task-list__rows .taskchute-project-display {
       /* 136px in a 901px list: a short name fits before it, and "Set project" in it. */
       width: min(100cqw - 765px, 190px);
@@ -5372,13 +5386,8 @@ body.is-phone .taskchute-modal .modal-button-container {
 
 .task-name-badges {
   display: flex;
-  flex: none;
   align-items: center;
   gap: 4px;
-}
-
-.task-name-badges:not(:empty) {
-  margin-left: 8px;
 }
 
 .task-warning-icon {
@@ -5960,6 +5969,7 @@ body.is-phone .taskchute-modal .modal-button-container {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  padding-left: 6px;
   color: #f5c842;
   cursor: default;
   opacity: 0.9;
@@ -5993,6 +6003,7 @@ body.is-phone .taskchute-modal .modal-button-container {
   align-items: center;
   justify-content: center;
   cursor: pointer;
+  margin-left: 6px;
   opacity: 0.72;
   line-height: 1;
   transform: translateY(0);
@@ -7308,6 +7319,7 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  padding-left: 5px;
   color: var(--color-purple, #a78bfa);
 }
 
@@ -7321,22 +7333,10 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   background: none;
   cursor: pointer;
   font-size: 14px;
-  padding-block: 2px;
+  padding: 2px 4px;
   border-radius: var(--tc-radius-sm);
   line-height: 1;
   color: var(--text-muted);
-}
-
-/* Fit the button's hit area into the gaps, even with tablet button padding
-   or a neighboring badge growing on hover. */
-.task-name-badges .ai-task-controls button.ai-task-edit-button {
-  padding-inline: 4px;
-  margin-left: -4px;
-  z-index: 1;
-}
-
-.ai-task-controls:not(:last-child) {
-  margin-right: -4px;
 }
 
 .ai-task-edit-button:hover {
@@ -10329,6 +10329,7 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 .task-goal-badge {
   display: inline-flex;
   align-items: center;
+  padding-left: 5px;
   font-size: 13px;
   line-height: 1;
   cursor: help;
