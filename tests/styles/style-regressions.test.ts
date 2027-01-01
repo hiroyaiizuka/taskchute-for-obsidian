@@ -1107,3 +1107,9 @@ describe('style regressions', () => {
     expect(readRule(css, '.ai-chat__queued {')).toMatch(/height:\s*34px;/)
   })
 })
+
+test('waiting thread icons use the same theme color as waiting Bot icons', () => {
+  const css = styles()
+  expect(readRule(css, '.tc-bot-item-row.is-needs_you > .tc-bot-item-row__kind {')).toContain('color: var(--tc-waiting-color);')
+  expect(readRule(css, '.tc-threads__icon.is-waiting {')).toContain('color: var(--tc-waiting-color);')
+})
