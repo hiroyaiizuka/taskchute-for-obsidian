@@ -288,3 +288,18 @@ test.each(['stop','reserved','handed','immediate'])('first delivery boundary: %s
     expect(!otherButton && !offered).toBe(true)
   }
 })
+
+test('an unsent first message awaiting recovery is marked interrupted without resending', async () => {
+  const peer = await setup(false)
+  ACTIONS.new(w, pane())
+  await wait()
+  await say(original)
+  const id = pane().shown
+  await close(id)
+  await again()
+  const row = single(rows(el(), id))
+  expect(row.querySelector('button')).toBeNull()
+  expect(row.querySelector('.ai-chat__state.is-interrupted')).not.toBeNull()
+  expect(peer.wire).toEqual([])
+  expect(single(initial()).rows.map(item => item.text)).toEqual([original])
+})

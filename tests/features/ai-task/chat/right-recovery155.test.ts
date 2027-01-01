@@ -384,3 +384,18 @@ test.each(['reread', 'conflict', 'failed reservation', 'other draft', 'other inp
   }
   expect(x.wire.map(r => r.text)).toEqual(['first'])
 })
+
+test('a recovery after restart is interrupted in the list and nothing is sent', async () => {
+  const x = await setup()
+  const id = await x.start('B')
+  await say('before')
+  await stop()
+  await say('after')
+  await again()
+  const row = single(rows(el(), id))
+  expect(row.querySelector('button')).toBeNull()
+  expect(row.querySelector('.ai-chat__state.is-interrupted')).not.toBeNull()
+  expect(row.getAttribute('aria-label')).toContain('Interrupted')
+  expect(w.manager!.chatRecoveries()[0].rows.map(item => item.text)).toEqual(['first', 'before', 'after'])
+  expect(x.wire).toEqual([])
+})

@@ -210,6 +210,7 @@ type Shown = { kind: 'new'; tab: PaneChat } | { kind: 'run'; runId: string; reco
 
 /** A chat that was opened in the pane. Its × ends it, as that of the list does. */
 interface PaneChat {
+  listIdentity?: symbol
   initialTab?: ReturnType<NonNullable<DraftSurface['begin']>>
   initialQueue?: { ticket: InitialTicket; drafts: Map<ChatDraft, string>; task?: AiRunRecord }
   beforeFirst?: boolean
@@ -529,7 +530,10 @@ export class ChatView extends ItemView {
     this.register(() => resizing.disconnect())
     // The AIs may have been talked with outside of Obsidian.
     this.registerDomEvent(this.contentEl.win, 'focus', () => this.refreshShownList())
-    this.register(this.currentScreen.watch(() => this.scheduleList(false)))
+    this.register(this.currentScreen.watch(() => {
+      this.currentScreen.scope()
+      this.scheduleList(false)
+    }))
     const unwatchShared = this.host.sharedChats?.()?.onChange(() => {
       this.scheduleList(false)
       this.followElsewhere()
@@ -1760,7 +1764,7 @@ export class ChatView extends ItemView {
   private blankTab(id: string, host: AiTaskHost, origin: ChatOrigin = {}, selection?: ChatModelSelection): PaneChat & { local: LocalChat } {
     const local = localChat(host, selection ?? chatModelDefaults(this.host.settings(), host, this.manager?.getModelCatalog?.()))
     return {
-      kind: 'chat', id, host, title: t('aiChat.newChat', 'New chat'), origin, local,
+      kind: 'chat', id, host, title: t('aiChat.newChat', 'New chat'), origin, local, listIdentity: Symbol(),
       record: { id, origin, host, mode: 'chat', taskPath: '', taskName: '', status: 'starting', events: [], startedAt: Date.now() },
     }
   }
@@ -2109,7 +2113,7 @@ export class ChatView extends ItemView {
         const { runId, tabId, revision } = item
         if (!tabId || !runId || rows.some(r => r.runId === runId) || this.chatTabOf(runId)?.unsaved) continue
         const title = (item.count ? t('aiChat.held', 'Not sent') : t('aiChat.unsent.draft', 'Draft')) + ' · ' + chatAgentName(host)
-        rows.push({ ...this.placeOf({ project }, scope), runId, host, title, snippet: '', state: 'idle', startedAt: 0,
+        rows.push({ ...this.placeOf({ project }, scope), runId, host, title, snippet: '', state: 'interrupted', startedAt: 0,
           recover: () => {
             if (this.surface !== surface || this.manager !== this.host.manager() || !openViews.has(this)) return
             const restored = this.chatTabOf(runId)
@@ -2273,7 +2277,7 @@ export class ChatView extends ItemView {
         // A picture is not kept, so what waits with one goes out from the box of the chat alone.
         if (personal.some(row => row.hasImage && row.evidence !== 'unknown') || (sessionId && this.draftOf(threadKey(host, sessionId)).trim())) besideChat.add(runId + sessionId)
         recovered.push({
-          ...this.placeOf({ project, task: taskPath }, scope), runId, sessionId, host, title, state: 'idle', snippet: '',
+          ...this.placeOf({ project, task: taskPath }, scope), runId, sessionId, host, title, state: 'interrupted', snippet: '',
           startedAt: manager.getRun(runId)?.startedAt ?? 0,
           recover: () => {
             if (this.closePort() !== port || this.host.manager() !== manager) return
@@ -2322,6 +2326,7 @@ export class ChatView extends ItemView {
     }
     if (!this.addInitialRows(recovered, scope) || unreadable) this.warnUnreadable()
     else this.readFailed = false
+    const shared = new Map(this.host.sharedChats?.()?.list().map(chat => [chat.id, chat]))
     return manager
       .getRuns()
       .filter((record) => record.mode === 'chat' && !closedHere.has(record) && !recovered.some(item => item.runId === record.id && (record.sessionId ?? item.sessionId) === item.sessionId) && (LIVE.has(record.status) || record.status === 'interrupted'))
@@ -2332,6 +2337,7 @@ export class ChatView extends ItemView {
         if (this.isCoordinator(record, conversation.sessionId)) return []
         const thread = manager.getChatThreads()?.find(conversation.host, conversation.sessionId)
         if (thread && recovered.some(item => item.runId === thread.id && item.sessionId === thread.sessionId) && manager.liveRunOf(thread.id, thread.sessionId) === record) return []
+        const chat = shared.get(thread?.id ?? record.id)
         return [
           {
             ...this.placeOf(origin, scope),
@@ -2340,6 +2346,8 @@ export class ChatView extends ItemView {
             title: this.titleInList(origin, titleOf(record.taskName, conversation)),
             snippet: lastText(conversation),
             startedAt: record.startedAt,
+            updatedAt: Math.max(chat?.host === record.host ? chat.updatedAt : 0, record.startedAt,
+              record.turns?.startedAt ?? 0, record.replyEndedAt ?? 0, record.resumedAt ?? 0, record.usedAt ?? 0),
             sessionId: conversation.sessionId,
             state: stateOf(record, conversation),
             select: () => {
@@ -2406,7 +2414,8 @@ export class ChatView extends ItemView {
 
   private selected(): ReturnType<ConstructorParameters<typeof ChatList>[1]['selected']> {
     if (this.elsewhere) return { elsewhereId: this.elsewhere.id }
-    if (this.shown?.kind === 'run') return { runId: this.shown.runId, sessionId: this.conversation?.sessionId }
+    if (this.shown?.kind === 'new') return { tab: this.shown.tab.listIdentity }
+    if (this.shown?.kind === 'run') return { tab: this.chatTab?.listIdentity, runId: this.shown.runId, sessionId: this.conversation?.sessionId }
     return { sessionId: this.shown?.kind === 'past' ? this.shown.chat.sessionId : undefined }
   }
 

@@ -1293,4 +1293,92 @@ describe('the list', () => {
     expect(row.closest('.is-folded')).toBeNull()
     expect(host.folded.has(course)).toBe(true)
   })
+
+  test.each([
+    ['en', 'Projects · Needs you: 1 · Interrupted: 1 · Working: 2'],
+    ['ja', 'プロジェクト · 返事待ち 1件 · 中断 1件 · 作業中 2件'],
+  ])('the kind labels count chats in %s without repeating the symbols', async (locale, expected) => {
+    const { getLanguage } = await import('obsidian')
+    const { initializeLocaleManager } = await import('@/i18n')
+    jest.mocked(getLanguage).mockReturnValueOnce(locale)
+    initializeLocaleManager()
+    try {
+      const active = (['working', 'waiting', 'working', 'interrupted'] as const).map((state, id): ActiveChat => ({
+        ...running, runId: String(id), project: course, state,
+      }))
+      const { list } = setUp([], { active: () => active })
+      await list.refresh()
+      const projects = list.el.querySelector('[data-kind="projects"]')!
+      expect(projects.getAttribute('aria-label')).toBe(expected)
+      expect(projects.getAttribute('title')).toBe(expected)
+      expect(projects.querySelector('.ai-chat__kind-mark')?.textContent).toBe('?!…')
+    } finally {
+      initializeLocaleManager()
+    }
+  })
+
+  test('a new goal does not displace the project list shown after archiving the last session', async () => {
+    const active: ActiveChat[] = []
+    const { list } = setUp([past('b'), past('s')], { active: () => active, known })
+    await list.refresh()
+    kind(list, 'sessions').click()
+    list.el.querySelector<HTMLElement>('[data-session="s"] button')!.click()
+    expect(visible(list)).toEqual(['projects'])
+    const rows = scroller(list)
+    rows.scrollTop = 400
+    rows.dispatchEvent(new Event('scroll'))
+    active.push({ ...running, goal: 'Goals/Ship.md' })
+    list.render()
+    expect([visible(list), rows.scrollTop]).toEqual([['projects'], 400])
+  })
+
+  test.each([
+    ['first page', 10, []],
+    ['second page', 80, [50]],
+    ['third page', 130, [50, 100]],
+    ['manual scroll', 130, [50]],
+    ['removed', 130, [50, 100, 150]],
+  ] as const)('clearing a search reads only up to the opened session: %s', async (action, hit, cursors) => {
+    const items = Array.from({ length: 200 }, (_, index) => past(String(index + 1)))
+    const requested: number[] = []
+    const read = pause()
+    const page = async ({ cursor = 0, query, limit = 50 }: AgentSessionPageRequest) => {
+      if (query) return { items: [items[hit - 1]], nextCursor: null }
+      if (cursor) {
+        requested.push(cursor)
+        await read.pending
+      }
+      const end = cursor + limit
+      return { items: items.slice(cursor, end), nextCursor: end < items.length ? end : null }
+    }
+    const selected: ReturnType<ChatListHost['selected']> = {}
+    const history = { page, refresh: async () => {}, prepareSearch: async () => {} }
+    const { list } = setUp([], {
+      active: () => [],
+      selected: () => selected,
+      openPast: item => { selected.sessionId = item.id },
+      history: () => ({ history: history as unknown as AgentSessionHistory, folder: '/vault' }),
+    })
+    const rows = scroller(list)
+    Object.defineProperties(rows, { clientHeight: { value: 300 }, scrollHeight: { value: 1500 } })
+    const input = list.el.querySelector('input')!
+    input.value = 'needle'
+    await list.refresh()
+    list.el.querySelector<HTMLElement>('[data-session] .ai-chat__row-self')!.click()
+    list.render()
+    if (action === 'removed') items.splice(hit - 1, 1)
+    input.value = ''
+    await list.refresh()
+    if (action === 'manual scroll') {
+      rows.scrollTop = 240
+      rows.dispatchEvent(new Event('scroll'))
+    }
+    read.resume()
+    await flush()
+    list.render()
+    expect(requested).toEqual(cursors)
+    expect(rows.scrollTop).toBe(action === 'manual scroll' ? 240 : 0)
+    const opened = rows.querySelector('.ai-chat__row-self.is-active')?.closest<HTMLElement>('[data-session]')
+    expect(opened?.dataset.session).toBe(action === 'removed' || action === 'manual scroll' ? undefined : String(hit))
+  })
 })

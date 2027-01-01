@@ -18,6 +18,7 @@ export interface ActiveChat extends ChatPlace {
   title: string
   snippet: string
   startedAt: number
+  updatedAt?: number
   state: 'working' | 'waiting' | 'idle' | 'interrupted'
   /** The agent's own id, to leave the same chat out of the past ones. */
   sessionId?: string
@@ -57,7 +58,7 @@ export interface ChatListHost {
   /** What the screen beside is called; undefined when all chats are its own, or there is none. */
   screenName(): string | undefined
   /** What is open beside the list: a run's id, a session's or that of a chat of another device. */
-  selected(): { runId?: string; sessionId?: string; elsewhereId?: string }
+  selected(): { tab?: symbol; runId?: string; sessionId?: string; elsewhereId?: string }
   openActive(runId: string): void
   openPast(item: AgentSessionListItem): void
   openElsewhere(id: string): void
@@ -126,7 +127,7 @@ export class ChatList {
   private readonly liveKinds: KindSelection = {}
   private readonly archiveKinds: KindSelection = {}
   private lastOpen: ReturnType<ChatListHost['selected']> = {}
-  private following?: 'waiting' | 'reveal'
+  private following?: 'waiting' | 'reveal' | 'search'
   private readonly revealedPaths = new Set<string>()
   private readonly searchWaiting: HTMLElement
   private readonly messageEl: HTMLElement
@@ -483,7 +484,8 @@ export class ChatList {
     if (open.runId && !open.sessionId) open.sessionId = active.find(chat => chat.runId === open.runId)?.sessionId
     const previous = this.lastOpen
     this.lastOpen = open
-    const same = (open.sessionId && open.sessionId === previous.sessionId)
+    const same = (open.tab && open.tab === previous.tab)
+      || (open.sessionId && open.sessionId === previous.sessionId)
       || (open.runId && open.runId === previous.runId)
       || (open.elsewhereId && open.elsewhereId === previous.elsewhereId)
     if (!same) this.following = open.runId || open.sessionId || open.elsewhereId ? 'waiting' : undefined
@@ -509,9 +511,10 @@ export class ChatList {
     const previous = selection.displayed
     if (requested) selection.chosen = requested
     if (!selection.chosen && !searching && this.historyReady && this.loading !== 'listing') selection.initial ??= populated[0]
-    const preferred = selection.chosen ?? selection.initial
-    const fallback = populated[0] ?? 'goals'
-    const current = preferred === 'sessions' && !sessions ? fallback : preferred ?? fallback
+    const first = populated[0] ?? 'goals'
+    const preferred = selection.chosen ?? selection.initial ?? first
+    const fallback = previous && populated.includes(previous) ? previous : first
+    const current = preferred === 'sessions' && !sessions ? fallback : preferred
     if (!searching) selection.displayed = current
     for (const id of SHOWN_ORDER) {
       const section = this.sections[id]
@@ -524,7 +527,9 @@ export class ChatList {
       section.button.setAttr('aria-pressed', String(id === current))
     }
     if (!searching && previous && current !== previous) this.scrollEl.scrollTop = 0
-    if (requested && (searching || current !== previous) && this.selectedRow(requested)) this.following = 'reveal'
+    if (requested && (searching || current !== previous) && this.selectedRow(requested)) {
+      this.following = searching && requested === 'sessions' ? 'search' : 'reveal'
+    }
     this.renderMessage(populated.length, !searching && !populated.includes(current) ? this.sections[current].name : undefined)
     this.fitRows()
   }
@@ -532,8 +537,13 @@ export class ChatList {
   private fitRows(): void {
     if (this.query !== this.listedQuery) return
     const current = this.selection.displayed
-    if (this.following === 'reveal' && !this.query && current) {
+    if ((this.following === 'reveal' || this.following === 'search') && !this.query && current) {
       const row = this.selectedRow(current)
+      if (this.following === 'search' && !row) {
+        if (current !== 'sessions' || this.nextCursor === null) this.following = undefined
+        else void this.loadMore('search')
+        return
+      }
       const folded = row?.closest<HTMLElement>('.ai-chat__group.is-folded')
       if (folded?.dataset.note) {
         this.revealedPaths.add(folded.dataset.note)
@@ -548,13 +558,13 @@ export class ChatList {
   }
 
   private markKind({ name, mark, button }: ListSection, chats: readonly ActiveChat[]): void {
-    const states = new Set(chats.map(chat => chat.state))
     const labels = [name]
     let marks = ''
     for (const [state, symbol] of [['waiting', '?'], ['interrupted', '!'], ['working', '…']] as const) {
-      if (!states.has(state)) continue
+      const count = chats.filter(chat => chat.state === state).length
+      if (!count) continue
       marks += symbol
-      labels.push(stateLabel(state))
+      labels.push(t('aiChat.stateCount', '{state}: {count}', { state: stateLabel(state), count }))
     }
     mark.setText(marks)
     const label = labels.join(' · ')
@@ -628,15 +638,15 @@ export class ChatList {
   }
 
   /** More of the chats of no goal, project or task, which are the last ones. */
-  private async loadMore(trigger: 'scroll' | 'layout'): Promise<void> {
+  private async loadMore(trigger: 'scroll' | 'layout' | 'search'): Promise<void> {
     if (this.loading || this.nextCursor === null || this.sections.sessions.el.classList.contains('is-hidden')) return
     const { clientHeight, scrollHeight, scrollTop } = this.scrollEl
     if (trigger === 'layout' && !clientHeight) return
     const distance = trigger === 'scroll' || scrollTop > 0 ? LOAD_MORE_DISTANCE : 0
-    if (scrollTop + clientHeight < scrollHeight - distance) return
+    if (trigger !== 'search' && scrollTop + clientHeight < scrollHeight - distance) return
     const found = this.host.history()
     if (!found || this.query !== this.listedQuery) return
-    const { generation } = this
+    const { generation, nextCursor } = this
     this.loading = 'more'
     try {
       const known = this.host.known()
@@ -646,10 +656,10 @@ export class ChatList {
         archived: this.archived,
         names: namesOf(known),
         ...ofNothing(known, this.wanted(known)),
-        cursor: this.nextCursor,
+        cursor: nextCursor,
       })
       if (generation !== this.generation) return
-      this.nextCursor = page.nextCursor
+      this.nextCursor = page.nextCursor !== null && page.nextCursor > nextCursor ? page.nextCursor : null
       this.sessionCount += page.items.length
       this.addPast(SESSIONS, page.items, known)
     } finally {
@@ -705,7 +715,7 @@ export class ChatList {
   private activeRow(parent: HTMLElement, chat: ActiveChat): void {
     const row = this.row(parent, {
       ...chat,
-      at: chat.startedAt,
+      at: chat.updatedAt ?? chat.startedAt,
       status: chat.state === 'idle' ? undefined : stateLabel(chat.state),
       open: () => {
         if (this.el.contains(row.el)) (chat.recover ?? chat.select ?? (() => this.host.openActive(chat.runId)))()
@@ -713,11 +723,11 @@ export class ChatList {
       isOpen: this.host.selected().runId === chat.runId,
     })
     row.el.dataset['run'] = chat.runId
-    if (chat.recover) return
     if (chat.state === 'waiting') {
       const text = t('aiChat.waiting', 'Needs you')
       row.tagsEl.createSpan({ cls: 'ai-chat__waiting-tag', text, attr: { title: text } })
     } else if (chat.state !== 'idle') row.titleEl.prepend(row.titleEl.createSpan({ cls: `ai-chat__state is-${chat.state}` }))
+    if (chat.recover) return
     iconButton(row.actionsEl, 'x', t('aiChat.close', 'Stop and close'), () => this.host.close(chat))
   }
 
