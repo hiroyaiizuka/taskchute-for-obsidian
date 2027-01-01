@@ -3957,22 +3957,28 @@ test.each([['cursor', '--force'], ['antigravity', '--dangerously-skip-permission
 )
 
 const signInModes = { default: 'Manual', acceptEdits: 'Accept edits', plan: 'Plan', auto: 'Auto', bypassPermissions: 'Bypass permissions' }
+
+async function fullAccessSignIn() {
+  const { chat, peer, peers, view } = await openChat('claude', 'right sidebar + menu', {
+    askPermissionOnPrompt: false, signIn: { ready: true }, replyText: 'Done.', holdReopen: 'session/load',
+  })
+  peer['options']![1] = select('mode', 'auto', signInModes)
+  peer.reportMode('auto')
+  await drawPickers(view)
+  pickMode(view, 'Bypass permissions')
+  await drawPickers(view)
+  chat.send({ text: 'First', attachments: [] })
+  await drawPickers(view)
+  expect(peer.prompts).toEqual([expect.objectContaining({ mode: 'bypassPermissions' })])
+  peer.requireSignIn = true
+  chat.send({ text: 'Second', attachments: [] })
+  await drawPickers(view)
+  return { chat, peer, peers, view }
+}
+
 describe.each(Object.entries(signInModes))('last choice during sign-in: %s', (value, label) => {
   test.each(['never', 'refused', 'late', 'early'])('only the last confirmation can grant full access (%s)', async answer => {
-    const { chat, peer, peers, view } = await openChat('claude', 'right sidebar + menu', {
-      askPermissionOnPrompt: false, signIn: { ready: true }, replyText: 'Done.', holdReopen: 'session/load',
-    })
-    peer['options']![1] = select('mode', 'auto', signInModes)
-    peer.reportMode('auto')
-    await drawPickers(view)
-    pickMode(view, 'Bypass permissions')
-    await drawPickers(view)
-    chat.send({ text: 'First', attachments: [] })
-    await drawPickers(view)
-    expect(peer.prompts).toEqual([expect.objectContaining({ mode: 'bypassPermissions' })])
-    peer.requireSignIn = true
-    chat.send({ text: 'Second', attachments: [] })
-    await drawPickers(view)
+    const { chat, peer, peers, view } = await fullAccessSignIn()
     if (chat.phase.kind !== 'signIn') throw new Error('Expected sign-in')
     pickMode(view, 'Bypass permissions')
     await drawPickers(view)
@@ -4017,4 +4023,65 @@ describe.each(Object.entries(signInModes))('last choice during sign-in: %s', (va
     }
     expect(next.setConfigCalls.filter(call => call.value === 'bypassPermissions')).toHaveLength(full ? 1 : 0)
   })
+})
+
+const signInChoices = Object.entries(signInModes)
+const pendingOrders = signInChoices.flatMap(first => [
+  [first],
+  ...signInChoices.flatMap(second => [[first, second], ...signInChoices.map(third => [first, second, third])]),
+])
+
+test.each(pendingOrders.map(order => ({ name: order.map(([value]) => value).join(' → '), order })))(
+  'pending choices during sign-in: $name', async ({ order }) => {
+    const { chat, peer, peers, view } = await fullAccessSignIn()
+    if (chat.phase.kind !== 'signIn') throw new Error('Expected sign-in')
+    const shown = []
+    for (const [, label] of order) {
+      peer.holdNextConfig = true
+      pickMode(view, label)
+      await drawPickers(view)
+      shown.push(pickerLabels(view).find(text => text.startsWith('Pending:')))
+    }
+    const signedIn = chat.signIn(chat.phase.methods[0])
+    await drawPickers(view)
+    const next = peers[1]
+    next['options']![1] = select('mode', 'default', signInModes)
+    next.releaseOpening()
+    await signedIn
+    await drawPickers(view)
+
+    const full = order.at(-1)![0] === 'bypassPermissions'
+    expect(next.setConfigCalls.filter(call => call.value === 'bypassPermissions')).toHaveLength(full ? 1 : 0)
+    const sentWithFullAccess = expect.objectContaining({ mode: 'bypassPermissions' })
+    if (full) expect(next.prompts).toEqual([sentWithFullAccess])
+    else expect(next.prompts).not.toContainEqual(sentWithFullAccess)
+    expect(next.prompts.length + [...chat.queue, chat['unsent']].filter(row => row?.text === 'Second').length).toBe(1)
+    expect(shown).toEqual(order.map(([, label]) => `Pending: ${label}`))
+  },
+)
+
+test('a late permission reply cannot override a newer choice during sign-in', async () => {
+  const { chat, peer, peers, view } = await fullAccessSignIn()
+  if (chat.phase.kind !== 'signIn') throw new Error('Expected sign-in')
+  peer.holdNextConfig = true
+  pickMode(view, 'Auto')
+  await drawPickers(view)
+  const earlier = peer.releaseConfig
+  pickMode(view, 'Bypass permissions')
+  await drawPickers(view)
+  expect(pickerLabels(view)).toContain('Pending: Bypass permissions')
+  pickMode(view, 'Manual')
+  await drawPickers(view)
+  expect(pickerLabels(view)).toContain('Pending: Manual')
+  earlier()
+  await drawPickers(view)
+  const signedIn = chat.signIn(chat.phase.methods[0])
+  await drawPickers(view)
+  const next = peers[1]
+  next['options']![1] = select('mode', 'auto', signInModes)
+  next.releaseOpening()
+  await signedIn
+  await drawPickers(view)
+  expect(next.setConfigCalls.map(call => call.value)).toEqual(['default'])
+  expect(next.prompts).toEqual([{ mode: 'default', prompt: [{ type: 'text', text: 'Second' }] }])
 })

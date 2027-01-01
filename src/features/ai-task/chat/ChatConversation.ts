@@ -1262,6 +1262,7 @@ export class ChatConversation {
       // A model may still be loading. Replace the old choice before restoration can send it.
       const prior = this.openingMode?.result ?? this.restoringMode
       const pick: OpeningMode = { value, explicit: true }
+      if (signingInWithSession && reselected) this.changingMode = undefined
       this.openingMode = pick
       if (client?.currentSessionId && !signingInWithSession) {
         // Do not overlap permission writes while restoring a session. A superseded pick can be skipped.
