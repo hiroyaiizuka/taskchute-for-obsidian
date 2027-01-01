@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: adca929f78dd3744af4f336917b47840065218bf
+  PRODUCT_SHA: c25ac85b304fb232e4141a28357f594b892886f4
 jobs:
   full:
     name: shots-${{ matrix.side }}
@@ -53,44 +53,36 @@ jobs:
           npm run build
           export TASKCHUTE_E2E_SKIP_BUILD=1
           sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
-          cat > tests/e2e/specs/bots/shots853.spec.ts <<'SPEC'
-          // LEV-852・ホームチャットの「新しく始める」の撮影。コミットしない。流す時だけ tests/e2e/specs/bots/shots853.spec.ts へ写し、
-          //   npm run test:e2e -- specs/bots/shots853.spec.ts
-          // を打つ。画像は e2e-results/output/ の下。空のホーム、会話があるホーム、枠と背景を消すテーマCSS適用時、
-          // Bot画面の幅を狭くした時、幅400px、押した後を明暗で撮る。
+          cat > tests/e2e/specs/bots/shots851.spec.ts <<'SPEC'
+          // LEV-850・読めない過去の会話の撮影。コミットしない。流す時だけ tests/e2e/specs/bots/shots851.spec.ts へ写し、
+          //   npm run test:e2e -- specs/bots/shots851.spec.ts
+          // を打つ。画像は e2e-results/output/ の下。Bot の会話・プロジェクトのスレッド・右の会話の3か所で、
+          // 「読めない時」と「もう一度読み込んだ後」を、明暗と幅400pxで撮る。
+          // 模擬の AI は readable を付けないと uuid の無い記録を書くので、この画面では読めない会話になる。
           import type { Locator, Page, TestInfo } from "@playwright/test"
           import { expect, test } from "../../fixtures"
-          import { enableAiTasks } from "../../helpers/aiTask"
-          import { botView, makeBot } from "../../helpers/bots"
-          import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
-          import { NoonClock } from "../../helpers/noonClock"
+          import { PLUGIN_ID, enableAiTasks, openTaskChute } from "../../helpers/aiTask"
+          import { PROJECT, botView, makeBot } from "../../helpers/bots"
+          import { reply, writeFakeAgent, type FakeAgent } from "../../helpers/fakeAgent"
 
           test.use({ isolatedHome: true, language: "ja" })
 
-          // 変わる前の版では、確かめずに最初の2場面と、押した後だけを撮る。
-          const BEFORE = process.env.TC_BEFORE === "1"
+          const QUESTION = "公開前に、まず何を確認すればいい？"
+          const ANSWER = "よくある質問に、受講開始日と動画の視聴期限を載せましょう。"
+          const WHY = "この会話の記録を読み取れませんでした"
+          const AGAIN = "もう一度読み込む"
+          const BOT_TABS = "taskchute-plus.bot-chat-tabs.v1"
+          const RIGHT_TABS = "taskchute-plus.right-chat-tabs.v1"
 
-          const FIRST_PROMPT = "今日の優先タスクを整理して"
-          const FIRST_REPLY = "優先タスクを3件に整理しました。上から順に進められます。"
-          const CARRIED_DRAFT = "次の相談メモ"
-
-          const STRIPPED_THEME_ID = "lev852-stripped-button-theme"
-          const STRIPPED_THEME_CSS = `
-            body button:not(.mod-cta),
-            body button.clickable-icon,
-            .workspace-leaf-content button:not(.mod-cta),
-            .workspace-leaf-content button.clickable-icon {
-              border: none;
-              border-color: transparent;
-              background: transparent;
-              background-color: transparent;
-              box-shadow: none;
+          type Plugin = {
+            aiTaskManager: {
+              startAgentSession(options: Record<string, string>): Promise<{ id: string }>
+              stopRun(id: string): void
             }
-          `
-
-          const chats = (page: Page) => botView(page).locator(".bot-view__chats")
-          const restartButton = (page: Page) => botView(page).locator(".bot-view__restart")
-          const tabsBar = (page: Page) => botView(page).locator(".ai-chat > .ai-chat__tabs")
+            bots: { store: { bots: { id: string; room?: string }[] }; runner: { stopHere(): Promise<void> } }
+          }
+          type Storage = { loadLocalStorage(key: string): unknown; saveLocalStorage(key: string, value: unknown): void }
+          type Plugins = { disablePlugin(id: string): Promise<void>; enablePlugin(id: string): Promise<void> }
 
           async function theme(page: Page, name: "dark" | "light"): Promise<void> {
             await page.evaluate((wanted) => {
@@ -99,128 +91,134 @@ jobs:
             await expect(page.locator("body")).toHaveClass(new RegExp(`theme-${name}`))
           }
 
-          async function setStrippedButtonTheme(page: Page, enabled: boolean): Promise<void> {
-            await page.evaluate(
-              ({ id, css, on }) => {
-                document.getElementById(id)?.remove()
-                if (!on) return
-                const style = document.createElement("style")
-                style.id = id
-                style.textContent = css
-                document.head.appendChild(style)
-              },
-              { id: STRIPPED_THEME_ID, css: STRIPPED_THEME_CSS, on: enabled },
-            )
-          }
-
-          async function assertRestartButtonVisibleAndClearOfBorder(page: Page): Promise<void> {
-            const button = restartButton(page)
-            const bar = tabsBar(page)
-            await expect(button).toBeVisible()
-            const [buttonBox, barBox] = await Promise.all([button.boundingBox(), bar.boundingBox()])
-            expect(buttonBox).not.toBeNull()
-            expect(barBox).not.toBeNull()
-            expect(buttonBox!.y).toBeGreaterThanOrEqual(barBox!.y + 1)
-            expect(buttonBox!.y + buttonBox!.height).toBeLessThanOrEqual(barBox!.y + barBox!.height - 2)
-
-            const computed = await button.evaluate((el: Element) => {
-              const style = el.ownerDocument.defaultView!.getComputedStyle(el)
-              return {
-                borderTopWidth: style.borderTopWidth,
-                borderTopStyle: style.borderTopStyle,
-                borderTopColor: style.borderTopColor,
-                backgroundColor: style.backgroundColor,
+          /** 明暗と、幅 1440px・400px の4枚。 */
+          async function shoot(page: Page, testInfo: TestInfo, name: string, target: Locator): Promise<void> {
+            for (const width of [1440, 400]) {
+              await page.setViewportSize({ width, height: 900 })
+              await target.scrollIntoViewIfNeeded()
+              await expect(target).toBeVisible()
+              for (const color of ["dark", "light"] as const) {
+                await theme(page, color)
+                await page.screenshot({ path: testInfo.outputPath(`${name}-${width}-${color}.png`), animations: "disabled" })
               }
-            })
-            expect(computed.borderTopWidth).toBe("1px")
-            expect(computed.borderTopStyle).toBe("solid")
-            expect(computed.borderTopColor).not.toBe("rgba(0, 0, 0, 0)")
-            expect(computed.backgroundColor).not.toBe("rgba(0, 0, 0, 0)")
-          }
-
-          const shooter = (page: Page, testInfo: TestInfo) => async (name: string, checkButton = false): Promise<void> => {
-            for (const color of ["dark", "light"] as const) {
-              await theme(page, color)
-              if (checkButton && !BEFORE) await assertRestartButtonVisibleAndClearOfBorder(page)
-              await page.screenshot({ path: testInfo.outputPath(`${name}-${color}.png`), animations: "disabled" })
             }
+            await page.setViewportSize({ width: 1440, height: 900 })
           }
 
-          async function addExtraTabs(page: Page, count: number): Promise<void> {
-            for (let index = 0; index < count; index += 1) {
-              await botView(page).locator(".ai-chat__new").click()
-              await page.locator(".menu-item", { hasText: "Claude" }).first().click()
-            }
-            await chats(page).locator(".bot-view__home").click()
-            await expect(chats(page).locator(".bot-view__home")).toHaveAttribute("aria-current", "true")
-          }
-
-          test("Start fresh hidden when empty, visible with frame and unbroken bottom border across themes and widths, and resets cleanly", async ({ obsidian, home }, testInfo) => {
-            test.setTimeout(240_000)
-            const { page } = obsidian
-            const shot = shooter(page, testInfo)
-
-            const clock = new NoonClock()
-            await clock.set(page)
-            const agent = writeFakeAgent(home!, {
-              readable: true,
-              turns: [[reply(FIRST_REPLY)]],
-            })
+          async function setUp(page: Page, home: string): Promise<FakeAgent> {
+            const agent = writeFakeAgent(home, { turns: [[reply(ANSWER)]] })
             await enableAiTasks(page, agent.cli)
             await makeBot(page)
+            await page.evaluate(async (id) => {
+              await (window.app.plugins.plugins[id] as unknown as Plugin).bots.runner.stopHere()
+            }, PLUGIN_ID)
+            return agent
+          }
 
-            const input: Locator = botView(page).locator(".ai-chat__input")
-            await expect(chats(page).locator(".bot-view__home")).toHaveAttribute("aria-current", "true")
-            await expect(input).toBeVisible()
+          /** 1往復の会話を終わらせ、その番号を返す。 */
+          async function talk(page: Page, agent: FakeAgent, origin: "bot" | "project" | "none"): Promise<string> {
+            const before = agent.messages().length
+            const id = await page.evaluate(async ({ plugin, project, prompt, origin: about }) => {
+              const { aiTaskManager, bots } = window.app.plugins.plugins[plugin] as unknown as Plugin
+              const cwd = (window.app.vault.adapter as unknown as { getBasePath(): string }).getBasePath()
+              const [bot] = bots.store.bots
+              const more: Record<string, string> = about === "project" ? { project } : about === "bot" ? { bot: bot.room ?? bot.id } : {}
+              const run = await aiTaskManager.startAgentSession({ host: "claude", name: "公開前の確認", cwd, prompt, ...more })
+              return run.id
+            }, { plugin: PLUGIN_ID, project: PROJECT, prompt: QUESTION, origin })
+            await expect.poll(() => agent.messages().length).toBe(before + 1)
+            // 返事が記録に入るまで待ってから止める。
+            await page.waitForTimeout(1_500)
+            await page.evaluate(({ plugin, run }) => {
+              ;(window.app.plugins.plugins[plugin] as unknown as Plugin).aiTaskManager.stopRun(run)
+            }, { plugin: PLUGIN_ID, run: id })
+            return id
+          }
 
-            // 1. 空のホーム（書きかけだけの時も含め、ボタンは出ない）
-            if (!BEFORE) await expect(restartButton(page)).toHaveCount(0)
-            await input.fill("まだ送っていない書きかけ")
-            if (!BEFORE) await expect(restartButton(page)).toHaveCount(0)
-            await input.fill("")
-            await shot("01-empty-home")
+          /** プラグインを入れ直す。前に AI が話した中身は覚えていない状態になる。 */
+          async function restart(page: Page, tabs: { bot?: string; right?: string }): Promise<void> {
+            await page.evaluate(async ({ id, open, botKey, rightKey }) => {
+              const storage = window.app as unknown as Storage
+              const plugins = window.app.plugins as unknown as Plugins
+              const [bot] = (window.app.plugins.plugins[id] as unknown as Plugin).bots.store.bots
+              await plugins.disablePlugin(id)
+              if (open.bot) storage.saveLocalStorage(botKey, { [bot.id]: { ids: [open.bot], active: open.bot } })
+              if (open.right) storage.saveLocalStorage(rightKey, { ids: [open.right], active: open.right })
+              await plugins.enablePlugin(id)
+            }, { id: PLUGIN_ID, open: tabs, botKey: BOT_TABS, rightKey: RIGHT_TABS })
+          }
 
-            // 2. 会話があるホーム（通常幅・明暗）
-            await input.fill(FIRST_PROMPT)
-            await input.press("Enter")
-            await expect(botView(page).locator(".ai-chat__chat")).toContainText(FIRST_REPLY, { timeout: 30_000 })
-            await expect(restartButton(page)).toHaveText("新しく始める")
-            await shot("02-conversation-wide", true)
-            if (BEFORE) return
+          /** 読めない時のカードと、「もう一度読み込む」を押した後を撮る。文は1通も渡らない。 */
+          async function shootBoth(page: Page, testInfo: TestInfo, name: string, chat: Locator, agent: FakeAgent, hasList: boolean): Promise<void> {
+            const sent = agent.messages().length
+            const starts = agent.starts().length
+            const card = chat.locator(".ai-chat__card.is-unread")
+            await expect(card).toContainText(WHY)
+            await expect(card.getByRole("button", { name: "会話の一覧に戻る" })).toHaveCount(hasList ? 1 : 0)
+            await page.waitForTimeout(1_000)
+            expect(agent.starts()).toHaveLength(starts)
+            await shoot(page, testInfo, `${name}-unread`, card)
 
-            // 3. ボタンの枠と背景を消すテーマを真似た CSS を当てた時（通常幅・明暗）
-            await setStrippedButtonTheme(page, true)
-            await shot("03-conversation-wide-stripped-theme", true)
-            await setStrippedButtonTheme(page, false)
+            await card.getByRole("button", { name: AGAIN }).click()
+            await expect(card).toHaveCount(0)
+            await expect(chat.locator(".ai-chat__reply").last()).toContainText(ANSWER)
+            expect(agent.messages()).toHaveLength(sent)
+            expect(agent.starts()).toHaveLength(starts + 1)
+            await shoot(page, testInfo, `${name}-read-again`, chat.locator(".ai-chat__reply").last())
+          }
 
-            // 4. Bot の画面の幅を狭くしてアイコン形（compact）にした時（通常テーマ＋枠・背景消しテーマ・明暗）
-            await addExtraTabs(page, 2)
-            // 5. 幅 400px（通常テーマ＋枠・背景消しテーマ・明暗）
-            await page.evaluate(() => (window.app.workspace as unknown as { leftSplit: { collapse(): void } }).leftSplit.collapse())
-            await page.setViewportSize({ width: 400, height: 800 })
-            await expect(restartButton(page)).toHaveClass(/ai-chat__icon-button/)
-            await shot("06-narrow-400", true)
-            await setStrippedButtonTheme(page, true)
-            await shot("07-narrow-400-stripped-theme", true)
-            await setStrippedButtonTheme(page, false)
+          test("Bot の会話", async ({ obsidian: { page }, home }, testInfo) => {
+            test.setTimeout(180_000)
+            const agent = await setUp(page, home!)
+            const id = await talk(page, agent, "bot")
+            await restart(page, { bot: id })
+            await openTaskChute(page)
+            await page.locator('.taskchute-view-root [data-screen="bots"]').click()
+            await shootBoth(page, testInfo, "01-bot", botView(page).locator(".ai-chat"), agent, false)
 
-            // 6. 「新しく始める」を押した後（書きかけ引き継ぎ・入力欄フォーカス・履歴への移動・知らせの表示）
-            await page.setViewportSize({ width: 1440, height: 900 })
-            await input.fill(CARRIED_DRAFT)
-            await restartButton(page).click()
-            await expect(restartButton(page)).toHaveCount(0)
-            await expect(input).toHaveValue(CARRIED_DRAFT)
-            await expect(input).toBeFocused()
-            await expect(chats(page).locator(".bot-view__all-chats")).toContainText("1")
-            await expect(page.locator(".notice")).toBeVisible()
-            await shot("08-after-start-fresh")
+            // 左の一覧を閉じても、開き直すボタンが残る。
+            await page.locator(".bot-view__close-list").click()
+            await expect(page.locator(".bot-view__open-list")).toBeVisible()
+            await shoot(page, testInfo, "01-bot-list-closed", page.locator(".bot-view__open-list"))
+          })
+
+          test("プロジェクトのスレッド", async ({ obsidian: { page }, home }, testInfo) => {
+            test.setTimeout(180_000)
+            const agent = await setUp(page, home!)
+            await talk(page, agent, "project")
+            await restart(page, {})
+            await openTaskChute(page)
+            await page.locator('.taskchute-view-root [data-screen="bots"]').click()
+            const view = botView(page)
+            await view.locator(`.bot-view__row[data-project="${PROJECT}"] .bot-view__open`).click()
+            const resting = view.locator(".tc-threads__list .tc-threads__resting")
+            await expect(resting.locator(".tc-threads__open")).toHaveCount(1)
+            if (!(await resting.evaluate((el) => el.hasAttribute("open")))) await resting.locator("summary").click()
+            await resting.locator(".tc-threads__open").click()
+            await shootBoth(page, testInfo, "02-thread", view.locator(".tc-threads__detail"), agent, false)
+          })
+
+          test("右の会話", async ({ obsidian: { page }, home }, testInfo) => {
+            test.setTimeout(180_000)
+            const agent = await setUp(page, home!)
+            const id = await talk(page, agent, "none")
+            await restart(page, { right: id })
+            await page.evaluate(async () => {
+              const { workspace } = window.app as unknown as {
+                workspace: { getRightLeaf(split: boolean): { setViewState(state: object): Promise<void> }; revealLeaf(leaf: object): Promise<void> }
+              }
+              const leaf = workspace.getRightLeaf(false)
+              await leaf.setViewState({ type: "taskchute-ai-chat", active: true })
+              await workspace.revealLeaf(leaf)
+            })
+            await shootBoth(page, testInfo, "03-right", page.locator(".mod-right-split .ai-chat"), agent, true)
           })
           SPEC
           true
           mkdir -p proof
           [[ "$SIDE" == after ]] || export TC_BEFORE=1
           code=0
-          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- tests/e2e/specs/bots/shots853.spec.ts --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
+          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- tests/e2e/specs/bots/shots851.spec.ts --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
           find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
             d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
           done || true

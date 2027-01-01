@@ -4,11 +4,14 @@
  * the same. The agent is only started for one that is neither.
  */
 
+import type { SessionUpdate } from '@agentclientprotocol/sdk'
+import { t } from '@/i18n'
 import type { AgentSessionHistory } from '../sessions/AgentSessionHistory'
 import type { AgentSessionSummary } from '../sessions/AgentSessionTypes'
+import { GAP, NEXT_MESSAGE } from '../sessions/conversationRecords'
 import type { ChatConversation, ChatConversationDeps } from './ChatConversation'
 import { threadKey } from './ChatThreadStore'
-import { pastItems, type ChatItem } from './ChatTranscript'
+import { ChatTranscript, type ChatItem } from './ChatTranscript'
 
 export type PastSession = Pick<AgentSessionSummary, 'host' | 'id' | 'path' | 'cwd'>
 
@@ -17,6 +20,23 @@ export interface PastRecord {
   session: PastSession
   version: string
   items: readonly ChatItem[] | null
+  /** Something of it could not be read; `items` says where. */
+  isPartial?: true
+  /** What its agent said of it before the file changed, when `items` is null. */
+  before?: readonly ChatItem[]
+}
+
+/** What is shown of `updates`, with a line where something could not be read. */
+function itemsOf(updates: readonly SessionUpdate[]): readonly ChatItem[] {
+  const transcript = new ChatTranscript()
+  const text = t('aiChat.pastGap', 'Part of this conversation could not be shown. Nothing was deleted from it.')
+  for (const update of updates) {
+    if (update === NEXT_MESSAGE) transcript.endText()
+    else if (update !== GAP) transcript.apply(update)
+    else if (transcript.items[transcript.items.length - 1]?.kind !== 'notice') transcript.add({ kind: 'notice', tone: 'error', text })
+  }
+  transcript.failOpenTools()
+  return transcript.items
 }
 
 /** Conversations kept in memory: only those of which the file cannot be read. */
@@ -34,9 +54,12 @@ export class PastChats {
     const record = await this.history()?.recordOf(session).catch(() => null)
     if (!record) return null
     const { version, updates } = record
-    if (updates) return { session, version, items: pastItems(updates) }
+    const isPartial = updates?.includes(GAP)
+    if (updates && !isPartial) return { session, version, items: itemsOf(updates) }
     const kept = this.kept.get(threadKey(session.host, session.id))
-    return { session, version, items: kept?.version === version ? kept.items : null }
+    if (kept?.version === version) return { session, version, items: kept.items }
+    if (updates) return { session, version, items: itemsOf(updates), isPartial: true }
+    return { session, version, items: null, ...(kept && { before: kept.items }) }
   }
 
   /** Puts it on screen, or has its agent say it. */
@@ -59,11 +82,14 @@ export class PastChats {
   /** For whoever goes on with the conversation: whether it is still what `conversation` shows. */
   recheckOf(conversation: ChatConversation): ChatConversationDeps['recheckShown'] {
     const source = this.sources.get(conversation)
-    if (source === undefined) return () => Promise.resolve(null)
+    // What is not all of it is said again by the agent, as what is not known.
+    if (source === undefined || source?.isPartial) return () => Promise.resolve(null)
     if (source === null) return undefined
     return async () => {
       const version = await this.history()?.recordVersion(source.session).catch(() => null)
-      return version === source.version ? undefined : ((await this.read(source.session))?.items ?? null)
+      if (version === source.version) return undefined
+      const now = await this.read(source.session)
+      return now?.isPartial ? null : (now?.items ?? null)
     }
   }
 

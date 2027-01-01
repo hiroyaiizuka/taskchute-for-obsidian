@@ -242,11 +242,6 @@ describe.each([1, 2])('with %i pane(s), the chat of a schedule goes on', (count)
     await world.pass(300)
     pane.view['addBotInput']('codex', undefined, pane.view['chatTab'] ?? undefined)
     await world.pass(600)
-    expect(pane.find('.bot-view__restart')).toBeUndefined()
-    send(pane, 'First at home')
-    await world.pass(600)
-    world.processes.find((each) => each !== scheduled)!.reply()
-    await world.pass(500)
     // Start fresh.
     const before = homeOf(pane)
     pane.find('.bot-view__restart')!.click()
@@ -266,10 +261,7 @@ describe.each([1, 2])('with %i pane(s), the chat of a schedule goes on', (count)
     expect(scheduled.isAlive).toBe(true)
     expect(scheduled.messages).toEqual([TASK.prompt])
     expect(run()).toMatchObject({ status: 'running', chatRunId })
-    expect(world.processes.filter((each) => each !== scheduled).flatMap(({ messages }) => messages)).toEqual([
-      'First at home',
-      'My own question',
-    ])
+    expect(world.processes.filter((each) => each !== scheduled).flatMap(({ messages }) => messages)).toEqual(['My own question'])
   })
 
   test('also when another AI is picked in it while it opens', async () => {

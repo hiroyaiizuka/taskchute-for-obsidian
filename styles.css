@@ -15368,51 +15368,20 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   display: none;
 }
 
-.bot-view__main .ai-chat__tab-row > button.bot-view__restart {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+.bot-view__main button.bot-view__restart {
   flex: none;
-  box-sizing: border-box;
-  width: 28px;
-  height: calc(100% - 6px);
-  min-height: 0;
   margin-inline-start: auto;
-  padding: 0;
-  border: 1px solid var(--background-modifier-border);
-  border-radius: var(--radius-s);
-  background: var(--background-primary);
-  box-shadow: none;
-  color: var(--text-normal);
   font-size: var(--font-ui-smaller);
-  line-height: 1;
   white-space: nowrap;
-  cursor: pointer;
 }
 
-.bot-view__main .ai-chat__tab-row > button.bot-view__restart:not(.ai-chat__icon-button) {
-  width: auto;
+.bot-view__main button.bot-view__restart:not(.ai-chat__icon-button) {
   padding-inline: var(--size-4-2);
 }
 
-.bot-view__main .ai-chat__tab-row > button.bot-view__restart:hover {
-  border-color: var(--background-modifier-border-hover);
-  background: var(--background-modifier-hover);
-  color: var(--text-normal);
-}
-
-.bot-view__main .ai-chat__tab-row > button.bot-view__restart:active {
-  border-color: var(--background-modifier-border-hover);
-  background: var(--background-modifier-active-hover);
-}
-
-.bot-view__main .ai-chat__tab-row > button.bot-view__restart:focus-visible {
-  border-color: var(--background-modifier-border-focus);
-  box-shadow: var(--tc-focus-ring);
-}
-
-body.is-mobile .bot-view__main .ai-chat__tab-row > button.bot-view__restart {
+body.is-mobile .bot-view__main button.bot-view__restart {
   min-width: 44px;
+  min-height: 44px;
 }
 
 .ai-chat__tabs .bot-view__bar > button.ai-chat__icon-button,
