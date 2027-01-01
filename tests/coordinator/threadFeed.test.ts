@@ -136,26 +136,47 @@ test('uses only confirmed history, discarding a late read after a switch and det
   expect(world.processes).toHaveLength(0)
 })
 
-test.each([false, true])('during a slow history read an update supersedes the row only if ownership still matches (moved: %s)', async moved => {
-  world.manager!.getChatThreads()!.keep({ ...chat, sessionId })
-  watch()
-  await world.pass(100)
-  const row = latest().groups.resting[0]
-  world.holding = 'slow'
-  const pending = readThreadItems(plugin, project, row)
-  await world.pass(100)
-  expect(world.waits[0].what).toBe('file')
-  const changed = moved ? id : 'ai-run-2-2'
-  await shared.change(changed, () => ({ ...chat, id: changed, project: other }))
-  world.holding = null
-  world.waits[0].answer(true)
-  if (moved) expect(await pending).toBeUndefined()
-  else {
-    expect(await pending).toBeNull()
+describe.each(['start', 'list', 'file'])('list refresh at history read stage: %s', stage => {
+  test.each(['same owner', 'moved', 'disposed'])('%s', async state => {
+    world.manager!.getChatThreads()!.keep({ ...chat, sessionId })
+    const pinned = 'ai-run-3-3'
+    await shared.change(pinned, () => ({ ...chat, id: pinned }))
+    const mark = JSON.stringify({ version: 1, chatId: pinned, pinnedAt: 30 })
+    files.add(chats + '/marks/' + pinned + '.json', mark)
+    watch()
     await world.pass(100)
-    expect((await readThreadItems(plugin, project, latest().groups.resting[0]))?.[0])
-      .toMatchObject({ text: 'Question of past-a' })
-  }
+    const row = latest().groups.resting[0]
+    const open = () => readThreadItems(plugin, project, row)
+    let pending: ReturnType<typeof open> | undefined
+    if (stage !== 'start') {
+      world.holding = stage === 'list' ? 'disk:no' : 'slow'
+      pending = open()
+      await world.pass(100)
+      expect(world.waits[0].what).toBe(stage)
+    }
+
+    // Hold the new list at another row's mark while the old row is still on screen.
+    let release!: (text: string) => void
+    const blocked = new Promise<string>(resolve => { release = resolve })
+    const read = jest.spyOn(files.app.vault, 'read').mockReturnValueOnce(blocked)
+    const changed = state === 'moved' ? id : 'ai-run-2-2'
+    await shared.change(changed, () => ({ ...chat, id: changed, project: other }))
+    await world.settle()
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(latest().groups.resting[0]).toBe(row)
+    if (state === 'disposed') stop()
+    world.holding = null
+    for (const wait of world.waits) wait.answer(true)
+    const result = await (pending ?? open())
+    release(mark)
+    await world.pass(100)
+    if (state !== 'same owner') expect(result).toBeUndefined()
+    else {
+      expect(result).toBeNull()
+      expect((await readThreadItems(plugin, project, latest().groups.resting[0]))?.[0])
+        .toMatchObject({ text: 'Question of past-a' })
+    }
+  })
 })
 
 test('an archived session still has a local history and stays archived', async () => {
