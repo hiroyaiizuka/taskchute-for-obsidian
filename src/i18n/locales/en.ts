@@ -2070,6 +2070,7 @@ export const en = {
       signInHint: "Follow the sign-in instructions at the end of the chat.",
       previous: "Previous choices. They may change when connected.",
       explain: "Connect to see the current permissions and choices.",
+      startsTask: "Permissions can't be checked before you send in this chat. Sending a message starts the task again.",
       noSend: "No message will be sent.",
       failed: "Permissions: Connection failed",
       failedHint: "Could not connect to the AI. Try connecting again.",

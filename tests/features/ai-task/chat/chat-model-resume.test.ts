@@ -1206,3 +1206,30 @@ test.each(['model', 'thought_level', 'refused', 'mismatch', 'disconnect', 'stop'
     } else expect(pane.input!.value).toBe('Keep this draft')
   },
 )
+
+test.each([
+  ['aiOff', 'This AI is turned off. Choose an enabled AI.'],
+  ['startsTask', "Permissions can't be checked before you send in this chat. Sending a message starts the task again."],
+  ['noSession', 'This run has no session to resume.'],
+])('the permissions dialog explains %s without offering a connection', async (reason, text) => {
+  const pane = reason === 'aiOff' ? await open() : await stoppedTask(true)
+  if (reason === 'aiOff') {
+    await history(pane, 'row:a')
+    Object.assign(pane.view['host'].settings(), { aiTaskEnabledHosts: ['codex'] })
+    pane.settingsChanged()
+    await pass()
+  } else if (reason === 'noSession') {
+    jest.spyOn(pane.view['host'].app.vault, 'getFileByPath').mockReturnValue(null)
+  }
+  const before = world.processes.length
+  const trigger = pane.find('.ai-chat-mode__trigger')!
+  trigger.click()
+  const dialog = document.querySelector<HTMLElement>('.ai-chat-mode')
+  expect(dialog?.textContent).toContain(text)
+  expect(dialog!.querySelector('.ai-chat-mode__actions, .ai-chat-mode__row')).toBeNull()
+  expect(document.activeElement).toBe(dialog!.querySelector('button'))
+  dialog!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+  expect(document.activeElement).toBe(trigger)
+  expect(world.processes).toHaveLength(before)
+  expect(calls).toEqual([])
+})

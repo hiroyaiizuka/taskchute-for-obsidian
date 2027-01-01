@@ -11,12 +11,21 @@ import { iconButton, textButton } from './chatDom'
 
 export type ChatModeState = (
   | { kind: 'hidden' | 'disconnected' | 'failed' | 'connecting' | 'signIn' | 'current' | 'unconfirmed' | 'fixedFullAccess' }
+  | { kind: 'unavailable'; explain: () => string }
   | { kind: 'pending'; value: string }
 ) & { previous?: boolean; connect?: () => void }
 
 export function modeState(chat: ChatConversation, connection: ChatConnectionState): ChatModeState {
   const change = chat.permissionChange
   if (change?.kind === 'hidden') return change
+  if ('reason' in connection) {
+    return { kind: 'unavailable', explain: () => {
+      const { reason } = connection
+      if (reason === 'aiOff') return t('aiChat.chooseEnabledAgent', 'This AI is turned off. Choose an enabled AI.')
+      if (reason === 'startsTask') return modeText('startsTask', "Permissions can't be checked before you send in this chat. Sending a message starts the task again.")
+      return t('taskChuteView.aiTask.notices.sessionUnavailable', 'This run has no session to resume.')
+    } }
+  }
   if (connection.kind === 'connected') {
     if (chat.allowsEverything) return { kind: 'fixedFullAccess' }
     return change ?? { kind: 'current' }
@@ -77,7 +86,7 @@ function drawChoices(list: HTMLElement, choices: Choice[], current: Choice | und
 }
 
 function triggerLabel(state: ChatModeState, choices: Choice[], current?: Choice): string {
-  if (state.kind === 'disconnected') return modeText('disconnected', 'Permissions: Not connected')
+  if (state.kind === 'disconnected' || state.kind === 'unavailable') return modeText('disconnected', 'Permissions: Not connected')
   if (state.kind === 'failed') return modeText('failed', 'Permissions: Connection failed')
   if (state.kind === 'connecting') return modeText('connecting', 'Permissions: Connecting…')
   if (state.kind === 'signIn') return modeText('signIn', 'Permissions: Waiting for sign-in')
@@ -97,6 +106,7 @@ export class ChatModePicker {
   private drawn = ''
   private chat?: ChatConversation
   private connect?: () => void
+  private explain?: () => string
   private showChoices?: (confirm?: string) => void
   private refresh?: (value?: string) => void
   private choices = ''
@@ -122,6 +132,7 @@ export class ChatModePicker {
     const option = available ? chat?.options.find(entry => entry.category === 'mode' && entry.type === 'select') : undefined
     const drawn = JSON.stringify([state, option])
     this.connect = connect
+    this.explain = state.kind === 'unavailable' ? state.explain : undefined
     if (this.chat === chat && this.drawn === drawn) return
     const identity = JSON.stringify([option?.id, option && choicesOf(option)])
     const keep = this.chat === chat && identity === this.choices && this.refresh && !connect &&
@@ -141,7 +152,7 @@ export class ChatModePicker {
     const label = state.kind === 'current' && option && !choices.length
       ? modeText('empty', 'Permissions: No choices')
       : triggerLabel(state, choices, current)
-    const enabled = !!connect || (choices.length > 0 && !(current && choices.length === 1))
+    const enabled = !!connect || !!this.explain || (choices.length > 0 && !(current && choices.length === 1))
     const button = pickerButton(this.parent, label, `${title()} · ${label}`, enabled ? 'dialog' : undefined)
     this.trigger = button
     button.addClass('ai-chat-mode__trigger')
@@ -158,6 +169,11 @@ export class ChatModePicker {
       }
       const popup = this.open(button)
       const list = popup.createDiv({ cls: 'ai-chat-mode__list' })
+      if (this.explain) {
+        list.createDiv({ text: this.explain() })
+        popup.querySelector('button')?.focus()
+        return
+      }
       const finish = (apply: () => void) => {
         if (popup !== this.popup || !this.trigger?.isConnected) return
         this.close()
