@@ -1003,3 +1003,29 @@ test.each(['missing', 'replaced', 'no longer an AI task'])('an unavailable task 
   expect(checkButton(pane)).toBeUndefined()
   expect(pane.view['screen']!.composer['options'].connection).toEqual({ kind: 'disconnected', reason: 'noSession' })
 })
+
+test.each(['model change', 'reply'])('a window reload preserves the draft and the message waiting for a %s', async stage => {
+  const pane = await open()
+  await history(pane, 'row:a')
+  await send(pane, 'First question')
+  if (stage === 'model change') {
+    ACTIONS.reply(world)
+    await pass()
+    jest.spyOn(FakeAcpClient.prototype, 'setConfigOption').mockImplementationOnce(() => new Promise(() => undefined))
+    await pick(pane)
+  }
+  await send(pane, 'Waiting question')
+  writeCommand(pane, 'Half written')
+  await pass()
+  const messages = () => world.processes.flatMap(agent => agent.messages)
+  expect(messages()).toEqual(['First question'])
+  world.reload()
+  await world.pass(1500)
+  const reopened = world.pane!
+  if (reopened.shown === 'list') await history(reopened, 'row:a')
+  const kept = [reopened.input!.value, ...reopened.view['conversation']!.queue.map(draft => draft.text),
+    reopened.view['conversation']!.undelivered?.text].join(' ')
+  expect(kept.split('Half written')).toHaveLength(2)
+  expect(kept.split('Waiting question')).toHaveLength(2)
+  expect(messages()).toEqual(['First question'])
+})
