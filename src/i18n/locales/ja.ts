@@ -1974,6 +1974,7 @@ export const ja = {
     copied: "コピーしました",
     showAll: "すべて表示",
     work: {
+      withFailure: "{label}、失敗あり",
       one: "作業 1件",
       many: "作業 {count}件",
       thought: "考えた内容",

@@ -9,7 +9,7 @@ import { replyBlocksOf, splitReply, type ReplyBlock } from '@/features/ai-task/c
 import { chatAgentName, permissionText, toolTitle } from '@/features/ai-task/chat/chatWording'
 import { copyButton, iconButton, textButton, workingDots } from './chatDom'
 import { withoutPlans, workGroups, type Work } from '@/features/ai-task/chat/workGroups'
-import { arrange, image, readingPosition, readingWork, toolContent, WorkRows } from './WorkRows'
+import { arrange, image, readingPosition, WorkReading, toolContent, WorkRows } from './WorkRows'
 import { removeMarks, safeMarkdown } from './safeMarkdown'
 import { productKind, productRow } from './productRow'
 import { vaultPathOf, vaultPathOfLink } from './vaultLink'
@@ -78,6 +78,7 @@ export class ChatMessages extends Component {
   private readonly unfolded = new Set<number>()
   private readonly work = new WorkRows()
   activeWork = false
+  private readonly reading: WorkReading
   private atEnd = true
   private willFollow = false
 
@@ -93,6 +94,7 @@ export class ChatMessages extends Component {
   ) {
     super()
     this.el = parent.createDiv({ cls: 'ai-chat__messages' })
+    this.reading = new WorkReading(this.el)
     this.startEl = this.el.createDiv({ cls: 'ai-chat__start' })
     this.itemsEl = this.el.createDiv({ cls: 'ai-chat__items', attr: { role: 'log', 'aria-live': 'off' } })
     this.endEl = this.el.createDiv({ cls: 'ai-chat__end' })
@@ -106,9 +108,10 @@ export class ChatMessages extends Component {
 
   render(waiting = false): void {
     const { phase } = this.conversation
-    const items = this.threadPermission ? withoutPlans(this.conversation.items) : this.conversation.items
-    const restore = readingPosition(this.el, this.atEnd && !readingWork(this.el))
-    const { rows, lastReplies, active } = workGroups(items, phase.kind === 'working', waiting)
+    const source = this.threadPermission ? withoutPlans(this.conversation.items) : this.conversation.items
+    const { items, rows, lastReplies, active } = workGroups(source, phase.kind === 'working', waiting)
+    this.reading.newQuestion(items, waiting)
+    const restore = readingPosition(this.el, this.atEnd && !this.reading.paused())
     this.activeWork = active
     const groups = this.work.render(rows.filter((row): row is Work => row.kind === 'work'))
     const ids = new Set(rows.flatMap(row => row.kind === 'work' ? [] : [row.id]))
@@ -144,7 +147,7 @@ export class ChatMessages extends Component {
 
   /** Shows the end, unless the user is reading further up. */
   follow(): void {
-    if (this.atEnd && !readingWork(this.el)) this.el.scrollTop = this.el.scrollHeight
+    if (this.atEnd && !this.reading.paused()) this.el.scrollTop = this.el.scrollHeight
   }
 
   /** Once for all the replies drawn together, as each follow() lays the chat out again; still before the user can scroll. */
@@ -158,6 +161,7 @@ export class ChatMessages extends Component {
   }
 
   showEnd(): void {
+    this.reading.resume()
     this.atEnd = true
     this.follow()
   }
@@ -282,7 +286,7 @@ export class ChatMessages extends Component {
         copyButton(pre, () => pre.querySelector('code')?.textContent ?? '')
         this.terminalButton(pre)
       }
-      const restore = readingPosition(this.el, this.atEnd && !readingWork(this.el))
+      const restore = readingPosition(this.el, this.atEnd && !this.reading.paused())
       body.replaceChildren(...Array.from(next.childNodes))
       restore?.()
       this.followSoon()

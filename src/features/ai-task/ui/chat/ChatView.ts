@@ -3743,7 +3743,7 @@ export class ChatView extends ItemView {
     const bottom = this.chatEl.createDiv({ cls: 'ai-chat__bottom' })
     const queueEl = bottom.createDiv({ cls: 'ai-chat__queue' })
     const quota = new ChatQuota(bottom, getAiQuotas(this.host.app))
-    const composer = new ChatComposer(bottom, this.composerOptions(conversation))
+    const composer = new ChatComposer(bottom, this.composerOptions(conversation), () => this.screen?.messages.follow())
     this.screen = { messages, composer, queueEl, quota, drawnStart: null, drawnEnd: '' }
   }
 

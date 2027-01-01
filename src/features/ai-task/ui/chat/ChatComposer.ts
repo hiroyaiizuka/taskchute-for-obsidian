@@ -69,6 +69,7 @@ export class ChatComposer {
   constructor(
     parent: HTMLElement,
     private options: ChatComposerOptions,
+    onResize?: () => void,
   ) {
     this.boxEl = parent.createDiv({ cls: 'ai-chat__composer' })
     this.slash = new ChatSlashMenu(this.boxEl, {
@@ -156,7 +157,10 @@ export class ChatComposer {
       else this.stop()
     })
     // The height follows the text, also when the pane gets narrower.
-    this.resizing = new ResizeObserver(() => this.fitHeight())
+    this.resizing = new ResizeObserver(() => {
+      this.fitHeight()
+      onResize?.()
+    })
     this.resizing.observe(this.boxEl)
     this.stopClearance = observeClearance(this.boxEl, options.app)
     this.render()

@@ -61,6 +61,93 @@ describe('what was said', () => {
     return { chat, client: clients[0], screen, el, draw }
   }
 
+  test('a completed reply stays visible when the agent resumes without another user message', async () => {
+    const { client, el, draw } = await drawn()
+    client.say('Building in the background.')
+    client.finish()
+    await flush()
+    client.events.onUpdate({ sessionUpdate: 'tool_call', toolCallId: 'bg', title: 'Build', status: 'completed' })
+    client.say('Build passed.')
+    await draw()
+    expect(Array.from(el.querySelectorAll('.ai-chat__reply'), row => row.textContent))
+      .toEqual(['Building in the background.', 'Build passed.'])
+    expect(el.querySelectorAll('.ai-chat__item-actions')).toHaveLength(2)
+  })
+
+  test.each([
+    ['empty final chunk', 'Answer.', '  \n ', ['Answer.']],
+    ['split sentence', '結論は「延期」です。理由は、会場の', '予約が取れないためです。', ['結論は「延期」です。理由は、会場の', '予約が取れないためです。']],
+  ] as const)('keeps meaningful text across work: %s', async (_why, start, end, expected) => {
+    const { client, el, draw } = await drawn()
+    client.say(start)
+    client.events.onUpdate({ sessionUpdate: 'tool_call', toolCallId: 't', title: 'Read', status: 'completed' })
+    client.say(end)
+    client.finish()
+    await flush()
+    await draw()
+    expect(Array.from(el.querySelectorAll('.ai-chat__reply'), row => row.textContent)).toEqual(expected)
+    expect(el.querySelectorAll('.ai-chat__item-actions')).toHaveLength(1)
+  })
+
+  test.each(['send', 'permission', 'reading'] as const)('following after opening work: %s', async action => {
+    const { client, el, screen, chat, draw } = await drawn()
+    client.events.onUpdate({ sessionUpdate: 'tool_call', toolCallId: 'x', title: 'Read', status: 'completed' })
+    await draw()
+    const pane = el.querySelector<HTMLElement>('.ai-chat__messages')!
+    const group = pane.querySelector<HTMLDetailsElement>('.ai-chat__work')!
+    let height = 600
+    let top = 300
+    Object.defineProperties(pane, {
+      clientHeight: { value: 300 }, scrollHeight: { get: () => height },
+      scrollTop: { get: () => top, set: (value: number) => { top = Math.min(value, height - 300) } },
+    })
+    jest.spyOn(pane, 'getBoundingClientRect').mockReturnValue({ top: 0, bottom: 300 } as DOMRect)
+    jest.spyOn(group, 'getBoundingClientRect').mockReturnValue({ top: 100, bottom: 400 } as DOMRect)
+    if (action === 'reading') {
+      pane.scrollTop = 80
+      pane.dispatchEvent(new Event('scroll'))
+    }
+    group.open = true
+    group.dispatchEvent(new Event('toggle'))
+    height = 1000
+    await draw()
+    expect(top).toBe(action === 'reading' ? 80 : 300)
+    if (action === 'send') {
+      client.finish()
+      await flush()
+      screen.showEnd()
+      chat.send({ text: 'Continue', attachments: [] })
+    } else {
+      void client.events.onPermission({ sessionId: 's', toolCall: { toolCallId: 'q', title: 'Write' },
+        options: [{ optionId: 'y', name: 'Allow', kind: 'allow_once' }] }, new AbortController().signal)
+    }
+    height = 1300
+    await draw()
+    expect(top).toBe(action === 'reading' ? 80 : 1000)
+    if (action === 'send') {
+      client.say('Long answer.')
+      height = 1800
+      await draw()
+      expect(top).toBe(1500)
+    }
+  })
+
+  test('a failure followed by success still labels the group as containing a failure', async () => {
+    const { client, el, draw } = await drawn()
+    for (const status of ['failed', 'completed'] as const) {
+      client.events.onUpdate({ sessionUpdate: 'tool_call', toolCallId: status, title: 'Review budget', kind: 'think', status })
+    }
+    client.finish()
+    await flush()
+    await draw()
+    const summary = el.querySelector('.ai-chat__work > summary')!
+    expect(el.querySelector('.ai-chat__failure')?.textContent).toContain('Review budget')
+    expect(el.querySelector('.ai-chat__work .ai-chat__tool-title')?.textContent).toBe('Review budget')
+    expect(summary.getAttribute('aria-label')).toMatch(/2 steps.*fail/i)
+    expect(summary.querySelector('[data-icon="check"]')).toBeNull()
+    expect(summary.querySelector('[data-icon="triangle-alert"]')).not.toBeNull()
+  })
+
   test('a reply that grows stays the same element', async () => {
     const { client, el, draw } = await drawn()
     client.say('Hel')
@@ -360,9 +447,9 @@ describe('what was said', () => {
   test('keeps an expanded group and its focused summary through updates, a split and a final reply', async () => {
     const { client, el, draw } = await drawn()
     document.body.append(el)
-    client.say('Looking')
+    client.say('Looking.')
     await draw()
-    expect(el.querySelector('.ai-chat__reply')?.textContent).toBe('Looking')
+    expect(el.querySelector('.ai-chat__reply')?.textContent).toBe('Looking.')
     client.events.onUpdate({ sessionUpdate: 'tool_call', toolCallId: 'x', kind: 'read', title: "Read file 'docs/note.md'" })
     await draw()
     const group = el.querySelector<HTMLDetailsElement>('details.ai-chat__work')!
@@ -372,7 +459,7 @@ describe('what was said', () => {
     group.open = true
     summary.focus()
     client.events.onUpdate({ sessionUpdate: 'tool_call_update', toolCallId: 'x', status: 'completed' })
-    client.say('Next')
+    client.say('Next.')
     client.events.onUpdate({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Review' } })
     await draw()
     expect(document.activeElement).toBe(summary)
@@ -380,7 +467,7 @@ describe('what was said', () => {
     client.finish()
     await flush()
     await draw()
-    expect(el.querySelector('.ai-chat__reply')?.textContent).toBe('Next')
+    expect(el.querySelector('.ai-chat__reply')?.textContent).toBe('Next.')
     expect(el.querySelectorAll('.ai-chat__work[open]')).toHaveLength(2)
     expect(el.querySelectorAll('.ai-chat__item-actions')).toHaveLength(1)
     expect(document.activeElement).toBe(summary)
@@ -389,20 +476,21 @@ describe('what was said', () => {
 
   test.each(['cancelled', 'error', 'disconnect', 'close'])('restores the last reply after %s and keeps real failures outside the fold', async how => {
     const { chat, client, el, draw } = await drawn()
-    client.say('Answer')
+    client.say('Answer.')
     client.events.onUpdate({ sessionUpdate: 'tool_call', toolCallId: 'bad', title: 'Failed command', status: 'failed',
       content: [{ type: 'content', content: { type: 'text', text: 'Exit 1' } }] })
     client.events.onUpdate({ sessionUpdate: 'tool_call', toolCallId: 'active', title: 'Shell', kind: 'execute', status: 'in_progress',
       content: [{ type: 'terminal', terminalId: 'term' }] })
     await draw()
     expect(el.querySelectorAll('.ai-chat__failure')).toHaveLength(1)
+    expect(el.querySelector('.ai-chat__reply')).toBeNull()
     if (how === 'close') chat.end()
     else if (how === 'disconnect') client.die()
     else if (how === 'error') client.fail(new Error('Oops'))
     else chat.stopReply()
     await flush()
     await draw()
-    expect(el.querySelector('.ai-chat__reply')?.textContent).toBe('Answer')
+    expect(el.querySelector('.ai-chat__reply')?.textContent).toBe('Answer.')
     expect(el.querySelectorAll('.ai-chat__failure')).toHaveLength(1)
     expect(el.querySelector('.ai-chat__failure pre')?.textContent).toBe('Exit 1')
     expect(el.querySelectorAll('details.ai-chat__tool')).toHaveLength(2)
@@ -411,7 +499,7 @@ describe('what was said', () => {
 
   test('a live tool above the first visible row collapses without moving what is being read', async () => {
     const { client, el, draw } = await drawn()
-    client.say('Checking')
+    client.say('Checking.')
     client.events.onUpdate({ sessionUpdate: 'plan', entries: [{ content: 'Plan', status: 'pending', priority: 'high' }] })
     await draw()
     const pane = el.querySelector<HTMLElement>('.ai-chat__messages')!

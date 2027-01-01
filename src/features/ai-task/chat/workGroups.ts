@@ -1,11 +1,13 @@
-import { wasStopped, type ChatItem } from './ChatTranscript'
+import { wasFinalReply, wasStopped, type ChatItem } from './ChatTranscript'
 export type Step = Extract<ChatItem, { kind: 'tool' | 'thought' | 'reply' }>
 export type Tool = Extract<ChatItem, { kind: 'tool' }>
 export type Work = { kind: 'work'; items: Step[]; failures: Tool[]; active: boolean }
 
 /** Keep anything that could be a structured answer, including an unfinished Bot block. */
 function aside(text: string): boolean {
-  return text.trim().length > 0 && Array.from(text).length <= 300 &&
+  return Array.from(text).length <= 300 &&
+    /(?:[。．.!?！？：:…][」』）)〉》】”"'’\]]*[ \t]*|\n\s*)$/u.test(text) &&
+    !/^\s*(?:[・•①-⑳㉑-㉟㊱-㊿❶-❿]|[（(]?[0-9０-９]+[）)])/mu.test(text) &&
     !/(?:^|\n)(?: {4}|\t|\s*(?:#|>|[-*+]\s|\d+[.)]\s|[=-]+\s*$))|\||`{3}|~{3}|!\[|<\w+/mu.test(text)
 }
 
@@ -15,7 +17,8 @@ export function withoutPlans(items: readonly ChatItem[]) {
 }
 
 /** Look ahead only within this user's turn. A later tool can turn a short reply into a progress note. */
-export function workGroups(items: readonly ChatItem[], working: boolean, waiting = false) {
+export function workGroups(source: readonly ChatItem[], working: boolean, waiting = false) {
+  const items = source.filter(item => item.kind !== 'reply' || item.text.trim())
   const lastReplies = new Set<number>()
   const notes = new Set<number>()
   let live = working
@@ -24,9 +27,8 @@ export function workGroups(items: readonly ChatItem[], working: boolean, waiting
   let replyAhead = false
   for (let i = items.length - 1; i >= 0; i--) {
     const item = items[i]
-    if (item.kind === 'user') {
-      live = question = workAhead = replyAhead = false
-    } else if (item.kind === 'permission' && item.answer === undefined) question = true
+    if (item.kind === 'user' || wasFinalReply(item)) live = question = workAhead = replyAhead = false
+    if (item.kind === 'permission' && item.answer === undefined) question = true
     else if (item.kind === 'tool' || item.kind === 'thought') workAhead = true
     else if (item.kind === 'reply') {
       if (!replyAhead) lastReplies.add(item.id)
@@ -49,10 +51,10 @@ export function workGroups(items: readonly ChatItem[], working: boolean, waiting
       latest = group
     } else {
       group = undefined
-      if (item.kind === 'user') latest = undefined
+      if (item.kind === 'user' || wasFinalReply(item)) latest = undefined
       rows.push(item)
     }
   }
   if (latest && working && !waiting) latest.active = true
-  return { rows, lastReplies, active: latest?.active === true }
+  return { items, rows, lastReplies, active: latest?.active === true }
 }

@@ -575,7 +575,7 @@ test('new thread questions follow the end without moving a reader further up', a
 test('a thread keeps the answer to a pending question visible and the product outside a trailing fold', async () => {
   const { panel, questions, agent, view } = await workingThread()
   Object.assign(view.app.vault, { adapter: {} })
-  agent.say('Check the result')
+  agent.say('Check the result.')
   agent.events.onUpdate({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Check' } })
   agent.events.onUpdate({ sessionUpdate: 'plan', entries: [{ content: 'Plan draft', status: 'pending', priority: 'high' }] })
   agent.events.onUpdate({ sessionUpdate: 'tool_call', toolCallId: 'write', title: 'Write', kind: 'edit',
@@ -589,12 +589,12 @@ test('a thread keeps the answer to a pending question visible and the product ou
   expect(panel.querySelector('.ai-chat__reply')).toBeNull()
   questions(1)
   await world.pass(50)
-  expect(panel.querySelector('.ai-chat__reply')?.textContent).toBe('Check the result')
+  expect(panel.querySelector('.ai-chat__reply')?.textContent).toBe('Check the result.')
   expect(panel.querySelector('.ai-chat__working')).toBeNull()
   questions(0)
   agent.finish()
   await world.pass(300)
-  expect(panel.querySelector('.ai-chat__reply')?.textContent).toBe('Check the result')
+  expect(panel.querySelector('.ai-chat__reply')?.textContent).toBe('Check the result.')
   expect(panel.querySelector('.ai-chat__items > .ai-chat__products')?.textContent).toContain('Review')
   await view.onClose()
 })

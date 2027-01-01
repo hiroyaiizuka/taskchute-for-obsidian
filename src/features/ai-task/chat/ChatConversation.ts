@@ -2543,6 +2543,7 @@ export class ChatConversation {
 
   private setPhase(phase: ChatPhase): void {
     if (phase.kind !== 'working') delete this.turn.approvedMode
+    if (this.phase_.kind === 'working' && phase.kind !== 'working') this.transcript.markFinalReply()
     this.phase_ = phase
     this.changed()
   }

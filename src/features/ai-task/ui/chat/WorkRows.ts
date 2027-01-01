@@ -1,9 +1,9 @@
 import type { ToolCallContent, ToolKind } from '@agentclientprotocol/sdk'
-import { wasStopped, type ChatToolStatus } from '@/features/ai-task/chat/ChatTranscript'
+import { wasStopped, type ChatItem, type ChatToolStatus } from '@/features/ai-task/chat/ChatTranscript'
 import type { Step, Tool, Work } from '@/features/ai-task/chat/workGroups'
 import { toolTitle } from '@/features/ai-task/chat/chatWording'
 import { t } from '@/i18n'
-import { createIconSpan } from '@/ui/icons'
+import { applyIcon, createIconSpan } from '@/ui/icons'
 import { lineDiff } from './lineDiff'
 
 const TOOL_ICONS: Record<ToolKind, string> = {
@@ -55,7 +55,7 @@ function fileOf(tool: Tool): string {
 
 function title(step: Step, active: boolean): string {
   if (step.kind === 'reply') return step.text
-  if (step.kind === 'thought' || step.toolKind === 'think') return active ? t('aiChat.work.thinking') : t('aiChat.work.thought')
+  if (step.kind === 'thought' || (step.toolKind === 'think' && !step.title.trim())) return active ? t('aiChat.work.thinking') : t('aiChat.work.thought')
   if (step.toolKind === 'read' || step.toolKind === 'edit') {
     const file = fileOf(step)
     if (file) {
@@ -104,6 +104,7 @@ interface Fold {
   el: HTMLElement
   details: HTMLDetailsElement
   summary: HTMLElement
+  icon: HTMLElement
   label: HTMLElement
   list: HTMLElement
 }
@@ -112,11 +113,11 @@ function fold(): Fold {
   const el = createDiv({ cls: 'ai-chat__item' })
   const details = el.createEl('details', { cls: 'ai-chat__work' })
   const summary = details.createEl('summary', { cls: 'ai-chat__fold-summary' })
-  createIconSpan(summary, 'check', 'ai-chat__work-check')
-  const label = summary.createSpan({ cls: 'ai-chat__work-label' })
+  const icon = createIconSpan(summary, 'check', 'ai-chat__work-check')
+  const label = summary.createSpan({ cls: 'ai-chat__work-label', attr: { 'aria-live': 'off' } })
   createIconSpan(summary, 'chevron-right', 'ai-chat__fold-mark')
   const list = details.createDiv({ cls: 'ai-chat__fold-body' })
-  return { el, details, summary, label, list }
+  return { el, details, summary, icon, label, list }
 }
 
 interface Entry { item: Step; el: HTMLElement }
@@ -167,6 +168,12 @@ export class WorkRows {
       if (previous.some(old => old?.details.open)) row.details.open = true
       row.summary.toggleClass('ai-chat__working', group.active)
       const text = label(group)
+      const failed = group.failures.length > 0
+      const icon = failed ? 'triangle-alert' : 'check'
+      if (row.icon.dataset.icon !== icon) applyIcon(row.icon, icon)
+      row.icon.toggleClass('is-failed', failed)
+      if (failed) row.summary.setAttribute('aria-label', t('aiChat.work.withFailure', '{label}, includes a failure', { label: text }))
+      else row.summary.removeAttribute('aria-label')
       if (row.label.textContent !== text) row.label.textContent = text
       arrange(row.list, group.items.map(item => {
         folds.set(item.id, row)
@@ -189,15 +196,41 @@ export class WorkRows {
   }
 }
 
-/** Reading an expanded step takes priority over following a growing answer. */
-export function readingWork(pane: HTMLElement): boolean {
-  const opened = pane.querySelectorAll('.ai-chat__work[open], .ai-chat__failure[open]')
-  if (!opened.length) return false
-  const viewport = pane.getBoundingClientRect()
-  return Array.from(opened).some(el => {
-    const rect = el.getBoundingClientRect()
-    return rect.bottom > viewport.top && rect.top < viewport.bottom
-  })
+/** An open fold pauses following until a send or a new question needs attention. */
+export class WorkReading {
+  private readonly resumed = new WeakSet<Element>()
+  private question?: ChatItem | true
+  private readonly selector = '.ai-chat__work[open], .ai-chat__failure[open]'
+
+  constructor(private readonly pane: HTMLElement) {
+    pane.addEventListener('toggle', event => {
+      const el = event.target as HTMLDetailsElement
+      if (!el.open) this.resumed.delete(el)
+    }, true)
+  }
+
+  resume(): void {
+    this.pane.querySelectorAll(this.selector).forEach(el => this.resumed.add(el))
+  }
+
+  newQuestion(items: readonly ChatItem[], waiting = false): boolean {
+    const question = items.find(item => item.kind === 'permission' && item.answer === undefined) ?? (waiting || undefined)
+    const arrived = !!question && question !== this.question
+    this.question = question
+    if (arrived) this.resume()
+    return arrived
+  }
+
+  paused(): boolean {
+    const opened = this.pane.querySelectorAll(this.selector)
+    if (!opened.length) return false
+    const viewport = this.pane.getBoundingClientRect()
+    return Array.from(opened).some(el => {
+      if (this.resumed.has(el)) return false
+      const rect = el.getBoundingClientRect()
+      return rect.bottom > viewport.top && rect.top < viewport.bottom
+    })
+  }
 }
 
 /** Keep the first visible row at its old offset, even in browsers without scroll anchoring. */

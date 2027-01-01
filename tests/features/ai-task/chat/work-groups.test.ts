@@ -1,7 +1,7 @@
 import type { ChatItem, NewChatItem } from '@/features/ai-task/chat/ChatTranscript'
 import { workGroups } from '@/features/ai-task/chat/workGroups'
 
-const reply = { kind: 'reply', text: 'Checking' } as const
+const reply = { kind: 'reply', text: 'Checking.' } as const
 const tool = { kind: 'tool', title: 'Read', callId: 'x', toolKind: 'read', content: [], status: 'completed' } as const
 const permission = { kind: 'permission', title: 'Allow?', content: [], options: [] } as const
 const alphabet: NewChatItem[] = [
@@ -21,6 +21,14 @@ test('work stays together without swallowing the answer or the question it expla
   expect(rowsOf([reply, tool, { ...permission, answer: 'yes' }, reply]).map(r => r.kind)).toEqual(['work', 'permission', 'reply'])
   expect(rowsOf([reply, reply, tool, reply], true).map(r => r.kind)).toEqual(['work', 'reply'])
   expect(rowsOf([reply, reply], true).map(r => r.kind)).toEqual(['reply', 'reply'])
+})
+
+test.each(['・項目。', '①項目。', '②項目。', '1）項目。', '（1）項目。', '• 項目。', '理由は会場の'])('preserves lists and fragments: %s', text => {
+  expect(rowsOf([{ ...reply, text }, tool, reply], true)[0].kind).toBe('reply')
+})
+
+test.each(['「確認します。」', 'Checking…', 'Checking:\n', 'Checking\n'])('folds a finished aside: %s', text => {
+  expect(rowsOf([{ ...reply, text }, tool, reply], true)[0].kind).toBe('work')
 })
 
 test.each(['# Heading', 'Heading\n===', '* item', '2. list', '| a | b |', '~~~code', '```taskchute-note', '![[pic]]', '![alt](img)', '<img src="img">', 'a'.repeat(301)])('keeps formatted or long text: %#', text => {

@@ -61,6 +61,11 @@ export type NewChatItem = WithoutId<ChatItem>
 const stopped = new WeakSet<ChatItem>()
 export const wasStopped = (item: ChatItem): boolean => stopped.has(item)
 
+// A background update can arrive without another user message. Only the live view
+// knows where the previous answer finished.
+const finalReplies = new WeakSet<ChatItem>()
+export const wasFinalReply = (item: ChatItem): boolean => finalReplies.has(item)
+
 export class ChatTranscript {
   private list: ChatItem[] = []
   private nextId = 1
@@ -77,6 +82,17 @@ export class ChatTranscript {
   /** A new array after each change; an item that did not change stays the same object. */
   get items(): readonly ChatItem[] {
     return this.list
+  }
+
+  markFinalReply(): void {
+    for (let i = this.list.length - 1; i >= 0; i--) {
+      const item = this.list[i]
+      if (item.kind === 'user') break
+      if (item.kind === 'reply' && item.text.trim()) {
+        finalReplies.add(item)
+        break
+      }
+    }
   }
 
   /** An empty one whose items are none of those of this one. */

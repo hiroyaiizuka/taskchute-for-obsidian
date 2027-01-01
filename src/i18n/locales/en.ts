@@ -1981,6 +1981,7 @@ export const en = {
     copied: "Copied",
     showAll: "Show all",
     work: {
+      withFailure: "{label}, includes a failure",
       one: "1 step",
       many: "{count} steps",
       thought: "Thoughts",

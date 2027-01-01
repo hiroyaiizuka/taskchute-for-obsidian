@@ -13761,6 +13761,10 @@ details.ai-chat__failure > summary {
   text-overflow: ellipsis;
 }
 
+.ai-chat__work-check.is-failed {
+  color: var(--color-orange);
+}
+
 .ai-chat__working .ai-chat__work-check {
   display: none;
 }

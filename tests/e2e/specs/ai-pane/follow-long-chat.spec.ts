@@ -75,7 +75,13 @@ test.describe("Read a long chat while the AI writes", () => {
 
     // A message that waits lets the reply come when the test wants it.
     const input = page.locator(".ai-chat__input")
+    const fiveLines = "one\ntwo\nthree\nfour\nfive"
+    await input.fill(fiveLines)
+    await settledAt(page)
+    await expect.poll(() => belowTheScreen(page)).toBeLessThan(2)
     await input.fill("Add them up")
+    await settledAt(page)
+    await expect.poll(() => belowTheScreen(page)).toBeLessThan(2)
     await input.press("Enter")
     await expect(replies(page).last()).toHaveText("Adding up.", { timeout: 20_000 })
     await input.fill("Go on")
@@ -85,6 +91,10 @@ test.describe("Read a long chat while the AI writes", () => {
     await expect.poll(() => belowTheScreen(page)).toBeLessThan(2)
 
     const readAt = await scrollTo(page, 0.5)
+    await input.fill(fiveLines)
+    expect(await settledAt(page)).toBe(readAt)
+    await input.fill("")
+    expect(await settledAt(page)).toBe(readAt)
     await goOn.click()
     await expect(replies(page).last()).toContainText("While reading, line 40.")
     const allow = page.locator(".ai-chat__card").getByRole("button", { name: "Allow", exact: true })
