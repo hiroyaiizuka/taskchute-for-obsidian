@@ -126,16 +126,21 @@ for (const { width, height, layout, shown } of [
       })
       expect(spot.blank).toBe(true)
       const points: Array<{ x: number; y: number }> = [spot]
+      const offer = empty.locator(".taskchute-project-placeholder")
       if (width >= 800) {
-        const offer = empty.locator(".taskchute-project-placeholder")
         await expect(offer).toHaveCSS("opacity", "0")
-        const box = await offer.boundingBox()
-        if (!box) throw new Error("Expected space for Set project")
-        points.push({ x: box.x + box.width / 2, y: box.y + box.height / 2 })
+        // Measure the space reserved for the hidden offer.
+        const center = await offer.evaluate((el) => {
+          const box = el.getBoundingClientRect()
+          if (!box.width || !box.height) throw new Error("Expected space for Set project")
+          return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+        })
+        points.push(center)
       }
       for (const point of points) {
         await tap(point)
         await page.waitForTimeout(500)
+        await expect(offer).toBeHidden()
         await expect(page.locator(".modal, .menu, .taskchute-project-picker")).toHaveCount(0)
         expect(await activeFile()).toBe(before)
       }

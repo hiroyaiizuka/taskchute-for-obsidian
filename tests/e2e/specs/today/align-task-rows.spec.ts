@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
-import { enableAiTasks, showBoard, writeFakeClaude } from "../../helpers/aiTask"
+import { enableAiTasks, rowState, showBoard, writeFakeClaude } from "../../helpers/aiTask"
 import { misaligned, mixedDayRow, openMixedDay, readRows, setEstimates, setListWidth, useFinger, type RowReading } from "../../helpers/taskRows"
 
 // LEV-694: each row used to place its clock, estimate and project by
@@ -132,7 +132,10 @@ async function expectIdleClock(page: Page, mouse: boolean): Promise<void> {
     const input = page.locator(".taskchute-time-popup-input")
     await expect(input).toHaveValue("")
     await input.fill("08:15")
-    await page.locator(".taskchute-time-popup-btn-cancel").click()
+    await input.press("Escape")
+    await expect(input).toHaveCount(0)
+    expect(await rowState(idle)).toBe("idle")
+    await expect(start).toHaveText("--:--")
     await page.mouse.move(2, 2)
     await expect(clock).toHaveCSS("opacity", "0")
   }

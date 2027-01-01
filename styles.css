@@ -4790,11 +4790,11 @@ body.is-phone .taskchute-modal .modal-button-container {
   }
 }
 
-/* Keep the invisible offer inert unless a mouse can reveal it. */
+/* A tap can leave the row hovered. Reserve the space without revealing the offer. */
 @media (hover: none) and (any-hover: none) {
   @container taskchute-list (800px <= width <= 900px) {
     .task-item .taskchute-project-placeholder {
-      pointer-events: none;
+      visibility: hidden;
     }
   }
 }
