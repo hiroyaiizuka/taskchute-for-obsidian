@@ -5,7 +5,22 @@ import { timeAgo } from '@/features/ai-task/ui/chat/ChatList'
 import type { ChatView } from '@/features/ai-task/ui/chat/ChatView'
 
 type Chat = Pick<ChatView, 'botChats' | 'botHistoryCount' | 'openBotChat' | 'closeBotChat' | 'pastBotChats' | 'choosePast'>
-const expanded = new WeakSet<Chat>()
+const expanded = new WeakMap<Chat, { el: HTMLElement; signature?: string }>()
+
+/** Keep a reader's place even when the Bot view rebuilds its whole left column. */
+export function redrawBotList(el: HTMLElement, draw: () => void): void {
+  const top = el.scrollTop
+  const history = el.querySelector<HTMLElement>('.bot-view__history')
+  const offset = history?.scrollTop
+  const focused = el.querySelector<HTMLElement>('.bot-view__history :focus, .bot-view__all-chats:focus')
+  draw()
+  if (history && offset !== undefined) history.scrollTop = offset
+  el.scrollTop = top
+  if (focused) {
+    const target = focused.hasClass('bot-view__all-chats') ? el.querySelector<HTMLElement>('.bot-view__all-chats') : focused
+    if (target && el.contains(target)) target.focus({ preventScroll: true })
+  }
+}
 
 export function drawBotChats(row: HTMLElement, chat: Chat, folded: boolean, toggle: () => void): void {
   const chats = chat.botChats()
@@ -37,7 +52,7 @@ export function drawBotChats(row: HTMLElement, chat: Chat, folded: boolean, togg
 function drawHistory(list: HTMLElement, chat: Chat): void {
   const button = textButton(list, '', () => {
     if (expanded.has(chat)) expanded.delete(chat)
-    else expanded.add(chat)
+    else expanded.set(chat, { el: list.createDiv({ cls: 'bot-view__history' }) })
     draw()
   }, 'bot-view__all-chats')
   const label = (count: number) => {
@@ -48,19 +63,32 @@ function drawHistory(list: HTMLElement, chat: Chat): void {
   const draw = () => {
     list.querySelector('.bot-view__history')?.remove()
     label(chat.botHistoryCount())
-    if (!expanded.has(chat)) return
-    const history = list.createDiv({ cls: 'bot-view__history' })
+    const cached = expanded.get(chat)
+    if (!cached) return
+    const history = cached.el
+    list.appendChild(history)
     void chat.pastBotChats().then(rows => {
       if (!rows || !list.contains(history)) return
       label(rows.length)
+      const signature = JSON.stringify([rows.length, rows.slice(0, 10).map(({ id, title, item }) => [id, title, item.updatedAt])])
+      if (cached.signature === signature) return
+      cached.signature = signature
+      const offset = history.scrollTop
+      const focus = history.querySelector<HTMLElement>(':focus')?.dataset.chat
+      history.empty()
       for (const { id, title, item } of rows.slice(0, 10)) {
         const open = textButton(history, '', () => chat.openBotChat(id), 'bot-view__history-chat')
+        open.dataset.chat = id
         open.title = title
         open.createSpan({ cls: 'bot-view__name', text: title })
         open.createSpan({ cls: 'bot-view__time', text: timeAgo(item.updatedAt) })
       }
       if (rows.length > 10) textButton(history, t('aiChat.seeAllChats', 'See all'), () => void chat.choosePast(), 'bot-view__history-more')
-    }).catch(() => history.setText(t('aiChat.unsent.readFailed')))
+      history.scrollTop = offset
+      if (focus) Array.from(history.querySelectorAll('button')).find(row => row.dataset.chat === focus)?.focus({ preventScroll: true })
+    }).catch(() => {
+      if (list.contains(history) && !cached.signature) history.setText(t('aiChat.unsent.readFailed'))
+    })
   }
   draw()
 }
