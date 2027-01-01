@@ -1,4 +1,4 @@
-import { TFile, TFolder, type TAbstractFile } from 'obsidian'
+import { Component, MarkdownRenderer, TFile, TFolder, type TAbstractFile } from 'obsidian'
 import { t } from '@/i18n'
 import type { TaskChutePlugin, TaskChutePluginLike } from '@/types'
 import { showConfirmModal } from '@/ui/modals/ConfirmModal'
@@ -13,6 +13,7 @@ import { ConversationStore, type ConversationResult } from '@/features/ai-task/c
 import type { ConversationDraft, ConversationRecord, ConversationTarget } from '@/features/ai-task/chat/ConversationRecord'
 import { ChatMentionMenu } from '@/features/ai-task/ui/chat/ChatMentionMenu'
 import { textButton } from '@/features/ai-task/ui/chat/chatDom'
+import { removeMarks, safeMarkdown } from '@/features/ai-task/ui/chat/safeMarkdown'
 import { signInCard, setupCard } from '@/features/ai-task/ui/chat/ChatCards'
 import { links, projectLinks, type Link } from './projectLinks'
 
@@ -166,7 +167,11 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
         const run = manager?.getRun(old.id)
         const items = run?.origin?.role === 'coordinator' && run.host === old.host && run.origin.project === old.path
           ? manager?.getConversation(old.id)?.items : undefined
-        void (items?.length ? Promise.resolve(items) : historyFor(old.sessionId, old.host)).then(history => {
+        const matches = manager?.getChatThreads()?.list().filter(thread => thread.id === old.id)
+        const thread = matches?.length === 1 ? matches[0] : undefined
+        const session = old.sessionId ?? (thread?.role === 'coordinator' && thread.project === old.path &&
+          thread.host === old.host && !thread.bot && !thread.task && !thread.goal ? thread.sessionId : undefined)
+        void (items?.length ? Promise.resolve(items) : historyFor(session, old.host)).then(history => {
           for (const item of history) if (item.kind === 'user' || item.kind === 'reply') transcript.createEl('pre', { text: item.text })
         })
       }, { once: true })
@@ -189,6 +194,10 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
       }
       const next = choose(before, fresh ? ai : undefined)
       if (!next) return fail()
+      if (fresh && chat?.phase.kind === 'working' && manager?.getConversation(before.id) === chat) {
+        const run = manager.getRun(before.id)
+        if (run?.origin?.role === 'coordinator' && run.origin.project === before.path && run.host === before.host) manager.stopRun(before.id)
+      }
       refresh(next.id)
       for (const notify of windows) if (notify !== refresh) notify(next.id)
     }
@@ -234,6 +243,9 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
   }
   function drawRows() {
     rows.querySelectorAll('.ai-chat__item').forEach(el => el.remove())
+    if (chat?.phase.kind === 'working' && warning.textContent === t('aiChat.unsent.projectOnHold')) warning.empty()
+    if (!send.disabled && chat?.phase.kind !== 'working' && view?.rows.some(row => row.state === 'unconfirmed') &&
+        view.rows.some(row => row.state === 'waiting')) warning.textContent = t('aiChat.unsent.projectOnHold')
     for (const row of view?.rows ?? []) {
       const el = rows.createDiv({ cls: 'ai-chat__item' })
       el.createDiv({ text: row.text, cls: 'ai-chat__user-text' })
@@ -325,7 +337,7 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     if (!ready(rowId)) return
     if (!target) return fail(t('aiChat.unsent.destinationUnknown'))
     if (view.rows.some(r => r.state === 'unconfirmed' && r.id !== rowId)) {
-      warning.textContent = t('aiChat.unsent.onHold')
+      warning.textContent = t('aiChat.unsent.projectOnHold')
       return
     }
     let next: ChatConversation | undefined
@@ -375,18 +387,61 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
       })
       choice.disabled = send.disabled
     }
+    return card
   }
   let busy: { chat: ChatConversation; kind: string } | undefined
+  const drawn: { item: ChatItem; el?: HTMLElement; chat?: ChatConversation; owner?: Component; rendering?: Component }[] = []
+  const nearEnd = () => messages.scrollHeight - messages.clientHeight - messages.scrollTop < 48
+  function trim(keep: number) {
+    for (const row of drawn.splice(keep)) {
+      row.rendering?.unload()
+      row.owner?.unload()
+      row.el?.remove()
+    }
+  }
   function draw() {
     if (!mounted()) return
-    const follow = messages.scrollHeight - messages.clientHeight - messages.scrollTop < 48
-    log.empty()
-    for (const item of chat?.items.length ? chat.items : past) {
-      if (item.kind === 'permission' && chat) permission(chat, item)
-      if (item.kind === 'user' || item.kind === 'reply' || item.kind === 'notice') {
-        const el = log.createDiv({ cls: 'ai-chat__item', attr: { 'data-kind': item.kind } })
-        el.createDiv({ cls: item.kind === 'user' ? 'ai-chat__user-text' : 'ai-chat__reply', text: item.text })
+    const follow = nearEnd()
+    const items = (chat?.items.length ? chat.items : past).filter(item =>
+      item.kind === 'user' || item.kind === 'reply' || item.kind === 'notice' || item.kind === 'permission')
+    let keep = 0
+    while (drawn[keep] && drawn[keep].item === items[keep] && (items[keep].kind !== 'permission' || !drawn[keep].el)) keep++
+    const before = drawn[keep]
+    const update = items[keep]
+    const streaming = chat && before?.chat === chat && before.item.kind === 'reply' &&
+      update?.kind === 'reply' && before.item.id === update.id
+    trim(streaming ? keep + 1 : keep)
+    for (let i = keep; i < items.length; i++) {
+      const item = items[i]
+      if (item.kind === 'permission') {
+        drawn.push({ item, el: chat && permission(chat, item) })
+        continue
       }
+      const el = drawn[i]?.el ?? log.createDiv({ cls: 'ai-chat__item', attr: { 'data-kind': item.kind } })
+      drawn[i] ??= { item, el, chat }
+      if (item.kind !== 'reply') {
+        el.createDiv({ cls: item.kind === 'user' ? 'ai-chat__user-text' : 'ai-chat__reply', text: item.text })
+        continue
+      }
+      const row = drawn[i]
+      row.item = item
+      row.rendering?.unload()
+      const owner = new Component()
+      row.rendering = owner
+      owner.load()
+      const next = createDiv({ cls: 'ai-chat__reply markdown-rendered' })
+      void MarkdownRenderer.render(app, safeMarkdown(item.text), next, '', owner).catch(() => {
+        next.textContent = item.text
+      }).then(() => {
+        if (!mounted() || !log.contains(el) || row.rendering !== owner) return
+        const stick = nearEnd()
+        removeMarks(next)
+        row.owner?.unload()
+        row.owner = owner
+        row.rendering = undefined
+        el.replaceChildren(next)
+        if (stick) messages.scrollTop = messages.scrollHeight
+      })
     }
     if (busy && busy.chat === chat && busy.kind === chat?.phase.kind) {
       if (follow) messages.scrollTop = messages.scrollHeight
@@ -411,7 +466,8 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
       if (phase.kind === 'signIn') signInCard(status, chat, phase, { openSetup })
       if (phase.kind === 'setup') setupCard(status, chat, phase, { openSetup })
       if (phase.kind === 'interrupted') {
-        status.createDiv({ text: t('aiChat.unsent.resumeFailed') })
+        status.createDiv({ text: t(row ? 'aiChat.unsent.resumeFailed' : view?.rows.some(r => r.state === 'unconfirmed')
+          ? 'aiChat.unsent.interruptedDelivery' : 'aiChat.interrupted.cause') })
         if (link && !send.disabled && threads().length) offerChoice(status, link)
       }
       if (phase.kind === 'idle' && row && view && ready(row)) void deliver(chat, row, store.prepare(view, row, images.has(row)))
@@ -499,5 +555,5 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
   const unsubscribe = store.onReceipt(id => { if (id === link?.id) refresh(id) })
   off = chat?.onChange(draw)
   draw()
-  return { containerEl, dispose() { windows.delete(refresh); unsubscribe(); off?.(); store.close() } }
+  return { containerEl, dispose() { windows.delete(refresh); unsubscribe(); off?.(); trim(0); store.close() } }
 }

@@ -797,11 +797,11 @@ describe('AiTaskRuntimeLease', () => {
     expect(acquireRetainedAiTaskManager(app, deps(), runtimeWindow(win))).toBeUndefined()
   })
 
-  test('at plugin start, a retained runtime with an older runtime API is let go', () => {
+  test.each([...new Set([10, AI_TASK_MANAGER_API_VERSION - 1])])('at plugin start, retire incompatible API %i', version => {
     const win = new FakeRuntimeWindow()
     const app = {}
     const old = makeManager()
-    old.runtimeApiVersion = AI_TASK_MANAGER_API_VERSION - 1
+    old.runtimeApiVersion = version
 
     retainAiTaskManager(app, manager(old), runtimeWindow(win))
 

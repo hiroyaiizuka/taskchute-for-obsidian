@@ -251,7 +251,11 @@ export class BotView extends ItemView {
     }
     const path = typeof target === 'string' ? target : target.path
     const row = this.prepareProjectConversation && typeof target !== 'string' && !options ? target : null
-    if (row && this.app.vault.getFileByPath(path) !== row) return
+    if (row || options) {
+      const file = this.app.vault.getFileByPath(path)
+      if (!file || (typeof target !== 'string' && target !== file) ||
+          !listOpenProjects(this.app, this.plugin.pathManager).includes(file)) return
+    }
     if (row && this.projectRow && row !== this.projectRow) this.built = ''
     this.projectRow = row
     const current = this.projectPath === path ? this.project : null
@@ -583,8 +587,7 @@ export class BotView extends ItemView {
   // --- the right side ---
 
   private isOpenProject(file: TFile): boolean {
-    return file.path === this.projectPath && this.app.vault.getFileByPath(file.path) === file &&
-      listOpenProjects(this.app, this.plugin.pathManager).includes(file)
+    return file.path === this.projectPath && this.app.vault.getFileByPath(file.path) === file
   }
 
   private conversationHosts(): string {

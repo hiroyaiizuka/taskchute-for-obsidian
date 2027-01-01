@@ -5,11 +5,33 @@ import { ConversationStore } from '@/features/ai-task/chat/ConversationStore'
 const key = 'taskchute-plus.project-chat-ids'
 export interface Link { path: string; subjectId: string; id: string; host: 'claude' | 'codex'; sessionId?: string; deleted?: true }
 
+const pending = new WeakMap<App['vault'], Link[]>()
+type Rename = { from: string; to: string }
+const lastRenames = new WeakMap<App['vault'], Map<string, Rename>>()
+
+function merge(all: Link[], changes: Link[]) {
+  const ids = new Set(changes.map(item => item.id))
+  return [...all.filter(item => !ids.has(item.id)), ...changes.map(item => ({ ...item }))]
+}
+
 export function links(app: App): Link[] {
-  const stored: unknown = app.loadLocalStorage(key)
-  if (stored == null) return []
+  const stored: unknown = app.loadLocalStorage(key) ?? []
   if (!Array.isArray(stored)) throw new Error('Unreadable project chat index')
-  return stored as Link[]
+  const changes = pending.get(app.vault)
+  return changes ? merge(stored as Link[], changes) : stored as Link[]
+}
+
+function write(app: App, all: Link[]) {
+  app.saveLocalStorage(key, all)
+  const changes = pending.get(app.vault)
+  if (!changes) return
+  pending.delete(app.vault)
+  try {
+    if (JSON.stringify(links(app)) !== JSON.stringify(all)) throw new Error('Project chat index was not saved')
+  } catch (error) {
+    pending.set(app.vault, changes)
+    throw error
+  }
 }
 
 function unindexed(app: App, all: Link[]) {
@@ -31,18 +53,35 @@ function unindexed(app: App, all: Link[]) {
 
 export function moveConversation(app: App, from: string, to?: string, manager?: TaskChutePluginLike['aiTaskManager']) {
   const all = links(app)
-  const moved = all.concat(unindexed(app, all)).filter(link =>
-    (to || !link.deleted) && (link.path === from || link.path.startsWith(from + '/')))
+  const known = all.concat(unindexed(app, all))
+  const matches = (link: Link, path: string) => link.path === path || link.path.startsWith(path + '/')
+  const moved = known.filter(link => (to || !link.deleted) && matches(link, from))
+  const history = lastRenames.get(app.vault) ?? new Map<string, Rename>()
+  const displaced = known.filter(link => {
+    if (!to || link.deleted || !matches(link, to) || moved.includes(link)) return false
+    const previous = history.get(link.id)
+    const source = from + link.path.slice(to.length)
+    return previous?.from !== source || previous.to !== link.path || moved.some(item => item.path === source)
+  })
+  if (!moved.length && !displaced.length) return
+  lastRenames.set(app.vault, history)
+  for (const link of displaced) link.deleted = true
   for (const link of moved) {
-    if (to) link.path = to + link.path.slice(from.length)
-    else {
+    if (to) {
+      const path = to + link.path.slice(from.length)
+      history.set(link.id, { from: link.path, to: path })
+      link.path = path
+    } else {
       link.deleted = true
       const run = manager?.getRun(link.id)
       if (run?.origin?.role !== 'coordinator' || run.origin.project !== link.path || run.host !== link.host) continue
       manager?.stopRun(link.id)
     }
   }
-  if (moved.length) app.saveLocalStorage(key, [...all.filter(item => !moved.includes(item)), ...moved])
+  const changes = [...displaced, ...moved]
+  for (const link of changes) if (link.deleted) history.delete(link.id)
+  pending.set(app.vault, merge(pending.get(app.vault) ?? [], changes))
+  write(app, merge(all, changes))
 }
 
 export function projectLinks(app: App, path: string) {
@@ -55,7 +94,7 @@ export function projectLinks(app: App, path: string) {
       if (active?.id !== (before?.deleted ? undefined : before?.id)) return false
       if (before?.deleted && previous()[0]?.id !== before.id) return false
       if (active && archive) active.deleted = true
-      app.saveLocalStorage(key, [...all.filter(item => item.id !== next.id && (item.deleted || item.id !== active?.id)), next])
+      write(app, [...all.filter(item => item.id !== next.id && (item.deleted || item.id !== active?.id)), next])
       return JSON.stringify(lookup(next.path)) === JSON.stringify(next)
     } catch { return false }
   }
