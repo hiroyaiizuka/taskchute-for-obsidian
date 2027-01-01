@@ -40,6 +40,26 @@ export class ChatCommandStore {
     return key ? this.load()?.[key] : undefined
   }
 
+  /** Latest saved commands for this AI and working folder, across conversations. */
+  readLatest({ host, cwd }: Pick<Scope, 'host' | 'cwd'>): readonly AvailableCommand[] | undefined {
+    if (!cwd) return undefined
+    const saved = this.load()
+    if (!saved) return undefined
+    const entries = Object.entries(saved)
+    for (let index = entries.length - 1; index >= 0; index -= 1) {
+      const [rawKey, commands] = entries[index]
+      try {
+        const parsed: unknown = JSON.parse(rawKey)
+        if (Array.isArray(parsed) && parsed[0] === host && parsed[1] === cwd) {
+          return commands
+        }
+      } catch {
+        continue
+      }
+    }
+    return undefined
+  }
+
   save(scope: Scope, commands: readonly AvailableCommand[]): void {
     const key = keyOf(scope)
     if (!key) return

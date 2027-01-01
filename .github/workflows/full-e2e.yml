@@ -1,5 +1,5 @@
-name: Before and after shots of the chats
-# Draws made-up chats in the commit named below and in the one before it. Lives on verify/320-full only.
+name: Full desktop suite on Linux Obsidian
+# Runs every spec of tests/e2e once against the commit named below. Lives on verify/320-full only.
 on:
   push:
     branches: [verify/320-full]
@@ -10,19 +10,18 @@ concurrency:
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: bc86db184c51585095b87ed56fc6cf2133a7b34f
+  PRODUCT_SHA: f17187911b6a397d191c7003fcdab6853498ab6e
 jobs:
   full:
-    name: shots-${{ matrix.side }}
+    name: full-${{ matrix.part }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        side: [after]
+        part: [1, 2, 3, 4, 5, 6]
     env:
-      SIDE: ${{ matrix.side }}
-      BEFORE_SHA: d6abe3dd0ecd0dbad6584faa68b01776b6c56f53
+      PART: ${{ matrix.part }}
       TZ: Asia/Tokyo
     steps:
       - uses: actions/checkout@v7
@@ -49,136 +48,41 @@ jobs:
           unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
           node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
           npm ci --no-fund --no-audit --ignore-scripts
-          [[ "$SIDE" == after ]] || git checkout "$BEFORE_SHA" -- src styles.css tests package.json package-lock.json
           npm run build
           export TASKCHUTE_E2E_SKIP_BUILD=1
           sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
-          cat > tests/e2e/specs/bots/shots848.spec.ts <<'SPEC'
-          // LEV-848 の撮影。コミットしない。流す時だけ tests/e2e/specs/bots/shots848.spec.ts へ写し、
-          //   npm run test:e2e -- specs/bots/shots848.spec.ts
-          // を打つ。画像は e2e-results/output/ の下。時計は12時に合わせて進め、予定は本物の BotRunner が時刻で始める。
-          import fs from "node:fs"
-          import path from "node:path"
-          import type { Locator, Page, TestInfo } from "@playwright/test"
-          import { expect, test } from "../../fixtures"
-          import { PLUGIN_ID, enableAiTasks, openTaskChute } from "../../helpers/aiTask"
-          import { botView, makeBot } from "../../helpers/bots"
-          import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
-          import { NoonClock } from "../../helpers/noonClock"
-
-          test.use({ isolatedHome: true, language: "ja" })
-
-          const NAME = "終わったタスクの片付け"
-          const OTHER = "朝の資料集め"
-          const SAID = "2件を閉じました。1件は迷ったので、そのままにしています。"
-
-          type Bots = {
-            store: {
-              bots: { id: string; jobs: { id: string; name: string }[] }[]
-              addJob: (bot: unknown, job: unknown) => Promise<unknown>
-            }
-            runner: { isTicking: boolean }
-          }
-
-          const section = (page: Page, name: string) => botView(page).locator(`[data-section="${name}"]`)
-          const row = (page: Page, name: string) => section(page, "schedule").locator(".bot-row", { hasText: name })
-
-          async function theme(page: Page, name: "dark" | "light"): Promise<void> {
-            await page.evaluate((wanted) => {
-              ;(window.app as unknown as { changeTheme: (theme: string) => void }).changeTheme(wanted === "dark" ? "obsidian" : "moonstone")
-            }, name)
-            await expect(page.locator("body")).toHaveClass(new RegExp(`theme-${name}`))
-          }
-
-          /** 左の一覧：ホーム、開いている会話、履歴。 */
-          const chats = (page: Page) => botView(page).locator(".bot-view__chats")
-          const open = (page: Page) => chats(page).locator(".bot-view__chat-line", { hasText: NAME })
-          const history = (page: Page) => chats(page).locator(".bot-view__all-chats")
-          const past = (page: Page) => chats(page).locator(".bot-view__history-chat", { hasText: NAME })
-
-          /** 「キャンセル」の、計算後の色。色の変化の途中ではなく、落ち着いた後を読む。 */
-          async function coloursOf(button: Locator): Promise<{ background: string; text: string }> {
-            return button.evaluate(async (el) => {
-              await Promise.all(el.getAnimations().map((animation) => animation.finished.catch(() => undefined)))
-              const { backgroundColor, color } = el.ownerDocument.defaultView!.getComputedStyle(el)
-              return { background: backgroundColor, text: color }
-            })
-          }
-
-          const shooter = (page: Page, testInfo: TestInfo) => async (name: string): Promise<void> => {
-            for (const color of ["dark", "light"] as const) {
-              await theme(page, color)
-              await page.screenshot({ path: testInfo.outputPath(`${name}-${color}.png`), animations: "disabled" })
-            }
-          }
-
-          /** 12時の司令塔に Bot が1つ。時計は `look` と `comeTo` で進む（分は12時から）。 */
-          async function setUp(page: Page, home: string) {
-            const clock = new NoonClock()
-            await clock.set(page)
-            const agent = writeFakeAgent(home, {
-              readable: true,
-              turns: [[{ waitMs: 15_000 }, { ask: "タスク「資料の要約」を閉じる" }, { waitMs: 2_000 }, reply(SAID)]],
-            })
-            await enableAiTasks(page, agent.cli)
-            await makeBot(page)
-            // 開くと、いつも最初にホームチャットが出る。
-            await expect(chats(page).locator(".bot-view__home")).toHaveAttribute("aria-current", "true")
-            await expect(botView(page).locator(".ai-chat__input")).toBeVisible()
-            await section(page, "runs").locator(".bot-section__fold").click()
-            const look = async (minutes: number): Promise<void> => {
-              await clock.set(page, { minutes })
-              await page.evaluate(async (id) => {
-                const { runner } = (window.app.plugins.plugins[id] as { bots: Bots }).bots
-                const pause = () => new Promise((resolve) => setTimeout(resolve, 50))
-                while (runner.isTicking) await pause()
-                window.dispatchEvent(new Event("focus"))
-                await pause()
-                while (runner.isTicking) await pause()
-              }, PLUGIN_ID)
-            }
-            return {
-              agent,
-              look,
-              /** その時刻が来る。長く見ていなかった後は1分近く待ってから始めるので、2分前に一度見る。 */
-              comeTo: async (minutes: number): Promise<void> => {
-                await look(minutes - 2)
-                await look(minutes)
-              },
-            }
-          }
-
-          async function addJob(page: Page, job: { name: string; prompt: string; times: string[]; aiHost: string; aiPermission: string }): Promise<void> {
-            await page.evaluate(async ({ id, job: added }) => {
-              const { store } = (window.app.plugins.plugins[id] as { bots: Bots }).bots
-              await store.addJob(store.bots[0], { ...added, on: true, days: [0, 1, 2, 3, 4, 5, 6], kind: "ai-task" })
-            }, { id: PLUGIN_ID, job })
-          }
-
-          test("the form before", async ({ obsidian, home }, testInfo) => {
-            test.setTimeout(150_000)
-            const { page } = obsidian
-            const shot = shooter(page, testInfo)
-            await setUp(page, home!)
-            await shot("00-list-before")
-            await section(page, "schedule").locator(".bot-schedule__add").click()
-            await expect(page.locator(".bot-job-modal")).toBeVisible()
-            await shot("00-form-before")
-          })
-          SPEC
-          true
+          grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
           mkdir -p proof
-          [[ "$SIDE" == after ]] || export TC_BEFORE=1
+          npm run test:e2e -- --list > proof/all.txt
+          npm run test:e2e -- --list --shard="$PART/6" > proof/list.txt
+          tail -n 1 proof/all.txt
+          tail -n 1 proof/list.txt
+          grep -Eq '^Total: [1-9][0-9]* tests? in ' proof/list.txt
+          export PLAYWRIGHT_JSON_OUTPUT_NAME="$PWD/proof/results.json"
           code=0
-          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- tests/e2e/specs/bots/shots848.spec.ts --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
-          find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
-            d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
-          done || true
+          xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:e2e -- --shard="$PART/6" --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
+          mkdir -p proof/screens
+          find e2e-results/output -type f -name '*markdown.png' -exec cp {} proof/screens/ \; || true
+          if [ "$code" != 0 ]; then
+            mkdir -p proof/failed
+            cp -R e2e-results/output proof/failed/ || true
+            # What Obsidian had on disk once it had closed: whether a switch made in the failed test was saved.
+            (cd e2e-results/output && find . -type f \( -path '*/.obsidian/plugins/taskchute-plus/data.json' -o -path '*/.obsidian/community-plugins.json' \) -print0) |
+              while IFS= read -r -d '' file; do
+                root=${file#./}
+                root=${root%%/*}
+                [ -e "e2e-results/output/$root/error-context.md" ] || continue
+                mkdir -p "proof/saved-settings/$(dirname "$file")"
+                cp "e2e-results/output/$file" "proof/saved-settings/$file"
+                echo "SAVED $file $(tr -d '\n' < "e2e-results/output/$file" | cut -c1-2000)"
+              done || true
+            find proof/failed -type d \( -name run -o -name home \) -prune -exec rm -rf {} +
+          fi
           exit "$code"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: shots-${{ matrix.side }}
+          name: full-${{ matrix.part }}
           path: proof/
           retention-days: 14
           if-no-files-found: error
