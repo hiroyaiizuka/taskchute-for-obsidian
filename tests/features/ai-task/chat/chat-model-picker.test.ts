@@ -347,7 +347,7 @@ describe('ChatModelPicker (LEV-818)', () => {
       pane.contentEl.querySelectorAll<HTMLButtonElement>('.ai-chat__pickers > button, .ai-chat__pickers button.ai-chat__picker'),
     )
     expect(pickerButtons).toHaveLength(2)
-    expect(pickerButtons[1]?.textContent).toContain('Mode: Auto')
+    expect(pickerButtons[1]?.textContent).toContain('Auto')
   })
 
   const startChat = async () => {
@@ -664,7 +664,7 @@ describe('ChatModelPicker (LEV-818)', () => {
     const { pane, trigger } = await startChat()
     const buttons = pane.contentEl.querySelectorAll('.ai-chat__composer .ai-chat__toolbar button')
     expect(Array.from(buttons, button => button.getAttribute('data-icon') ?? button.textContent))
-      .toEqual(['plus', trigger.textContent, 'Mode: Auto', 'arrow-up'])
+      .toEqual(['plus', trigger.textContent, 'Auto', 'arrow-up'])
   })
 
   test.each([

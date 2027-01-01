@@ -1,16 +1,26 @@
 import { t } from '@/i18n'
 import { createIconSpan } from '@/ui/icons'
+import type { ChatConnectionState } from '@/features/ai-task/chat/ChatCommandStore'
 import type { ChatConversation } from '@/features/ai-task/chat/ChatConversation'
+import { getAcpAgent } from '@/features/ai-task/acp/acpAgents'
 import { choicesOf } from '@/features/ai-task/chat/chatLaunchSettings'
 import { pickerButton } from './chatPicker'
 import { modeChoice, modeText } from './chatModeText'
 import { iconButton, textButton } from './chatDom'
 
-export type ChatModeState =
-  | { kind: 'hidden' | 'connecting' | 'signIn' | 'current' | 'unconfirmed' }
-  | { kind: 'disconnected'; connect?: () => void }
-  | { kind: 'failed'; connect: () => void }
+export type ChatModeState = (
+  | { kind: 'hidden' | 'disconnected' | 'failed' | 'connecting' | 'signIn' | 'current' | 'unconfirmed' }
   | { kind: 'pending'; value: string }
+) & { previous?: boolean; connect?: () => void }
+
+export function modeState(chat: ChatConversation, connection: ChatConnectionState): ChatModeState {
+  const change = chat.permissionChange
+  if (change?.kind === 'hidden') return change
+  if (connection.kind === 'connected') return change ?? { kind: 'current' }
+  const previous = chat.options.some(option => option.category === 'mode' && choicesOf(option).length > 1)
+  const connect = 'connect' in connection ? connection.connect : undefined
+  return change ? { ...change, previous, connect } : { kind: connection.kind, previous, connect }
+}
 
 type Choice = ReturnType<typeof modeChoice>
 
@@ -27,7 +37,15 @@ function confirmFullAccess(list: HTMLElement, back: () => void, allow: () => voi
   cancel.focus()
 }
 
-function drawChoices(list: HTMLElement, choices: Choice[], current: Choice | undefined, choose: (value: string) => void): void {
+function drawChoices(list: HTMLElement, choices: Choice[], current: Choice | undefined, choose: (value: string) => void, confirm?: string) {
+  const mark = () => {
+    list.querySelectorAll<HTMLButtonElement>('.ai-chat-mode__row').forEach((row, index) => {
+      const selected = choices[index] === current
+      row.setAttribute('aria-pressed', String(selected))
+      row.querySelector('[data-icon="check"]')?.remove()
+      if (selected) createIconSpan(row, 'check')
+    })
+  }
   const show = (focus = current ?? choices[0]) => {
     list.empty()
     for (const choice of choices) {
@@ -37,16 +55,21 @@ function drawChoices(list: HTMLElement, choices: Choice[], current: Choice | und
           confirmFullAccess(list, () => show(choice), () => choose(choice.value))
         } else choose(choice.value)
       }, 'ai-chat-mode__row')
-      row.setAttr('aria-pressed', String(choice === current))
       const body = row.createSpan()
       body.createSpan({ text: choice.name, cls: choice.full ? 'is-danger' : '' })
       body.createSpan({ cls: 'ai-chat-mode__detail', text: choice.description })
       if (choice.warning) body.createSpan({ cls: 'ai-chat-mode__detail', text: choice.warning })
-      if (choice === current) createIconSpan(row, 'check')
       if (choice === focus) row.focus()
     }
+    mark()
   }
-  show()
+  const full = choices.find(choice => choice.full && choice.value === confirm)
+  if (full) confirmFullAccess(list, () => show(full), () => choose(full.value))
+  else show()
+  return (value?: string) => {
+    current = choices.find(choice => choice.value === value)
+    mark()
+  }
 }
 
 function triggerLabel(state: ChatModeState, choices: Choice[], current?: Choice): string {
@@ -69,25 +92,43 @@ export class ChatModePicker {
   private drawn = ''
   private chat?: ChatConversation
   private connect?: () => void
+  private showChoices?: (confirm?: string) => void
+  private refresh?: (value?: string) => void
+  private choices = ''
 
   constructor(
     private readonly parent: HTMLElement,
     private readonly isCurrent: (chat?: ChatConversation) => boolean = () => true,
   ) {}
 
+  confirmFullAccess(chat: ChatConversation, id: string, value: string): boolean {
+    if (value !== getAcpAgent(chat.host).modes?.['skip-permissions'] ||
+        !chat.options.some(option => option.id === id && option.category === 'mode')) return false
+    const show = this.showChoices
+    this.parent.win.queueMicrotask(() => {
+      if (this.chat === chat && this.showChoices === show) show?.(value)
+    })
+    return true
+  }
+
   update(chat: ChatConversation | undefined, state: ChatModeState): void {
-    const connect = 'connect' in state ? state.connect : undefined
-    const available = state.kind === 'current' || state.kind === 'pending' || state.kind === 'unconfirmed'
+    const { connect } = state
+    const available = state.previous || state.kind === 'current' || state.kind === 'pending' || state.kind === 'unconfirmed'
     const option = available ? chat?.options.find(entry => entry.category === 'mode' && entry.type === 'select') : undefined
     const drawn = JSON.stringify([state, option])
-    if (this.chat === chat && this.connect === connect && this.drawn === drawn) return
-    const focused = this.trigger === this.parent.doc.activeElement || this.popup?.contains(this.parent.doc.activeElement)
-    this.close()
-    this.chat = chat
     this.connect = connect
+    if (this.chat === chat && this.drawn === drawn) return
+    const identity = JSON.stringify([option?.id, option && choicesOf(option)])
+    const keep = this.chat === chat && identity === this.choices && this.refresh && !connect &&
+      this.popup?.querySelector('.ai-chat-mode__row') && (state.kind === 'current' || state.kind === 'pending')
+    const focused = this.trigger === this.parent.doc.activeElement || !keep && this.popup?.contains(this.parent.doc.activeElement)
+    if (!keep) this.close()
+    this.choices = identity
+    this.chat = chat
     this.drawn = drawn
     this.parent.empty()
     this.trigger = undefined
+    this.showChoices = undefined
     if (state.kind === 'hidden') return
 
     const choices = option && chat ? choicesOf(option).map(choice => modeChoice(chat.host, choice)) : []
@@ -102,20 +143,24 @@ export class ChatModePicker {
     if (current?.full) button.addClass('is-danger')
     if (focused) button.focus()
     if (!enabled) return
-    button.setAttr('aria-expanded', 'false')
-    button.addEventListener('click', () => {
+    this.refresh?.(current?.value)
+    button.setAttr('aria-expanded', String(!!this.popup))
+    const show = (confirm?: string) => {
       if (button !== this.trigger || !button.isConnected || !this.isCurrent(chat)) return
-      if (this.popup) return this.close()
+      if (this.popup) {
+        this.close()
+        if (!confirm) return
+      }
       const popup = this.open(button)
       const list = popup.createDiv({ cls: 'ai-chat-mode__list' })
       const finish = (apply: () => void) => {
-        if (popup !== this.popup || !button.isConnected) return
+        if (popup !== this.popup || !this.trigger?.isConnected) return
         this.close()
-        button.focus()
-        if (button === this.trigger && this.isCurrent(chat)) apply()
+        this.trigger.focus()
+        if (this.isCurrent(chat)) apply()
       }
       if (connect) {
-        const failed = state.kind === 'failed'
+        const failed = state.kind !== 'disconnected'
         const text = failed
           ? modeText('failedHint', 'Could not connect to the AI. Try connecting again.')
           : modeText('explain', 'Connect to see the current permissions and choices.')
@@ -123,16 +168,20 @@ export class ChatModePicker {
         list.createDiv({ cls: 'ai-chat-mode__detail', text: modeText('noSend', 'No message will be sent.') })
         const actions = list.createDiv({ cls: 'ai-chat-mode__actions' })
         const action = failed ? modeText('retry', 'Try again') : modeText('connect', 'Connect to check')
-        textButton(actions, action, () => finish(connect), 'mod-cta').focus()
-        return
+        textButton(actions, action, () => finish(() => this.connect?.()), 'mod-cta').focus()
+        if (!choices.length) return
       }
       if (!chat || !option) return
+      if (state.previous) list.createDiv({ cls: 'ai-chat-mode__detail', text: modeText('previous', 'Previous choices. They may change when connected.') })
       const allowed = chat.checkModeSelection(option)
-      drawChoices(list, choices, current, value => finish(() => {
+      const refresh = drawChoices(list.createDiv(), choices, current, value => finish(() => {
         if (current?.full && current.value === value) return
         if (allowed(value)) void chat.setOption(option.id, value)
-      }))
-    })
+      }), confirm)
+      if (state.kind === 'pending' || chat.permissionChange?.kind === 'pending') this.refresh = refresh
+    }
+    this.showChoices = show
+    button.addEventListener('click', () => show())
   }
 
   close(): void {
@@ -141,6 +190,7 @@ export class ChatModePicker {
     this.popup.doc.removeEventListener('focusin', this.outside, true)
     this.popup.remove()
     this.popup = undefined
+    this.refresh = undefined
     this.trigger?.setAttr('aria-expanded', 'false')
   }
 
@@ -158,7 +208,7 @@ export class ChatModePicker {
     button.setAttr('aria-expanded', 'true')
     const dismiss = () => {
       this.close()
-      button.focus()
+      this.trigger?.focus()
     }
     const header = popup.createDiv({ cls: 'ai-chat-mode__header' })
     header.createSpan({ text: title() })

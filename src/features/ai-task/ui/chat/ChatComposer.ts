@@ -5,13 +5,13 @@ import { applyIcon } from '@/ui/icons'
 import { ChatModelPicker, type ChatModelPickerOptions } from './ChatModelPicker'
 import type { ChatDraft } from '@/features/ai-task/chat/ChatConversation'
 import type { ChatAttachment } from '@/features/ai-task/chat/ChatTranscript'
-import { choicesOf } from '@/features/ai-task/chat/chatLaunchSettings'
-import { agentText, chatAgentName } from '@/features/ai-task/chat/chatWording'
+import { ChatModePicker, modeState } from './ChatModePicker'
+import { chatAgentName } from '@/features/ai-task/chat/chatWording'
 import { ChatMentionMenu } from './ChatMentionMenu'
 import { ChatSlashMenu } from './ChatSlashMenu'
 import { attachmentPreview } from './ChatMessages'
 import { iconButton } from './chatDom'
-import { chatPicker, openMenuAt } from './chatPicker'
+import { openMenuAt } from './chatPicker'
 
 export interface ChatComposerOptions extends ChatModelPickerOptions {
   app: App
@@ -44,12 +44,12 @@ export class ChatComposer {
   private readonly fileInput: HTMLInputElement
   private readonly sendButton: HTMLButtonElement
   private readonly modelPicker: ChatModelPicker
-  private readonly modeEl: HTMLElement
+  private readonly modePicker: ChatModePicker
+  private readonly signInHint: HTMLElement
   private readonly slash: ChatSlashMenu
   private readonly mention: ChatMentionMenu
   private readonly resizing: ResizeObserver
   private attachments: ChatAttachment[] = []
-  private drawnMode = ''
   private destroyed = false
 
   constructor(
@@ -62,7 +62,10 @@ export class ChatComposer {
       agent: () => chatAgentName(this.options.conversation.host),
       options: () => this.options.conversation.options,
       insert: (text) => this.replaceBeforeCursor(0, text),
-      setOption: (id, value) => void this.options.conversation.setOption(id, value),
+      setOption: (id, value) => {
+        const { conversation } = this.options
+        if (!this.modePicker.confirmFullAccess(conversation, id, value)) void conversation.setOption(id, value)
+      },
     })
     this.mention = new ChatMentionMenu(this.boxEl, {
       app: this.options.app,
@@ -119,11 +122,16 @@ export class ChatComposer {
       this.fileInput.value = ''
     })
 
+    this.signInHint = this.boxEl.createDiv({
+      cls: 'ai-chat-mode__hint',
+      text: t('aiChat.permissions.signInHint', 'Follow the sign-in instructions at the end of the chat.'),
+    })
     const toolbar = this.boxEl.createDiv({ cls: 'ai-chat__toolbar ai-chat__composer-tools' })
     iconButton(toolbar, 'plus', t('aiChat.add', 'Add'), (button) => this.openAddMenu(button))
     const pickers = toolbar.createDiv({ cls: 'ai-chat__pickers' })
     this.modelPicker = new ChatModelPicker(pickers, options)
-    this.modeEl = pickers.createSpan({ cls: 'ai-chat__composer-mode' })
+    this.modePicker = new ChatModePicker(pickers.createSpan({ cls: 'ai-chat__composer-mode' }),
+      chat => !this.destroyed && this.options.conversation === chat)
     this.sendButton = toolbar.createEl('button', { cls: 'mod-cta ai-chat__send', attr: { type: 'button' } })
     this.sendButton.addEventListener('click', () => {
       if (this.stops()) this.options.conversation.stopReply()
@@ -138,6 +146,7 @@ export class ChatComposer {
   destroy(): void {
     this.destroyed = true
     this.modelPicker.close()
+    this.modePicker.close()
     this.resizing.disconnect()
   }
 
@@ -147,7 +156,6 @@ export class ChatComposer {
 
   /** Goes on with another conversation; what is being written stays. */
   setOptions(options: ChatComposerOptions): void {
-    if (this.options.conversation !== options.conversation) this.drawnMode = ''
     this.options = options
     this.render()
   }
@@ -301,25 +309,9 @@ export class ChatComposer {
   private renderPickers(): void {
     this.modelPicker.update(this.options)
     const { conversation } = this.options
-    const mode = conversation.options.find((option) => option.category === 'mode' && option.type === 'select')
-    const drawn = JSON.stringify(mode ?? null)
-    if (drawn === this.drawnMode) return
-    this.drawnMode = drawn
-    this.modeEl.empty()
-    if (!mode) return
-    chatPicker(this.modeEl, {
-      label: agentText(mode.name),
-      choices: choicesOf(mode).map((choice) => {
-        const name = agentText(choice.name)
-        return { value: choice.value, name, short: t('aiChat.mode', 'Mode: {name}', { name }) }
-      }),
-      value: String(mode.currentValue),
-      checkSelection: () => {
-        const changed = conversation.checkModeSelection(mode)
-        return (value) => !this.destroyed && this.options.conversation === conversation && changed(value)
-      },
-      onPick: (value) => void conversation.setOption(mode.id, value),
-    })
+    const mode = modeState(conversation, this.options.connection ?? { kind: 'connected' })
+    this.signInHint.hidden = mode.kind !== 'signIn'
+    this.modePicker.update(conversation, mode)
   }
 }
 

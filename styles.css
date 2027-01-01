@@ -13965,7 +13965,7 @@ body:not(.is-mobile) .ai-chat__composer {
 
 .ai-chat__composer-mode {
   flex: none;
-  max-width: 50%;
+  max-width: calc(100% - 48px);
   margin-inline-start: auto;
 }
 
@@ -13999,6 +13999,11 @@ body:not(.is-mobile) .ai-chat__composer {
 
 .ai-chat button.ai-chat__picker.is-locked {
   opacity: 0.7;
+}
+
+.ai-chat-mode__hint {
+  color: var(--text-muted);
+  font-size: var(--ai-chat-small);
 }
 
 .ai-chat button.ai-chat-mode__trigger {

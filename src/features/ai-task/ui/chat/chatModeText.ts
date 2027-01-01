@@ -1,11 +1,11 @@
-import { t, type TranslationKey, type Variables } from '@/i18n'
+import { t, type ScopedKey, type Variables } from '@/i18n'
 import { getAcpAgent } from '@/features/ai-task/acp/acpAgents'
 import type { ChatChoice } from '@/features/ai-task/chat/chatLaunchSettings'
 import { agentText } from '@/features/ai-task/chat/chatWording'
 import type { AiTaskHost } from '@/features/ai-task/types'
 
-export function modeText(key: string, fallback: string, vars?: Variables): string {
-  return t(`aiChat.permissions.${key}` as TranslationKey, fallback, vars)
+export function modeText(key: ScopedKey<'aiChat.permissions'>, fallback: string, vars?: Variables): string {
+  return t(`aiChat.permissions.${key}`, fallback, vars)
 }
 
 function fallbackDescription(host: AiTaskHost, value: string): string {

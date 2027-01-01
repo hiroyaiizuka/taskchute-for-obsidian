@@ -622,3 +622,108 @@ test('a connection check leaves held and unconfirmed messages in the same chat w
   ])
   expect(pane.input!.value).toBe('/')
 })
+
+test.each(['history', 'bot'])('permission and slash buttons share one connection and send nothing on %s', async source => {
+  world.openPane(source === 'bot')
+  await pass()
+  const pane = world.pane!
+  if (source === 'bot') expect(ACTIONS.new(world, pane)).not.toBeNull()
+  else await history(pane, 'row:a')
+  await pass()
+  const image = { kind: 'image', name: 'sample.png', data: 'AA', mimeType: 'image/png' } as const
+  pane.view['screen']!.composer.restore({ text: '/re', attachments: [image] })
+  writeCommand(pane, '/re')
+  await pass()
+  const slash = checkButton(pane)!
+  const mode = pane.find<HTMLButtonElement>('.ai-chat-mode__trigger')
+  expect(mode?.textContent).toBe('Permissions: Not connected')
+  mode!.click()
+  expect(world.processes).toHaveLength(0)
+  const connect = document.querySelector<HTMLButtonElement>('.ai-chat-mode__actions button')!
+  connect.click()
+  slash.click()
+  connect.click()
+  await pass()
+  expect(world.processes).toHaveLength(1)
+  expect(world.processes[0].prompts).toEqual([])
+  expect(world.processes[0].steered).toEqual([])
+  expect(pane.view['screen']!.composer.draft).toEqual({ text: '/re', attachments: [image] })
+  expect(pane.find('.ai-chat-mode__trigger')?.textContent).toBe('Permissions: Unknown')
+})
+
+test('checking permissions shows retry and sign-in guidance without covering the card or submitting a draft', async () => {
+  world.isNarrow = true
+  const pane = await open()
+  await history(pane, 'row:a')
+  writeCommand(pane, 'Keep this draft')
+  const mode = () => pane.find<HTMLButtonElement>('.ai-chat-mode__trigger')!
+  const connect = () => {
+    mode().click()
+    document.querySelector<HTMLButtonElement>('.ai-chat-mode__actions button')!.click()
+  }
+  world.holding = 'connect'
+  connect()
+  await pass()
+  expect(mode().textContent).toBe('Permissions: Connecting…')
+  world.holding = null
+  world.waits.find(wait => wait.what === 'start')!.answer(false)
+  await pass()
+  expect(mode().textContent).toBe('Permissions: Connection failed')
+  jest.spyOn(FakeAcpClient.prototype, 'authState').mockImplementationOnce(async function (this: FakeAcpClient) {
+    this.signInMethods = [{ id: 'browser', name: 'In the browser' }]
+    return 'unauthenticated'
+  })
+  const signIn = jest.spyOn(FakeAcpClient.prototype, 'signIn')
+  connect()
+  await pass()
+  expect(mode().textContent).toBe('Permissions: Waiting for sign-in')
+  expect(pane.find('.ai-chat-mode__hint')?.textContent).toContain('end of the chat')
+  expect(document.querySelector('.ai-chat-mode')).toBeNull()
+  pane.find('.ai-chat__end .is-sign-in .mod-cta')!.click()
+  await pass()
+  expect(signIn).toHaveBeenCalledTimes(1)
+  expect(pane.input!.value).toBe('Keep this draft')
+  expect(mode().textContent).toBe('Permissions: Unknown')
+  expect(world.processes.flatMap(agent => [...agent.prompts, ...agent.steered])).toEqual([])
+})
+
+test('a full-access confirmation belongs to the open tab and cannot grant permissions in a second pane', async () => {
+  const first = await open()
+  await history(first, 'row:a')
+  const second = await open()
+  await history(second, 'row:b')
+  for (const pane of [first, second]) {
+    pane.find('.ai-chat-mode__trigger')!.click()
+    document.querySelector<HTMLButtonElement>('.ai-chat-mode__actions button')!.click()
+    await pass()
+    const agent = world.processes.at(-1)!
+    agent.configOptions.push({
+      id: 'mode', category: 'mode', type: 'select', name: 'Mode', currentValue: 'default',
+      options: [{ name: 'Manual', value: 'default' }, { name: 'Bypass permissions', value: 'bypassPermissions' }],
+    })
+    agent.events.onConfig?.(agent.configOptions)
+    await pass()
+    expect(pane.find('.ai-chat-mode__trigger')!.textContent).toBe('Manual')
+  }
+  const confirm = () => {
+    first.find('.ai-chat-mode__trigger')!.click()
+    document.querySelector<HTMLButtonElement>('.ai-chat-mode__row[aria-pressed="false"]')!.click()
+    return document.querySelector<HTMLButtonElement>('.ai-chat-mode__actions .mod-warning')!
+  }
+  const tab = first.shown
+  const stale = confirm()
+  expect(ACTIONS.new(world, first)).not.toBeNull()
+  await pass()
+  expect(first.shown).not.toBe(tab)
+  stale.click()
+  await pass()
+  expect(calls).toEqual([])
+  first.tabs.find(each => each.id === tab)!.button!.click()
+  await pass()
+  confirm().click()
+  await pass()
+  expect(calls).toEqual(['mode=bypassPermissions'])
+  expect(first.find('.ai-chat-mode__trigger')!.textContent).toBe('Bypass permissions')
+  expect(second.find('.ai-chat-mode__trigger')!.textContent).toBe('Manual')
+  expect(world.processes.flatMap(agent => agent.prompts)).toEqual([])
+})

@@ -561,6 +561,15 @@ export class ChatConversation {
     void this.open()
   }
 
+  get permissionChange() {
+    if (this.deps.isReplyOnly) return { kind: 'hidden' } as const
+    const opening = this.phase_.kind === 'opening' || (this.phase_.kind === 'signIn' && this.phase_.state === 'checking')
+    const restoring = this.openingMode?.explicit || (opening && this.client?.currentSessionId)
+    const value = this.changingMode?.value ?? (restoring ? this.openingSettings.mode : undefined)
+    if (value) return { kind: 'pending', value } as const
+    if (this.modeUnconfirmed) return { kind: 'unconfirmed' } as const
+  }
+
   /** What the user can choose: not the mode, where it may only answer. */
   get options(): readonly SessionConfigOption[] {
     if (this.deps.isReplyOnly) return this.options_.filter(({ category }) => category !== 'mode')
@@ -1426,6 +1435,9 @@ export class ChatConversation {
       if (!current()) return
       await this.openSession()
       if (!current()) return
+      if (!this.client?.configOptions.some(option => option.category === 'mode')) {
+        this.options_ = this.options_.filter(option => option.category !== 'mode')
+      }
       if (!this.deps.isReplyOnly) {
         this.commandSession = this.sessionId
         if (this.commands_) this.deps.commandStore?.save(this.commandScope, this.commands_)
@@ -2187,6 +2199,10 @@ export class ChatConversation {
     this.needsModeCheck = false
     this.restoringMode = undefined
     const { client } = this
+    const fullAccess = getAcpAgent(this.host).modes?.['skip-permissions']
+    if (client && this.sessionId && !this.deps.isReplyOnly && fullAccess && this.wantedSettings.mode === fullAccess) {
+      delete this.wantedSettings.mode
+    }
     this.client = null
     this.commands_ = null
     this.commandSession = undefined

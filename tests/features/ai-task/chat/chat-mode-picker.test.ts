@@ -1,7 +1,7 @@
 import type { SessionConfigOption } from '@agentclientprotocol/sdk'
 import { MANUAL_MODE_OPTION } from '@/features/ai-task/acp/acpAgents'
 import { AcpRequestError } from '@/features/ai-task/acp/AcpConnection'
-import { ChatModePicker } from '@/features/ai-task/ui/chat/ChatModePicker'
+import { ChatModePicker, modeState } from '@/features/ai-task/ui/chat/ChatModePicker'
 import { localChat } from '@/features/ai-task/ui/chat/LocalChat'
 import { fakeConversation } from './fakeAcpClient'
 
@@ -262,4 +262,12 @@ test('connected with no mode report differs from an explicit empty list', async 
   await opened({ id: 'mode', type: 'select', category: 'mode', name: 'Mode', currentValue: 'auto', options: [] })
   expect(trigger().textContent).toBe('Permissions: No choices')
   expect(trigger().getAttribute('aria-disabled')).toBe('true')
+})
+
+test('reply-only conversations hide the control across connection states', () => {
+  const { chat } = fakeConversation({ isReplyOnly: true })
+  for (const connection of [{ kind: 'disconnected', connect: jest.fn() }, { kind: 'connected' }] as const) {
+    picker.update(chat, modeState(chat, connection))
+    expect(root.querySelector('button')).toBeNull()
+  }
 })
