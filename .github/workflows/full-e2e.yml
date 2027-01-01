@@ -1,5 +1,5 @@
-name: Reset a linked pair while the list reloads
-# Repeats the reset spec, and forces a reload under its open menu, in the commit named below and in beta.17. Lives on verify/320-full only.
+name: Before and after shots of the today list
+# Draws one made-up day in the commit named below and in the one before it. Lives on verify/320-full only.
 on:
   push:
     branches: [verify/320-full]
@@ -10,10 +10,10 @@ concurrency:
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: 91eec7aae3b50b0824e9f64921e4c8f951bdea11
+  PRODUCT_SHA: a8f6e088c101dc1d2286569c483624768ee98f67
 jobs:
   full:
-    name: reset-${{ matrix.side }}
+    name: shots-${{ matrix.side }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -22,7 +22,7 @@ jobs:
         side: [before, after]
     env:
       SIDE: ${{ matrix.side }}
-      BEFORE_SHA: 17234deda8df7606d74959e74548ed896aa605dd
+      BEFORE_SHA: 91eec7aae3b50b0824e9f64921e4c8f951bdea11
       TZ: Asia/Tokyo
     steps:
       - uses: actions/checkout@v7
@@ -53,75 +53,102 @@ jobs:
           npm run build
           export TASKCHUTE_E2E_SKIP_BUILD=1
           sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
-          grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
-          cat > tests/e2e/specs/today/reset-race.spec.ts <<'SPEC'
+          cat > tests/e2e/specs/today/shots.spec.ts <<'SPEC'
           import fs from "node:fs"
-          import path from "node:path"
           import { expect, test } from "../../fixtures"
-          import { createLinkedPair, enableAiTasks, openTaskChute, rowState, showBoard, taskRow } from "../../helpers/aiTask"
-          import { writeFakeAgent } from "../../helpers/fakeAgent"
+          import { PLUGIN_ID, TASK_FOLDER, openTaskChute, rowState, taskRow, todayKey } from "../../helpers/aiTask"
+          import { createNotes, setEstimates, setListWidth } from "../../helpers/taskRows"
 
-          for (const reload of [false, true]) {
-            test("reset with the list " + (reload ? "reloaded under the open menu" : "left alone"), async ({ obsidian, home }) => {
-              const { page, vaultDir } = obsidian
-              await enableAiTasks(page, writeFakeAgent(home!).cli)
-              await showBoard(page, "mixed")
-              const pair = await createLinkedPair(page)
-              await openTaskChute(page)
-              const human = () => taskRow(page, pair.humanPath)
-              const ai = () => taskRow(page, pair.aiPath)
-              const logged = () => {
-                const dir = path.join(vaultDir, "TaskChute", "Logs")
-                const file = fs.readdirSync(dir).find((name) => name.endsWith("-tasks.json"))
-                if (!file) return 0
-                const days = JSON.parse(fs.readFileSync(path.join(dir, file), "utf8")).taskExecutions ?? {}
-                return Object.values(days).flat().length
-              }
+          test.use({ language: "ja" })
 
-              await human().locator(".play-stop-button").click()
-              await expect.poll(() => rowState(ai())).toBe("running")
-              await human().locator(".play-stop-button").click()
-              await expect.poll(() => rowState(human())).toBe("done")
-              await expect.poll(() => rowState(ai())).toBe("done")
-              await page.waitForTimeout(3000)
+          const goal = 'goal: "[[架空の目標]]"'
+          const bell = 'reminder_time: "23:58"'
+          const recipe = 'recipe: "[[TaskChute/Recipes/架空のレシピ.md]]"'
+          const action = ["task_actions:", "  - type: open_url", "    url: https://example.com/"]
+          const site = 'project: "[[架空の講座サイトを作る]]"'
+          const at = (t: string, m: number) => ['scheduled_time: "' + t + '"', "estimatedMinutes: " + m]
+          const LONG = "来月の講座で使う資料を全部読み直して足りない所をまとめ、参加者に送る案内の文と当日の進め方も一緒に書き出しておく、とても長い名前のタスク"
+          const DAY: [string, string[]][] = [
+            ["月のふり返り", at("09:00", 30)],
+            ["講座の準備で先に決めること", [...at("09:00", 60), goal, site]],
+            ["朝のノート", at("09:20", 15)],
+            ["週のレビュー", [...at("09:45", 30), ...action]],
+            ["散歩 15分", [...at("10:00", 15), recipe]],
+            ["来月の講座で使う資料を読み直して、足りない所を書き出す", [...at("11:00", 90), goal, site, ...action]],
+            ["メールの返信", ["estimatedMinutes: 20"]],
+            ["電話", at("13:00", 10)],
+            ["動画の構成を考える", [...at("14:30", 60), goal, bell, recipe, ...action, 'project: "[[動画]]"']],
+            [LONG, [...at("15:00", 120), goal, site]],
+          ]
 
-              await human().locator(".settings-task-button").click()
-              if (reload) {
-                await page.evaluate(async () => {
-                  const leaf = window.app.workspace.getLeavesOfType("taskchute-view")[0] as unknown as {
-                    view: { reloadTasksAndRestore(): Promise<void> }
-                  }
-                  await leaf.view.reloadTasksAndRestore()
-                })
-              }
-              await page.locator(".task-settings-tooltip .tooltip-item", { hasText: "Reset to not started" }).click()
-              await page.waitForTimeout(3000)
-              const onScreen = [await rowState(human()), await rowState(ai())]
-              const entries = logged()
-              await page.evaluate(() => window.app.workspace.detachLeavesOfType("taskchute-view"))
-              await openTaskChute(page)
-              await page.waitForTimeout(1500)
-              const reopened = [await rowState(human()), await rowState(ai())]
-              console.log("RESULT " + JSON.stringify({ side: process.env.SIDE, reload, onScreen, entries, reopened }))
+          test("shots of one made-up day", async ({ obsidian: { page } }, info) => {
+            test.setTimeout(4 * 60_000)
+            await page.evaluate((id) => {
+              const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
+              Object.assign(plugin.settings, { projectsFolder: "Projects", goalFeatureEnabled: true, goalsFolder: "Goals", recipeFeatureEnabled: true, estimateEnabled: false })
+            }, PLUGIN_ID)
+            const file = (name: string) => TASK_FOLDER + "/" + name + ".md"
+            const task = ["---", "tags:", "  - task", 'target_date: "' + (await todayKey(page)) + '"']
+            await createNotes(page, {
+              "Goals/架空の目標.md": ["---", "status: in-progress", "---", ""],
+              "Projects/架空の講座サイトを作る.md": ["---", "status: todo", "---", ""],
+              "Projects/動画.md": ["---", "status: todo", "---", ""],
+              "TaskChute/Recipes/架空のレシピ.md": ["---", "taskchute_recipe: true", "---", "", "- [ ] 資料を開く", ""],
+              ...Object.fromEntries(DAY.map(([name, extra]) => [file(name), [...task, ...extra, "---", ""]])),
             })
-          }
+            await openTaskChute(page)
+            for (const [name, end] of [["メールの返信", "done"], ["電話", "running"]]) {
+              const row = taskRow(page, file(name))
+              await row.locator(".play-stop-button").click()
+              await expect.poll(() => rowState(row)).toBe("running")
+              if (end === "done") {
+                await row.locator(".play-stop-button").click()
+                await expect.poll(() => rowState(row)).toBe("done")
+              }
+            }
+            const cdp = await page.context().newCDPSession(page)
+            const list = page.locator(".taskchute-view-root .task-list")
+            const gaps: Record<string, unknown> = {}
+            const shoot = async (width: number, name: string) => {
+              await setListWidth(page, cdp, width, 1000)
+              await page.mouse.move(2, 2)
+              await page.waitForTimeout(500)
+              await list.screenshot({ path: info.outputPath(name + ".png") })
+              gaps[name] = await list.evaluate((el) => Array.from(el.querySelectorAll<HTMLElement>(".task-item"), (row) => {
+                const title = row.querySelector<HTMLElement>(".task-name")!
+                const range = document.createRange()
+                range.selectNodeContents(title)
+                const end = Math.min(range.getBoundingClientRect().right, title.getBoundingClientRect().right)
+                const first = row.querySelector(".reminder-icon, .recipe-task-badge, .task-actions-badge, .task-goal-badge, .ai-task-controls")
+                const clock = row.querySelector<HTMLElement>(".task-time-range")!
+                const left = el.getBoundingClientRect().left
+                const x = (q: string) => { const r = row.querySelector(q)?.getBoundingClientRect(); return r && r.width ? Math.round((r.left - left) * 10) / 10 : null }
+                return { task: (row.dataset.taskPath ?? "").slice(-16), gap: first ? Math.round((first.getBoundingClientRect().left - end) * 10) / 10 : null,
+                  clock: clock.textContent, clockSeen: getComputedStyle(clock).opacity, time: x(".task-time-range"), project: x(".taskchute-project-display"), routine: x(".routine-button"), settings: x(".settings-task-button") }
+              }))
+            }
+            for (const width of [1680, 1440, 1100, 901, 900, 760, 575, 440]) await shoot(width, "off-" + width)
+            await setListWidth(page, cdp, 1440, 1000)
+            await taskRow(page, file("朝のノート")).hover()
+            await page.waitForTimeout(500)
+            await list.screenshot({ path: info.outputPath("off-1440-hover.png") })
+            await page.evaluate(() => document.body.classList.replace("theme-light", "theme-dark"))
+            await shoot(1440, "off-1440-dark")
+            await page.evaluate(() => document.body.classList.replace("theme-dark", "theme-light"))
+            await setEstimates(page, true)
+            for (const width of [1440, 900]) await shoot(width, "on-" + width)
+            fs.writeFileSync(info.outputPath("gaps.json"), JSON.stringify(gaps, null, 1))
+          })
           SPEC
           mkdir -p proof
-          npm run test:e2e -- --list tests/e2e/specs/today/move-reset-and-rerun-task.spec.ts -g "a linked human task started again after reset" --repeat-each=25 > proof/list.txt
-          grep -Eq '^Total: 25 tests in ' proof/list.txt
           code=0
-          xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:e2e -- tests/e2e/specs/today/reset-race.spec.ts --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/forced.txt || code=$?
-          xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:e2e -- tests/e2e/specs/today/move-reset-and-rerun-task.spec.ts -g "a linked human task started again after reset" --repeat-each=25 --workers=1 --retries=0 --max-failures=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
-          if [ "$code" != 0 ]; then
-            mkdir -p proof/failed
-            cp -R e2e-results/output proof/failed/ || true
-            find proof/failed -type d \( -name run -o -name home \) -prune -exec rm -rf {} +
-          fi
+          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- tests/e2e/specs/today/shots.spec.ts --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
+          find e2e-results/output -type f \( -name 'off-*.png' -o -name 'on-*.png' -o -name gaps.json -o -name error-context.md \) -exec cp {} proof/ \; || true
           exit "$code"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: reset-${{ matrix.side }}
+          name: shots-${{ matrix.side }}
           path: proof/
           retention-days: 14
           if-no-files-found: error

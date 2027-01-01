@@ -74,7 +74,7 @@ export async function setListWidth(page: Page, cdp: CDPSession, width: number, h
 }
 
 const PROJECT = "架空の講座サイトを作り直す、とても長い名前の大きなプロジェクト"
-const LONG = "来月の講座で使う資料を読み直して足りない所をまとめて書き出す長い名前のタスク"
+const LONG = "来月の講座で使う資料を読み直して足りない所をまとめて書き出してから担当者に確認をお願いする長い名前のタスク"
 const at = (name: string) => `${TASK_FOLDER}/${name}.md`
 const inProject = `project: "[[${PROJECT}]]"`
 const estimate = "estimatedMinutes: 90"
@@ -87,7 +87,7 @@ const ai = ["ai_task: true", "ai_task_host: claude"]
 type RowPlan = { file: string; state: "idle" | "running" | "done"; extra: string[] }
 /** One day with every kind of row. */
 const MIXED_DAY = {
-  idle: { file: at(`${LONG} 1`), state: "idle", extra: [estimate] },
+  idle: { file: at(`${LONG} 1`), state: "idle", extra: [estimate, 'scheduled_time: "13:00"'] },
   shortWithGoal: { file: at("机を拭く"), state: "idle", extra: [estimate, goal] },
   shortProject: { file: at("床を拭く"), state: "idle", extra: ['project: "[[講座]]"', "estimatedMinutes: 10"] },
   noEstimate: { file: at(`${LONG} 2`), state: "idle", extra: [inProject] },
@@ -153,8 +153,8 @@ export async function setEstimates(page: Page, on: boolean): Promise<void> {
 }
 
 /**
- * Runs in the page. Per row: where each column starts, where a cut-off name and
- * the badges end, how many badges are cut off, how much taller the row is than
+ * Runs in the page. Per row: where each column starts, the gap after the name,
+ * how many badges are cut off, how much taller the row is than
  * its button, and which parts overlap or stick out. `elapsed` is put into the timers first.
  */
 export function readRows(elapsed: string | null) {
@@ -192,7 +192,7 @@ export function readRows(elapsed: string | null) {
     }
     // What the end of the name's box cuts off is not there, to the eye or to a press.
     const nameBox = row.querySelector(".task-name-container")!
-    const { overflowX, paddingRight } = getComputedStyle(nameBox)
+    const { overflowX } = getComputedStyle(nameBox)
     const cut = overflowX === "visible" ? Infinity : nameBox.getBoundingClientRect().right
     const badges: DOMRect[] = []
     let cutBadges = 0
@@ -225,15 +225,16 @@ export function readRows(elapsed: string | null) {
     }
     const name = row.querySelector<HTMLElement>(".task-name")!
     const nameRect = name.getBoundingClientRect()
+    const text = document.createRange()
+    text.selectNodeContents(name)
+    const visibleEnd = Math.min(text.getBoundingClientRect().right, nameRect.right)
     return {
       file: row.dataset.taskPath ?? "",
       starts,
       top: round(box.top - firstTop),
       nameWidth: round(nameRect.width),
-      nameEnd: name.scrollWidth > name.clientWidth ? round(nameRect.right - origin) : null,
-      badgesStart: badges.length ? round(badges[0].left - origin) : null,
-      // The last few pixels before the cut are room for a badge's focus ring.
-      badgesEnd: badges.length ? round(Math.min(badges[badges.length - 1].right, cut - parseFloat(paddingRight)) - origin) : null,
+      nameCut: name.scrollWidth > name.clientWidth,
+      badgeGap: badges.length ? round(badges[0].left - visibleEnd) : null,
       cutBadges,
       height: round(box.height),
       aroundButton: round(box.height - row.querySelector(".play-stop-button")!.getBoundingClientRect().height),
@@ -245,16 +246,10 @@ export function readRows(elapsed: string | null) {
 export type RowReading = ReturnType<typeof readRows>[number]
 
 /** What does not line up from row to row, as "column: from-to"; empty when every column starts at one place. */
-export function misaligned(rows: RowReading[], width: number): string[] {
+export function misaligned(rows: RowReading[]): string[] {
   const values: Record<string, Array<number | null>> = {}
   for (const row of rows) for (const [name, x] of Object.entries(row.starts)) (values[name] ??= []).push(x)
-  // From 901px the badges have a column of their own; under it they sit at the end of the name's.
-  if (width > 900) {
-    values.nameEnd = rows.map((r) => r.nameEnd)
-    values.badgesStart = rows.map((r) => r.badgesStart)
-  } else {
-    values.badgesEnd = rows.map((r) => r.badgesEnd)
-  }
+  values.badgeGap = rows.map((r) => r.badgeGap)
   return Object.entries(values).flatMap(([name, all]) => {
     const xs = all.filter((x): x is number => x !== null)
     const from = Math.min(...xs)
