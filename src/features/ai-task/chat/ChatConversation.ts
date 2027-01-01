@@ -787,11 +787,13 @@ export class ChatConversation {
     if (!this.deps.coordinatorCurrent || !previous.deps.coordinatorCurrent || this.host !== previous.host ||
         this.deps.cwd !== previous.deps.cwd || this.sessionId !== previous.sessionId || !previous.coordinatorChoices) return
     this.coordinatorChoices = new Map()
-    if (previous.modeUnconfirmed) this.requireModeSelection()
+    const pending = previous.permissionChange
+    const mismatch = pending?.kind === 'pending' && pending.value !== previous.coordinatorChoices.get('mode')?.value
+    if (previous.modeUnconfirmed || mismatch) this.requireModeSelection()
     const pick = previous.modelPending
     for (const [category, choice] of previous.coordinatorChoices) {
-      if (category === 'mode' && previous.modeUnconfirmed) continue
-      if (category === 'thought_level' && pick?.modelSource === 'explicit' && pick.effortSource !== 'explicit' &&
+      if (category === 'mode' && (mismatch || (previous.modeUnconfirmed && pending?.kind !== 'pending'))) continue
+      if (category === 'thought_level' && pick?.modelSource === 'explicit' && !pick.thought_level &&
           nextSetting(previous.options_, { model: pick.model }, new Set())) continue
       const { value } = choice
       const full = category === 'mode' && value === getAcpAgent(this.host).modes?.['skip-permissions']
@@ -801,6 +803,10 @@ export class ChatConversation {
       if (choice.refused) continue
       if (category === 'mode') this.openingMode = { value, explicit: true }
       else this.wantedSettings[category] = value
+    }
+    if (pick?.modelSource === 'explicit' && pick.thought_level && !this.coordinatorChoices.has('thought_level')) {
+      this.chooseForCoordinator('thought_level', pick.thought_level)
+      this.wantedSettings.thought_level = pick.thought_level
     }
   }
 
@@ -2422,6 +2428,9 @@ export class ChatConversation {
       const explicit = this.openingMode?.explicit && this.openingMode.value === value && !this.openingMode.result
       this.openingMode = value ? { value, explicit } : undefined
     }
+    // Drop stale retries before the offline picker can record a fresh choice.
+    if (this.deps.coordinatorCurrent && (client || this.phase_.kind === 'opening') &&
+        (this.modeUnconfirmed || (fullAccess && this.openingMode?.value === fullAccess))) this.requireModeSelection()
     client?.stop()
   }
 

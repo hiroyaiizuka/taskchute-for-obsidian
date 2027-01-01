@@ -3926,7 +3926,194 @@ describe('project settings across turns', () => {
     if (mode === 'bypassPermissions') document.querySelector<HTMLButtonElement>('.ai-chat-mode__actions .mod-warning')!.click()
   }
 
+  function picture(root: HTMLElement) {
+    return [root.querySelector('.ai-chat-model-picker__title')?.textContent,
+      root.querySelector('.ai-chat-mode__trigger')?.textContent?.replace(/^Pending: /, '')]
+  }
+
+  function atDelivery(client: FakeAcpClient, deliveries: Array<Array<string | undefined>>) {
+    const send = client.prompt.bind(client)
+    client.prompt = (...args) => {
+      const current = (category: string) => client.configOptions.find(o => o.category === category)?.currentValue
+      deliveries.push([[current('model'), current('thought_level')].filter(Boolean).join(' · '), String(current('mode'))])
+      return send(...args)
+    }
+  }
+
+  test.each([
+    ['offline Opus', 'opus[1m]', 'high'], ['offline Haiku', 'haiku', ''],
+    ['offline missing High', 'opus[1m]', 'high'], ['live missing High', 'opus[1m]', 'medium'],
+    ['same model', 'sonnet', 'high'], ['same model without effort in pick', 'sonnet', 'high'],
+    ['model and effort', 'opus[1m]', 'medium'], ['agent supplied High', 'opus[1m]', 'high'],
+  ])('project settings at delivery: %s', async (scenario, model, effort) => {
+    const deliveries: Array<Array<string | undefined>> = []
+    const { root, submit, agents, manager, view } = await (await throughManager('claude')).launch(client => {
+      configure(client)
+      atDelivery(client, deliveries)
+      const set = client.setConfigOption.bind(client)
+      client.setConfigOption = async (id, value) => {
+        if (value === 'haiku') client.configOptions = client.configOptions.filter(o => o.category !== 'thought_level')
+        if (value === 'opus[1m]' && scenario.includes('missing')) {
+          client.configOptions[1] = { ...client.configOptions[1], type: 'select', currentValue: 'medium',
+            options: [{ name: 'medium', value: 'medium' }] }
+        }
+        await set(id, value)
+      }
+    })
+    submit('start')
+    await flush()
+    const client = agents[0]
+    client.say('response')
+    client.finish()
+    await flush()
+    deliveries.length = 0
+    const choose = async (id: string, level?: string) => {
+      root.querySelector<HTMLButtonElement>('.ai-chat-model-picker__trigger')!.click()
+      if (level) document.querySelector<HTMLButtonElement>(`[data-effort="${level}"]`)!.click()
+      document.querySelector<HTMLButtonElement>(`[data-model-id="${id}"]`)!.click()
+      await flush()
+    }
+    if (scenario === 'agent supplied High') {
+      await manager.getConversation(manager.getChatThreads()!.list()[0].id)!.setOption('model', 'sonnet')
+      await client.setConfigOption('thought_level', 'high')
+    } else await choose('sonnet', 'high')
+    expect(picture(root)[0]).toBe('sonnet · high')
+    if (!scenario.startsWith('live')) {
+      client.die()
+      await flush()
+    }
+    if (scenario === 'same model without effort in pick') {
+      manager.getConversation(manager.getChatThreads()!.list()[0].id)!.setWantedSettings({ model })
+    } else await choose(model, scenario === 'model and effort' ? effort : undefined)
+    pickPermission(root, 'plan')
+    await flush()
+    const shown = picture(root)
+    expect(shown).toEqual([[model, effort].filter(Boolean).join(' · '), 'plan'])
+    submit('next')
+    await flush()
+    if (scenario.includes('missing')) {
+      expect(deliveries).toEqual([])
+      expect(root.querySelector('[role=alert]')?.textContent).toContain('effort')
+      expect(root.querySelector('.ai-chat__queued')?.textContent).toContain('next')
+    } else expect(deliveries).toEqual([shown])
+    await view.onClose()
+    manager.dispose()
+  })
+
   const modes = ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions']
+
+  // Inject the competing replies at the live setting boundary, then use the actual picker and sender.
+  const failures = ['manual check', 'recheck', 'overlapping reports', 'restore before Plan', 'conflict',
+    'opening recheck', 'lost request']
+  const recoveries = failures.flatMap(reason => modes.flatMap(mode => ['new', 'waiting'].flatMap(line =>
+    [false, true].map(reselect => ({ reason, mode, line, reselect })))))
+  test.each(recoveries)('offline permission: $reason / $mode / $line / reselect=$reselect', async ({ reason, mode, line, reselect }) => {
+    const deliveries: Array<Array<string | undefined>> = []
+    const { root, submit, agents, manager, click, view } = await (await throughManager('claude')).launch((client, index) => {
+      configure(client)
+      // Without a new choice, none of the five values reported on reconnection can release the message.
+      const reported = client.configOptions[2]
+      if (index && !reselect && reported.type === 'select') reported.currentValue = mode
+      atDelivery(client, deliveries)
+    })
+    submit('start')
+    await flush()
+    if (line === 'waiting') submit('next')
+    const client = agents[0]
+    client.say('response')
+    client.finish()
+    await flush()
+    deliveries.length = 0
+    const chat = manager.getConversation(manager.getChatThreads()!.list()[0].id)!
+    const active = chat['client']!
+    const write = jest.spyOn(client, 'setConfigOption')
+    const refused = new AcpRequestError(-32602, 'refused')
+    if (reason === 'lost request') {
+      write.mockImplementationOnce(() => new Promise<void>(() => {}))
+      pickPermission(root, 'bypassPermissions')
+    } else if (reason === 'opening recheck') {
+      await chat.setOption('mode', 'plan')
+      const pick = { value: 'plan', explicit: true }
+      chat['openingMode'] = pick
+      write.mockRejectedValueOnce(new AcpExitError('gone', 1))
+      await expect(chat['confirmOpeningMode'](active, pick, [Promise.resolve('auto')])).rejects.toThrow(AcpExitError)
+    } else if (reason === 'conflict') {
+      write.mockResolvedValueOnce()
+      await chat.setOption('mode', 'plan')
+    } else if (reason === 'restore before Plan') {
+      write.mockRejectedValueOnce(new Error('lost response')).mockRejectedValueOnce(refused)
+      await Promise.all([chat.setOption('mode', 'acceptEdits'), chat.setOption('mode', 'plan')])
+    } else {
+      await chat.setOption('mode', 'default')
+      write.mockRejectedValueOnce(refused)
+      if (reason === 'manual check') chat['manualRefusal'] = 'checking'
+      if (reason === 'overlapping reports') chat['settingReports'].add(Promise.resolve(null))
+      await chat['changeMode'](active, 'mode', 'plan', 'default', reason === 'recheck')
+    }
+    await flush()
+    client.die()
+    await flush()
+    expect(chat['modeUnconfirmed']).toBe(true)
+    if (reselect) {
+      pickPermission(root, mode)
+      await flush()
+      expect(root.querySelector('.ai-chat-mode__trigger')?.textContent).toBe('Pending: ' + mode)
+    }
+    if (line === 'waiting') click('Send now')
+    else submit('next')
+    await flush()
+    expect(deliveries.map(([, permission]) => permission)).toEqual(reselect ? [mode] : [])
+    if (reselect) expect(agents[1].lastPrompt).toBe('next')
+    else {
+      expect(root.querySelectorAll('.ai-chat__queued')).toHaveLength(1)
+      expect(root.querySelector('.ai-chat__queued')?.textContent).toContain('next')
+      expect(root.querySelector('[role=alert]')?.textContent).toContain('Unconfirmed')
+    }
+    await view.onClose()
+    manager.dispose()
+  })
+
+  test.each(['unchosen', 'mismatch', 'fresh mismatch', 'failed connection'])('two reconnects cannot revive offline full access: %s', async reason => {
+    const { root, submit, agents, manager, click, view } = await (await throughManager('claude')).launch((client, index) => {
+      configure(client)
+      if (reason === 'failed connection' && index === 1) client.failSession = new AcpExitError('gone', 1)
+    })
+    submit('start')
+    await flush()
+    const client = agents[0]
+    client.say('response')
+    client.finish()
+    await flush()
+    if (reason !== 'fresh mismatch') {
+      jest.spyOn(client, 'setConfigOption').mockResolvedValueOnce()
+      pickPermission(root, 'bypassPermissions')
+    }
+    await flush()
+    client.die()
+    await flush()
+    if (reason !== 'unchosen') {
+      pickPermission(root, 'bypassPermissions')
+      await flush()
+      if (reason.endsWith('mismatch')) {
+        const chat = manager.getConversation(manager.getChatThreads()!.list()[0].id)!
+        chat['openingMode']!.value = 'plan'
+      }
+    }
+    submit('next')
+    await flush()
+    expect(agents[1].prompts).toHaveLength(0)
+    if (reason !== 'failed connection') agents[1].die()
+    await flush()
+    click('Send now')
+    await flush()
+    expect(agents[2].prompts).toHaveLength(0)
+    expect(root.querySelectorAll('.ai-chat__queued')).toHaveLength(1)
+    expect(root.querySelector('.ai-chat__queued')?.textContent).toContain('next')
+    expect(root.querySelector('[role=alert]')?.textContent).toContain('Unconfirmed')
+    await view.onClose()
+    manager.dispose()
+  })
+
   const transitions = modes.flatMap(mode => ['confirmed', 'unconfirmed', 'pending'].flatMap(state =>
     ['exit', 'sign-in', 'reconnect'].map(reason => ({ mode, state, reason }))))
 
