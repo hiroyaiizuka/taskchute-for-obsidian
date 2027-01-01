@@ -1,4 +1,4 @@
-import { Component, MarkdownRenderer, TFile, TFolder, type TAbstractFile } from 'obsidian'
+import { Component, MarkdownRenderer, setIcon, TFile, TFolder, type TAbstractFile } from 'obsidian'
 import { t } from '@/i18n'
 import type { TaskChutePlugin, TaskChutePluginLike } from '@/types'
 import { showConfirmModal } from '@/ui/modals/ConfirmModal'
@@ -12,6 +12,7 @@ import type { ChatAttachment, ChatItem } from '@/features/ai-task/chat/ChatTrans
 import { ConversationStore, type ConversationResult } from '@/features/ai-task/chat/ConversationStore'
 import type { ConversationDraft, ConversationRecord, ConversationTarget } from '@/features/ai-task/chat/ConversationRecord'
 import { ChatMentionMenu } from '@/features/ai-task/ui/chat/ChatMentionMenu'
+import { drawChatGreeting } from '@/features/ai-task/ui/chat/ChatMessages'
 import { textButton } from '@/features/ai-task/ui/chat/chatDom'
 import { removeMarks, safeMarkdown } from '@/features/ai-task/ui/chat/safeMarkdown'
 import { signInCard, setupCard } from '@/features/ai-task/ui/chat/ChatCards'
@@ -89,9 +90,14 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
   if (link && !link.deleted && !chat?.items.length) past = await historyFor(resolve(link.id, undefined, 'read')?.sessionId ?? undefined)
   const store = new ConversationStore(app.vault, app, resolve, mounted)
   const containerEl = createDiv({ cls: 'ai-chat ai-chat__chat ai-chat__body project-conversation' })
-  containerEl.createEl('strong', { text: projectDisplayName(plugin, file) })
+  const header = containerEl.createDiv('project-conversation__header')
+  setIcon(header.createSpan({ attr: { 'aria-hidden': 'true' } }), 'folder')
+  const name = projectDisplayName(plugin, file)
+  header.createEl('strong', { text: name, attr: { title: name } })
   const messages = containerEl.createDiv({ cls: 'ai-chat__messages' })
   const archive = messages.createDiv()
+  const hint = messages.createDiv('project-conversation__empty')
+  drawChatGreeting(hint, name, t('projectConversation.greeting', 'What would you like to work on?'))
   const log = messages.createDiv({ cls: 'ai-chat__items', attr: { role: 'log' } })
   const status = messages.createDiv({ cls: 'ai-chat__end' })
   const rows = messages.createDiv({ cls: 'ai-chat__end' })
@@ -133,7 +139,7 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     picker.addEventListener('change', () => {
       const image = picker.files?.[0]
       if (!image?.type.startsWith('image/') || send.disabled || !current()) return
-      if (image.size > 5 * 1024 * 1024) { warning.textContent = t('aiChat.imageTooLarge', '', { name: image.name }); return }
+      if (image.size > 5 * 1024 * 1024) { showWarning(t('aiChat.imageTooLarge', '', { name: image.name })); return }
       const reader = new FileReader()
       const before = view
       reader.onload = () => {
@@ -150,9 +156,18 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
   let view: ConversationRecord | undefined
   let pending: string | undefined
   let off: (() => void) | undefined
+  function updateHint() {
+    hint.hidden = log.hasChildNodes() || status.hasChildNodes() || rows.hasChildNodes() ||
+      warning.hasChildNodes() || archive.hasChildNodes() || !!link?.sessionId ||
+      (!!link && !!manager?.getChatThreads()?.list().some(thread => thread.id === link?.id && thread.sessionId))
+  }
+  function showWarning(message: string) {
+    warning.textContent = message
+    updateHint()
+  }
   function fail(message = t('aiChat.unsent.notSaved')) {
     pending = undefined
-    warning.textContent = message
+    showWarning(message)
     input.readOnly = send.disabled = true
   }
   function showPrevious() {
@@ -181,6 +196,7 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
       }
     }
     reader.close()
+    updateHint()
   }
   function offerChoice(parent: HTMLElement, before: Link) {
     const select = (fresh: boolean) => {
@@ -203,6 +219,7 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     }
     if (before.deleted && resolve(before.id, undefined, 'resume')) textButton(parent, t('aiChat.unsent.continuePrevious'), () => select(false))
     textButton(parent, t('aiChat.unsent.startNew'), () => select(true))
+    updateHint()
   }
   function publish(result: ConversationResult) {
     if (!show(result) || !link) return false
@@ -245,7 +262,7 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     rows.querySelectorAll('.ai-chat__item').forEach(el => el.remove())
     if (chat?.phase.kind === 'working' && warning.textContent === t('aiChat.unsent.projectOnHold')) warning.empty()
     if (!send.disabled && chat?.phase.kind !== 'working' && view?.rows.some(row => row.state === 'unconfirmed') &&
-        view.rows.some(row => row.state === 'waiting')) warning.textContent = t('aiChat.unsent.projectOnHold')
+        view.rows.some(row => row.state === 'waiting')) showWarning(t('aiChat.unsent.projectOnHold'))
     for (const row of view?.rows ?? []) {
       const el = rows.createDiv({ cls: 'ai-chat__item' })
       el.createDiv({ text: row.text, cls: 'ai-chat__user-text' })
@@ -284,6 +301,7 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
           .then(ok => { if (ok) publish(choice.confirm()) })
       })
     }
+    updateHint()
   }
   input.addEventListener('input', () => {
     edit({})
@@ -320,13 +338,13 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     const row = view?.rows.find(item => item.id === rowId)
     if (!row) return false
     if (row.needsImage && !images.has(rowId)) {
-      warning.textContent = t('aiChat.unsent.attachAgain')
+      showWarning(t('aiChat.unsent.attachAgain'))
       return false
     }
     if (row.notes?.some(note => !notes.get(rowId)?.has(note.path) ||
         notes.get(rowId)?.get(note.path) !== app.vault.getAbstractFileByPath(note.path))) {
       if (view && !send.disabled) show({ status: 'editable', view })
-      warning.textContent = t('aiChat.unsent.attachmentsUnknown')
+      showWarning(t('aiChat.unsent.attachmentsUnknown'))
       return false
     }
     return true
@@ -337,14 +355,14 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     if (!ready(rowId)) return
     if (!target) return fail(t('aiChat.unsent.destinationUnknown'))
     if (view.rows.some(r => r.state === 'unconfirmed' && r.id !== rowId)) {
-      warning.textContent = t('aiChat.unsent.projectOnHold')
+      showWarning(t('aiChat.unsent.projectOnHold'))
       return
     }
     let next: ChatConversation | undefined
     try { next = manager?.openCoordinator({ id: link.id, project: path, host, sessionId: target.sessionId ?? undefined }) }
     catch { next = undefined }
     if (!next) {
-      warning.textContent = t('aiChat.unsent.resumeFailed')
+      showWarning(t('aiChat.unsent.resumeFailed'))
       if (target.sessionId) offerChoice(warning, link)
       return
     }
@@ -444,13 +462,14 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
       })
     }
     if (busy && busy.chat === chat && busy.kind === chat?.phase.kind) {
+      updateHint()
       if (follow) messages.scrollTop = messages.scrollHeight
       return
     }
     status.empty()
     if (busy?.kind === 'working' || chat?.phase.kind === 'working') drawRows()
     busy = undefined
-    if (!chat) return
+    if (!chat) return updateHint()
     const phase = chat.phase
     if (phase.kind === 'opening' || phase.kind === 'working') {
       busy = { chat, kind: phase.kind }
@@ -472,6 +491,7 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
       }
       if (phase.kind === 'idle' && row && view && ready(row)) void deliver(chat, row, store.prepare(view, row, images.has(row)))
     }
+    updateHint()
     if (follow) messages.scrollTop = messages.scrollHeight
   }
   async function deliver(active: ChatConversation, rowId: string, result: ConversationResult) {
@@ -502,7 +522,7 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
         if (saved.status === 'unsaved' || (!indexed && (resolve(chatId, active)?.sessionId !== sessionId ||
             !remember({ ...link, path: file.path, sessionId })))) fail()
       } catch { fail() }
-    })) warning.textContent = t('aiChat.unsent.resumeFailed')
+    })) showWarning(t('aiChat.unsent.resumeFailed'))
   }
   showPrevious()
   if (link?.deleted) {

@@ -275,6 +275,8 @@ export const en = {
     restartAiTerminals: "Restart AI terminals",
   },
   notices: {
+    waitingForConfigSave: 'Updating TaskChute. Waiting for Obsidian to save settings…',
+    configSaveTimeout: 'Settings are still being saved. You can no longer control AI tasks from the previous version here. AI tasks in a terminal may keep running for a while. Wait about a minute, then restart Obsidian.',
     viewNotOpen: "TaskChute view is not open",
     sessionHistoryUnavailable: "Turn on AI tasks to chat with an AI.",
     folderCreationFailed: "Failed to create {label}",
@@ -1939,6 +1941,7 @@ export const en = {
     createProject: "Create a new project",
     emptyScreen: "“{name}” has no chats yet.",
     waiting: "Needs you",
+    stateCount: "{state}: {count}",
     passed: "Given to the AI",
     noInstructions: "No instructions yet",
     writeInstructions: "Write",
@@ -1984,6 +1987,7 @@ export const en = {
     readTool: "Read {name}",
     message: "Message {agent}",
     messageBot: "Talk to the bot",
+    botGreeting: "Where shall we start?",
     messageLater: "Sent when {agent} is done",
     send: "Send",
     stop: "Stop",
@@ -2102,6 +2106,13 @@ export const en = {
       ask: "Continue",
     },
     applyModel: "Apply",
+    keepConversationModel: "Keep this conversation’s model",
+    modelsUnavailable: "This AI did not offer any models. Try another AI.",
+    modelsLoading: "Getting models…",
+    modelsFailed: "Could not get the model list.",
+    modelsEmpty: "No models listed. Use the default or choose another AI.",
+    modelsBuiltIn: "Built-in models. Availability depends on the AI.",
+    modelsSaved: "Saved models. Availability depends on the AI.",
     notice: {
       stopped: "Stopped.",
       refused: "{agent} declined to answer this.",
@@ -2137,7 +2148,11 @@ export const en = {
     copy: "Copy",
     copied: "Copied",
   },
+  projectConversation: {
+    greeting: "What would you like to work on?",
+  },
   threadPanel: {
+    noActive: "There are no threads in progress.",
     title: "Threads",
     working: "Working",
     resting: "Ready to review",
@@ -2265,6 +2280,7 @@ export const en = {
     runs: "Last run",
     saveFailed: "Could not save it.",
     schedule: {
+      heading: "Schedule",
       add: "Add a schedule",
       addTime: "Add a time",
       days: "Days",

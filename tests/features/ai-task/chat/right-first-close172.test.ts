@@ -1,3 +1,4 @@
+import { selectRunKind } from '../chatTabs/selectChatKind'
 import {ChatLearner} from '@/features/ai-task/chat/ChatLearner'
 import {ChatRecorder} from '@/features/ai-task/chat/chatRecorder'
 import {SharedChatStore} from '@/features/ai-task/chat/SharedChatStore'
@@ -16,6 +17,7 @@ const visible = (node: Element) => !node.closest('.is-hidden,[hidden],[inert],[a
 const all = (el: Element, selector: string) => Array.from(el.querySelectorAll<HTMLElement>(selector)).filter(visible)
 const texts = (el: Element, selector: string) => all(el, selector).map(n => n.textContent)
 function rows(el: Element, id: string) {
+  selectRunKind(el, id)
   return all(el, '[data-run]').filter(n => n.dataset.run === id).flatMap(n => all(n, '.ai-chat__row-self'))
 }
 function single<T>(items: readonly T[]): T {
@@ -285,4 +287,40 @@ test.each(['stop','reserved','handed','immediate'])('first delivery boundary: %s
     expect(originalButton?.getAttribute('aria-label')).toBe('Remove')
     expect(!otherButton && !offered).toBe(true)
   }
+})
+
+test('an unsent first message awaiting recovery is marked interrupted without resending', async () => {
+  const peer = await setup(false)
+  ACTIONS.new(w, pane())
+  await wait()
+  await say(original)
+  const id = pane().shown
+  await close(id)
+  await again()
+  const row = single(rows(el(), id))
+  expect(row.querySelector('button')).toBeNull()
+  expect(row.querySelector('.ai-chat__state.is-interrupted')).not.toBeNull()
+  expect(peer.wire).toEqual([])
+  expect(single(initial()).rows.map(item => item.text)).toEqual([original])
+})
+
+test('a pending first message contributes one interruption to its kind after restart', async () => {
+  const peer = await setup(false)
+  ACTIONS.new(w, pane())
+  await wait()
+  await say(original)
+  const id = pane().shown
+  await say(queued)
+  await close(id)
+  const calls = peer.methods.length
+  await again()
+  expect(single(initial()).rows.map(item => item.text)).toEqual([original, queued])
+  expect(peer.methods.slice(calls)).toEqual([])
+  expect(peer.wire).toEqual([])
+  const row = single(rows(el(), id))
+  const kind = el().querySelector('[data-kind="sessions"]')!
+  expect(row.querySelector('.ai-chat__state.is-interrupted')).not.toBeNull()
+  expect(kind.querySelector('.ai-chat__kind-mark')?.textContent).toBe('!')
+  expect(kind.getAttribute('aria-label')).toBe('Sessions · Interrupted: 1')
+  expect(kind.getAttribute('title')).toBe('Sessions · Interrupted: 1')
 })

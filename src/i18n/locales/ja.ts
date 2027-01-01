@@ -272,6 +272,8 @@ export const ja = {
     restartAiTerminals: "AI のターミナルを再起動",
   },
   notices: {
+    waitingForConfigSave: 'TaskChute の更新中です。設定の保存を待っています。',
+    configSaveTimeout: '設定の保存が終わっていません。前のバージョンで実行中の AI は、ここから操作できなくなります。ターミナルの AI は、しばらく動き続けることがあります。1分ほど待ってから、Obsidian を開き直してください。',
     viewNotOpen: "TaskChuteビューが開かれていません",
     sessionHistoryUnavailable: "AI と会話するには、AI タスクを有効にしてください。",
     folderCreationFailed: "{label}の作成に失敗しました",
@@ -1932,6 +1934,7 @@ export const ja = {
     createProject: "新しいプロジェクトを作る",
     emptyScreen: "「{name}」の会話はまだありません。",
     waiting: "返事待ち",
+    stateCount: "{state} {count}件",
     passed: "渡したもの",
     noInstructions: "まだ指示がありません",
     writeInstructions: "作る",
@@ -1977,6 +1980,7 @@ export const ja = {
     readTool: "「{name}」を読む",
     message: "{agent} にメッセージ",
     messageBot: "Bot に話しかける",
+    botGreeting: "何から始めますか？",
     messageLater: "{agent} の処理が終わったら送ります",
     send: "送信",
     stop: "停止",
@@ -2095,6 +2099,13 @@ export const ja = {
       ask: "続けて",
     },
     applyModel: "適用",
+    keepConversationModel: "この会話のモデルのまま",
+    modelsUnavailable: "この AI からモデルの候補が届いていません。別の AI を選べます。",
+    modelsLoading: "モデルを取得中…",
+    modelsFailed: "モデルの一覧を取得できませんでした。",
+    modelsEmpty: "候補がありません。既定のモデルか別の AI を選べます。",
+    modelsBuiltIn: "組み込みの候補です。使えるかどうかは接続時に確認します。",
+    modelsSaved: "保存済みの候補です。使えるかどうかは接続時に確認します。",
     notice: {
       stopped: "停止しました。",
       refused: "{agent} はこの依頼に答えませんでした。",
@@ -2130,7 +2141,11 @@ export const ja = {
     copy: "コピー",
     copied: "コピーしました",
   },
+  projectConversation: {
+    greeting: "何を進めますか？",
+  },
   threadPanel: {
+    noActive: "進行中のスレッドはありません。",
     title: "スレッド",
     working: "作業中",
     resting: "ひと区切り",
@@ -2258,6 +2273,7 @@ export const ja = {
     runs: "前回の実行",
     saveFailed: "保存できませんでした。",
     schedule: {
+      heading: "予定",
       add: "スケジュールを追加",
       addTime: "時刻を追加",
       days: "曜日",

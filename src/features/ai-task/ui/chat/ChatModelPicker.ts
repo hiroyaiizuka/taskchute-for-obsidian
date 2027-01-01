@@ -7,7 +7,7 @@ import { agentText, chatAgentName } from '@/features/ai-task/chat/chatWording'
 import { choicesOf, type ChatChoice } from '@/features/ai-task/chat/chatLaunchSettings'
 import { agentDefaults, modelEfforts } from '@/features/ai-task/config/aiLaunchChoice'
 import { getAvailableReasoningModes } from '@/features/ai-task/config/AiTaskAdvancedOptions'
-import { AiModelCatalog } from '@/features/ai-task/models/AiModelCatalog'
+import { AiModelCatalog, type AiModelCatalogState } from '@/features/ai-task/models/AiModelCatalog'
 import type { AiTaskHost } from '@/features/ai-task/types'
 import { aiAgentIconId } from '../agentIcons'
 import { effortLabel } from '../effortLabel'
@@ -52,9 +52,12 @@ function choices({ conversation, settings, catalog = builtIn }: ChatModelPickerO
   const canSetEffort = acceptsEffort(host, selected)
   const level = canSetEffort ? pending?.thought_level ?? String(effort?.currentValue ?? '') : ''
   const noSettings = options.length === 0 || (host === 'cursor' && options.length === 1 && options[0] === MANUAL_MODE_OPTION)
-  const cached = !current || (noSettings && (conversation.phase.kind === 'opening' || conversation.needsUser))
-  const listed = catalog.state(host).models
-  const models: ChatChoice[] = model ? choicesOf(model) : !cached ? [] : [
+  const live = model ? choicesOf(model) : []
+  const cached = !live.length && (!current || conversation.phase.kind === 'ended' ||
+    (noSettings && (conversation.phase.kind === 'opening' || conversation.needsUser)))
+  const state = catalog.state(host)
+  const listed = state.models
+  const models: ChatChoice[] = !cached ? live : [
     { value: '', name: defaultModel() },
     ...listed.map(({ id, label }) => ({ value: id, name: label })),
   ]
@@ -62,14 +65,37 @@ function choices({ conversation, settings, catalog = builtIn }: ChatModelPickerO
   const efforts: ChatChoice[] = effort && canSetEffort ? choicesOf(effort) : cached
     ? Array.from(levels, (value) => ({ value, name: effortLabel(value) }))
     : []
-  return { selected, level, models, efforts, pending }
+  return { selected, level, models, efforts, pending, provisional: cached ? state : undefined }
+}
+
+function showCatalogStatus(list: HTMLElement, state: AiModelCatalogState, refresh: () => void): void {
+  const { fetching, failed, canFetch, fetchedAt, models } = state
+  const status = list.createDiv({ attr: { role: 'status' } })
+  if (fetching) status.createDiv({ text: t('aiChat.modelsLoading', 'Getting models…') })
+  else if (failed) status.createDiv({ text: t('aiChat.modelsFailed', 'Could not get the model list.') })
+  else if (!models.length) status.createDiv({ text: t('aiChat.modelsEmpty', 'No models listed. Use the default or choose another AI.') })
+  if (models.length) {
+    status.createDiv({ text: fetchedAt === null
+      ? t('aiChat.modelsBuiltIn', 'Built-in models. Availability depends on the AI.')
+      : t('aiChat.modelsSaved', 'Saved models. Availability depends on the AI.') })
+  }
+  if (!fetching && canFetch && (failed || !models.length)) {
+    textButton(list, t('taskChuteView.addTask.aiModelRefresh', 'Get the latest models'), refresh, 'ai-chat-model-picker__refresh')
+  }
 }
 
 /** Keep the search box and the trigger alive while ACP replaces the provisional lists. */
 export class ChatModelPicker {
   private readonly trigger: HTMLButtonElement
   private unsubscribe?: () => void
-  private popup?: { el: HTMLElement; search: HTMLInputElement; body: HTMLElement; host: AiTaskHost; effort?: string }
+  private popup?: {
+    el: HTMLElement
+    search: HTMLInputElement
+    body: HTMLElement
+    host: AiTaskHost
+    effort?: string
+    resizeEfforts?: () => void
+  }
   private drawn = ''
 
   constructor(parent: HTMLElement, private options: ChatModelPickerOptions) {
@@ -89,7 +115,8 @@ export class ChatModelPicker {
     this.drawn = drawn
     const { selected, level, models, efforts } = choices(options, conversation.host)
     const name = (list: ChatChoice[], id: string) => agentText(list.find(({ value }) => value === id)?.name ?? id)
-    const title = [chatAgentName(conversation.host), name(models, selected), name(efforts, level)].filter(Boolean).join(' · ')
+    const modelName = conversation.phase.kind === 'ended' && !selected ? '' : name(models, selected)
+    const title = [chatAgentName(conversation.host), modelName, name(efforts, level)].filter(Boolean).join(' · ')
     this.trigger.empty()
     this.trigger.setAttr('aria-label', title)
     createIconSpan(this.trigger, aiAgentIconId(conversation.host))
@@ -103,6 +130,7 @@ export class ChatModelPicker {
     this.unsubscribe?.()
     this.unsubscribe = undefined
     this.trigger.ownerDocument.removeEventListener('pointerdown', this.outside, true)
+    this.trigger.ownerDocument.defaultView?.removeEventListener('resize', this.resize)
     this.popup.el.remove()
     this.popup = undefined
     this.trigger.setAttr('aria-expanded', 'false')
@@ -111,6 +139,14 @@ export class ChatModelPicker {
   private readonly outside = (event: PointerEvent): void => {
     const path = event.composedPath()
     if (this.popup && !path.includes(this.popup.el) && !path.includes(this.trigger)) this.close()
+  }
+
+  private readonly resize = (): void => {
+    if (!this.popup) return
+    const rect = this.trigger.getBoundingClientRect()
+    this.popup.el.style.setProperty('--picker-left', `${rect.left}px`)
+    this.popup.el.style.setProperty('--picker-top', `${rect.top}px`)
+    this.popup.resizeEfforts?.()
   }
 
   private open(): void {
@@ -125,12 +161,11 @@ export class ChatModelPicker {
     this.unsubscribe = this.options.catalog?.subscribe((host) => {
       if (this.popup?.host === host) this.draw()
     })
-    const rect = this.trigger.getBoundingClientRect()
-    el.style.setProperty('--picker-left', `${rect.left}px`)
-    el.style.setProperty('--picker-top', `${rect.top}px`)
+    this.resize()
     search.addEventListener('input', () => this.draw())
     el.addEventListener('keydown', (event) => this.handleKey(event))
     doc.addEventListener('pointerdown', this.outside, true)
+    doc.defaultView?.addEventListener('resize', this.resize)
     this.trigger.setAttr('aria-expanded', 'true')
     this.draw()
     search.focus()
@@ -141,7 +176,7 @@ export class ChatModelPicker {
     if (!popup) return
     const { body, search, host } = popup
     const { hosts, conversation, catalog = builtIn } = this.options
-    const { selected, level, models, efforts, pending } = choices(this.options, host)
+    const { selected, level, models, efforts, pending, provisional } = choices(this.options, host)
     const focused = body.contains(body.ownerDocument.activeElement)
     body.empty()
     const agents = body.createDiv({ cls: 'ai-chat-model-picker__agents' })
@@ -164,9 +199,10 @@ export class ChatModelPicker {
     }
     const list = body.createDiv({ cls: 'ai-chat-model-picker__models' })
     const query = search.value.trim().toLowerCase()
+    const past = provisional !== undefined && host === conversation.host && conversation.phase.kind === 'ended'
     const choose = (pickedModel?: string) => {
       const model = pickedModel ?? selected
-      const thought = popup.effort ?? level
+      const thought = popup.effort ?? (past && pickedModel === '' ? undefined : level)
       // ACP can offer levels outside the CLI presets. Check the list again after changing models.
       const settings: ChatModelSelection = {
         model: pickedModel ?? pending?.model ?? (selected || undefined),
@@ -180,31 +216,53 @@ export class ChatModelPicker {
       if (host !== conversation.host) this.options.onOpenNewTab(host, changed ? settings : pending ?? {})
       else if (changed) conversation.setWantedSettings(settings)
     }
+    const warning = popup.effort && !efforts.some(({ value }) => value === popup.effort)
+      ? list.createSpan({ text: t('aiChat.notice.effortUnavailable', 'The selected effort is unavailable. Choose another effort.') })
+      : undefined
+    if (provisional) showCatalogStatus(list, provisional, () => void catalog.refresh(host))
+    let matches = 0
     for (const { value, name } of models) {
-      const title = agentText(name)
+      const pastDefault = past && value === ''
+      const title = pastDefault && pending?.model
+        ? t('aiChat.keepConversationModel', 'Keep this conversation’s model')
+        : agentText(name)
       if (![value, title].some((part) => part.toLowerCase().includes(query))) continue
+      matches++
       const button = textButton(list, '', () => choose(value), 'ai-chat-model-picker__model')
       button.dataset['modelId'] = value
-      button.setAttr('aria-pressed', String(selected === value))
+      button.disabled = pastDefault && !pending?.model
+      const checked = !pastDefault && selected === value
+      button.setAttr('aria-pressed', String(checked))
       button.createSpan({ cls: 'ai-chat-model-picker__model-title', text: title })
-      if (selected === value) createIconSpan(button, 'check')
+      if (checked) createIconSpan(button, 'check')
     }
-    if (!list.childElementCount) list.createSpan({ text: t('aiChat.noCommands', 'Nothing matches') })
+    if (!models.length) {
+      list.createSpan({ text: t('aiChat.modelsUnavailable', 'This AI did not offer any models. Try another AI.') })
+    } else if (!matches && (!provisional || provisional.models.length)) {
+      list.createSpan({ text: t('aiChat.noCommands', 'Nothing matches') })
+    }
     const footer = body.createDiv({ cls: 'ai-chat-model-picker__footer' })
-    if (efforts.length) footer.createSpan({ text: t('goals.aiPicker.effortItem', 'Effort') })
-    const warning = popup.effort && !efforts.some(({ value }) => value === popup.effort)
-      ? footer.createSpan({ text: t('aiChat.notice.effortUnavailable', 'The selected effort is unavailable. Choose another effort.') })
-      : undefined
-    for (const { value, name } of efforts) {
-      const button = textButton(footer, agentText(name), () => {
+    const label = t('goals.aiPicker.effortItem', 'Effort')
+    if (efforts.length) footer.createSpan({ text: label })
+    const row = footer.createDiv({ cls: 'ai-chat-model-picker__efforts' })
+    textButton(footer, t('aiChat.applyModel', 'Apply'), () => choose(), 'mod-cta')
+    popup.resizeEfforts = () => {
+      if (!efforts.length) return
+      const active = row.ownerDocument.activeElement
+      const focusedEffort = active?.getAttribute('data-effort')
+      const restore = row.contains(active)
+      row.empty()
+      drawEfforts(row, label, efforts, popup.effort ?? level, value => {
         popup.effort = value
         warning?.remove()
-        footer.querySelectorAll('[data-effort]').forEach((other) => other.setAttribute('aria-pressed', String(other === button)))
-      }, 'ai-chat-model-picker__effort')
-      button.dataset['effort'] = value
-      button.setAttr('aria-pressed', String((popup.effort ?? level) === value))
+      })
+      if (restore) {
+        const previous = Array.from(row.querySelectorAll('button')).find(button => button.dataset['effort'] === focusedEffort)
+        const current = row.querySelector<HTMLElement>('select, [aria-pressed="true"]')
+        ;(previous ?? current ?? row.querySelector('button'))?.focus({ preventScroll: true })
+      }
     }
-    textButton(footer, t('aiChat.applyModel', 'Apply'), () => choose(), 'mod-cta')
+    popup.resizeEfforts()
     if (focused) search.focus()
   }
 
@@ -212,7 +270,7 @@ export class ChatModelPicker {
     if (!this.popup || event.isComposing) return
     const { el, search } = this.popup
     const buttons = Array.from(el.querySelectorAll('button'))
-    const models = buttons.filter((button) => button.hasAttribute('data-model-id'))
+    const models = buttons.filter((button) => !button.disabled && button.hasAttribute('data-model-id'))
     const active = el.ownerDocument.activeElement
     const index = models.findIndex((button) => button === active)
     const key = event.key
@@ -221,7 +279,8 @@ export class ChatModelPicker {
       this.trigger.focus()
     } else if (key === 'Enter' && active === search) {
       const selected = models.find((button) => button.getAttribute('aria-pressed') === 'true')
-      ;(selected ?? models[0])?.click()
+      if (selected) selected.click()
+      else if (search.value.trim()) models[0]?.click()
     } else if ((key === 'ArrowDown' || key === 'ArrowUp') && active?.hasAttribute('data-host')) {
       const hosts = buttons.filter((button) => button.hasAttribute('data-host'))
       const next = hosts.findIndex((button) => button === active) + (key === 'ArrowDown' ? 1 : -1)
@@ -232,11 +291,31 @@ export class ChatModelPicker {
     } else if (key === 'ArrowLeft' && index >= 0) el.querySelector<HTMLButtonElement>('[data-host][aria-pressed="true"]')?.focus()
     else if (key === 'ArrowRight' && active?.hasAttribute('data-host')) {
       if (active.getAttribute('aria-pressed') !== 'true') (active as HTMLButtonElement).click()
-      el.querySelector<HTMLButtonElement>('[data-model-id]')?.focus()
+      el.querySelector<HTMLButtonElement>('[data-model-id]:enabled')?.focus()
     } else if (key === 'Tab' && event.shiftKey && active === search) buttons.at(-1)?.focus()
     else if (key === 'Tab' && !event.shiftKey && active === buttons.at(-1)) search.focus()
     else return
     event.preventDefault()
     event.stopPropagation()
   }
+}
+
+function drawEfforts(row: HTMLElement, label: string, efforts: ChatChoice[], selected: string, pick: (value: string) => void): void {
+  for (const { value, name } of efforts) {
+    const button = textButton(row, agentText(name), () => {
+      pick(value)
+      row.querySelectorAll('button').forEach(other => other.setAttribute('aria-pressed', String(other === button)))
+    }, 'ai-chat-model-picker__effort')
+    button.dataset['effort'] = value
+    button.setAttr('aria-pressed', String(selected === value))
+  }
+  if (row.scrollWidth <= row.clientWidth) return
+  row.empty()
+  const select = row.createEl('select', { cls: 'dropdown', attr: { 'aria-label': label } })
+  if (!efforts.some(choice => choice.value === selected)) {
+    select.createEl('option', { text: '—', attr: { value: selected, disabled: '' } })
+  }
+  for (const { value, name } of efforts) select.createEl('option', { text: agentText(name), attr: { value } })
+  select.value = selected
+  select.addEventListener('change', () => pick(select.value))
 }

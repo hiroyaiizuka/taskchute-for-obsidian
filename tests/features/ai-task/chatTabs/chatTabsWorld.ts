@@ -148,8 +148,6 @@ export class Pane {
     Object.defineProperty(this.el, 'clientWidth', { get: () => (world.isNarrow ? 400 : 800) })
     void this.view.onOpen()
     if (isMiddle) this.drawList()
-    // "This screen" lists nothing beside a screen that is not of TaskChute.
-    this.el.querySelectorAll<HTMLElement>('.ai-chat__list-tab')[1]?.click()
   }
 
   get el(): HTMLElement {
