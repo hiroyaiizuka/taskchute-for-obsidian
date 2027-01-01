@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: 648f6f62319fa743a0207fb45b7b99b3eecd09e9
+  PRODUCT_SHA: b6f78fcd1918ac79f84df9335e41aea6a31ffe66
 jobs:
   full:
     name: shots-${{ matrix.side }}
@@ -75,6 +75,8 @@ jobs:
               [open]: "講義資料と演習用のシートに分けました。",
               [welcome]: "教材の整理が終わり、質問を集めているところです。",
             }
+            const extra = ["申込フォームを確認して", "日程の候補を出して", "案内の文を短くして", "参加者の声を分類して", "資料の目次を作って", "演習の時間を見直して", "講師の紹介文を整えて", "配布物を確認して", "次回の質問を整理して", "復習の課題を考えて"]
+            for (const text of extra) answersTo[text] = "整理しました。"
             const agent = writeFakeAgent(home!, {
               readable: true, answersTo, turns: [[reply("質問をテーマごとに整理しています。"), "until-stopped"]],
             })
@@ -171,29 +173,45 @@ jobs:
             if (!after) return
             await page.setViewportSize(wide)
             if (expanded) await left.click()
-            await history.click()
-            await expect(page.locator(".ai-chat__past-choice", { hasText: archive })).toBeVisible()
-            await capture("02-history")
-            await page.keyboard.press("Escape")
-            if (stage < 2) return
-            await close()
-            await expect(dialog).toContainText("AI が作業中です")
-            await capture("03-stop")
-            await dialog.getByRole("button", { name: "やめる" }).click()
-            await add()
-            await input.fill("来週の演習の候補を考えたい")
-            await close()
-            await expect(dialog).toContainText("まだ送っていない文が 1 件")
-            await capture("04-unsent")
-            await dialog.getByRole("button", { name: "やめる" }).click()
-            if (stage < 3) return
-            await pinned.click()
-            await send(welcome)
-            await expect(history).toContainText("履歴 1件")
-            await view.locator(".bot-view__restart").click()
-            await expect(history).toContainText("履歴 2件")
-            await expect(input).toHaveValue("")
-            await capture("05-restart")
+            if (stage >= 2) {
+              await close()
+              await expect(dialog).toContainText("AI が作業中です")
+              await capture("03-stop")
+              await dialog.getByRole("button", { name: "やめる" }).click()
+              await add()
+              await input.fill("来週の演習の候補を考えたい")
+              await close()
+              await expect(dialog).toContainText("まだ送っていない文が 1 件")
+              await capture("04-unsent")
+              await dialog.getByRole("button", { name: "やめる" }).click()
+            }
+            if (stage >= 3) {
+              await pinned.click()
+              await send(welcome)
+              await expect(history).toContainText("履歴 1件")
+              await view.locator(".bot-view__restart").click()
+              await expect(history).toContainText("履歴 2件")
+              await expect(input).toHaveValue("")
+              await capture("05-restart")
+            }
+            let count = stage >= 3 ? 2 : 1
+            const rows = view.locator(".bot-view__history-chat")
+            for (const title of extra) {
+              await add()
+              await send(title)
+              await close()
+              count++
+              await expect(history).toContainText("履歴 " + count + "件")
+              if (count === 3) {
+                await history.click()
+                await expect(rows).toHaveCount(3)
+                await capture("02-history")
+              }
+              if (count === 11) break
+            }
+            await expect(rows).toHaveCount(10)
+            await view.locator(".bot-view__history-more").scrollIntoViewIfNeeded()
+            await capture("02-history-many")
           })
           SPEC
           export SHOTS846_STAGE=2

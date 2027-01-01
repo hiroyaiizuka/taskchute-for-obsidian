@@ -4,7 +4,10 @@ import { iconButton, textButton } from '@/features/ai-task/ui/chat/chatDom'
 import { timeAgo } from '@/features/ai-task/ui/chat/ChatList'
 import type { ChatView } from '@/features/ai-task/ui/chat/ChatView'
 
-export function drawBotChats(row: HTMLElement, chat: Pick<ChatView, 'botChats' | 'botHistoryCount' | 'openBotChat' | 'closeBotChat' | 'choosePast'>, folded: boolean, toggle: () => void): void {
+type Chat = Pick<ChatView, 'botChats' | 'botHistoryCount' | 'openBotChat' | 'closeBotChat' | 'pastBotChats' | 'choosePast'>
+const expanded = new WeakSet<Chat>()
+
+export function drawBotChats(row: HTMLElement, chat: Chat, folded: boolean, toggle: () => void): void {
   const chats = chat.botChats()
   if (!chats.length) return
   row.addClass('has-chats')
@@ -28,5 +31,36 @@ export function drawBotChats(row: HTMLElement, chat: Pick<ChatView, 'botChats' |
     else if (at) open.createSpan({ cls: 'bot-view__time', text: timeAgo(at) })
     if (!home) iconButton(line, 'x', t('aiChat.closeTab', 'Close'), () => void chat.closeBotChat(id)).addClass('bot-view__chat-close')
   }
-  if (!folded) textButton(list, t('bot.homeChat.history', 'History ({count}) ›', { count: chat.botHistoryCount() }), () => void chat.choosePast(), 'bot-view__all-chats')
+  if (!folded) drawHistory(list, chat)
+}
+
+function drawHistory(list: HTMLElement, chat: Chat): void {
+  const button = textButton(list, '', () => {
+    if (expanded.has(chat)) expanded.delete(chat)
+    else expanded.add(chat)
+    draw()
+  }, 'bot-view__all-chats')
+  const label = (count: number) => {
+    const open = expanded.has(chat)
+    button.setAttribute('aria-expanded', String(open))
+    button.setText(t('bot.homeChat.history', 'History ({count})', { count }) + (open ? ' ⌄' : ' ›'))
+  }
+  const draw = () => {
+    list.querySelector('.bot-view__history')?.remove()
+    label(chat.botHistoryCount())
+    if (!expanded.has(chat)) return
+    const history = list.createDiv({ cls: 'bot-view__history' })
+    void chat.pastBotChats().then(rows => {
+      if (!rows || !list.contains(history)) return
+      label(rows.length)
+      for (const { id, title, item } of rows.slice(0, 10)) {
+        const open = textButton(history, '', () => chat.openBotChat(id), 'bot-view__history-chat')
+        open.title = title
+        open.createSpan({ cls: 'bot-view__name', text: title })
+        open.createSpan({ cls: 'bot-view__time', text: timeAgo(item.updatedAt) })
+      }
+      if (rows.length > 10) textButton(history, t('aiChat.seeAllChats', 'See all'), () => void chat.choosePast(), 'bot-view__history-more')
+    }).catch(() => history.setText(t('aiChat.unsent.readFailed')))
+  }
+  draw()
 }
