@@ -92,6 +92,7 @@ function device(s: State) {
       host, sessionId, items, phase: { kind: 'idle' },
       options: [], commandList: () => ({ source: 'live', commands: [] }),
       coordinatorSettings: () => 'ready',
+      resumeCoordinatorSettings: () => {},
       run: { host, sessionId, origin: { role: 'coordinator' as const, project } },
       onChange(fn: () => void) { listeners.add(fn); return () => listeners.delete(fn) },
       stopReply: () => {},

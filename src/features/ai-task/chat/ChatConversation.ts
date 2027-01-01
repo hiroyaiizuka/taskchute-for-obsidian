@@ -571,7 +571,7 @@ export class ChatConversation {
     const restoring = this.openingMode?.explicit || (opening && this.client?.currentSessionId)
     const value = this.changingMode?.value ?? (restoring ? this.openingSettings.mode : undefined)
     if (value) return { kind: 'pending', value } as const
-    if (this.modeUnconfirmed) return { kind: 'unconfirmed' } as const
+    if (this.modeUnconfirmed || this.unapprovedCoordinatorAccess) return { kind: 'unconfirmed' } as const
   }
 
   async whenOpened(): Promise<void> {
@@ -638,6 +638,9 @@ export class ChatConversation {
       const sameSnapshot = this.generation === generation && mode.currentValue === drawn.currentValue
       const offline = !this.client?.currentSessionId && this.phase_.kind !== 'idle' && this.phase_.kind !== 'working'
       if (sameSnapshot && offline && !this.openingMode?.explicit) return true
+      const choice = this.coordinatorChoices?.get('mode')
+      if (sameSnapshot && !this.changingMode && !offline && mode.currentValue === value &&
+          (this.unapprovedCoordinatorAccess || (choice && (choice.refused || choice.value !== value)))) return true
       if (value === 'plan' && drawn.currentValue === value) {
         return menu === this.modeMenu && mode.currentValue === value && notified !== undefined && notified === this.notifiedPlan()
       }
@@ -764,6 +767,46 @@ export class ChatConversation {
   // choices separate from wantedSettings, which also follows agent notifications.
   private coordinatorChoices?: Map<ChatSettingCategory, { value: string; refused?: boolean }>
 
+  private get unapprovedCoordinatorAccess(): boolean {
+    if (!this.deps.coordinatorCurrent) return false
+    const full = getAcpAgent(this.host).modes?.['skip-permissions']
+    const choice = this.coordinatorChoices?.get('mode')
+    return !!full && (choice?.value !== full || !!choice.refused) &&
+      this.options_.some(option => option.category === 'mode' && option.currentValue === full)
+  }
+
+  /** Called only for a replacement of the same project run, before its session opens. */
+  resumeCoordinatorSettings(previous: ChatConversation): void {
+    if (!this.deps.coordinatorCurrent || !previous.deps.coordinatorCurrent || this.host !== previous.host ||
+        this.deps.cwd !== previous.deps.cwd || this.sessionId !== previous.sessionId || !previous.coordinatorChoices) return
+    this.coordinatorChoices = new Map()
+    for (const [category, choice] of previous.coordinatorChoices) {
+      const { value } = choice
+      const full = category === 'mode' && value === getAcpAgent(this.host).modes?.['skip-permissions']
+      // A full-access pick passed the picker confirmation. It belongs to this session alone.
+      if (full && !this.sessionId) continue
+      this.coordinatorChoices.set(category, { ...choice })
+      if (choice.refused) continue
+      if (category === 'mode') this.openingMode = { value, explicit: true }
+      else this.wantedSettings[category] = value
+    }
+  }
+
+  private followCoordinatorRestriction(value: string): void {
+    const choice = this.coordinatorChoices?.get('mode')
+    if (!choice || choice.refused || this.changingMode || this.modeUnconfirmed) return
+    const { modes, replyOnly } = getAcpAgent(this.host)
+    const previous = choice.value
+    const automatic = (mode: string) => mode === modes?.auto || (this.host === 'claude' && mode === 'acceptEdits')
+    const full = previous === modes?.['skip-permissions']
+    const broader = full || automatic(previous)
+    const narrowest = this.host === 'claude' ? 'plan' : replyOnly?.mode
+    if ((full && automatic(value)) || (broader && value === modes?.manual) ||
+        ((broader || previous === modes?.manual) && value === narrowest)) {
+      this.chooseForCoordinator('mode', value)
+    }
+  }
+
   private chooseForCoordinator(category: ChatSettingCategory, value: string): void {
     if (!this.deps.coordinatorCurrent) return
     if (!value) this.coordinatorChoices?.delete(category)
@@ -794,13 +837,16 @@ export class ChatConversation {
       this.changingMode.recheck?.()
       return 'pending'
     }
-    if (this.modeUnconfirmed || this.coordinatorChoices?.get('mode')?.refused) return 'mode'
+    if (this.modeUnconfirmed || this.unapprovedCoordinatorAccess || this.coordinatorChoices?.get('mode')?.refused) return 'mode'
     if (this.recoveryModel === null) return 'model'
     if (this.changingModel || this.modelPending || this.settingReports.size || this.permissionChange?.kind === 'pending') return 'pending'
     if (!this.coordinatorChoices) return 'ready'
     for (const [category, choice] of this.coordinatorChoices) {
       const option = client.configOptions.find(item => item.category === category)
-      if (choice.refused || option?.type !== 'select' || option.currentValue !== choice.value) return category
+      if (choice.refused || option?.type !== 'select') return category
+      if (option.currentValue === choice.value) continue
+      const wanted = { [category]: choice.value }
+      if (category !== 'model' || missingSettings([option], wanted).length || nextSetting([option], wanted, new Set())) return category
     }
     return 'ready'
   }
@@ -1211,11 +1257,12 @@ export class ChatConversation {
     }
   }
 
-  private async setOtherOption(client: AcpClient, id: string, value: string): Promise<void> {
+  private async setOtherOption(client: AcpClient, id: string, value: string, replacingModel = false): Promise<void> {
     // As in setOption, permission writes can overlap only on an open session.
     if (this.deps.isReplyOnly || !client.currentSessionId) return client.setConfigOption(id, value)
     let mode: string | undefined
     const choice = this.coordinatorWrite(client, id)
+    const effort = replacingModel && choice && this.coordinatorChoices?.get('thought_level')
     const request = client.setConfigOption(id, value, (reported) => { mode = reported })
     // A refusal has no snapshot. The original request still reports the error to its caller.
     const report = request.then(() => mode ?? null, () => undefined)
@@ -1224,8 +1271,14 @@ export class ChatConversation {
     if (this.openingMode?.explicit) this.openingMode.reports?.push(report)
     try {
       await request
+      if (effort && this.client === client && this.coordinatorChoices?.get('thought_level') === effort &&
+          this.coordinatorChoices.get('model') === choice && client.configOptions.some(o => o.id === id && o.currentValue === value) &&
+          !client.configOptions.some(o => o.category === 'thought_level')) {
+        this.coordinatorChoices.delete('thought_level')
+        delete this.wantedSettings.thought_level
+      }
     } catch (error) {
-      if (choice) choice.refused = true
+      if (choice && this.client === client) choice.refused = true
       throw error
     } finally {
       this.settingReports.delete(report)
@@ -1272,7 +1325,7 @@ export class ChatConversation {
       return this.changeMode(client, id, value, option.currentValue)
     }
     try {
-      if (client) await this.setOtherOption(client, id, value)
+      if (client) await this.setOtherOption(client, id, value, option?.category === 'model' && option.currentValue !== value)
       if (this.deps.coordinatorCurrent && this.client !== client) return
       // Kept for when the agent has to be started again.
       const category = option?.category
@@ -1606,6 +1659,7 @@ export class ChatConversation {
         }
         // Only a live agent's change supersedes the requested mode, never the opening snapshot.
         const live = this.phase_.kind === 'idle' || this.phase_.kind === 'working'
+        if (live && this.deps.coordinatorCurrent && changedMode !== undefined) this.followCoordinatorRestriction(changedMode)
         if (live && !this.deps.isReplyOnly && this.wantedSettings.mode !== undefined && changedMode !== undefined &&
             !(changedMode === 'plan' && this.manualRefusal) &&
             (!this.changingMode || this.canRetryMode(changedMode))) {
@@ -1770,7 +1824,8 @@ export class ChatConversation {
       let unavailable = !next && missingSettings(options, wanted).length > 0
       if (next) {
         try {
-          await this.setOtherOption(client, next.id, next.value)
+          const replacingModel = category === 'model' && source === 'explicit' && pick.effortSource !== 'explicit'
+          await this.setOtherOption(client, next.id, next.value, replacingModel)
         } catch (error) {
           if (source === 'explicit' || !(error instanceof AcpRequestError) || !client.isRunning) throw error
           unavailable = true
@@ -2288,7 +2343,6 @@ export class ChatConversation {
   }
 
   private leaveClient(): void {
-    this.coordinatorChoices = undefined
     if (this.handing.size) {
       this.queue_ = this.queue_.map(draft => this.handing.get(draft.id) === 'pending'
         ? { ...draft, isHeld: true, deliveryWarning: deliveryWarning() } : draft)

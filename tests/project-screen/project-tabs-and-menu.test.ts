@@ -9,7 +9,8 @@ import type { ChatDraft, ChatPhase } from '@/features/ai-task/chat/ChatConversat
 import type { ConversationRecord } from '@/features/ai-task/chat/ConversationRecord'
 import { ConversationStore } from '@/features/ai-task/chat/ConversationStore'
 import { Device, flush } from '@tests/features/ai-task/aiRunTurnsHarness'
-import { fakeConversation } from '@tests/features/ai-task/chat/fakeAcpClient'
+import { AcpRequestError } from '@/features/ai-task/acp/AcpConnection'
+import { fakeConversation, type FakeAcpClient } from '@tests/features/ai-task/chat/fakeAcpClient'
 import { ChatThreadStore, type ChatThread } from '@/features/ai-task/chat/ChatThreadStore'
 import type { ChatItem } from '@/features/ai-task/chat/ChatTranscript'
 import { BotView } from '@/features/bot/ui/BotView'
@@ -1823,17 +1824,19 @@ async function throughManager(host: 'claude' | 'codex', instructions?: () => Pro
   Object.assign(app, device.storage())
   Object.assign(app.vault.adapter, { getBasePath: () => '/vault' })
   device.more = () => ({ chatThreads: new ChatThreadStore(device.storage()) })
-  async function launch() {
+  async function launch(setUp?: (client: FakeAcpClient, index: number) => void, checkSetup?: NonNullable<Parameters<typeof fakeConversation>[0]>['checkSetup']) {
     const win = device.openWindow()
     win.deps.chat!.createConversation = options => fakeConversation({
       ...options,
       ...(instructions && { instructions }),
+      ...(checkSetup && { checkSetup }),
       history: [
         { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'start' } },
         { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'response' } },
       ],
       setUp(client) {
         Object.defineProperty(client, 'currentSessionId', { get: () => client.sessions.length ? 'session-1' : null })
+        setUp?.(client, win.agents.length)
         win.agents.push(client)
       },
     }).chat
@@ -3649,4 +3652,323 @@ test('the project keeps a stopped message on reopening until discard is confirme
   expect(text()).toBeUndefined()
   expect(chat.sendCoordinator).not.toHaveBeenCalled()
   await again.view.onClose()
+})
+
+describe('project settings across turns', () => {
+  function configure(client: FakeAcpClient) {
+    const option = (category: string, values: string[]) => ({
+      category, id: category, name: category, type: 'select' as const, currentValue: values[0],
+      options: values.map(value => ({ value, name: value })),
+    })
+    client.configOptions = [
+      option('model', ['default', 'sonnet', 'opus[1m]', 'haiku']),
+      option('thought_level', ['medium', 'high']),
+      option('mode', ['default', 'plan', 'acceptEdits', 'auto', 'other', 'bypassPermissions']),
+    ]
+    const resume = client.resumeSession.bind(client)
+    client.resumeSession = async id => {
+      const result = await resume(id)
+      client.events.onConfig?.(client.configOptions)
+      return result
+    }
+  }
+
+  async function started() {
+    const { launch, plugin, app } = await throughManager('claude')
+    const screen = await launch(configure)
+    screen.submit('start')
+    await flush()
+    const client = screen.agents[0]
+    client.say('response')
+    client.finish()
+    await flush()
+    const chat = screen.manager.getConversation(screen.manager.getChatThreads()!.list()[0].id)!
+    return { ...screen, client, chat, plugin, app }
+  }
+
+  function chooseMode(root: HTMLElement, name: string) {
+    root.querySelector<HTMLButtonElement>('.ai-chat-mode__trigger')!.click()
+    Array.from(document.querySelectorAll<HTMLButtonElement>('.ai-chat-mode__row'))
+      .find(row => row.querySelector('span > span')?.textContent === name)!.click()
+  }
+
+  function notifyMode(client: FakeAcpClient, value: string) {
+    client.configOptions = client.configOptions.map(o => o.category === 'mode' ? { ...o, currentValue: value } as typeof o : o)
+    client.events.onUpdate({ sessionUpdate: 'config_option_update', configOptions: client.configOptions })
+    client.events.onConfig?.(client.configOptions, value)
+  }
+
+  test.each(['before', 'after'])('rechecks choices made %s disconnect on the replacement session', async when => {
+    const { client, chat, root, agents, submit, view, manager } = await started()
+    if (when === 'before') {
+      chat.setWantedSettings({ model: 'sonnet', thought_level: 'high' })
+      await flush()
+      chooseMode(root, 'plan')
+      await flush()
+    }
+    client.die()
+    await flush()
+    if (when === 'after') {
+      chooseMode(root, 'plan')
+      chat.setWantedSettings({ model: 'sonnet', thought_level: 'high' })
+    }
+    submit('after disconnect')
+    await flush()
+    expect(agents[1].configOptions.map(o => o.currentValue)).toEqual(['sonnet', 'high', 'plan'])
+    expect(agents[1].prompts).toHaveLength(1)
+    expect(agents[1].lastPrompt).toBe('after disconnect')
+    await view.onClose()
+    manager.dispose()
+  })
+
+  test('a refused model still blocks the default after sign-in', async () => {
+    const { launch } = await throughManager('claude')
+    const { root, agents, submit, click, view, manager } = await launch((client, index) => {
+      configure(client)
+      if (!index) {
+        client.auth = 'unauthenticated'
+        client.signInMethods = [{ id: 'x', name: 'x' }]
+      }
+      const set = client.setConfigOption.bind(client)
+      client.setConfigOption = async (id, value) => {
+        if (value === 'sonnet') throw new AcpRequestError(-1, 'no')
+        await set(id, value)
+      }
+    })
+    root.querySelector<HTMLButtonElement>('.ai-chat-model-picker__trigger')!.click()
+    document.querySelector<HTMLButtonElement>('[data-model-id="sonnet"]')!.click()
+    submit('keep')
+    await flush()
+    click('Sign in')
+    await flush()
+    click('Send now')
+    await flush()
+    expect(agents.flatMap(agent => agent.prompts)).toHaveLength(0)
+    expect(root.querySelector('.ai-chat__queued')?.textContent).toContain('keep')
+    expect(root.querySelector('[role=alert]')?.textContent).toContain('model')
+    await view.onClose()
+    manager.dispose()
+  })
+
+  test('accepts the advertised opus[1m] for opus selected before connecting', async () => {
+    const { root, agents, submit, view, manager } = await (await throughManager('claude')).launch(configure)
+    root.querySelector<HTMLButtonElement>('.ai-chat-model-picker__trigger')!.click()
+    document.querySelector<HTMLButtonElement>('[data-model-id="opus"]')!.click()
+    submit('hello')
+    await flush()
+    expect(agents[0].configOptions[0].currentValue).toBe('opus[1m]')
+    expect(agents[0].prompts).toHaveLength(1)
+    await view.onClose()
+    manager.dispose()
+  })
+
+  test('drops a prior effort when the confirmed replacement model has no effort control', async () => {
+    const { client, chat, submit, view, manager } = await started()
+    chat.setWantedSettings({ thought_level: 'high' })
+    await flush()
+    const set = client.setConfigOption.bind(client)
+    client.setConfigOption = async (id, value) => {
+      if (value === 'haiku') client.configOptions = client.configOptions.filter(o => o.category !== 'thought_level')
+      await set(id, value)
+    }
+    chat.setWantedSettings({ model: 'haiku' })
+    submit('next')
+    await flush()
+    expect(client.configOptions[0].currentValue).toBe('haiku')
+    expect(client.lastPrompt).toBe('next')
+    await view.onClose()
+    manager.dispose()
+  })
+
+  test('reconnecting to the same model must not discard an unavailable effort', async () => {
+    const { root, agents, submit, view, manager } = await (await throughManager('claude')).launch((client, index) => {
+      configure(client)
+      if (index) client.configOptions = client.configOptions.filter(o => o.category !== 'thought_level')
+    })
+    submit('start')
+    await flush()
+    agents[0].say('response')
+    agents[0].finish()
+    await flush()
+    const chat = manager.getConversation(manager.getChatThreads()!.list()[0].id)!
+    chat.setWantedSettings({ model: 'sonnet', thought_level: 'high' })
+    await flush()
+    agents[0].die()
+    await flush()
+    submit('keep')
+    await flush()
+    expect(agents[1].prompts).toHaveLength(0)
+    expect(root.querySelector('[role=alert]')?.textContent).toContain('effort')
+    expect(root.querySelector('.ai-chat__queued')?.textContent).toContain('keep')
+    await view.onClose()
+    manager.dispose()
+  })
+
+  test.each(['acceptEdits', 'other', 'bypassPermissions'])('holds an unapproved change from Plan to %s until confirmed', async mode => {
+    const { client, chat, root, submit, click, view, manager } = await started()
+    await chat.setOption('mode', 'plan')
+    notifyMode(client, mode)
+    submit('held')
+    await flush()
+    expect(client.prompts).toHaveLength(1)
+    expect(root.querySelector('.ai-chat__queued')?.textContent).toContain('held')
+    expect(root.querySelector('[role=alert]')?.textContent).toContain('Unconfirmed')
+    if (mode !== 'bypassPermissions') {
+      chooseMode(root, mode)
+      await flush()
+      expect(client.prompts).toHaveLength(1)
+      click('Send now')
+      await flush()
+      expect(client.prompts).toHaveLength(2)
+      expect(client.lastPrompt).toBe('held')
+    }
+    await view.onClose()
+    manager.dispose()
+  })
+
+  test.each([['auto', 'plan'], ['bypassPermissions', 'auto']])('follows a restriction from %s to %s without another selection', async (from, to) => {
+    const { client, root, submit, view, manager } = await started()
+    chooseMode(root, from)
+    if (from === 'bypassPermissions') document.querySelector<HTMLButtonElement>('.ai-chat-mode__actions .mod-warning')!.click()
+    await flush()
+    expect(client.configOptions[2].currentValue).toBe(from)
+    notifyMode(client, to)
+    submit('restricted')
+    await flush()
+    expect(client.prompts).toHaveLength(2)
+    expect(client.lastPrompt).toBe('restricted')
+    await view.onClose()
+    manager.dispose()
+  })
+
+  test('a full-access notification alone cannot authorize the next message', async () => {
+    const { client, submit, root, view, manager } = await started()
+    notifyMode(client, 'bypassPermissions')
+    submit('not approved')
+    await flush()
+    expect(client.prompts).toHaveLength(1)
+    expect(root.querySelector('[role=alert]')?.textContent).toContain('Unconfirmed')
+    expect(root.querySelector('.ai-chat__queued')?.textContent).toContain('not approved')
+    await view.onClose()
+    manager.dispose()
+  })
+
+  test('after a refusal the displayed permission can be picked to release just one message', async () => {
+    const { client, chat, submit, root, click, view, manager } = await started()
+    jest.spyOn(client, 'setConfigOption').mockRejectedValueOnce(new AcpRequestError(-1, 'not available'))
+    await chat.setOption('mode', 'plan')
+    submit('one')
+    await flush()
+    expect(client.prompts).toHaveLength(1)
+    expect(root.querySelector('[role=alert]')?.textContent).toContain('Unconfirmed')
+    chooseMode(root, String(client.configOptions[2].currentValue))
+    await flush()
+    click('Send now')
+    await flush()
+    expect(client.prompts).toHaveLength(2)
+    expect(client.lastPrompt).toBe('one')
+    await view.onClose()
+    manager.dispose()
+  })
+
+  test('only the confirmed full-access choice is restored for the same session', async () => {
+    const { client, submit, root, agents, view, manager } = await started()
+    chooseMode(root, 'bypassPermissions')
+    expect(client.configOptions[2].currentValue).not.toBe('bypassPermissions')
+    document.querySelector<HTMLButtonElement>('.ai-chat-mode__actions .mod-warning')!.click()
+    await flush()
+    expect(client.configOptions[2].currentValue).toBe('bypassPermissions')
+    client.die()
+    await flush()
+    submit('again')
+    await flush()
+    expect(agents[1].sessions).toEqual(['session-1'])
+    expect(agents[1].configOptions[2].currentValue).toBe('bypassPermissions')
+    expect(agents[1].prompts).toHaveLength(1)
+    await view.onClose()
+    manager.dispose()
+  })
+
+  test.each(['disabled AI', 'disabled feature', 'save failure'])('warns and keeps Stop available on %s during work', async reason => {
+    const { client, plugin, app, submit, root, input, write, view, manager } = await started()
+    submit('long work')
+    await flush()
+    if (reason === 'disabled AI') plugin.settings.aiTaskEnabledHosts = ['codex']
+    else if (reason === 'disabled feature') plugin.settings.aiTaskEnabled = false
+    else Object.assign(app, { saveLocalStorage: () => { throw new Error('full') } })
+    write('keep this')
+    expect(root.querySelector('[role=alert]')?.textContent).toContain('Not saved')
+    expect(input().readOnly).toBe(true)
+    expect(input().value).toBe('keep this')
+    const stop = Array.from(root.querySelectorAll('button')).find(b => !b.hidden && !b.disabled &&
+      (b.textContent === 'Stop' || b.getAttribute('aria-label') === 'Stop'))
+    stop?.click()
+    await flush()
+    expect(client.cancelled).toBe(1)
+    await view.onClose()
+    manager.dispose()
+  })
+
+  test('Try again rechecks setup after installation without sending', async () => {
+    let ready = false
+    const { root, agents, view, manager } = await (await throughManager('claude')).launch((client, index) => {
+      if (!index) client.failStart = new Error('missing')
+    }, async () => [{ id: 'cli', state: { kind: ready ? 'ok' : 'missing' } }])
+    const connect = async (label: string) => {
+      root.querySelector<HTMLButtonElement>('.ai-chat-mode__trigger')!.click()
+      const button = document.querySelector<HTMLButtonElement>('.ai-chat-mode__actions .mod-cta')!
+      expect(button.textContent).toBe(label)
+      button.click()
+      await flush()
+    }
+    await connect('Connect to check')
+    expect(root.textContent).toContain('Check again')
+    ready = true
+    await connect('Try again')
+    expect(agents).toHaveLength(2)
+    expect(agents[1].isRunning).toBe(true)
+    expect(agents.flatMap(agent => agent.prompts)).toHaveLength(0)
+    await view.onClose()
+    manager.dispose()
+  })
+
+  test('cancelling discard preserves a send that becomes ready during the dialog', async () => {
+    const { client, chat, submit, click, view, manager } = await started()
+    let release!: () => void
+    const set = client.setConfigOption.bind(client)
+    client.setConfigOption = async (id, value) => {
+      await new Promise<void>(resolve => { release = resolve })
+      await set(id, value)
+    }
+    let answer!: (ok: boolean) => void
+    jest.spyOn(confirmations, 'showConfirmModal').mockImplementation(() => new Promise(resolve => { answer = resolve }))
+    chat.setWantedSettings({ model: 'sonnet' })
+    submit('pending')
+    click('Discard')
+    release()
+    await flush()
+    expect(client.prompts).toHaveLength(1)
+    answer(false)
+    await flush()
+    expect(client.prompts).toHaveLength(2)
+    expect(client.lastPrompt).toBe('pending')
+    await view.onClose()
+    manager.dispose()
+  })
+
+  test('rechecks settings after duplicate consent before taking the row', async () => {
+    const { submit, phase, chat, click, root, view } = await center('claude')
+    submit('pending')
+    phase({ kind: 'idle' })
+    jest.spyOn(confirmations, 'showConfirmModal').mockImplementation(async (_app, opts) => {
+      if (opts.title.includes('duplicate')) jest.spyOn(chat, 'coordinatorSettings').mockReturnValue('model')
+      return true
+    })
+    click('Resend')
+    await flushAsync()
+    expect(chat.sendCoordinator).toHaveBeenCalledTimes(1)
+    expect(root.querySelector('[role=alert]')?.textContent).toContain('model')
+    expect(root.querySelector('.ai-chat__queued')?.textContent).toContain('Delivery unconfirmed')
+    await view.onClose()
+  })
 })
