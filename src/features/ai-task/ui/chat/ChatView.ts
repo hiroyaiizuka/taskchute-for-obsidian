@@ -1,5 +1,5 @@
 import { ItemView, Menu, Notice, debounce, type App, type WorkspaceLeaf } from 'obsidian'
-import { t, type TranslationKey } from '@/i18n'
+import { t } from '@/i18n'
 import { VIEW_TYPE_AI_CHAT, type TaskChuteSettings } from '@/types'
 import { showConfirmModal } from '@/ui/modals/ConfirmModal'
 import { chatActivity } from '@/features/ai-task/chat/chatActivity'
@@ -1980,7 +1980,7 @@ export class ChatView extends ItemView {
       if (next) {
         if (this.openTabs?.active === next && !this.terminal) this.screen?.composer.focus()
         if (!wasUnreadable && this.botThreads().some(thread => thread.id === id)) {
-          new Notice(t('bot.homeChat.restarted' as TranslationKey, 'Started a new chat. The previous chat is in history.'))
+          new Notice(t('bot.homeChat.restarted', 'Started a new chat. The previous chat is in history.'))
         }
       }
     } finally {
