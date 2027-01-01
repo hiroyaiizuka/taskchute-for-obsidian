@@ -1,5 +1,6 @@
 import type { App } from 'obsidian'
 import { bootstrapPlugin } from '@/app/bootstrap'
+import { ConversationStore } from '@/features/ai-task/chat/ConversationStore'
 import { SharedChatStore } from '@/features/ai-task/chat/SharedChatStore'
 import { ChatView } from '@/features/ai-task/ui/chat/ChatView'
 import { links, moveConversation, projectLinks, type Link } from '@/features/coordinator/projectLinks'
@@ -11,27 +12,30 @@ jest.mock('@/app/serviceFactory', () => ({
 jest.mock('@/features/license', () => ({ createLicenseManager: jest.fn() }))
 
 const index = 'taskchute-plus.project-chat-ids'
+const records = 'taskchute-plus.conversations.v1'
 const link = (id: string, path: string): Link => ({ id, path, host: 'claude', subjectId: 'subject-' + id })
 
 function device(...initial: Link[]) {
-  let disk = JSON.stringify(initial)
+  const disk = new Map([[index, JSON.stringify(initial)]])
   const state = { fault: 'none' }
   const app = {
     vault: {},
-    loadLocalStorage: (key: string): unknown => key === index ? JSON.parse(disk) : null,
+    loadLocalStorage: (key: string): unknown => JSON.parse(disk.get(key) ?? 'null'),
     saveLocalStorage(key: string, value: unknown) {
-      if (key !== index) throw new Error('Unexpected storage key')
-      if (state.fault === 'throw') throw new Error('index full')
-      if (state.fault !== 'drop') disk = JSON.stringify(value)
+      if (key !== index && key !== records) throw new Error('Unexpected storage key')
+      if (key === index && state.fault === 'throw') throw new Error('index full')
+      if (key !== index || state.fault !== 'drop') disk.set(key, JSON.stringify(value))
     },
   } as unknown as App
-  return { app, state, saved: (): Link[] => JSON.parse(disk) }
+  return { app, state, saved: (): Link[] => JSON.parse(disk.get(index)!) }
 }
 
-test.each([
+const renames = [
   ['A.md', 'B.md', ''],
   ['A', 'B', '/nested/Project.md'],
-])('moving %s onto %s archives a live destination whose deletion went unnoticed', (from, to, suffix) => {
+]
+
+test.each(renames)('moving %s onto %s archives a live destination whose deletion went unnoticed', (from, to, suffix) => {
   const a = link('a', from + suffix)
   const b = { ...link('b', to + suffix), sessionId: 'old' }
   const old = { ...link('old', a.path), deleted: true as const }
@@ -46,13 +50,42 @@ test.each([
   expect(saved()).toEqual(links(app))
 })
 
+test.each(renames)('moving %s without a conversation onto %s still retires the old link', (from, to, suffix) => {
+  const old = link('b', to + suffix)
+  const neighbor = link('other', to + '2' + suffix)
+  const { app, saved } = device(old, neighbor)
+  moveConversation(app, from, to)
+  const moved = projectLinks(app, old.path)
+  expect(moved.lookup()).toBeUndefined()
+  expect(moved.previous()).toEqual([{ ...old, deleted: true }])
+  expect(saved()).toEqual([neighbor, { ...old, deleted: true }])
+})
+
+test.each(renames)('moving %s without a conversation onto %s also retires an unindexed draft', (from, to, suffix) => {
+  const { app, saved } = device()
+  const old = link('b', to + suffix)
+  const store = new ConversationStore(app.vault, app, chatId => ({
+    chatId, path: old.path, host: old.host, subjectId: old.subjectId, role: 'coordinator', sessionId: null, history: 'h0',
+  }), () => true)
+  expect(store.reserve(old.subjectId, { text: 'old B' }, undefined, old.id).status).toBe('editable')
+  store.close()
+  const original = app.loadLocalStorage(records)
+  expect(saved()).toEqual([])
+  moveConversation(app, from, to)
+  const moved = projectLinks(app, old.path)
+  expect(moved.lookup()).toBeUndefined()
+  expect(moved.previous()).toEqual([{ ...old, deleted: true }])
+  expect(saved()).toEqual(moved.previous())
+  expect(app.loadLocalStorage(records)).toEqual(original)
+})
+
 test.each(['throw', 'drop'])('pending renames and deletions survive a failed index write (%s)', fault => {
   const a = link('a', 'A.md')
   const b = link('b', 'B.md')
   const { app, state, saved } = device(a, b)
   state.fault = fault
   const move = (from: string, to?: string) => {
-    try { moveConversation(app, from, to) } catch (error) { expect(error).toBeInstanceOf(Error) }
+    expect(() => moveConversation(app, from, to)).toThrow(/index/)
   }
   move(a.path, b.path)
   expect(projectLinks(app, a.path).initial).toBeUndefined()
@@ -74,10 +107,26 @@ test.each(['throw', 'drop'])('pending renames and deletions survive a failed ind
   expect(links(app)).toEqual(saved())
 })
 
+test('a subsequent move persists pending paths without overwriting unrelated index changes', () => {
+  const a = link('a', 'A.md')
+  const other = link('x', 'X.md')
+  const { app, state, saved } = device(a)
+  state.fault = 'throw'
+  expect(() => moveConversation(app, a.path, 'B.md')).toThrow('index full')
+  expect(links(device(a).app)).toEqual([a])
+  state.fault = 'none'
+  app.saveLocalStorage(index, [a, other])
+  moveConversation(app, other.path, 'Y.md')
+  expect(saved()).toEqual([{ ...a, path: 'B.md' }, { ...other, path: 'Y.md' }])
+  app.saveLocalStorage(index, [a, other])
+  expect(links(app)).toEqual([a, other])
+})
+
 test('an index error is logged without interrupting tab and shared chat renames or deletion', async () => {
   const { app, state } = device(link('a', 'A.md'))
-  const listeners = new Map<string, (file: { path: string }, oldPath?: string) => void>()
-  Object.assign(app.vault, { on: (event: string, fn: (file: { path: string }, oldPath?: string) => void) => listeners.set(event, fn) })
+  type Listener = (file: { path: string }, oldPath?: string) => void
+  const listeners = new Map<string, Listener>()
+  Object.assign(app.vault, { on: (event: string, fn: Listener) => listeners.set(event, fn) })
   Object.assign(app, { metadataCache: { on: jest.fn() }, workspace: { onLayoutReady: jest.fn() } })
   const registered = new Error('chat listeners registered')
   const log = jest.fn()
