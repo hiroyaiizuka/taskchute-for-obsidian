@@ -1217,3 +1217,74 @@ test('a returned Bot draft does not reappear while its conversation opens', asyn
   await pass()
   expect(world.processes.flatMap(a => a.messages)).toEqual(['First question', 'Waiting question\n/'])
 })
+
+async function botQueueAction(pane: Pane, name: string) {
+  const buttons = Array.from(pane.el.querySelectorAll<HTMLButtonElement>('.ai-chat__queued button'))
+  buttons.find(button => (button.textContent || button.getAttribute('aria-label')) === name)!.click()
+  await pass()
+}
+
+test.each(['direct', 'automatic', 'Send now', 'stop preparing', 'Edit then send', 'Edit', 'close', 'Edit new', 'close new'])(
+  'a returned Bot message survives exactly once via %s', async route => {
+    const pane = await returnedBotMessage()
+    const chat = pane.view['conversation']!
+    const agent = world.processes.at(-1)!
+    if (route.endsWith(' new')) {
+      writeCommand(pane, '')
+      await pass()
+    }
+    const queued = route !== 'direct' && route !== 'stop preparing'
+    if (queued) {
+      chat.send({ text: 'Other', attachments: [] }, 'user')
+      await pass()
+    }
+    let ready!: () => void
+    if (route === 'stop preparing') {
+      chat['deps'].instructions = () => new Promise(resolve => { ready = () => resolve(undefined) })
+    }
+    writeCommand(pane, returnedText)
+    await pass()
+    enterCommand(pane)
+    await pass()
+    if (route === 'stop preparing' || route === 'Send now') {
+      chat.stopReply()
+      await pass()
+      ready?.()
+      await pass()
+      chat['deps'].instructions = undefined
+      await botQueueAction(pane, 'Send now')
+    } else if (route.startsWith('close')) {
+      const active = pane.shown
+      pane.tabs.find(tab => tab.id === active)!.close!.click()
+      await pass()
+      ACTIONS.yes(world, pane)
+      await pass()
+      expect(pane.tabs.map(tab => tab.id)).not.toContain(active)
+    } else if (route.startsWith('Edit')) {
+      await botQueueAction(pane, 'Edit')
+      expect(pane.input!.value).toBe(returnedText)
+      if (route === 'Edit then send') {
+        agent.reply()
+        await pass()
+        enterCommand(pane)
+        await pass()
+      }
+    } else if (queued) {
+      agent.reply()
+      await pass()
+    }
+    const unsent = (route.startsWith('Edit') && route !== 'Edit then send') || route.startsWith('close')
+    if (!unsent) {
+      agent.reply()
+      await pass()
+    }
+    const next = await reloadBotModule()
+    if (route.startsWith('close')) {
+      next.list.querySelector<HTMLElement>('.bot-view__chat[title="First question"]')!.click()
+      await pass()
+    }
+    expect(world.processes.flatMap(a => a.messages).filter(text => text === returnedText)).toHaveLength(unsent ? 0 : 1)
+    expect(next.input!.value).toBe(unsent ? returnedText : '')
+    expect(next.view['conversation']!.queue).toHaveLength(0)
+    if (!unsent) expect(storedBotDraft()).toBeNull()
+  })

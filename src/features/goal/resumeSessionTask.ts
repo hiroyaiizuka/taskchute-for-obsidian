@@ -140,15 +140,16 @@ async function goOnWithTaskOf(plugin: GoalSessionPlugin, chat: ChatToResume): Pr
   const starter = sessionTaskStarter(plugin, manager)
   const views = plugin.taskChuteViews
   if (!manager || !starter || !views) return undefined
-  const taskPath =
-    chat.taskPath ??
-    starter.getRuns().find((record) => chat.sessionId !== undefined && record.host === chat.host && record.sessionId === chat.sessionId && record.taskPath !== '')?.taskPath
+  const prior = chat.sessionId === undefined || (chat.record && chat.taskPath) ? undefined :
+    starter.getRuns().find(record => record.host === chat.host && record.sessionId === chat.sessionId &&
+      record.taskPath !== '' && (!chat.taskPath || record.taskPath === chat.taskPath))
+  const taskPath = chat.taskPath ?? prior?.taskPath
   const file = taskPath ? plugin.app.vault.getFileByPath(taskPath) : null
   const frontmatter = file ? plugin.app.metadataCache.getFileCache(file)?.frontmatter : undefined
   // A session identifies the chat, not a replacement task at the same path.
   const noteId = extractTaskIdFromFrontmatter(frontmatter)
-  const isOther = chat.record?.taskId !== undefined && (chat.sessionId === undefined || noteId !== undefined) &&
-    chat.record.taskId !== noteId
+  const originalId = (chat.record ?? prior)?.taskId
+  const isOther = originalId !== undefined && (chat.sessionId === undefined || noteId !== undefined) && originalId !== noteId
   if (file && !isOther && readAiTaskConfig(frontmatter) && getEnabledAiHosts(plugin.settings).includes(chat.host)) {
     const item = { host: chat.host, id: chat.sessionId, cwd: chat.cwd, prompt: isSessionTaskNote(frontmatter) ? chat.firstMessage : undefined, cutOffRunId: chat.record?.id, holdsRequest: chat.holdsRequest }
     const active = manager.getActiveRunForTask?.(file.path)

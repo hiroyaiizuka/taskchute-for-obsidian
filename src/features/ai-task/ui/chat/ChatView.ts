@@ -657,8 +657,9 @@ export class ChatView extends ItemView {
   private draftSaveFailed = false
 
   /** Follows the text and the id of the tab; writes only when one of them is another. */
-  private saveDraft(tab: PaneChat, writing = tab === this.chatTab && this.screen ? this.screen.composer.draft : tab.draft): void {
-    if ((this.onlyBot && (!tab.saved?.text || tab.sendingBotDraft)) || tab.recovery || tab.unsaved || tab.beforeFirst) return
+  private saveDraft(tab: PaneChat, writing = tab === this.chatTab && this.screen ? this.screen.composer.draft : tab.draft, returned = false): void {
+    if (tab.recovery || tab.unsaved || tab.beforeFirst) return
+    if (this.onlyBot && (tab.sendingBotDraft || !(tab.saved?.text || (returned && tab.sessionId)))) return
     // What waits for its AI to start is not with the chat yet.
     const text = joinDrafts([startingDraft(tab), ...(tab.local?.submitted ?? []), writing])?.text ?? ''
     const next = { id: this.rememberedId(tab), text: text.trim() ? text : '' }
@@ -2087,14 +2088,24 @@ export class ChatView extends ItemView {
       }
       const submitBot = () => {
         const before = new Set(chat.deliveries.map(row => row.message))
+        let off: (() => void) | undefined
         chat.send(input, source, kept => {
+          off?.()
           const record = kept ? stored() : undefined
           const last = record && record.events.filter(e => e.kind === 'user-text').at(-1)
           finish(!!last && last.text === input.text && !record?.waiting?.some(each => each.id === row?.id && each.evidence !== 'unknown'))
         })
         const row = chat.deliveries.find(each => !before.has(each.message))
-        if (!row || !chat.queue.some(draft => bound(chat, draft) === row)) return
-        finish(stored()?.waiting?.some(each => each.id === row.id && each.text === input.text) === true)
+        if (!row) return
+        // A stop during preparation can put the message into the queue later.
+        const queued = () => {
+          if (chat.phase.kind === 'ended') off?.()
+          if (!chat.queue.some(draft => bound(chat, draft)?.message === row.message)) return
+          off?.()
+          finish(stored()?.waiting?.some(each => each.id === row.id && each.text === input.text) === true)
+        }
+        off = chat.onChange(queued)
+        queued()
       }
       if (chat.phase.kind === 'idle' || chat.phase.kind === 'working') return submitBot()
       if (chat.phase.kind !== 'opening') {
@@ -4081,6 +4092,7 @@ export class ChatView extends ItemView {
         if (!conversation.queue.includes(draft) || !this.forget(conversation, draft)) return
         conversation.unqueue(draft.id)
         this.screen?.composer.restore(draft)
+        if (this.onlyBot && tab) this.saveDraft(tab, undefined, true)
         // Not in the box and in the row at once, until the next time it is drawn.
         this.draw()
         this.screen?.composer.focus()
@@ -4316,7 +4328,7 @@ export class ChatView extends ItemView {
       // A tab that was not shown yet may have a text on the device.
       tab.draft = joinDrafts([draft, id === undefined ? tab.draft : this.drafts.get(id), this.savedDraftOf(tab)])
       if (id !== undefined && tab.draft) this.drafts.set(id, tab.draft)
-      this.saveDraft(tab)
+      this.saveDraft(tab, undefined, true)
     }
     if (this.selectedTab() === tab.id) {
       this.screen?.composer.focus()

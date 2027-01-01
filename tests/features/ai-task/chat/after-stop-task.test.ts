@@ -1576,4 +1576,44 @@ describe('after checking a task connection', () => {
       }
     }
   })
+
+  test.each([true, false])('history uses the original task identity after reload (replacement: %s)', async replaced => {
+    Object.defineProperty(FakeAcpClient.prototype, 'currentSessionId', { configurable: true, get: () => 'session-1' })
+    const device = historyOnDevice()
+    const { sessionHistory } = (days.app as unknown as { window: Window }).window.deps
+    device.more = () => ({ sessionHistory, chatThreads: new ChatThreadStore(device.storage()),
+      listTaskNotes: () => days.app.vault.app.vault.getMarkdownFiles() })
+    heal()
+    await started()
+    await reply()
+    days.app.wait(5)
+    await pane.close()
+    pane.view['closed'].clear()
+    await days.reopen(5)
+    await openPane()
+    const refresh = () => days.app.views[0].reloadTasksAndRestore({ runBoundaryCheck: false, queueIfInProgress: true })
+    await refresh()
+    await stopTask()
+    days.app.wait(10)
+    if (replaced) {
+      days.app.vault.files.delete(REPORT)
+      days.app.aiTask('Report', 'tc-other', days.daily())
+    }
+    await refresh()
+    const before = days.logged()
+    const { history, folder } = days.app.manager.getSessionHistory()!
+    await history.refresh()
+    const { items } = await history.page({ folder: folder, limit: 5 })
+    await pane.view['openPast'](items[0])
+    await drawn()
+    expect(pane.view['shown']?.kind).toBe('past')
+    await write('Later words')
+    expect(sent()).toEqual(['Later words'])
+    expect(days.timers()).toHaveLength(replaced ? 0 : 1)
+    expect(days.live().map(run => run.taskPath)).toEqual([replaced ? '' : REPORT])
+    await reply()
+    await closeChatRun(days.app.plugin, days.live()[0].id)
+    await drawn()
+    if (replaced) expect(days.logged()).toEqual(before)
+  })
 })
