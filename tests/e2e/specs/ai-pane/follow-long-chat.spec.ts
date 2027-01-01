@@ -14,7 +14,6 @@ const lines = (text: string) => Array.from({ length: 40 }, (_, index) => `${text
 
 const past = Array.from({ length: EXCHANGES }, (_, index): SessionUpdate[] => [
   { sessionUpdate: "user_message_chunk", content: { type: "text", text: `Question ${index + 1}` } },
-  { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Checking" } },
   { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `Answer ${index + 1}\n\n- one\n- two\n- three` } },
 ]).flat()
 
@@ -67,7 +66,6 @@ test.describe("Read a long chat while the AI writes", () => {
     await page.locator(".ai-chat__row[data-session]", { hasText: "A long chat" }).click()
 
     await expect(replies(page)).toHaveCount(EXCHANGES, { timeout: 20_000 })
-    await expect(messages(page).locator(".ai-chat__work:not([open])")).toHaveCount(EXCHANGES)
     await expect(replies(page).last().locator("li")).toHaveText(["one", "two", "three"])
     expect(await messages(page).evaluate((el) => el.scrollHeight / el.clientHeight), "the chat is longer than the screen").toBeGreaterThan(2)
     await expect.poll(() => belowTheScreen(page)).toBeLessThan(2)

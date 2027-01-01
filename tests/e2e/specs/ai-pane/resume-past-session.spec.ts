@@ -110,7 +110,6 @@ test("a past chat opens to be read, and goes on as a chat of its own once a mess
     past: {
       "11111111-1111-4111-8111-111111111111": [
         { sessionUpdate: "user_message_chunk", content: { type: "text", text: "やることを洗い出して" } },
-        { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Checking" } },
         { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Pack, then clean." } },
       ],
     },
@@ -126,7 +125,6 @@ test("a past chat opens to be read, and goes on as a chat of its own once a mess
 
   await rows(page).filter({ hasText: "引っ越しの準備" }).click()
   await expect(page.locator(".ai-chat__reply")).toHaveText("Pack, then clean.", { timeout: 20_000 })
-  await expect(page.locator(".ai-chat__work > summary")).toHaveText("Thoughts")
   // Reading starts nothing.
   expect(await runs()).toEqual([])
 

@@ -1662,7 +1662,7 @@ export class ChatConversation {
     this.stopMessages('closed')
     this.finishReply()
     this.leaveClient()
-    this.transcript.failOpenTools(true)
+    this.transcript.failOpenTools()
     this.holdQueue(true)
     // An agent does not keep a conversation in which nothing was said.
     if (this.isBlank) this.sessionId_ = undefined
@@ -2271,7 +2271,7 @@ export class ChatConversation {
       if (reason !== 'end_turn') this.turn.failed = true
     }
     this.finishReply()
-    this.transcript.failOpenTools(reason === 'cancelled' || this.turn.stopped)
+    this.transcript.failOpenTools()
     this.deps.onEvent?.({ kind: 'result', subtype: reason, isError: false })
     if (reason === 'cancelled') {
       this.addNotice('stopped')
@@ -2452,7 +2452,7 @@ export class ChatConversation {
     if (kind === 'working') this.interruptDelivery()
     this.finishReply()
     this.leaveClient()
-    this.transcript.failOpenTools(true)
+    this.transcript.failOpenTools()
     this.setPhase({ kind: 'interrupted', message: error.message })
   }
 

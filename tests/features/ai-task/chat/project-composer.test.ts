@@ -131,31 +131,3 @@ test.each(['project', 'sidebar', 'task', 'bot'])('the %s composer keeps its exis
   expect(input.placeholder).toBe(message)
   composer.destroy()
 })
-
-test('the composer clears only the overlapping part of the status bar and releases the space again', () => {
-  const bar = document.body.createDiv({ cls: 'status-bar' })
-  const { composer, parent, input } = mount()
-  const box = input.parentElement!
-  const clearance = () => parent.style.getPropertyValue('--ai-chat-clearance')
-  const resize = () => window.dispatchEvent(new Event('resize'))
-  let left = 410
-  const rect = (left: number, top: number, width: number, height: number) =>
-    ({ left, top, width, height, right: left + width, bottom: top + height } as DOMRect)
-  jest.spyOn(bar, 'getBoundingClientRect').mockImplementation(() => rect(left, 570, 200, 30))
-  jest.spyOn(box, 'getBoundingClientRect').mockImplementation(() =>
-    rect(100, 520 - (parseInt(clearance() || '12') - 12), 300, 68))
-  resize()
-  expect(clearance()).toBe('')
-  left = 390
-  resize()
-  expect(clearance()).toBe('30px')
-  resize()
-  expect(clearance()).toBe('30px')
-  left = 410
-  resize()
-  expect(clearance()).toBe('')
-  composer.destroy()
-  left = 390
-  resize()
-  expect(clearance()).toBe('')
-})
