@@ -14,6 +14,7 @@ const lines = (text: string) => Array.from({ length: 40 }, (_, index) => `${text
 
 const past = Array.from({ length: EXCHANGES }, (_, index): SessionUpdate[] => [
   { sessionUpdate: "user_message_chunk", content: { type: "text", text: `Question ${index + 1}` } },
+  { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Checking" } },
   { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `Answer ${index + 1}\n\n- one\n- two\n- three` } },
 ]).flat()
 
@@ -66,6 +67,7 @@ test.describe("Read a long chat while the AI writes", () => {
     await page.locator(".ai-chat__row[data-session]", { hasText: "A long chat" }).click()
 
     await expect(replies(page)).toHaveCount(EXCHANGES, { timeout: 20_000 })
+    await expect(messages(page).locator(".ai-chat__work:not([open])")).toHaveCount(EXCHANGES)
     await expect(replies(page).last().locator("li")).toHaveText(["one", "two", "three"])
     expect(await messages(page).evaluate((el) => el.scrollHeight / el.clientHeight), "the chat is longer than the screen").toBeGreaterThan(2)
     await expect.poll(() => belowTheScreen(page)).toBeLessThan(2)
@@ -73,7 +75,13 @@ test.describe("Read a long chat while the AI writes", () => {
 
     // A message that waits lets the reply come when the test wants it.
     const input = page.locator(".ai-chat__input")
+    const fiveLines = "one\ntwo\nthree\nfour\nfive"
+    await input.fill(fiveLines)
+    await settledAt(page)
+    await expect.poll(() => belowTheScreen(page)).toBeLessThan(2)
     await input.fill("Add them up")
+    await settledAt(page)
+    await expect.poll(() => belowTheScreen(page)).toBeLessThan(2)
     await input.press("Enter")
     await expect(replies(page).last()).toHaveText("Adding up.", { timeout: 20_000 })
     await input.fill("Go on")
@@ -83,6 +91,10 @@ test.describe("Read a long chat while the AI writes", () => {
     await expect.poll(() => belowTheScreen(page)).toBeLessThan(2)
 
     const readAt = await scrollTo(page, 0.5)
+    await input.fill(fiveLines)
+    expect(await settledAt(page)).toBe(readAt)
+    await input.fill("")
+    expect(await settledAt(page)).toBe(readAt)
     await goOn.click()
     await expect(replies(page).last()).toContainText("While reading, line 40.")
     const allow = page.locator(".ai-chat__card").getByRole("button", { name: "Allow", exact: true })

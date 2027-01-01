@@ -101,6 +101,8 @@ test("what a Bot made is below its reply, and among its outputs", async ({ obsid
   await say("Compare them")
   const products = chat(page).locator(".ai-chat__products")
   await expect(products.locator(".ai-product")).toHaveText(["PricesNote", "Compare the pricesArtifact"])
+  await expect(chat(page).locator(".ai-chat__work > summary")).toHaveText("2 steps")
+  await expect(chat(page).locator(".ai-chat__work .ai-chat__products")).toHaveCount(0)
   await say("Change it")
   await expect(products.last().locator(".ai-product")).toHaveText(["Compare the pricesArtifact · Updated, version 2"])
 

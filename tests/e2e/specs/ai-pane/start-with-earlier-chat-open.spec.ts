@@ -84,7 +84,7 @@ test.describe("Start a daily AI task whose chat of the day before is still open"
   test("the start button says why it starts nothing while that AI works, and starts the AI of the new day once it waits", async ({ obsidian, home }) => {
     test.setTimeout(120_000)
     const { page, vaultDir } = obsidian
-    const days = await setUp({ page, vaultDir, home: home!, turn: [reply("Three things today."), "until-stopped"] })
+    const days = await setUp({ page, vaultDir, home: home!, turn: [{ update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Checking" } } }, reply("Three things today."), "until-stopped"] })
     const start = taskRow(page, TASK).locator(".play-stop-button")
     await start.click()
     await expect(page.locator(".ai-chat__reply")).toHaveText("Three things today.", { timeout: 20_000 })
@@ -95,6 +95,7 @@ test.describe("Start a daily AI task whose chat of the day before is still open"
     await days.nextDay()
     await expect.poll(() => rowState(taskRow(page, TASK))).toBe("idle")
     await start.click()
+    await expect(page.locator(".ai-chat__work > .ai-chat__working")).toBeVisible()
     await expect(page.locator(".notice", { hasText: '"Morning briefing" was not started. Its AI from an earlier day is still working.' })).toBeVisible()
     await expect(page.locator(".ai-chat__reply")).toBeVisible()
     expect(await rowState(taskRow(page, TASK))).toBe("idle")

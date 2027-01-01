@@ -1674,7 +1674,7 @@ export class ChatConversation {
     this.stopMessages('closed')
     this.finishReply()
     this.leaveClient()
-    this.transcript.failOpenTools()
+    this.transcript.failOpenTools(true)
     this.holdQueue(true)
     // An agent does not keep a conversation in which nothing was said.
     if (this.isBlank) this.sessionId_ = undefined
@@ -2161,6 +2161,7 @@ export class ChatConversation {
     }
     this.unsent = draft
     this.given = null
+    this.transcript.endText()
     this.transcript.endPlan()
     this.replyText = ''
     this.turn = { injected: [] }
@@ -2283,7 +2284,7 @@ export class ChatConversation {
       if (reason !== 'end_turn') this.turn.failed = true
     }
     this.finishReply()
-    this.transcript.failOpenTools()
+    this.transcript.failOpenTools(reason === 'cancelled' || this.turn.stopped)
     this.deps.onEvent?.({ kind: 'result', subtype: reason, isError: false })
     if (reason === 'cancelled') {
       this.addNotice('stopped')
@@ -2371,7 +2372,7 @@ export class ChatConversation {
     }
     if (this.muted) return
     if (this.phase_.kind === 'working') this.log(update)
-    if ((this.replay ?? this.transcript).apply(update)) this.changed()
+    if ((this.replay ?? this.transcript).apply(update, !this.replay && this.phase_.kind !== 'working')) this.changed()
   }
 
   private log(update: SessionUpdate): void {
@@ -2464,7 +2465,7 @@ export class ChatConversation {
     if (kind === 'working') this.interruptDelivery()
     this.finishReply()
     this.leaveClient()
-    this.transcript.failOpenTools()
+    this.transcript.failOpenTools(true)
     this.setPhase({ kind: 'interrupted', message: error.message })
   }
 
@@ -2555,6 +2556,7 @@ export class ChatConversation {
 
   private setPhase(phase: ChatPhase): void {
     if (phase.kind !== 'working') delete this.turn.approvedMode
+    if (this.phase_.kind === 'working' && phase.kind !== 'working') this.transcript.markFinalReply()
     this.phase_ = phase
     this.changed()
   }
