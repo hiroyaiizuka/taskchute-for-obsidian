@@ -4,6 +4,7 @@
  * whichever way the chat was started, also once Obsidian was started again.
  * Nothing is sent by itself. Looked at on the screen and at what the AI got.
  */
+import { selectChatKindFor, visitChatRow } from './chatTabs/selectChatKind'
 import { Notice, TFile } from 'obsidian'
 import { AcpAuthRequiredError } from '@/features/ai-task/acp/AcpClient'
 import { AcpRequestError } from '@/features/ai-task/acp/AcpConnection'
@@ -97,6 +98,7 @@ const sent = (): string[] => w.processes.flatMap(({ messages }) => messages)
 /** A row that is not shown is still in the page. Nobody can press it. */
 const isShown = (el: Element | null | undefined) => !!el && !el.closest('.ai-chat__list .is-hidden')
 async function press(el: HTMLElement | null | undefined, what: string): Promise<void> {
+  selectChatKindFor(el)
   if (!el || !isShown(el)) throw new Error(`Nothing to press for ${what}`)
   el.click()
   await w.pass(500)
@@ -119,6 +121,7 @@ async function say(text: string): Promise<void> {
 const pastRow = async (id: string) => {
   const row = w.pane!.find(`[data-session="${id}"] .ai-chat__row-self`)
   const thread = w.manager!.getChatThreads()!.list().find(({ sessionId }) => sessionId === id)
+  selectChatKindFor(row)
   const at = isShown(row) ? -1 : (w.pane!.view['paneTabs'] as { recovery?: unknown; sessionId?: string; conversation?: { sessionId?: string } | null }[])
     .findIndex((tab) => !tab.recovery && (tab.conversation?.sessionId ?? tab.sessionId) === id)
   if (at >= 0) return press(w.pane!.tabs[at].button, id)
@@ -465,8 +468,10 @@ test.each(['', ...Object.keys(changes)])('after Obsidian was started again the w
   await restart()
   const before = sent()
   const shown = new Set<string>()
-  for (const key of all('[data-run], [data-session]').filter(isShown).map(({ dataset }) => dataset.run ? `[data-run="${dataset.run}"]` : `[data-session="${dataset.session}"]`)) {
-    w.pane!.find(`${key} .ai-chat__row-self`)?.click()
+  for (const key of all('[data-run], [data-session]').filter(visitChatRow).map(({ dataset }) => dataset.run ? `[data-run="${dataset.run}"]` : `[data-session="${dataset.session}"]`)) {
+    const row = w.pane!.find(`${key} .ai-chat__row-self`)
+    selectChatKindFor(row)
+    row?.click()
     await w.pass(500)
     for (const text of [...waiting(), w.pane!.input?.value ?? '']) if (/sent|waits/.test(text)) shown.add(text)
   }

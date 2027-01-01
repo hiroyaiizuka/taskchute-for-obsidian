@@ -1,3 +1,4 @@
+import { selectChatKindFor } from './chatTabs/selectChatKind'
 import { Notice } from 'obsidian'
 import { ACTIONS } from './chatTabs/chatTabsActions'
 import { World } from './chatTabs/chatTabsWorld'
@@ -13,8 +14,10 @@ let w: World
 const original = World.leave
 const wait = () => w.pass(1000)
 const heard = () => w.processes.flatMap(p => p.messages)
-const visible = (selector: string, root = w.pane!.el) =>
-  Array.from(root.querySelectorAll<HTMLElement>(selector)).filter(el => !el.closest('.is-hidden, [hidden]'))
+const visible = (selector: string, root = w.pane!.el) => {
+  if (selector.startsWith('[data-run]') || selector.startsWith('[data-session')) selectChatKindFor(root.querySelector(selector))
+  return Array.from(root.querySelectorAll<HTMLElement>(selector)).filter(el => !el.closest('.is-hidden, [hidden]'))
+}
 async function press(selector: string, title?: string, root = w.pane!.el) {
   const target = visible(selector, root).find(el => !el.matches(':disabled') && (!title || el.textContent === title))
   expect(target).toBeDefined()

@@ -28,7 +28,6 @@ export interface ChatComposerOptions extends ChatModelPickerOptions {
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024
 const MAX_INPUT_HEIGHT = 240
 
-/** The box a message is written in, and the row under it with the agent and its settings. */
 export class ChatComposer {
   static recoveredText(parent: HTMLElement, text: string): void {
     const input = parent.createEl('textarea', { cls: 'ai-chat__input' })
@@ -113,16 +112,16 @@ export class ChatComposer {
       this.fileInput.value = ''
     })
 
-    const toolbar = this.boxEl.createDiv({ cls: 'ai-chat__toolbar' })
+    const toolbar = this.boxEl.createDiv({ cls: 'ai-chat__toolbar ai-chat__composer-tools' })
     iconButton(toolbar, 'plus', t('aiChat.add', 'Add'), (button) => this.openAddMenu(button))
+    const pickers = toolbar.createDiv({ cls: 'ai-chat__pickers' })
+    this.modelPicker = new ChatModelPicker(pickers, options)
+    this.modeEl = pickers.createSpan({ cls: 'ai-chat__composer-mode' })
     this.sendButton = toolbar.createEl('button', { cls: 'mod-cta ai-chat__send', attr: { type: 'button' } })
     this.sendButton.addEventListener('click', () => {
       if (this.stops()) this.options.conversation.stopReply()
       else this.submit()
     })
-    const pickers = parent.createDiv({ cls: 'ai-chat__pickers' })
-    this.modelPicker = new ChatModelPicker(pickers, options)
-    this.modeEl = pickers.createSpan()
     // The height follows the text, also when the pane gets narrower.
     this.resizing = new ResizeObserver(() => this.fitHeight())
     this.resizing.observe(this.boxEl)

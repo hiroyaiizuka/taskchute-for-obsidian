@@ -967,7 +967,11 @@ function rightList(plugin: TaskChutePluginLike, project = zeta) {
     createIn, createForGoal, chooseProject: jest.fn(),
   })
   list.render()
-  const row = (path: string) => list.el.querySelector<HTMLElement>(`[data-note="${path}"] .ai-chat__group-head`)!
+  const row = (path: string) => {
+    const kind = path === goal ? 'goals' : 'projects'
+    list.el.querySelector<HTMLButtonElement>(`.ai-chat__kinds [data-kind="${kind}"][aria-pressed="false"]`)?.click()
+    return list.el.querySelector<HTMLElement>(`[data-note="${path}"] .ai-chat__group-head`)!
+  }
   const notes = () => Array.from(list.el.querySelectorAll<HTMLElement>('[data-note]'), el => el.dataset.note)
   const menu = () => row(project).querySelector('button')!.click()
   return { row, notes, list, menu, createIn, createForGoal }
@@ -3079,5 +3083,108 @@ describe('completing the selected project', () => {
     expect(view.getState().project).toBeUndefined()
     expect(root.querySelector('.project-conversation')).toBeNull()
     await view.onClose()
+  })
+})
+
+test('project chat shows the project and a hint outside the empty log until the conversation starts', async () => {
+  const { root, submit, view, open } = await center('claude')
+  const chat = root.querySelector('.project-conversation')!
+  expect(chat.querySelector('.project-conversation__header strong')?.textContent).toBe('Alpha')
+  expect(chat.querySelector('.project-conversation__header [data-icon="folder"]')).not.toBeNull()
+  expect(chat.querySelector('.project-conversation__empty .ai-chat__start-name')?.textContent).toBe('Alpha')
+  expect(chat.querySelector('.project-conversation__empty .ai-chat__start-question')?.textContent).toBe('What would you like to work on?')
+  expect(chat.querySelector('[role="log"]')?.textContent).toBe('')
+  expect(open).not.toHaveBeenCalled()
+  submit('What comes first?')
+  expect(chat.querySelector('.project-conversation__empty:not([hidden])')).toBeNull()
+  expect(chat.querySelector('[role="log"] [data-kind="user"] .ai-chat__user-text')?.textContent).toBe('What comes first?')
+  await view.onClose()
+})
+
+describe('new-project hint', () => {
+  const hint = (root: HTMLElement) => root.querySelector<HTMLElement>('.project-conversation__empty')!
+
+  test('hides on a save warning without opening a chat', async () => {
+    const { app, write, root, view, open } = await center('claude')
+    expect(hint(root).hidden).toBe(false)
+    app.saveLocalStorage.mockImplementationOnce(() => { throw new Error('full') })
+    write('keep my draft')
+    expect(root.querySelector('[role=alert]')?.textContent).toContain('Not saved')
+    expect(hint(root).hidden).toBe(true)
+    expect(open).not.toHaveBeenCalled()
+    await view.onClose()
+  })
+
+  test('updates when a waiting row and then the opening status disappear', async () => {
+    const { root, submit, phase, click, chat, view } = await center('claude')
+    jest.spyOn(confirmations, 'showConfirmModal').mockResolvedValue(true)
+    phase({ kind: 'opening' })
+    submit('waiting')
+    expect(root.querySelector('.ai-chat__end .ai-chat__item')?.textContent).toContain('waiting')
+    expect(hint(root).hidden).toBe(true)
+    click('Discard')
+    await flushAsync()
+    expect(root.querySelector('.ai-chat__end .ai-chat__item')).toBeNull()
+    expect(hint(root).hidden).toBe(true)
+    phase({ kind: 'idle' })
+    expect(hint(root).hidden).toBe(false)
+    expect(chat.sendCoordinator).not.toHaveBeenCalled()
+    await view.onClose()
+  })
+
+  test('stays hidden alongside an archived conversation in a fresh chat', async () => {
+    const { mount } = await recreatedProject()
+    const next = await mount()
+    next.click('Start a new conversation')
+    expect(next.root.querySelector('.project-conversation details')?.textContent).toContain('archived text')
+    expect(hint(next.root).hidden).toBe(true)
+    await next.view.onClose()
+  })
+
+  test.each(['link', 'thread'])('stays hidden when only the %s records a session and history is unavailable', async source => {
+    const { app, submit, receipts, phase, manager, threads, view, mount } = await center('claude')
+    submit('before restart')
+    receipts[0]()
+    phase({ kind: 'idle' })
+    await view.onClose()
+    if (source === 'thread') {
+      const [saved] = app.loadLocalStorage(projectIndex) as { sessionId?: string }[]
+      app.saveLocalStorage(projectIndex, [{ ...saved, sessionId: undefined }])
+    } else threads.length = 0
+    manager.getConversation = () => undefined
+    const again = await mount()
+    expect(again.root.querySelector('[role=log]')?.textContent).toBe('')
+    expect(hint(again.root).hidden).toBe(true)
+    await again.view.onClose()
+  })
+
+  test('stays hidden while continuing a previous conversation and after its history arrives', async () => {
+    const { app, submit, receipts, phase, manager, view, mount, chat } = await center('claude')
+    submit('before restart')
+    receipts[0]()
+    phase({ kind: 'idle' })
+    await view.onClose()
+    await app.fileManager.trashFile(app.vault.getFileByPath(alpha)!)
+    await app.vault.create(alpha, '')
+    let release!: () => void
+    const gate = new Promise<void>(done => { release = done })
+    const refresh = jest.fn(() => gate)
+    Object.assign(manager, {
+      getConversation: () => undefined,
+      getSessionHistory: () => ({ history: { refresh, page: () => ({ items: [{ host: 'claude', id: 'session' }] }) } }),
+      readPastChat: () => ({ items: [{ kind: 'reply', id: 1, text: 'from history' }] }),
+    })
+    const next = await mount()
+    next.click('Continue the previous conversation')
+    await flushAsync()
+    expect(refresh).toHaveBeenCalled()
+    expect(next.root.querySelector('[role=log]')?.textContent).toBe('')
+    expect(hint(next.root).hidden).toBe(true)
+    release()
+    await flushAsync()
+    expect(next.root.querySelector('[role=log]')?.textContent).toBe('from history')
+    expect(hint(next.root).hidden).toBe(true)
+    expect(chat.sendCoordinator).toHaveBeenCalledTimes(1)
+    await next.view.onClose()
   })
 })

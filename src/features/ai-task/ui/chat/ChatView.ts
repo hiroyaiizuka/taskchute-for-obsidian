@@ -33,7 +33,7 @@ import { localChat, type LocalChat } from './LocalChat'
 import { ChatComposer } from './ChatComposer'
 import { chatModelDefaults, type ChatModelSelection } from './ChatModelPicker'
 import { ChatList, type ActiveChat, type ChatListTab, type ChatPlace, type ElsewhereChat, type KnownChats } from './ChatList'
-import { ChatMessages, workingRow } from './ChatMessages'
+import { ChatMessages, drawChatGreeting, workingRow } from './ChatMessages'
 import { PaneTabs, type PaneTab } from './PaneTabs'
 import { TerminalPane } from './TerminalPane'
 import type { ChatBots } from './chatBots'
@@ -235,6 +235,7 @@ interface PaneChat {
   sessionId?: string
   /** What was on screen of it last. The manager forgets one that was stopped, and messages may still wait there. */
   conversation?: ChatConversation
+  modelSource?: ChatConversation
   origin?: ChatOrigin
   /** Of a past chat. */
   item?: AgentSessionListItem
@@ -3364,10 +3365,11 @@ export class ChatView extends ItemView {
       // Panes can share a replay. A stopped run's queue stays with its tab until a new run takes it.
       const held = shown.kind === 'past' && tab.conversation?.queue.length ? tab.conversation : undefined
       const unsent = shown.kind === 'past' && !held ? this.unsentOf(conversation) : undefined
-      if (!held) {
-        if (tab.conversation) conversation.takeQueue(tab.conversation)
-        tab.conversation = conversation
-      }
+      if (!held && tab.conversation) conversation.takeQueue(tab.conversation, null)
+      const modelSource = tab.modelSource ?? tab.conversation
+      if (modelSource && conversation.phase.kind === 'ended') conversation.takeResumePick(modelSource)
+      tab.modelSource = undefined
+      if (!held) tab.conversation = conversation
       this.unwatchConversation = conversation.onChange(changed)
       this.unwatchQueue = held?.onChange(() => this.scheduleDraw())
       this.shown = shown
@@ -3501,6 +3503,9 @@ export class ChatView extends ItemView {
     }
     this.screen = null
     this.shownQueue = []
+    if (this.chatTab && this.conversation?.phase.kind === 'ended' && this.conversation.pendingSettings) {
+      this.chatTab.modelSource = this.conversation
+    }
     this.conversation = null
     this.shown = null
     const last = this.chatTab?.conversation
@@ -3562,16 +3567,13 @@ export class ChatView extends ItemView {
   }, 300)
 
   /** Over the messages: when a past chat was started, and what the AI was given of the project. */
-  private drawStart(el: HTMLElement, conversation: ChatConversation): void {
+  private drawStart(el: HTMLElement, conversation: ChatConversation, botName?: string): void {
     const record = this.shownRecord()
     const { passed = [] } = this.originOf(record, conversation)
     const project = this.projectToInstruct(conversation)
     el.empty()
     const startedAt = record ? undefined : this.manager?.getChatThreads()?.find(conversation.host, conversation.sessionId)?.startedAt
     if (startedAt !== undefined) el.createDiv({ cls: 'ai-chat__started', text: dayAndTime(startedAt) })
-    const bot = record ? this.shownBot() : undefined
-    const lastRun = bot && this.host.bots?.()?.lastRun(bot.room)
-    if (lastRun) el.createDiv({ cls: 'ai-chat__started', text: lastRun })
     if (passed.length > 0) {
       const row = el.createDiv({ cls: 'ai-chat__passed' })
       row.createSpan({ text: t('aiChat.passed', 'Given to the AI') })
@@ -3588,6 +3590,7 @@ export class ChatView extends ItemView {
       row.createSpan({ text: t('aiChat.noInstructions', 'No instructions yet') })
       textButton(row, t('aiChat.writeInstructions', 'Write'), () => this.host.editProject(project))
     }
+    if (botName !== undefined) drawChatGreeting(el, botName, t('aiChat.botGreeting', 'Where shall we start?'))
   }
 
   /** A chat about a project has no name until something is sent. */
@@ -3664,17 +3667,31 @@ export class ChatView extends ItemView {
       chatTab.title = this.shown?.kind === 'past' ? (this.shownBot()?.name ?? this.shown.chat.title) : this.nameOf(conversation, chatTab.title)
       this.drawTabs()
     }
-    const start = JSON.stringify([this.originOf(this.shownRecord(), conversation).passed, this.projectToInstruct(conversation)])
+    const origin = this.shownOrigin()
+    const botName = origin.bot !== undefined && this.shown?.kind !== 'past' && !chatTab?.local?.submitted.length &&
+      (conversation.sessionId === undefined || conversation.isBlank) && !hasMessages(conversation)
+      ? this.botOf(origin)?.name : undefined
+    const start = JSON.stringify([origin.passed, this.projectToInstruct(conversation), botName])
     if (screen.drawnStart !== start) {
       screen.drawnStart = start
-      this.drawStart(screen.messages.startEl, conversation)
+      screen.messages.el.toggleClass('ai-chat__start-screen', botName !== undefined)
+      this.drawStart(screen.messages.startEl, conversation, botName)
     }
     screen.messages.render()
     if (chatTab?.conversation) this.drawQueue(chatTab.conversation, screen.queueEl)
     else screen.queueEl.empty()
     this.drawEnd(conversation)
     this.containerEl.toggleClass('has-quota', screen.quota.draw(conversation))
-    screen.composer.setOptions(this.composerOptions(conversation))
+    const options = this.composerOptions(conversation)
+    if (botName !== undefined && chatTab?.local) {
+      // Local submissions wait for startup without a conversation change event.
+      const onSend = options.onSend.bind(options)
+      options.onSend = draft => {
+        onSend(draft)
+        this.scheduleDraw()
+      }
+    }
+    screen.composer.setOptions(options)
     screen.messages.follow()
   }
 
@@ -3891,6 +3908,7 @@ export class ChatView extends ItemView {
     // Another pane may have gone on with it meanwhile.
     const live = sessionId === undefined ? undefined : this.liveRun(conversation.host, sessionId)
     if (live) {
+      if (conversation.pendingSettings) manager.getConversation(live.id)?.takeResumePick(conversation)
       this.openRun(live.id)
       return this.shown === shown ? this.screen?.composer.restore(draft) : this.send(draft, source)
     }
@@ -3915,7 +3933,7 @@ export class ChatView extends ItemView {
       const started = next && !tab.isEnded && isOn() ? manager.getConversation(next) : undefined
       if (next && started && started.phase.kind !== 'ended' && this.botMatches(this.originOf(manager.getRun(next), started).bot, true)) {
         tab.resuming = undefined
-        started.takeQueue(tab.conversation ?? conversation)
+        started.takeQueue(tab.conversation ?? conversation, conversation)
         const before = !this.onlyBot && sessionId !== undefined && started.phase.kind === 'opening' ? started.items.length : undefined
         started.send(draft, source)
         const added = before === undefined ? undefined : started.items[before]
