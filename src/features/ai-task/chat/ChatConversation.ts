@@ -194,7 +194,7 @@ export interface ChatConversationDeps {
   /** What was said, for the log. */
   onEvent?(event: AiStreamEvent): void
   /** What waits is another now, or is just about to be handed over: it is kept before anything else happens. */
-  onWaiting?(): void
+  onWaiting?(): boolean | void
   /** Bind the thread at handoff. Only a receipt for this attempt can use it. */
   onUserPrompt?(): ((sentAt: number) => void) | undefined
   coordinatorCurrent?(step?: 'handoff' | 'refused'): boolean
@@ -713,7 +713,7 @@ export class ChatConversation {
   }
 
   /** Sends a message, or keeps it until the agent is free. */
-  send(draft: ChatDraft, source?: 'user'): void {
+  send(draft: ChatDraft, source?: 'user', onHanded?: (saved: boolean) => void): void {
     if (this.deps.coordinatorCurrent) return
     if (this.ended || (draft.text.trim().length === 0 && draft.attachments.length === 0)) return
     draft = this.accept(draft, undefined, source)
@@ -724,7 +724,7 @@ export class ChatConversation {
       return
     }
     if (this.phase_.kind === 'idle' && this.client && !this.changingModel && !this.changingMode) {
-      void this.run(draft, () => this.show(draft))
+      void this.run(draft, () => this.show(draft), undefined, onHanded)
       return
     }
     // The first one goes out as soon as the agent is there: it is part of the chat already.
@@ -1899,7 +1899,7 @@ export class ChatConversation {
   }
 
   /** An opening message may already be on screen. */
-  private async run(draft: ChatDraft, show?: () => void, retry?: Prepared): Promise<void> {
+  private async run(draft: ChatDraft, show?: () => void, retry?: Prepared, onHanded?: (saved: boolean) => void): Promise<void> {
     const { client } = this
     if (!client) return
     if (retry?.restored) {
@@ -1961,7 +1961,8 @@ export class ChatConversation {
       this.replyText = ''
       this.given = draft
       this.record(draft, { evidence: 'unknown', handed: true })
-      this.deps.onWaiting?.()
+      const saved = this.deps.onWaiting?.()
+      onHanded?.(saved === true)
       const turn = this.turn
       const entry = this.entry(draft)
       const attempt = entry?.view

@@ -6,6 +6,7 @@ import { chatActivity } from '@/features/ai-task/chat/chatActivity'
 import { ChatCommandStore, type ChatConnectionState } from '@/features/ai-task/chat/ChatCommandStore'
 import { deliveryWarning, joinDrafts, type ChatConversation, type ChatDraft } from '@/features/ai-task/chat/ChatConversation'
 import { readDraft, writeDraft, type SavedDraft } from '@/features/ai-task/chat/ChatDraftStore'
+import { AiRunSessionStateStore } from '@/features/ai-task/services/AiRunSessionStateStore'
 import { bound } from '@/features/ai-task/chat/ChatLearner'
 import { chatName } from '@/features/ai-task/chat/chatName'
 import type { ChatItem } from '@/features/ai-task/chat/ChatTranscript'
@@ -2061,18 +2062,38 @@ export class ChatView extends ItemView {
     if (this.onlyBot && source && saved?.text && !tab.sendingBotDraft && saved.text.trim() === input.text &&
         saved.id === this.rememberedId(tab)) {
       tab.sendingBotDraft = true
-      const before = new Set(chat.deliveries.map(row => row.message))
-      submit()
-      const delivery = chat.deliveries.find(row => !before.has(row.message))
-      const check = () => {
-        const row = delivery && chat.deliveries.find(each => each.message === delivery.message)
-        if (row && row.evidence !== 'received' && chat.phase.kind !== 'ended') return
-        off()
+      const stored = () => new AiRunSessionStateStore(this.host.app).load()
+        .find(({ record }) => this.manager?.getConversation(record.id) === chat)?.record
+      const finish = (kept: boolean) => {
         tab.sendingBotDraft = undefined
-        if (row?.evidence === 'received' && tab.saved === saved) this.keepDraftOf(tab, { id: saved.id, text: '' })
+        if (tab.saved !== saved) return
+        if (kept) this.keepDraftOf(tab, { id: saved.id, text: '' })
+        // A failed write leaves the original on disk. The empty composer must not erase it.
+        else tab.saved = { id: saved.id, text: '' }
       }
-      const off = chat.onChange(check)
-      check()
+      const submitBot = () => {
+        const before = new Set(chat.deliveries.map(row => row.message))
+        chat.send(input, source, kept => {
+          const record = kept ? stored() : undefined
+          const last = record && record.events.filter(e => e.kind === 'user-text').at(-1)
+          finish(!!last && last.text === input.text && !record?.waiting?.some(each => each.id === row?.id && each.evidence !== 'unknown'))
+        })
+        const row = chat.deliveries.find(each => !before.has(each.message))
+        if (!row || !chat.queue.some(draft => bound(chat, draft) === row)) return
+        finish(stored()?.waiting?.some(each => each.id === row.id && each.text === input.text) === true)
+      }
+      if (chat.phase.kind === 'idle' || chat.phase.kind === 'working') return submitBot()
+      if (chat.phase.kind !== 'opening') {
+        tab.sendingBotDraft = undefined
+        return this.giveBack(tab, input)
+      }
+      const off = chat.onChange(() => {
+        if (chat.phase.kind === 'opening') return
+        off()
+        if (chat.phase.kind === 'idle' && !tab.isEnded && tab.conversation === chat) return submitBot()
+        tab.sendingBotDraft = undefined
+        this.paneOf(tab).giveBack(tab, input)
+      })
       return
     }
     if (!initial) return submit()

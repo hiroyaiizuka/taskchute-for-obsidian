@@ -1077,7 +1077,7 @@ test.each(['send', 'erase', 'failure'])('a returned Bot draft survives a fresh m
     enterCommand(next)
     await pass()
     if (action === 'send') {
-      expect(storedBotDraft()).toEqual(saved)
+      expect(storedBotDraft()).toBeNull()
       world.processes.at(-1)!.reply()
     }
   }
@@ -1120,4 +1120,100 @@ test('an existing Bot tab can restore a returned draft without the in-memory tex
   expect(world.pane!.input!.value).toBe('Waiting question\n/')
   expect(storedBotDraft()).toEqual(saved)
   expect(world.processes.flatMap(agent => agent.messages)).toEqual(['First question'])
+})
+
+const returnedText = 'Waiting question'
+const botRows = (pane: Pane) => Array.from(pane.el.querySelectorAll('.ai-chat__queued-text, .ai-chat__user-text'))
+  .filter(row => row.textContent === returnedText)
+
+test.each(['pane', 'reload', 'crash', 'queue'])('a submitted Bot draft appears only once after %s', async action => {
+  const pane = await returnedBotMessage()
+  writeCommand(pane, returnedText)
+  await pass()
+  if (action === 'queue') {
+    pane.view['conversation']!.send({ text: 'Another', attachments: [] }, 'user')
+    await pass()
+  }
+  enterCommand(pane)
+  await pass()
+  const agent = world.processes.at(-1)!
+  const expected = ['First question', action === 'queue' ? 'Another' : returnedText]
+  expect(world.processes.flatMap(a => a.messages)).toEqual(expected)
+  if (action === 'crash') {
+    agent.die()
+    await pass()
+  }
+  if (action === 'pane') {
+    world.closePane()
+    await pass()
+    world.openPane(true)
+    await pass()
+  } else await reloadBotModule()
+  const next = world.pane!
+  expect(botRows(next)).toHaveLength(1)
+  if (action !== 'pane') expect(next.find('.ai-chat__items')!.textContent).toContain(
+    returnedText + (action === 'queue' ? 'Not sent' : 'Delivery unconfirmed'))
+  expect(next.input!.value).toBe('')
+  if (action === 'pane') {
+    agent.reply()
+    await pass()
+    expect(botRows(next)).toHaveLength(1)
+    expect(next.input!.value).toBe('')
+  }
+  expect(world.processes.flatMap(a => a.messages)).toEqual(expected)
+})
+
+test.each(['start', 'sign in'])('a returned Bot message stays in the input on failure before handoff (%s)', async action => {
+  await returnedBotMessage()
+  const pane = await reloadBotModule()
+  if (action === 'start') jest.spyOn(FakeAcpClient.prototype, 'start').mockRejectedValueOnce(new Error('offline'))
+  else jest.spyOn(FakeAcpClient.prototype, 'authState').mockResolvedValueOnce('unauthenticated')
+  writeCommand(pane, returnedText)
+  enterCommand(pane)
+  await pass()
+  if (action === 'sign in') {
+    expect(pane.view['conversation']!.phase.kind).toBe('signIn')
+    pane.view['conversation']!.cancelSignIn()
+    await pass()
+  }
+  function check(next: Pane) {
+    expect(next.input!.value).toBe(returnedText)
+    expect(botRows(next)).toHaveLength(0)
+  }
+  check(pane)
+  check(await reloadBotModule())
+  expect(world.processes.flatMap(a => a.messages)).toEqual(['First question'])
+})
+
+test.each(['prompt', 'queue'])('a failed Bot %s save retains the device draft', async action => {
+  const pane = await returnedBotMessage()
+  writeCommand(pane, returnedText)
+  await pass()
+  if (action === 'queue') {
+    pane.view['conversation']!.send({ text: 'Another', attachments: [] }, 'user')
+    await pass()
+  }
+  const before = storedBotDraft()
+  expect(before).toBeTruthy()
+  jest.spyOn(world.manager!['deps'].sessionState!, 'saveNow').mockReturnValue(false)
+  enterCommand(pane)
+  await pass()
+  expect(storedBotDraft()).toEqual(before)
+  expect(world.processes.flatMap(a => a.messages)).toEqual(['First question', action === 'queue' ? 'Another' : returnedText])
+})
+
+test('a returned Bot draft does not reappear while its conversation opens', async () => {
+  await returnedBotMessage()
+  const pane = await reloadBotModule()
+  let ready!: () => void
+  jest.spyOn(FakeAcpClient.prototype, 'start').mockImplementationOnce(function (this: FakeAcpClient) {
+    return new Promise<void>(resolve => { ready = () => { this.isRunning = true; resolve() } })
+  })
+  enterCommand(pane)
+  await pass()
+  expect(pane.view['conversation']!.phase.kind).toBe('opening')
+  expect(pane.input!.value).toBe('')
+  ready()
+  await pass()
+  expect(world.processes.flatMap(a => a.messages)).toEqual(['First question', 'Waiting question\n/'])
 })

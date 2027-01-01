@@ -3197,15 +3197,17 @@ export class AiTaskManager {
   private readonly keptWaiting = new WeakMap<ChatConversation, string>()
 
   /** Obsidian can end without a word: what waits is on this device as soon as it is another, or its AI is about to get it. */
-  private keepWaiting({ chat, record }: InternalRun): void {
+  private keepWaiting({ chat, record }: InternalRun): boolean | undefined {
     if (record.origin?.role === 'coordinator' || !chat || this.disposed || this.isLeaving) return
     const now = JSON.stringify([(record.origin?.bot ? chat.waitingForSave(true) : chat.waiting).map(({ id, isUnknown, shown }) => [id, isUnknown, shown]), chat.queue.some(({ isHeld }) => isHeld), chat.mayBeUnknown, chat.sessionId])
     if (now === (this.keptWaiting.get(chat) ?? '[[],false,true]')) return
     this.keptWaiting.set(chat, now)
-    if (this.persistSessionStateNow()) this.leaveOldNumber(chat)
+    const saved = this.persistSessionStateNow()
+    if (saved) this.leaveOldNumber(chat)
     else if (!this.closedRuns.has(record.id) && !this.pendingClose.has(record.id) && chat.queue.some(({ isHeld }) => isHeld)) {
       new Notice(t('aiChat.unsent.notSaved', 'Not saved. Copy your text before leaving this pane.'))
     }
+    return saved && !!this.deps.sessionState
   }
 
   /** A chat that its AI had nothing of goes on under another number. What it took along is saved with that, and is in no copy of the one before. */
