@@ -1,0 +1,88 @@
+name: Observe external writes during a project reply
+on:
+  push:
+    branches: [verify/project-note-events]
+    paths: ['.github/workflows/project-note-events.yml', 'tests/e2e/specs/bots/project-note-events.spec.ts']
+permissions:
+  contents: read
+env:
+  PRODUCT: a9a47b776664cf63d3eebebb95738ad3db0fdf32
+  BASE: 07dd6e7d0c86806495e4cd4a9e660f1d6b5ec55d
+jobs:
+  desktop:
+    runs-on: ${{ matrix.scene }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        scene: [ubuntu-24.04, macos-15]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Build the pinned source and run the selected specs
+        shell: bash
+        env:
+          SCENE: ${{ matrix.scene }}
+        run: |
+          set -euo pipefail
+          if [[ "$SCENE" == ubuntu-24.04 ]]; then
+            sudo apt-get -o Acquire::Retries=3 -o DPkg::Lock::Timeout=120 update -qq >/dev/null
+            sudo apt-get -o Acquire::Retries=3 -o DPkg::Lock::Timeout=120 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libnspr4 libasound2t64 >/dev/null
+          fi
+          home="$(mktemp -d)"
+          test "$home" != "$HOME"
+          env -i PATH="$PATH" HOME="$home" USERPROFILE="$home" LANG=en_US.UTF-8 SHELL=/bin/bash CI=true GITHUB_ACTIONS=true TZ=Asia/Tokyo \
+            PRODUCT="$PRODUCT" BASE="$BASE" SCENE="$SCENE" bash -eu -o pipefail <<'CHECK'
+          node -e 'if (require("os").homedir() !== process.env.HOME || process.env.HOME === "/home/runner") process.exit(1)'
+          evidence="$PWD/evidence"
+          mkdir -p "$evidence" "$HOME/tree"
+          spec=tests/e2e/specs/bots/project-note-events.spec.ts
+          sha="$PRODUCT"
+          specs=(specs/bots/project-note-events.spec.ts)
+          test "$(git rev-parse "$sha^{commit}")" = "$sha"
+          echo "$sha" | tee "$evidence/commit.txt"
+          git archive "$sha" | tar -xf - -C "$HOME/tree"
+          cp "$spec" "$HOME/tree/$spec"
+          cd "$HOME/tree"
+          (( ${#specs[@]} > 0 ))
+          for f in "${specs[@]}"; do test -s "tests/e2e/$f"; echo "$f"; done
+          npm ci --ignore-scripts --no-audit --no-fund >/dev/null
+          npm run build
+          export TASKCHUTE_E2E_SKIP_BUILD=1 TASKCHUTE_E2E_CACHE="$HOME/cache"
+          if [[ "$SCENE" == macos-15 ]]; then
+            mkdir -p "$HOME/Applications" "$HOME/mount"
+            curl -fsSL --retry 3 https://github.com/obsidianmd/obsidian-releases/releases/download/v1.13.7/Obsidian-1.13.7.dmg -o "$HOME/Obsidian.dmg"
+            hdiutil attach -readonly -nobrowse -mountpoint "$HOME/mount" "$HOME/Obsidian.dmg"
+            ditto "$HOME/mount/Obsidian.app" "$HOME/Applications/Obsidian.app"
+            hdiutil detach "$HOME/mount"
+            codesign --verify --deep --strict "$HOME/Applications/Obsidian.app"
+            launch() { "$@"; }
+          else
+            launch() { xvfb-run -a -s "-screen 0 3200x1080x24" "$@"; }
+          fi
+          launch npm run test:e2e -- "${specs[@]}" --list --reporter=list | tee "$evidence/selected.txt"
+          grep -Eq 'Total: 2 tests' "$evidence/selected.txt" || exit 1
+          set +e
+          launch npm run test:e2e -- "${specs[@]}" --workers=1 --retries=0 --reporter=list 2>&1 | tee "$evidence/run.txt"
+          code="${PIPESTATUS[0]}"
+          set -e
+          if test -d e2e-results/output; then
+            find e2e-results/output -name '*.png' -exec cp '{}' "$evidence/" \;
+            find e2e-results/output -name 'error-context.md' -exec cat '{}' \; > "$evidence/errors.txt"
+          fi
+          grep -Eq '2 passed' "$evidence/run.txt" || exit 1
+          exit "$code"
+          CHECK
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: project-note-events-${{ matrix.scene }}
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 14
