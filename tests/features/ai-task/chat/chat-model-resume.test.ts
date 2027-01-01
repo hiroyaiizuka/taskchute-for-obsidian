@@ -708,8 +708,7 @@ test.each(['opening', 'replying', 'bot', 'disabled', 'stopped', 'another tab'])(
     expect([...world['storage'].values()].some(value => JSON.stringify(value)?.includes(text))).toBe(true)
   }
   if (when === 'bot') {
-    world.reload()
-    await world.pass(1500)
+    await reloadBotModule()
     expect(world.pane!.input!.value.split('Waiting words')).toHaveLength(2)
   }
 })
@@ -1028,4 +1027,97 @@ test.each(['model change', 'reply'])('a window reload preserves the draft and th
   expect(kept.split('Half written')).toHaveLength(2)
   expect(kept.split('Waiting question')).toHaveLength(2)
   expect(messages()).toEqual(['First question'])
+})
+
+async function reloadBotModule() {
+  const before = world.pane!.view['drafts']
+  const open = jest.spyOn(world, 'openPane').mockImplementationOnce(() => {
+    jest.isolateModules(() => {
+      const fresh = jest.requireActual<typeof import('../chatTabs/chatTabsWorld')>('../chatTabs/chatTabsWorld')
+      world.panes.push(new fresh.Pane(world, world['host'](), true))
+    })
+  })
+  world.reload()
+  open.mockRestore()
+  expect(world.pane!.view['drafts']).not.toBe(before)
+  await world.pass(1500)
+  return world.pane!
+}
+
+async function returnedBotMessage() {
+  world.openPane(true)
+  await pass()
+  const pane = world.pane!
+  pane.find('.ai-chat__start-button')!.click()
+  await pass()
+  await send(pane, 'First question')
+  await send(pane, 'Waiting question')
+  world.reload()
+  await world.pass(1500)
+  const next = world.pane!
+  writeCommand(next, '/')
+  checkButton(next)!.click()
+  await world.pass(1500)
+  expect(next.input!.value).toBe('Waiting question\n/')
+  return next
+}
+
+const storedBotDraft = () => world['storage'].get('taskchute-plus.ai-chat-drafts.v1')
+
+test.each(['send', 'erase', 'failure'])('a returned Bot draft survives a fresh module until receipt or deletion (%s)', async action => {
+  await returnedBotMessage()
+  const saved = storedBotDraft()
+  const next = await reloadBotModule()
+  expect(next.input!.value).toBe('Waiting question\n/')
+  expect(storedBotDraft()).toEqual(saved)
+  expect(world.processes.flatMap(a => a.messages)).toEqual(['First question'])
+  if (action === 'erase') writeCommand(next, '')
+  else {
+    if (action === 'failure') jest.spyOn(world.manager!, 'resumeAgentSession').mockRejectedValueOnce(new Error('Offline'))
+    enterCommand(next)
+    await pass()
+    if (action === 'send') {
+      expect(storedBotDraft()).toEqual(saved)
+      world.processes.at(-1)!.reply()
+    }
+  }
+  await pass()
+  const again = await reloadBotModule()
+  expect(again.input!.value).toBe(action === 'failure' ? 'Waiting question\n/' : '')
+  expect(storedBotDraft()).toEqual(action === 'failure' ? saved : null)
+  expect(world.processes.flatMap(a => a.messages)).toEqual(action === 'send' ? ['First question', 'Waiting question\n/'] : ['First question'])
+})
+
+test('a returned Bot draft belongs only to the original Bot, creation date and chat', async () => {
+  await returnedBotMessage()
+  const saved = storedBotDraft()
+  const original = world.bot
+  for (const bot of [{ ...original, id: 'another' }, { ...original, createdAt: '2026-01-05' }]) {
+    world.bot = bot
+    const next = await reloadBotModule()
+    expect(next.input?.value ?? '').toBe('')
+    expect(storedBotDraft()).toEqual(saved)
+  }
+  world.bot = original
+  const next = await reloadBotModule()
+  next.view.openBotChat('bot-run')
+  await pass()
+  expect(next.shown).toBe('bot-run')
+  expect(next.input!.value).toBe('')
+  expect(storedBotDraft()).toEqual(saved)
+})
+
+test('an existing Bot tab can restore a returned draft without the in-memory text', async () => {
+  const next = await returnedBotMessage()
+  const saved = storedBotDraft()
+  const open = world.openPane.bind(world)
+  jest.spyOn(world, 'openPane').mockImplementationOnce(() => {
+    next.view['drafts'].clear()
+    open(true)
+  })
+  world.reload()
+  await world.pass(1500)
+  expect(world.pane!.input!.value).toBe('Waiting question\n/')
+  expect(storedBotDraft()).toEqual(saved)
+  expect(world.processes.flatMap(agent => agent.messages)).toEqual(['First question'])
 })

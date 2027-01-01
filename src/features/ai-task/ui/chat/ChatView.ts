@@ -248,6 +248,7 @@ interface PaneChat {
   returnedFrom?: Pick<AiRunRecord, 'id' | 'cwd'>
   /** Its text as this tab last read or wrote it on the device; absent until then. */
   saved?: SavedDraft
+  sendingBotDraft?: boolean
   /** The message a past chat is being started again with, and by whom. */
   resuming?: { draft: ChatDraft; manager: AiTaskManager }
   checking?: 'pending' | 'failed'
@@ -641,7 +642,7 @@ export class ChatView extends ItemView {
 
   /** Follows the text and the id of the tab; writes only when one of them is another. */
   private saveDraft(tab: PaneChat, writing = tab === this.chatTab && this.screen ? this.screen.composer.draft : tab.draft): void {
-    if ((this.onlyBot && !tab.saved?.text) || tab.recovery || tab.unsaved || tab.beforeFirst) return
+    if ((this.onlyBot && (!tab.saved?.text || tab.sendingBotDraft)) || tab.recovery || tab.unsaved || tab.beforeFirst) return
     // What waits for its AI to start is not with the chat yet.
     const text = joinDrafts([tab.resuming?.draft, ...(tab.local?.submitted ?? []), writing])?.text ?? ''
     const next = { id: this.rememberedId(tab), text: text.trim() ? text : '' }
@@ -1708,8 +1709,11 @@ export class ChatView extends ItemView {
 
   private bringDraftBack(): void {
     const id = this.openTabs?.active ?? NEW_CHAT
-    const saved = this.chatTab && this.savedDraftOf(this.chatTab)
-    const draft = this.drafts.get(id) ?? saved
+    const tab = this.chatTab
+    const saved = tab && this.savedDraftOf(tab)
+    const kept = tab?.saved
+    const draft = this.drafts.get(id) ?? saved ?? (tab && !tab.sendingBotDraft && kept?.text &&
+      kept.id === this.rememberedId(tab) ? { text: kept.text, attachments: [] } : undefined)
     this.drafts.delete(id)
     if (!draft || !this.screen) return
     this.screen.composer.restore(draft)
@@ -2052,6 +2056,24 @@ export class ChatView extends ItemView {
   private submitRight(tab: PaneChat, chat: ChatConversation, input: ChatDraft, source?: 'user'): void {
     const initial = tab.initialQueue
     const submit = () => source ? chat.send(input, source) : chat.send(input)
+    const saved = tab.saved
+    if (this.onlyBot && source && saved?.text && !tab.sendingBotDraft && saved.text.trim() === input.text &&
+        saved.id === this.rememberedId(tab)) {
+      tab.sendingBotDraft = true
+      const before = new Set(chat.deliveries.map(row => row.message))
+      submit()
+      const delivery = chat.deliveries.find(row => !before.has(row.message))
+      const check = () => {
+        const row = delivery && chat.deliveries.find(each => each.message === delivery.message)
+        if (row && row.evidence !== 'received' && chat.phase.kind !== 'ended') return
+        off()
+        tab.sendingBotDraft = undefined
+        if (row?.evidence === 'received' && tab.saved === saved) this.keepDraftOf(tab, { id: saved.id, text: '' })
+      }
+      const off = chat.onChange(check)
+      check()
+      return
+    }
     if (!initial) return submit()
     const previous = new Set(chat.queue)
     const ids = new Set(chat.deliveries.map(r => r.id))
@@ -4134,7 +4156,8 @@ export class ChatView extends ItemView {
         tab.resuming = undefined
         started.takeQueue(tab.conversation ?? conversation, conversation)
         const before = !this.onlyBot && sessionId !== undefined && started.phase.kind === 'opening' ? started.items.length : undefined
-        started.send(draft, source)
+        if (this.onlyBot) this.submitRight(tab, started, draft, source)
+        else started.send(draft, source)
         const added = before === undefined ? undefined : started.items[before]
         if (added?.kind === 'user') openingMessages.set(started, { item: added, returned: false })
         // A newly typed chat can acquire its thread after the tab was created.
