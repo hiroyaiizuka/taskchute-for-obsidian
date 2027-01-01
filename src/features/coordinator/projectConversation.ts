@@ -1,5 +1,5 @@
-import { Component, MarkdownRenderer, TFile, TFolder, type TAbstractFile } from 'obsidian'
-import { t } from '@/i18n'
+import { Component, MarkdownRenderer, setIcon, TFile, TFolder, type TAbstractFile } from 'obsidian'
+import { t, type TranslationKey } from '@/i18n'
 import type { TaskChutePlugin, TaskChutePluginLike } from '@/types'
 import { showConfirmModal } from '@/ui/modals/ConfirmModal'
 import { projectDisplayName } from '@/features/project/instructions/openProjectInstructionsEditor'
@@ -89,9 +89,16 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
   if (link && !link.deleted && !chat?.items.length) past = await historyFor(resolve(link.id, undefined, 'read')?.sessionId ?? undefined)
   const store = new ConversationStore(app.vault, app, resolve, mounted)
   const containerEl = createDiv({ cls: 'ai-chat ai-chat__chat ai-chat__body project-conversation' })
-  containerEl.createEl('strong', { text: projectDisplayName(plugin, file) })
+  const header = containerEl.createDiv('project-conversation__header')
+  setIcon(header.createSpan({ attr: { 'aria-hidden': 'true' } }), 'folder')
+  const name = projectDisplayName(plugin, file)
+  header.createEl('strong', { text: name, attr: { title: name } })
   const messages = containerEl.createDiv({ cls: 'ai-chat__messages' })
   const archive = messages.createDiv()
+  const hint = messages.createDiv({
+    cls: 'project-conversation__empty',
+    text: t('projectConversation.empty' as TranslationKey, 'You can discuss how to move this project forward.'),
+  })
   const log = messages.createDiv({ cls: 'ai-chat__items', attr: { role: 'log' } })
   const status = messages.createDiv({ cls: 'ai-chat__end' })
   const rows = messages.createDiv({ cls: 'ai-chat__end' })
@@ -404,6 +411,7 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     const follow = nearEnd()
     const items = (chat?.items.length ? chat.items : past).filter(item =>
       item.kind === 'user' || item.kind === 'reply' || item.kind === 'notice' || item.kind === 'permission')
+    hint.hidden = items.length > 0
     let keep = 0
     while (drawn[keep] && drawn[keep].item === items[keep] && (items[keep].kind !== 'permission' || !drawn[keep].el)) keep++
     const before = drawn[keep]

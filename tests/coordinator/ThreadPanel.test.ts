@@ -158,3 +158,36 @@ test('without action handlers only opens a thread and goes back, keeping the que
   expect(Array.from(document.querySelectorAll('.tc-threads__detail button'), el => el.textContent))
     .toEqual(['Back to list'])
 })
+
+test('shows a pinned working thread’s full title, activity and summary on hover and in detail', () => {
+  const { dispose } = render()
+  const name = 'Review the course registration page with the editorial team'
+  const active = thread(name, { pinnedAt: 1, activity: 'working', summary: 'Checking links' })
+  dispose.update({ groups: { ...groups, pinned: [active] }, waiting: 2 })
+  const open = button(name)
+  expect(open.title).toBe([name, 'Pinned · Working', 'Checking links'].join('\n'))
+  expect(open.querySelector('[data-icon="clock"]')).not.toBeNull()
+  open.click()
+  const detail = document.querySelector('.tc-threads__detail')!
+  expect(detail.textContent).toContain(name)
+  expect(detail.textContent).toContain('Pinned · Working')
+  expect(detail.textContent).toContain('Checking links')
+  dispose.update({ groups: { ...groups, pinned: [pinned, { ...active, summary: 'Links checked' }] }, waiting: 2 })
+  expect(detail.textContent).toContain('Links checked')
+  expect(detail.textContent).not.toContain('Checking links')
+})
+
+test('keeps resolved threads available below the no-active-threads hint', () => {
+  const { dispose } = render()
+  expect(document.querySelector('.tc-threads__waiting summary .tc-threads__count')?.textContent).toBe('2')
+  dispose.update({ groups: { waiting: [], pinned: [], working: [], resting: [], closed: groups.closed }, waiting: 0 })
+  expect(document.querySelector('.tc-threads__empty')?.textContent).toBe('There are no threads in progress.')
+  const resolved = document.querySelector('details')!
+  expect(resolved.open).toBe(false)
+  expect(resolved.querySelector('summary .tc-threads__count')?.textContent).toBe('2')
+  expect(resolved.querySelector('summary [data-icon="chevron-right"]')).not.toBeNull()
+  resolved.querySelector('summary')!.click()
+  expect(resolved.open).toBe(true)
+  button('Archive').click()
+  expect(document.querySelector('.tc-threads__title')?.textContent).toBe('Archive')
+})

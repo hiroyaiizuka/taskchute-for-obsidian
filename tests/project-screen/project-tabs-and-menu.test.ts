@@ -3081,3 +3081,17 @@ describe('completing the selected project', () => {
     await view.onClose()
   })
 })
+
+test('project chat shows the project and a hint outside the empty log until the conversation starts', async () => {
+  const { root, submit, view, open } = await center('claude')
+  const chat = root.querySelector('.project-conversation')!
+  expect(chat.querySelector('.project-conversation__header strong')?.textContent).toBe('Alpha')
+  expect(chat.querySelector('.project-conversation__header [data-icon="folder"]')).not.toBeNull()
+  expect(chat.querySelector('.project-conversation__empty')?.textContent).toBe('You can discuss how to move this project forward.')
+  expect(chat.querySelector('[role="log"]')?.textContent).toBe('')
+  expect(open).not.toHaveBeenCalled()
+  submit('What comes first?')
+  expect(chat.querySelector('.project-conversation__empty:not([hidden])')).toBeNull()
+  expect(chat.querySelector('[role="log"] [data-kind="user"] .ai-chat__user-text')?.textContent).toBe('What comes first?')
+  await view.onClose()
+})
