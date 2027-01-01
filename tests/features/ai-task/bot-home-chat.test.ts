@@ -903,3 +903,18 @@ test('reopening a saved empty Home keeps its AI until the Bot setting changes', 
   expect(p.find('.ai-chat-model-picker__trigger')!.getAttribute('aria-label')).toContain('Cursor')
   expect(world.processes).toHaveLength(0)
 })
+
+test('after Start fresh a Home that used a picked AI follows the Bot back to its first AI', async () => {
+  const p = await open()
+  await pickAi(p, 'codex')
+  await useBotAi('cursor')
+  const label = () => p.find('.ai-chat-model-picker__trigger')!.getAttribute('aria-label')
+  expect(label()).toContain('Codex')
+  expect(p.view['homeDefault']).toBe('cursor')
+  restart(p).click()
+  await pass()
+  expect(label()).toContain('Cursor')
+  await useBotAi('claude')
+  expect(label()).toContain('Claude')
+  expect(world.processes).toHaveLength(0)
+})

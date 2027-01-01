@@ -1551,10 +1551,10 @@ export class ChatView extends ItemView {
     if (!id || this.openTabs?.active !== id || !tab || !chat || this.terminal || !this.manager) return
     const launch = homeLaunch.get(this.drafts)
     if (!tab.local && launch?.id !== id) return
-    if (chat.hasPickedSettings || (launch?.id === id && launch.picked)) return
     const host = this.defaultBotHost()
     if (this.homeDefault === host) return
     this.homeDefault = host
+    if (chat.hasPickedSettings || (launch?.id === id && launch.picked)) return
     if (host === tab.host || hasMessages(chat) || chat.undelivered || chat.phase.kind === 'working' ||
         tab.resuming || tab.local?.starting || tab.local?.submitted.length ||
         this.manager.getChatThreads()?.list().some(thread => thread.id === id)) return
