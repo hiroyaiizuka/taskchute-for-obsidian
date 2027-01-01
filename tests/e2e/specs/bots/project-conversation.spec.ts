@@ -289,6 +289,7 @@ test("the project thread renders a structured reply", async ({ obsidian: { page 
   const { view, thread, agent } = await openThreadForReply(page, home!, 0, markdown)
   await expectStructuredReply(thread.locator(".ai-chat__reply"))
   await expectReplyFinished(thread)
+  await expect(thread.locator(".view-header")).toBeHidden()
   await capture(view, "thread-markdown")
   expect(agent.messages()).toEqual([expect.stringContaining(question)])
 })

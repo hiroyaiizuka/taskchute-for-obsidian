@@ -14910,6 +14910,7 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
 }
 
 .bot-view__columns > .workspace-leaf-content > .view-header,
+.tc-threads__slot > .workspace-leaf-content > .view-header,
 .bot-view__columns > .bot-view__shade,
 .bot-view__main:is(.is-bot, .has-threads):not(.is-side-open) > .bot-view__columns > .bot-view__side,
 .bot-view__main.is-bot:not(.is-wide.is-side-open) > .bot-view__columns > .taskchute-resize-handle {
