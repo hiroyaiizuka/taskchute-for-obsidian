@@ -14,6 +14,7 @@ One project has a screen of its own. It shows the project's tasks as cards in fo
 
 - Open ☰ on today's list or another TaskChute screen, choose `Projects`, then click a card of the [project board](./project-board.md). The setting `Project view` must be `TaskChute board`. There is no command. A tab that already shows the project is used again.
 - With AI tasks on, press `Command center` on today's list or the tree, then click a project on the left. See [Bots](./bots.md). Its `More` menu opens `Tasks` with `View details`, or a section of `Rules & memory` with `Open rules` or `Open memory`.
+- In the project conversation, look for `Threads` on the right. In a narrow pane, press `Threads` to open the drawer. Choose a project with threads in `Ready to review` and `Resolved`. Both groups start closed. Click each heading or focus it and press Enter or Space, open a thread, then press `Back to list`. Check that a refresh keeps the groups you opened or closed.
 - Choose `Tasks`, `Outputs`, `Rules & memory` (Pro only) or `Goal`. The goal banner at the top hides while `Goal` is open. Click a task card for its dialog. For comments, turn on `Show the comment button on projects` in the plugin's settings, `Advanced settings`, then press the round `Comments` button at the bottom right. After an update it is already on if a project had comments.
 - To comment on a running task from today's list, press 💬 on its row. See [Comments](./comments.md).
 

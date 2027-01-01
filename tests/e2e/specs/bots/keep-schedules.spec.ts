@@ -35,6 +35,8 @@ test("a schedule is added, edited, turned off and deleted, each a note of its ow
   await expect(row).toContainText("Friday 17:00, 18:30")
   expect(text("Friday report.md")).toContain("Write what was done this week.")
 
+  await row.hover()
+  await expect(row.getByRole("button", { name: "More" })).toHaveCSS("opacity", "1")
   await row.getByRole("button", { name: "More" }).click()
   await page.locator(".menu-item", { hasText: "Edit" }).click()
   await modal.getByLabel("Name").fill("Patrol")
@@ -79,6 +81,7 @@ test("a text a Bot was asked for is read from its run, and a folded part stays f
   await botView(page).locator('[data-tab="home"]').click()
   await expect(suggestions.locator(".bot-section__body")).toBeHidden()
 
+  await botView(page).locator('[data-section="runs"] .bot-section__fold').click()
   await run.getByRole("button", { name: "Read" }).click()
   await expect(page.locator(".workspace-leaf.mod-active")).toContainText("Two things were done.")
 

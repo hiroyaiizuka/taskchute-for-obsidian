@@ -2156,7 +2156,11 @@ export const en = {
     copy: "Copy",
     copied: "Copied",
   },
+  projectConversation: {
+    empty: "You can discuss how to move this project forward.",
+  },
   threadPanel: {
+    noActive: "There are no threads in progress.",
     title: "Threads",
     working: "Working",
     resting: "Ready to review",
@@ -2284,6 +2288,7 @@ export const en = {
     runs: "Last run",
     saveFailed: "Could not save it.",
     schedule: {
+      heading: "Schedule",
       add: "Add a schedule",
       addTime: "Add a time",
       days: "Days",
