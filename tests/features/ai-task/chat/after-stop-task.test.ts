@@ -1241,4 +1241,23 @@ describe('after checking a task connection', () => {
     await press('Send draft')
     expect(sent()).toEqual([REQUEST, 'New message'])
   })
+
+  test.each(['replacement', 'reused name'])('a different task never owns a continuation (%s)', async change => {
+    const resume = await check()
+    const { vault } = days.app
+    if (change === 'reused name') await vault.rename(REPORT, REPORT.replace('Report', 'Renamed'))
+    else vault.files.delete(REPORT)
+    days.app.aiTask('Report', 'tc-other', days.daily())
+    await days.app.views[0].reloadTasksAndRestore({ runBoundaryCheck: false, queueIfInProgress: true })
+    const before = { work: work(), ...rowsAndNote() }
+    await write('One')
+    expect(resume).toHaveBeenCalledTimes(1)
+    const messages = [REQUEST, 'One']
+    expect({ work: work(), ...rowsAndNote(), sent: sent() }).toEqual({ ...before, sent: messages })
+    expect(days.live().map(run => run.taskPath)).toEqual([''])
+    await reply()
+    expect(sent()).toEqual(messages)
+    expect(waiting()).toEqual([])
+    expect({ work: work(), ...rowsAndNote() }).toEqual(before)
+  })
 })

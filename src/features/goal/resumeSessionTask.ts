@@ -145,8 +145,10 @@ async function goOnWithTaskOf(plugin: GoalSessionPlugin, chat: ChatToResume): Pr
     starter.getRuns().find((record) => chat.sessionId !== undefined && record.host === chat.host && record.sessionId === chat.sessionId && record.taskPath !== '')?.taskPath
   const file = taskPath ? plugin.app.vault.getFileByPath(taskPath) : null
   const frontmatter = file ? plugin.app.metadataCache.getFileCache(file)?.frontmatter : undefined
-  // Without an id the note says what to do, and that of another task may be at its path by now.
-  const isOther = chat.sessionId === undefined && chat.record?.taskId !== undefined && chat.record.taskId !== extractTaskIdFromFrontmatter(frontmatter)
+  // A session identifies the chat, not a replacement task at the same path.
+  const noteId = extractTaskIdFromFrontmatter(frontmatter)
+  const isOther = chat.record?.taskId !== undefined && (chat.sessionId === undefined || noteId !== undefined) &&
+    chat.record.taskId !== noteId
   if (file && !isOther && readAiTaskConfig(frontmatter) && getEnabledAiHosts(plugin.settings).includes(chat.host)) {
     const item = { host: chat.host, id: chat.sessionId, cwd: chat.cwd, prompt: isSessionTaskNote(frontmatter) ? chat.firstMessage : undefined, cutOffRunId: chat.record?.id, holdsRequest: chat.holdsRequest }
     const active = manager.getActiveRunForTask?.(file.path)
