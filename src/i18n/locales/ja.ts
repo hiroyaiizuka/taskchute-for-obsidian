@@ -1977,6 +1977,7 @@ export const ja = {
     readTool: "「{name}」を読む",
     message: "{agent} にメッセージ",
     messageBot: "Bot に話しかける",
+    botGreeting: "何から始めますか？",
     messageLater: "{agent} の処理が終わったら送ります",
     send: "送信",
     stop: "停止",

@@ -1984,6 +1984,7 @@ export const en = {
     readTool: "Read {name}",
     message: "Message {agent}",
     messageBot: "Talk to the bot",
+    botGreeting: "Where shall we start?",
     messageLater: "Sent when {agent} is done",
     send: "Send",
     stop: "Stop",
