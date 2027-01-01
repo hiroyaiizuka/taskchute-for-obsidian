@@ -1,7 +1,7 @@
 import { Menu, type MenuItem } from 'obsidian'
 import { t } from '@/i18n'
 import { createIconSpan } from '@/ui/icons'
-import { iconButton } from './chatDom'
+import { iconButton, textButton } from './chatDom'
 import { openMenuAt } from './chatPicker'
 
 export interface ChatTab {
@@ -16,6 +16,7 @@ export interface ChatTabsHost {
   active(): string
   open(id: string): void
   close(tab: ChatTab): void
+  restart?(id: string): void
   add(button: HTMLElement): void
   /** What the screen around the chats keeps at the end of the row. */
   drawEnd?(el: HTMLElement): void
@@ -63,6 +64,11 @@ export class ChatTabs {
     const drawn = JSON.stringify([tabs, active, isNarrow, room])
     if (drawn === this.drawn) return
     this.drawn = drawn
+    this.endEl.querySelector('.bot-view__restart')?.remove()
+    if (this.host.restart && tabs.some(tab => tab.home && tab.id === active)) {
+      const restart = textButton(this.endEl, t('bot.homeChat.restart', 'Start fresh'), () => this.host.restart?.(active), 'bot-view__restart')
+      this.endEl.prepend(restart)
+    }
     const focused = this.rowEl.contains(this.rowEl.doc.activeElement) ? this.rowEl.doc.activeElement?.getAttribute('data-focus') : undefined
     this.rowEl.empty()
     if (isNarrow) this.drawOne(tabs, active)

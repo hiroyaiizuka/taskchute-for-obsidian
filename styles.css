@@ -15302,6 +15302,18 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   display: none;
 }
 
+.bot-view__main .ai-chat__tabs-end {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-1);
+}
+
+.bot-view__main button.bot-view__restart {
+  padding-inline: var(--size-4-2);
+  font-size: var(--font-ui-smaller);
+  white-space: nowrap;
+}
+
 .ai-chat__tabs .bot-view__bar > button.ai-chat__icon-button,
 .ai-chat__tabs-end > button.ai-chat__icon-button {
   gap: 4px;
