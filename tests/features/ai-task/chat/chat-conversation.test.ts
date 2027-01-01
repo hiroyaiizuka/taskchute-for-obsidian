@@ -1086,3 +1086,25 @@ describe('transferred delivery ownership', () => {
       expect(chat.deliveries[1]).toBe(row)
     })
 })
+
+test('a failed task handoff spends its full-access confirmation before another attempt', async () => {
+  const setUp = (client: FakeAcpClient) => {
+    client.configOptions = [{
+      id: 'mode', category: 'mode', name: 'Mode', type: 'select', currentValue: 'default',
+      options: [{ value: 'default', name: 'Manual' }, { value: 'bypassPermissions', name: 'Full access' }],
+    }]
+  }
+  const preview = fakeConversation({ setUp })
+  const task = fakeConversation({ setUp })
+  preview.chat.start()
+  task.chat.start()
+  await flush()
+  await preview.chat.setOption('mode', 'bypassPermissions', 'picker')
+  const request = jest.spyOn(task.clients[0], 'setConfigOption').mockRejectedValueOnce(new AcpRequestError(-32602, 'Refused'))
+  expect(await task.chat.matchCheckedSettings(preview.chat)).toBe('mode')
+  expect(request).toHaveBeenCalledTimes(1)
+  expect(preview.chat['modeForTask']).toBeUndefined()
+  const again = await task.chat.matchCheckedSettings(preview.chat)
+  expect(request).toHaveBeenCalledTimes(1)
+  expect(again).not.toBe('matched')
+})

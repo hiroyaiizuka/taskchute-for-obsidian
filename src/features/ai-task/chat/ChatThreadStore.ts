@@ -31,6 +31,8 @@ export interface ChatOrigin {
 }
 
 export interface ChatThread extends ChatOrigin {
+  /** The original task card verified when its queue went to a checked chat. */
+  checkedCard?: string
   /** The id of the run that started it. */
   id: string
   host: AiTaskHost
@@ -79,6 +81,12 @@ export class ChatThreadStore {
 
   list(): ChatThread[] {
     return [...this.threads.values()]
+  }
+
+  rememberCard(thread: ChatThread, key: string): void {
+    if (thread.checkedCard || this.find(thread.host, thread.sessionId) !== thread) return
+    thread.checkedCard = key
+    if (!this.save()) delete thread.checkedCard
   }
 
   find(host: string, sessionId: string | undefined): ChatThread | undefined {
