@@ -332,3 +332,17 @@ test.each([false, true])('after stop-ai only the selected thread row goes out (s
   expect(w.processes.flatMap(agent => agent.messages)).toEqual(['Busy', 'New', 'SECOND'])
   expect(messages()).toEqual(['FIRST'])
 })
+
+test.each(['reply', 'tool', 'none'])('stop-ai after a resumed thread prompt with %s keeps only an unanswered warning', async progress => {
+  const { run, chat } = await prepare('handed', false, false, false)
+  const agent = w.processes[0]
+  if (progress === 'reply') agent.say('Working on it')
+  if (progress === 'tool') agent.events.onUpdate({ sessionUpdate: 'tool_call', toolCallId: 'read', title: 'Read' })
+  await w.pass(300)
+  expect(chat.items.at(-1)?.kind).toBe(progress === 'none' ? 'user' : progress)
+  expect(chat.deliveries[0]).toMatchObject({ text: 'FIRST', handed: true, evidence: 'unknown' })
+  w.manager!.stopRun(run)
+  await w.pass(400)
+  expect(agent.messages).toEqual(['FIRST'])
+  expect(savedWords().unconfirmed).toEqual(progress === 'none' ? ['FIRST'] : [])
+})
