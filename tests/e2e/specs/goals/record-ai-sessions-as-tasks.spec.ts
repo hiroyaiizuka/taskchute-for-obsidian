@@ -38,7 +38,6 @@ async function stopTask(page: Page, taskPath: string): Promise<void> {
 /** × on the chat in the list of all chats, wherever its task is. */
 async function closeChat(page: Page, name: string): Promise<void> {
   await page.locator(".ai-chat__back").click()
-  await page.locator(".ai-chat__list-tab", { hasText: "All" }).click()
   await page.locator(".ai-chat__row[data-run]", { hasText: name }).getByRole("button", { name: "Stop and close" }).click()
   await page.locator(".modal-container .taskchute-confirm-modal").getByRole("button", { name: "Stop and close" }).click()
 }
@@ -315,7 +314,7 @@ test.describe("A conversation with AI about a goal or a project is a task of the
 
     await page.locator(".ai-chat__back").click()
     const list = page.locator(".ai-chat__list")
-    await list.locator(".ai-chat__list-tab", { hasText: "All" }).click()
+    await list.locator('.ai-chat__kinds [data-kind="goals"]').click()
     const goal = list.locator(`[data-section="goals"] [data-note="${GOAL_PATH}"]`)
     await expect(goal.locator(".ai-chat__group-name")).toHaveText(`🎯 ${GOAL}`)
     await expect(goal.locator(".ai-chat__row:visible")).toHaveCount(1)
