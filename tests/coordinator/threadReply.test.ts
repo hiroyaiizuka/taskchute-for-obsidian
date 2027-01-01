@@ -485,3 +485,69 @@ test('a delayed terminal capability check cannot add terminal actions to a fixed
   await w.pass(300)
   expect(thread['screen']!.messages['toTerminal']).toBeUndefined()
 })
+
+function pauseStartup() {
+  let ready!: () => void
+  jest.spyOn(FakeAcpClient.prototype, 'start').mockImplementationOnce(function (this: FakeAcpClient) {
+    return new Promise<void>(resolve => { ready = () => { this.isRunning = true; resolve() } })
+  })
+  return () => ready()
+}
+
+test.each([2, 3].flatMap(count => [0, 2000].flatMap(gap =>
+  [false, true].map(check => ({ count, gap, check })),
+)))('each of $count project panes delivers once during startup (gap $gap ms, connect first $check)', async ({ count, gap, check }) => {
+  const start = pauseStartup()
+  const panes = []
+  for (let i = 0; i < count; i++) panes.push(await openThread())
+  if (check) {
+    connect(panes[0])
+    await w.pass(300)
+  }
+  const messages = panes.map((_, i) => 'message ' + i)
+  for (const [i, pane] of panes.entries()) {
+    if (i && gap) await w.pass(gap)
+    submit(pane, messages[i])
+  }
+  await w.pass(300)
+  expect(w.processes).toHaveLength(1)
+  const [agent] = w.processes
+  expect(agent.messages).toEqual([])
+  start()
+  for (let i = 0; i <= count; i++) {
+    await w.pass(300)
+    agent.reply()
+  }
+  await w.pass(300)
+  expect(w.processes).toHaveLength(1)
+  expect(agent.currentSessionId).toBe('past-b')
+  expect(agent.messages).toEqual(messages)
+  expect(panes[0]['conversation']!.queue).toHaveLength(0)
+  expect(draftsHere()).toEqual([])
+})
+
+test('closing the second project pane during the first handoff keeps its draft without sending it', async () => {
+  const start = pauseStartup()
+  const first = await openThread()
+  const second = await openThread()
+  submit(first, 'first')
+  await w.pass(300)
+  const chat = first['conversation']!
+  let closing: Promise<void> | undefined
+  const off = chat.onChange(() => {
+    if (!chat.deliveries.length) return
+    off()
+    closing = views.pop()!.onClose()
+  })
+  submit(second, 'second')
+  await w.pass(300)
+  start()
+  await w.pass(300)
+  expect(closing).toBeDefined()
+  await closing
+  w.processes[0].reply()
+  await w.pass(300)
+  expect(w.processes[0].messages).toEqual(['first'])
+  expect(draftsHere()).toEqual(['second'])
+  expect((await openThread()).contentEl.querySelector('textarea')?.value).toBe('second')
+})

@@ -2180,7 +2180,8 @@ export class ChatView extends ItemView {
       }
       if (chat.phase.kind !== 'opening') return cancel()
       const off = chat.onChange(() => {
-        if (chat.phase.kind === 'opening') return
+        // Sending in another pane can synchronously notify this listener again.
+        if (tab.sendingBotDraft !== sending || chat.phase.kind === 'opening') return
         off()
         if ((chat.phase.kind === 'idle' || (this.thread && chat.phase.kind === 'working')) &&
             !tab.isEnded && tab.conversation === chat && this.matchesThread(chat) && this.threadEnabled(chat)) return submitBot()
