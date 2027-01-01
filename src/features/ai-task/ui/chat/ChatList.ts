@@ -119,7 +119,10 @@ export class ChatList {
   private readonly visibility?: ResizeObserver
   private choice?: Section
   private archiveChoice?: Section
-  private lastOpen?: string
+  private lastOpen: ReturnType<ChatListHost['selected']> = {}
+  private following?: 'waiting' | 'reveal'
+  private readonly revealedPaths = new Set<string>()
+  private readonly searchWaiting: HTMLElement
   private readonly messageEl: HTMLElement
   private archived = false
   private groups = new Map<string, Group>()
@@ -174,6 +177,7 @@ export class ChatList {
       void this.reload()
     })
     this.archivedButton.setAttr('aria-pressed', 'false')
+    this.searchWaiting = nav.createSpan({ cls: 'ai-chat__search-waiting is-hidden', text: '?', attr: { role: 'status' } })
     this.kinds = this.el.createDiv({ cls: 'ai-chat__kinds is-hidden', attr: { role: 'group', 'aria-label': t('aiChat.title', 'AI chats') } })
     this.scrollEl = this.el.createDiv({ cls: 'nav-files-container ai-chat__list-rows', attr: { role: 'list' } })
     const names: Record<Section, string> = {
@@ -187,10 +191,8 @@ export class ChatList {
       const button = this.kinds.createEl('button', { text: name, attr: { type: 'button', 'data-kind': id } })
       const mark = button.createSpan({ cls: 'ai-chat__kind-mark', attr: { 'aria-hidden': 'true' } })
       button.addEventListener('click', () => {
-        if (this.archived) this.archiveChoice = id
-        else this.choice = id
-        this.scrollEl.scrollTop = 0
-        this.showSections()
+        this.stopFollowing()
+        this.showSections(id)
       })
       const el = this.scrollEl.createDiv({ cls: 'ai-chat__section is-hidden', attr: { 'data-section': id } })
       const heading = el.createDiv({ cls: 'ai-chat__list-heading' })
@@ -202,14 +204,13 @@ export class ChatList {
     this.sections = { goals, projects, tasks, sessions }
     this.messageEl = this.scrollEl.createDiv({ cls: 'ai-chat__list-message' })
     this.scrollEl.addEventListener('scroll', () => {
+      this.stopFollowing()
       const { scrollTop, clientHeight, scrollHeight } = this.scrollEl
       if (scrollTop + clientHeight >= scrollHeight - LOAD_MORE_DISTANCE) void this.loadMore()
     })
     if (typeof ResizeObserver !== 'undefined') {
-      this.visibility = new ResizeObserver(([entry]) => {
-        if (entry?.contentRect.width === 0) this.lastOpen = undefined
-      })
-      this.visibility.observe(this.el)
+      this.visibility = new ResizeObserver(() => this.fitRows())
+      this.visibility.observe(this.scrollEl)
     }
     this.unwatchPins = host.projectMenu?.watch(
       () => this.render(),
@@ -268,8 +269,17 @@ export class ChatList {
       group.updateProjectMenu?.()
     }
     this.arrange(shown)
-    for (const id of SHOWN_ORDER) this.markKind(this.sections[id], shown.filter(chat => this.sectionOf(chat) === id))
-    this.showSections()
+    const waiting: string[] = []
+    for (const id of SHOWN_ORDER) {
+      const chats = active.filter(chat => this.sectionOf(chat) === id)
+      this.markKind(this.sections[id], chats)
+      if (chats.some(chat => chat.state === 'waiting')) waiting.push(this.sections[id].name)
+    }
+    this.searchWaiting.toggleClass('is-hidden', !query || !waiting.length)
+    const label = [t('aiChat.waiting', 'Needs you'), ...waiting].join(' · ')
+    this.searchWaiting.setAttr('aria-label', label)
+    this.searchWaiting.setAttr('title', label)
+    this.showSections(this.followSelection(active))
     if (run && focused && !focused.isConnected) {
       const row = Array.from(this.el.querySelectorAll<HTMLElement>('[data-run]')).find(el => el.dataset.run === run)
       row?.querySelector<HTMLElement>(focused.matches('button') ? 'button' : '.ai-chat__row-self')?.focus({ preventScroll: true })
@@ -285,6 +295,7 @@ export class ChatList {
       return
     }
     if (!this.drawn && this.groups.size === 0) this.messageEl.setText(t('aiChat.loading', 'Loading…'))
+    this.loading = true
     await found.history.refresh()
     // Read ahead for the search, in the background.
     void found.history.prepareSearch(found.folder)
@@ -372,9 +383,10 @@ export class ChatList {
     return group
   }
 
-  /** A search shows what it found. */
-  private isFolded(path: string): boolean {
-    return !this.query && this.host.folded.has(path)
+  private markFold(group: HTMLElement, path: string): void {
+    const folded = !this.query && !this.revealedPaths.has(path) && this.host.folded.has(path)
+    group.toggleClass('is-folded', folded)
+    group.querySelector('.ai-chat__group-head')?.setAttribute('aria-expanded', String(!folded))
   }
 
   /** The name of a goal or project that folds its chats, and the actions beside it. */
@@ -382,11 +394,6 @@ export class ChatList {
     const isGoal = parseKey(id).section === 'goals'
     const head = el.createDiv({ cls: 'ai-chat__group-head tree-item-self is-clickable', attr: { role: 'button', tabindex: '0' } })
     previous?.replaceWith(head)
-    const mark = (): void => {
-      const folded = this.isFolded(path)
-      el.toggleClass('is-folded', folded)
-      head.setAttr('aria-expanded', String(!folded))
-    }
     createIconSpan(head, 'chevron-down').addClass('ai-chat__group-chevron')
     head.createSpan({ cls: 'ai-chat__group-name', text: `${isGoal ? '🎯' : '📁'} ${this.nameOf(id)}` })
     const waitingEl = head.createSpan({ cls: 'ai-chat__group-waiting' })
@@ -424,10 +431,10 @@ export class ChatList {
     })
     onPress(head, () => {
       if (this.query) return
-      this.host.folded.toggle(path)
-      mark()
+      if (!this.revealedPaths.delete(path)) this.host.folded.toggle(path)
+      this.markFold(el, path)
     })
-    mark()
+    this.markFold(el, path)
     return { waitingEl, updateProjectMenu }
   }
 
@@ -449,13 +456,48 @@ export class ChatList {
     }
   }
 
-  private showSections(): void {
+  private get currentKind(): Section | undefined {
+    return this.archived ? this.archiveChoice : this.choice
+  }
+
+  private stopFollowing(): void {
+    this.lastOpen = { ...this.host.selected() }
+    this.following = undefined
+  }
+
+  private followSelection(active: readonly ActiveChat[]): Section | undefined {
+    const open = { ...this.host.selected() }
+    if (open.runId && !open.sessionId) open.sessionId = active.find(chat => chat.runId === open.runId)?.sessionId
+    const previous = this.lastOpen
+    this.lastOpen = open
+    const same = (open.sessionId && open.sessionId === previous.sessionId)
+      || (open.runId && open.runId === previous.runId)
+      || (open.elsewhereId && open.elsewhereId === previous.elsewhereId)
+    if (!same) this.following = open.runId || open.sessionId || open.elsewhereId ? 'waiting' : undefined
+    if (this.following !== 'waiting') return
+
+    const current = this.currentKind
+    const target = current && this.selectedRow(current) ? current : SHOWN_ORDER.find(id => this.selectedRow(id))
+    if (target) this.following = undefined
+    return target
+  }
+
+  private selectedRow(id: Section): HTMLElement | null {
+    return this.sections[id].rowsEl.querySelector<HTMLElement>('.ai-chat__row:not(.is-hidden) .ai-chat__row-self.is-active')
+  }
+
+  private showSections(requested?: Section): void {
     const searching = !!this.query
     this.kinds.toggleClass('is-hidden', searching)
     const populated = SHOWN_ORDER.filter(id => this.sections[id].rowsEl.querySelector('.ai-chat__group:not(.is-hidden)'))
-    if (!this.archived) this.followSelection(populated)
-    const choice = this.archived ? this.archiveChoice : this.choice
-    const current = choice && (choice !== 'sessions' || populated.includes(choice)) ? choice : populated[0] ?? 'goals'
+    const sessions = populated.includes('sessions') || !!this.sections.sessions.mark.textContent
+    this.kinds.toggleClass('has-sessions', sessions)
+    const previous = this.currentKind
+    let choice = requested ?? previous
+    if (!searching && (!choice || (choice === 'sessions' && !sessions))) choice = populated[0]
+    if (this.archived) this.archiveChoice = choice
+    else this.choice = choice
+    const current = choice ?? 'goals'
     for (const id of SHOWN_ORDER) {
       const section = this.sections[id]
       const hasRows = populated.includes(id)
@@ -463,40 +505,43 @@ export class ChatList {
       const add = id === 'projects' && !this.archived
       section.heading.toggleClass('is-hidden', !searching && !add)
       section.heading.toggleClass('is-add-only', !searching && add)
-      section.button.toggleClass('is-hidden', id === 'sessions' && !hasRows)
+      section.button.toggleClass('is-hidden', id === 'sessions' && !sessions)
       section.button.setAttr('aria-pressed', String(id === current))
     }
+    if (choice !== previous) {
+      if (previous && !searching) this.scrollEl.scrollTop = 0
+      if (requested && this.selectedRow(requested)) this.following = 'reveal'
+    }
     this.renderMessage(populated.length, !searching && !populated.includes(current) ? this.sections[current].name : undefined)
+    this.fitRows()
   }
 
-  private followSelection(populated: Section[]): void {
-    const { runId, sessionId, elsewhereId } = this.host.selected()
-    const open = runId ? `run:${runId}` : elsewhereId ? `elsewhere:${elsewhereId}` : sessionId && `session:${sessionId}`
-    if (open === this.lastOpen) return
-    if (open && !this.query) {
-      const selected = populated.find(id => this.sections[id].rowsEl.querySelector('.ai-chat__row:not(.is-hidden) .ai-chat__row-self.is-active'))
-      if (!selected) return
-      this.choice = selected
-      this.scrollEl.scrollTop = 0
+  private fitRows(): void {
+    if (this.following === 'reveal' && !this.query && this.currentKind) {
+      const row = this.selectedRow(this.currentKind)
+      const folded = row?.closest<HTMLElement>('.ai-chat__group.is-folded')
+      if (folded?.dataset.note) {
+        this.revealedPaths.add(folded.dataset.note)
+        this.markFold(folded, folded.dataset.note)
+      }
+      if (row && this.scrollEl.clientHeight) {
+        this.following = undefined
+        row.scrollIntoView?.({ block: 'nearest' })
+      }
     }
-    this.lastOpen = open
+    if (this.nextCursor === null || this.loading || this.sections.sessions.el.classList.contains('is-hidden')) return
+    const { clientHeight, scrollHeight } = this.scrollEl
+    if (clientHeight && scrollHeight <= clientHeight) void this.loadMore()
   }
 
   private markKind({ name, mark, button }: ListSection, chats: readonly ActiveChat[]): void {
     const states = new Set(chats.map(chat => chat.state))
     const labels = [name]
     let marks = ''
-    if (states.has('waiting')) {
-      marks += '?'
-      labels.push(t('aiChat.waiting', 'Needs you'))
-    }
-    if (states.has('interrupted')) {
-      marks += '!'
-      labels.push(t('taskChuteView.aiTask.status.interrupted', 'Interrupted'))
-    }
-    if (states.has('working')) {
-      marks += '…'
-      labels.push(t('threadPanel.working', 'Working'))
+    for (const [state, symbol] of [['waiting', '?'], ['interrupted', '!'], ['working', '…']] as const) {
+      if (!states.has(state)) continue
+      marks += symbol
+      labels.push(stateLabel(state))
     }
     mark.setText(marks)
     const label = labels.join(' · ')
@@ -614,33 +659,25 @@ export class ChatList {
     let left = 0
     pastEl.querySelectorAll<HTMLElement>('[data-elsewhere]').forEach((row) => {
       left += 1
-      row.querySelector('.nav-file-title')?.classList.toggle('is-active', row.dataset['elsewhere'] === elsewhereId)
+      markCurrent(row, row.dataset['elsewhere'] === elsewhereId)
     })
     pastEl.querySelectorAll<HTMLElement>('[data-session]').forEach((row) => {
       const hidden = listed.has(row.dataset['key'] ?? '')
       if (!hidden) left += 1
       row.toggleClass('is-hidden', hidden)
-      row.querySelector('.nav-file-title')?.classList.toggle('is-active', row.dataset['session'] === sessionId)
+      markCurrent(row, !hidden && row.dataset['session'] === sessionId)
     })
     return left
   }
 
   private renderMessage(categories: number, emptyKind: string | undefined): void {
-    if (categories && emptyKind) {
-      this.messageEl.setText(t('aiChat.emptyScreen', '“{name}” has no chats yet.', { name: emptyKind }))
-      return
-    }
-    const text =
-      categories > 0
-        ? ''
-        : this.loading
-          ? this.messageEl.getText()
-          : this.archived
-            ? t('aiChat.emptyArchived', 'Nothing is archived.')
-            : this.query
-              ? t('aiChat.noMatch', 'No chats match.')
-              : t('aiChat.empty', 'No chats have run in this vault yet.')
-    this.messageEl.setText(text)
+    if (!this.host.history()) this.messageEl.setText(t('aiChat.unavailable', 'AI is off, or this device cannot run it.'))
+    else if (categories && !emptyKind) this.messageEl.setText('')
+    else if (this.loading) this.messageEl.setText(this.query ? t('aiChat.searching', 'Searching…') : t('aiChat.loading', 'Loading…'))
+    else if (categories && emptyKind) this.messageEl.setText(t('aiChat.emptyScreen', '“{name}” has no chats yet.', { name: emptyKind }))
+    else if (this.archived) this.messageEl.setText(t('aiChat.emptyArchived', 'Nothing is archived.'))
+    else if (this.query) this.messageEl.setText(t('aiChat.noMatch', 'No chats match.'))
+    else this.messageEl.setText(t('aiChat.empty', 'No chats have run in this vault yet.'))
   }
 
   // --- the rows ---
@@ -649,6 +686,7 @@ export class ChatList {
     const row = this.row(parent, {
       ...chat,
       at: chat.startedAt,
+      status: chat.state === 'idle' ? undefined : stateLabel(chat.state),
       open: () => {
         if (this.el.contains(row.el)) (chat.recover ?? chat.select ?? (() => this.host.openActive(chat.runId)))()
       },
@@ -689,31 +727,32 @@ export class ChatList {
   }
 
   private elsewhereRow(parent: HTMLElement, chat: ElsewhereChat): void {
+    const text = t('aiChat.elsewhere.tag', 'Another computer')
     const row = this.row(parent, {
       ...chat,
+      status: text,
       snippet: '',
       at: chat.updatedAt,
       open: () => this.host.openElsewhere(chat.id),
       isOpen: this.host.selected().elsewhereId === chat.id,
     })
     row.el.dataset['elsewhere'] = chat.id
-    const text = t('aiChat.elsewhere.tag', 'Another computer')
     row.tagsEl.createSpan({ cls: 'ai-chat__elsewhere-tag', text, attr: { title: text } })
   }
 
   private row(
     parent: HTMLElement,
-    chat: { host: AiTaskHost; title: string; snippet: string; at: number; open: () => void; isOpen: boolean },
+    chat: { host: AiTaskHost; title: string; snippet: string; at: number; open: () => void; isOpen: boolean; status?: string },
   ): { el: HTMLElement; titleEl: HTMLElement; tagsEl: HTMLElement; actionsEl: HTMLElement } {
     const agent = agentLabel(chat.host)
     const time = chat.at ? timeAgo(chat.at) : ''
-    const label = [chat.title, agent, time].filter(Boolean).join(' · ')
+    const label = [chat.title, agent, time, chat.status].filter(Boolean).join(' · ')
     const el = parent.createDiv({ cls: 'tree-item nav-file ai-chat__row', attr: { role: 'listitem' } })
     const self = el.createDiv({
       cls: 'tree-item-self nav-file-title is-clickable ai-chat__row-self',
       attr: { role: 'group', tabindex: '0', 'aria-label': label, title: label },
     })
-    self.toggleClass('is-active', chat.isOpen)
+    markCurrent(el, chat.isOpen)
     onPress(self, chat.open)
     const head = self.createDiv({ cls: 'ai-chat__row-head' })
     const titleEl = head.createDiv({ cls: 'tree-item-inner nav-file-title-content', text: chat.title })
@@ -725,6 +764,19 @@ export class ChatList {
     if (chat.snippet && this.query) self.createDiv({ cls: 'ai-chat__row-snippet', text: chat.snippet })
     return { el, titleEl, tagsEl, actionsEl }
   }
+}
+
+function markCurrent(row: HTMLElement, current: boolean): void {
+  const self = row.querySelector<HTMLElement>('.ai-chat__row-self')!
+  self.classList.toggle('is-active', current)
+  if (current) self.setAttribute('aria-current', 'true')
+  else self.removeAttribute('aria-current')
+}
+
+function stateLabel(state: Exclude<ActiveChat['state'], 'idle'>): string {
+  if (state === 'waiting') return t('aiChat.waiting', 'Needs you')
+  if (state === 'interrupted') return t('taskChuteView.aiTask.status.interrupted', 'Interrupted')
+  return t('threadPanel.working', 'Working')
 }
 
 function namesOf(known: KnownChats): ReadonlyMap<string, string> {

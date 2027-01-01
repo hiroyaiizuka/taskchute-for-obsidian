@@ -12661,6 +12661,7 @@ button.goals-view__to-tree:hover {
 
 .ai-chat__row.is-hidden,
 .ai-chat__kinds.is-hidden,
+.ai-chat__search-waiting.is-hidden,
 .ai-chat__kinds > button.is-hidden,
 .ai-chat__list-heading.is-hidden,
 .ai-chat__list-search.is-hidden,
@@ -12825,6 +12826,28 @@ button.goals-view__to-tree:hover {
   background-color: var(--background-modifier-hover);
 }
 
+.ai-chat__search-waiting {
+  flex: none;
+  width: 18px;
+  border: 1px solid var(--color-orange);
+  border-radius: 50%;
+  color: var(--text-normal);
+  text-align: center;
+  font-size: 12px;
+  font-weight: var(--font-semibold);
+  line-height: 16px;
+}
+
+body.is-mobile .ai-chat__list {
+  --ai-chat-touch-height: var(--input-height, 44px);
+}
+
+@media (pointer: coarse) {
+  .ai-chat__list {
+    --ai-chat-touch-height: var(--input-height, 44px);
+  }
+}
+
 .ai-chat__kinds {
   display: flex;
   flex: none;
@@ -12842,7 +12865,7 @@ button.goals-view__to-tree:hover {
   border-radius: var(--radius-s);
   font-size: 12px;
   gap: var(--size-2-2);
-  height: 26px;
+  height: var(--ai-chat-touch-height, 26px);
   background-color: transparent;
   box-shadow: none;
   color: var(--text-muted);
@@ -12981,6 +13004,7 @@ body:not(.is-mobile) .ai-chat__row:not(:hover, :focus-within) .ai-chat__row-acti
 
 .ai-chat__elsewhere-tag {
   margin-inline-start: auto;
+  font-size: 12px;
   padding: 0 var(--size-4-2);
   border-radius: 10px;
   background-color: var(--background-modifier-border);
@@ -13006,7 +13030,7 @@ body:not(.is-mobile) .ai-chat__row:not(:hover, :focus-within) .ai-chat__row-acti
 
 .ai-chat__row > .ai-chat__row-self {
   display: flex;
-  min-height: 30px;
+  min-height: var(--ai-chat-touch-height, 30px);
   justify-content: center;
   padding: 2px var(--size-2-2);
   border-radius: var(--radius-s);
@@ -13100,7 +13124,7 @@ body:not(.is-mobile) .ai-chat__row:not(:hover, :focus-within) .ai-chat__row-acti
     font-size: 11px;
   }
 
-  .ai-chat__kinds:has(button[data-kind="sessions"]:not(.is-hidden)) > button {
+  .ai-chat__kinds.has-sessions > button {
     flex-basis: 48%;
   }
 }
