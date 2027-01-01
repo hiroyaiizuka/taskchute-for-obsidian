@@ -48,7 +48,7 @@ async function expectAligned(page: Page, widths: number[], { mouse, twoLines = [
     const gaps = rows.flatMap((r) => r.badgeGap === null ? [] : [r.badgeGap])
     expect.soft(gaps.length, `rows with badges ${where}`).toBeGreaterThanOrEqual(3)
     expect.soft(gaps.filter((gap) => Math.abs(gap - 8) > 1), `gaps after names ${where}`).toEqual([])
-    expect.soft(rows.flatMap((r) => r.wrong.map((w) => `${r.file}: ${w}`)), `overlaps and early truncation ${where}`).toEqual([])
+    expect.soft(rows.flatMap((r) => r.wrong.map((w) => `${r.file}: ${w}`)), `overlaps, robot button gaps and early truncation ${where}`).toEqual([])
     // Even where names are cut, a row without badges says what it is.
     const gone = rows.filter((r) => r.badgeGap === null && r.nameWidth < 20).map((r) => `${r.file}: ${r.nameWidth}`)
     expect.soft(gone, `names gone ${where}`).toEqual([])
@@ -133,6 +133,7 @@ test.describe("Read a day of mixed rows down its columns", () => {
       // The rows of the AI and of the user are read together.
       await showBoard(page, "mixed")
       await openMixedDayWithoutBrowser(page)
+      await expect(mixedDayRow(page, "aiIdle").locator(".ai-task-edit-button")).toBeVisible()
       // The grip is read as soon as the mouse is on it, not while it fades in.
       await page.addStyleTag({ content: ".drag-handle { transition: none !important; }" })
       const names = await expectAligned(page, [1680, 1440, 1100, 960, 930, 901, 900.5, 900, 840, 760, 640.5, 640, 521, 520, 480, 441, 440.5, 440, 430, 575], {

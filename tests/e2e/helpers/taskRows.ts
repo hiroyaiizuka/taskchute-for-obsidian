@@ -204,11 +204,14 @@ export function readRows(elapsed: string | null) {
       if (right > cut) cutBadges++
       if (right <= left || left >= cut) continue
       if (el.classList.contains("ai-task-controls")) {
-        const robot = document.createRange()
-        robot.selectNodeContents(el.querySelector(".ai-task-edit-button")!)
+        const robot = el.querySelector(".ai-task-edit-button")!.getBoundingClientRect()
         const link = el.querySelector("svg")?.getBoundingClientRect()
+        const previous = el.previousElementSibling?.getBoundingClientRect()
+        if (previous && Math.abs(left - previous.right - 4) > 1) wrong.push("unexpected space before AI controls")
         if (link && Math.abs(link.left - left) > 1) wrong.push("extra space before AI link")
-        if (Math.abs(robot.getBoundingClientRect().left - (link ? link.right + 4 : left)) > 1) wrong.push("unexpected space before robot")
+        if (Math.abs(robot.left - (link ? link.right + 4 : left)) > 1) wrong.push("unexpected space before robot button")
+        const next = el.nextElementSibling?.getBoundingClientRect()
+        if (next && Math.abs(next.left - robot.right - 4) > 1) wrong.push("unexpected space after robot button")
       }
       badges.push(new DOMRect(left, top, Math.min(right, cut) - left, height))
     }

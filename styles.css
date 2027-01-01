@@ -7327,16 +7327,9 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   color: var(--text-muted);
 }
 
-/* Fit the button's hit area into the gaps, even with tablet button padding
-   or a neighboring badge growing on hover. */
+/* Keep the same button width with the tablet's default padding. */
 .task-name-badges .ai-task-controls button.ai-task-edit-button {
   padding-inline: 4px;
-  margin-left: -4px;
-  z-index: 1;
-}
-
-.ai-task-controls:not(:last-child) {
-  margin-right: -4px;
 }
 
 .ai-task-edit-button:hover {
