@@ -2109,7 +2109,7 @@ export class ChatView extends ItemView {
         const { runId, tabId, revision } = item
         if (!tabId || !runId || rows.some(r => r.runId === runId) || this.chatTabOf(runId)?.unsaved) continue
         const title = (item.count ? t('aiChat.held', 'Not sent') : t('aiChat.unsent.draft', 'Draft')) + ' · ' + chatAgentName(host)
-        rows.push({ ...this.placeOf({ project }), runId, host, title, snippet: '', state: 'interrupted', startedAt: 0,
+        rows.push({ ...this.placeOf({ project }), runId, host, title, snippet: '', state: item.count ? 'interrupted' : 'idle', startedAt: 0,
           recover: () => {
             if (this.surface !== surface || this.manager !== this.host.manager() || !openViews.has(this)) return
             const restored = this.chatTabOf(runId)
@@ -2244,7 +2244,8 @@ export class ChatView extends ItemView {
       if (tab.kind !== 'chat' || !tab.unsaved || tab.origin?.bot || this.onlyBot) continue
       const copy = tab.unsaved
       recovered.push({ ...this.placeOf(tab.origin ?? {}), runId: 'unsaved:' + tab.id,
-        host: tab.host, title: t('aiChat.unsent.notSavedTitle', 'Not saved · {title}', { title: tab.title }), state: 'idle', startedAt: tab.record?.startedAt ?? 0, snippet: '',
+        host: tab.host, title: t('aiChat.unsent.notSavedTitle', 'Not saved · {title}', { title: tab.title }),
+        state: copy.waiting.length || copy.rows.length ? 'interrupted' : 'idle', startedAt: tab.record?.startedAt ?? 0, snippet: '',
         recover: () => {
           if (this.manager === manager && this.host.manager() === manager && tab.unsaved === copy &&
               this.paneTabs.includes(tab)) this.showCopy(tab)
@@ -2268,12 +2269,18 @@ export class ChatView extends ItemView {
         if (entries.find(each => each.owner.runId === runId && each.owner.sessionId === sessionId) !== item) continue
         const personal = personalRows(item)
         if (!personal.length && !item.draft) continue
+        const record = manager.getRun(runId)
+        const cutOff = record?.mode === 'chat' && record.host === host && record.sessionId === sessionId && wasCutOff(record)
+        const live = sessionId ? manager.liveRunOf(runId, sessionId) : undefined
+        const conversation = live?.host === host ? manager.getConversation(live.id) : undefined
+        const activity = live && conversation ? stateOf(live, conversation) : 'idle'
         const title = personal.some(r => r.evidence === 'unknown') ? t('aiChat.unsent.unconfirmed', 'Delivery unconfirmed') : personal.length ? t('aiChat.held', 'Not sent') : t('aiChat.unsent.draft', 'Draft')
         // A picture is not kept, so what waits with one goes out from the box of the chat alone.
         if (personal.some(row => row.hasImage && row.evidence !== 'unknown') || (sessionId && this.draftOf(threadKey(host, sessionId)).trim())) besideChat.add(runId + sessionId)
         recovered.push({
-          ...this.placeOf({ project, task: taskPath }), runId, sessionId, host, title, state: 'interrupted', snippet: '',
-          startedAt: manager.getRun(runId)?.startedAt ?? 0,
+          ...this.placeOf({ project, task: taskPath }), runId, sessionId, host, title, snippet: '',
+          state: activity !== 'idle' ? activity : personal.length || cutOff ? 'interrupted' : 'idle',
+          startedAt: record?.startedAt ?? 0,
           recover: () => {
             if (this.closePort() !== port || this.host.manager() !== manager) return
             const latest = this.currentCopy(item)
