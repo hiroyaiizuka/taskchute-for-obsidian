@@ -15714,9 +15714,27 @@ body:not(.is-mobile) .bot-view__side .bot-section__fold {
   overflow-y: auto;
 }
 
-.tc-threads__message {
+.tc-threads__message,
+.tc-threads__feedback:not(:empty) {
   padding: 8px 12px;
   overflow-wrap: anywhere;
+}
+
+.tc-threads__requests > div {
+  margin-block-start: 10px;
+}
+
+.tc-threads__permission pre {
+  margin: 6px 0;
+  padding: 8px;
+  background: var(--background-primary);
+  white-space: pre-wrap;
+  user-select: text;
+}
+
+.tc-threads__requests .tc-threads__question,
+.tc-threads__requests .tc-threads__choices {
+  margin-inline-start: 0;
 }
 
 .tc-threads__history {

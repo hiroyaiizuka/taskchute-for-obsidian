@@ -1,6 +1,7 @@
 import { TFile } from 'obsidian'
 import { BotView } from '@/features/bot/ui/BotView'
 import { projectConversation } from '@/features/coordinator/projectConversation'
+import { ThreadMarkStore } from '@/features/coordinator/threadMarks'
 import type { TaskChutePluginLike } from '@/types'
 import { World } from '@tests/features/ai-task/chatTabs/chatTabsWorld'
 import { resized } from '@tests/features/ai-task/chatTabs/fakeObsidian'
@@ -112,18 +113,46 @@ test('opens a local history beside the central draft and returns without startin
   input.dispatchEvent(new Event('input'))
   const panel = main.querySelector<HTMLElement>('.tc-threads')!
   expect(panel).not.toBeNull()
-  expect(panel.querySelectorAll('button')).toHaveLength(1)
+  expect(panel.querySelectorAll('.tc-threads__open')).toHaveLength(1)
   const row = panel.querySelector('button')!
   expect(row.textContent).toContain('npm test')
   row.click()
   await world.pass(100)
   expect(panel.querySelector('.tc-threads__detail')?.textContent).toContain('Question of past-a')
   const buttons = panel.querySelectorAll<HTMLButtonElement>('.tc-threads__detail button')
-  expect(Array.from(buttons, button => button.textContent)).toEqual(['Back to list'])
+  expect(Array.from(buttons, button => button.textContent)).toEqual(['Back to list', 'Pin', 'Resolve'])
   buttons[0].click()
   expect(document.activeElement).toBe(row)
   expect(main.querySelector('.project-conversation textarea')).toBe(input)
   expect(input.value).toBe('Still editing')
+  expect(world.processes).toHaveLength(0)
+  await view.onClose()
+})
+
+test('pins and unpins the selected chat in the vault without losing its history or a central draft', async () => {
+  const { app, view, main } = await openCenter()
+  const marks = new ThreadMarkStore(app.vault, () => 'TaskChute/AI/Chats', async () => {})
+  const draft = main.querySelector<HTMLTextAreaElement>('.project-conversation textarea')!
+  draft.value = 'Keep this'
+  draft.dispatchEvent(new Event('input'))
+  const panel = main.querySelector<HTMLElement>('.tc-threads')!
+  panel.querySelector<HTMLButtonElement>('.tc-threads__open')!.click()
+  await world.pass(100)
+  const history = panel.querySelector('.tc-threads__history')!
+  expect(history.textContent).toContain('Question of past-a')
+  const pin = () => panel.querySelector<HTMLButtonElement>('.tc-threads__pin')!
+  pin().click()
+  await world.pass(300)
+  expect((await marks.read('ai-run-1-1')).pinnedAt).toEqual(expect.any(Number))
+  expect(pin().textContent).toBe('Unpin')
+  expect(panel.querySelector('.tc-threads__history')).toBe(history)
+  pin().click()
+  await world.pass(300)
+  expect((await marks.read('ai-run-1-1')).pinnedAt).toBeUndefined()
+  expect(pin().textContent).toBe('Pin')
+  expect(panel.querySelector('.tc-threads__history')).toBe(history)
+  expect(main.querySelector('.project-conversation textarea')).toBe(draft)
+  expect(draft.value).toBe('Keep this')
   expect(world.processes).toHaveLength(0)
   await view.onClose()
 })
