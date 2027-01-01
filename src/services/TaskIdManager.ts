@@ -2,39 +2,10 @@ import { TFile } from 'obsidian'
 import type { TaskChutePluginLike } from '../types'
 import { listFilesInFolder } from '../utils/vaultFiles'
 import { readTaskFrontmatter } from '../utils/taskFrontmatter'
+import { extractTaskIdFromFrontmatter, syncTaskIdFrontmatter, TASK_ID_FRONTMATTER_KEY } from './taskIdFields'
+import { startupTimers } from './runningTaskFile'
 
-export const TASK_ID_FRONTMATTER_KEY = 'taskId'
-const LEGACY_TASK_ID_KEYS = ['taskchuteId'] as const
-
-function readTaskIdValue(frontmatter: Record<string, unknown>, key: string): string | undefined {
-  const raw = frontmatter[key]
-  if (typeof raw !== 'string') return undefined
-  const trimmed = raw.trim()
-  return trimmed.length > 0 ? trimmed : undefined
-}
-
-function syncTaskIdFrontmatter(frontmatter: Record<string, unknown>, taskId: string): void {
-  frontmatter[TASK_ID_FRONTMATTER_KEY] = taskId
-  for (const legacyKey of LEGACY_TASK_ID_KEYS) {
-    // Remove legacy keys (always different from current key by design)
-    delete frontmatter[legacyKey]
-  }
-}
-
-export function extractTaskIdFromFrontmatter(frontmatter?: Record<string, unknown>): string | undefined {
-  if (!frontmatter) return undefined
-  const primary = readTaskIdValue(frontmatter, TASK_ID_FRONTMATTER_KEY)
-  if (primary) {
-    return primary
-  }
-  for (const legacyKey of LEGACY_TASK_ID_KEYS) {
-    const legacy = readTaskIdValue(frontmatter, legacyKey)
-    if (legacy) {
-      return legacy
-    }
-  }
-  return undefined
-}
+export { extractTaskIdFromFrontmatter, TASK_ID_FRONTMATTER_KEY }
 
 export function generateTaskId(): string {
   try {
@@ -55,9 +26,12 @@ export class TaskIdManager {
 
   async ensureAllTaskIds(): Promise<void> {
     try {
-      for (const file of this.taskNotes()) {
+      const files = this.taskNotes()
+      const timers = await startupTimers(this.plugin)
+      for (const file of files) {
         try {
-          await this.ensureTaskIdForFile(file)
+          if (timers) await timers(file, generated => this.ensureTaskIdForFile(file, generated))
+          else await this.ensureTaskIdForFile(file)
         } catch (error) {
           this.plugin._log?.('warn', '[TaskIdManager] Failed to assign taskId', file.path, error)
         }
@@ -95,7 +69,7 @@ export class TaskIdManager {
     return id
   }
 
-  async ensureTaskIdForFile(file: TFile): Promise<string | null> {
+  async ensureTaskIdForFile(file: TFile, onNewId?: (id: string) => void): Promise<string | null> {
     const cached = this.plugin.app.metadataCache.getFileCache(file)
     const existing = extractTaskIdFromFrontmatter(cached?.frontmatter)
     if (existing) {
@@ -118,6 +92,7 @@ export class TaskIdManager {
       const nextId = generateTaskId()
       syncTaskIdFrontmatter(frontmatter as Record<string, unknown>, nextId)
       assigned = nextId
+      onNewId?.(nextId)
     })
     return assigned
   }
