@@ -1,3 +1,4 @@
+import { ChatView } from '@/features/ai-task/ui/chat/ChatView'
 import { TFile } from 'obsidian'
 import { BotView } from '@/features/bot/ui/BotView'
 import { projectConversation } from '@/features/coordinator/projectConversation'
@@ -75,7 +76,8 @@ async function openCenter() {
     chats: { canOpen: true },
   }
   const view = new BotView({ app } as never, plugin, service as never, jest.fn(),
-    selection => projectConversation(plugin, selection, jest.fn()))
+    selection => projectConversation(plugin, selection, jest.fn()),
+    (leaf, thread) => Object.assign(new ChatView(leaf, { ...world['host'](), app }, undefined, thread), { load: jest.fn() }))
   view.registerInterval = jest.fn()
   await view.onOpen()
   const root = view.contentEl
@@ -121,7 +123,8 @@ test('opens a local history beside the central draft and returns without startin
   row.click()
   await world.pass(100)
   expect(panel.querySelector('.tc-threads__detail')?.textContent).toContain('Question of past-a')
-  const buttons = panel.querySelectorAll<HTMLButtonElement>('.tc-threads__detail button')
+  panel.querySelector<HTMLElement>('.tc-threads__menu summary')!.click()
+  const buttons = panel.querySelectorAll<HTMLButtonElement>('.tc-threads__bar button')
   expect(Array.from(buttons, button => button.textContent)).toEqual(['Back to list', 'Pin', 'Resolve'])
   buttons[0].click()
   expect(document.activeElement).toBe(row)
@@ -140,19 +143,20 @@ test('pins and unpins the selected chat in the vault without losing its history 
   const panel = main.querySelector<HTMLElement>('.tc-threads')!
   panel.querySelector<HTMLButtonElement>('.tc-threads__open')!.click()
   await world.pass(100)
-  const history = panel.querySelector('.tc-threads__history')!
+  const history = panel.querySelector('.ai-chat__items')!
   expect(history.textContent).toContain('Question of past-a')
+  panel.querySelector<HTMLElement>('.tc-threads__menu summary')!.click()
   const pin = () => panel.querySelector<HTMLButtonElement>('.tc-threads__pin')!
   pin().click()
   await world.pass(300)
   expect((await marks.read('ai-run-1-1')).pinnedAt).toEqual(expect.any(Number))
   expect(pin().textContent).toBe('Unpin')
-  expect(panel.querySelector('.tc-threads__history')).toBe(history)
+  expect(panel.querySelector('.ai-chat__items')).toBe(history)
   pin().click()
   await world.pass(300)
   expect((await marks.read('ai-run-1-1')).pinnedAt).toBeUndefined()
   expect(pin().textContent).toBe('Pin')
-  expect(panel.querySelector('.tc-threads__history')).toBe(history)
+  expect(panel.querySelector('.ai-chat__items')).toBe(history)
   expect(main.querySelector('.project-conversation textarea')).toBe(draft)
   expect(draft.value).toBe('Keep this')
   expect(world.processes).toHaveLength(0)
@@ -248,6 +252,7 @@ test.each(['permission', 'resolve', 'changed option'])('rechecks %s after an unr
   const stop = jest.spyOn(manager, 'stopRun')
   let accept!: (value: boolean) => void
   const confirm = jest.spyOn(modal, 'showConfirmModal').mockReturnValue(new Promise(resolve => { accept = resolve }))
+  if (!permission) panel.querySelector<HTMLElement>('.tc-threads__menu summary')!.click()
   const action = permission ? '.tc-threads__permission button' : '.tc-threads__bar .tc-threads__resolve'
   panel.querySelector<HTMLButtonElement>(action)!.click()
   expect(confirm).toHaveBeenCalledTimes(1)

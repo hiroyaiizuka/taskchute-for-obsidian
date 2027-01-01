@@ -2204,6 +2204,8 @@ export const ja = {
     reload: "送信前に設定を確認するため、Obsidian を再読み込みしてください。",
   },
   threadPanel: {
+    actions: "スレッドの操作",
+    reply: "スレッドで返信",
     noActive: "進行中のスレッドはありません。",
     title: "スレッド",
     working: "作業中",

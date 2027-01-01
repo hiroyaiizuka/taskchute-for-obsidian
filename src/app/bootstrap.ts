@@ -351,7 +351,8 @@ export async function bootstrapPlugin(
   plugin.registerEvent(plugin.app.vault.on("delete", file => followProject(file.path)))
   plugin.registerView(VIEW_TYPE_BOT, (leaf) => new BotView(leaf, plugin, bots,
     (chatLeaf, bot) => new ChatView(chatLeaf, chatHost, bot),
-    selection => projectConversation(plugin, selection, () => chatHost.openSettings())))
+    selection => projectConversation(plugin, selection, () => chatHost.openSettings()),
+    (chatLeaf, thread) => new ChatView(chatLeaf, chatHost, undefined, thread)))
   plugin.app.workspace.onLayoutReady(() => {
     if (!unloaded) plugin.register(bots.start())
   })

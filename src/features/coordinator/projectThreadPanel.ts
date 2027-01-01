@@ -1,9 +1,12 @@
+import type { ChatView, FixedThread } from '@/features/ai-task/ui/chat/ChatView'
 import { t } from '@/i18n'
 import type { TaskChutePluginLike } from '@/types'
 import { showConfirmModal, type ConfirmModalOptions } from '@/ui/modals/ConfirmModal'
 import { isAiTaskFeatureAvailable } from '@/features/ai-task/availability'
 import type { ChatItem } from '@/features/ai-task/chat/ChatTranscript'
-import { chatAgentName, permissionText, toolTitle } from '@/features/ai-task/chat/chatWording'
+import { ChatMessages } from '@/features/ai-task/ui/chat/ChatMessages'
+import { localChat } from '@/features/ai-task/ui/chat/LocalChat'
+import { permissionText, toolTitle } from '@/features/ai-task/chat/chatWording'
 import { actionButton, mountThreadPanel, showQuestion } from './ThreadPanel'
 import { groupOf, THREAD_GROUPS } from './projectThreads'
 import { applyThreadAction, readThreadItems, sameThreadAction, watchProjectThreads, type ThreadAction } from './threadFeed'
@@ -47,42 +50,15 @@ function showPermission(parent: HTMLElement, row: ThreadRow, item: Permission, a
   }
 }
 
-function drawHistory(slot: HTMLElement, row: ThreadRow, items: readonly ChatItem[] | undefined, apply: Apply): void {
-  const follow = slot.scrollHeight - slot.scrollTop - slot.clientHeight < 40
-  const log = createDiv('tc-threads__history')
-  const requests = createDiv('tc-threads__requests')
-  const agent = chatAgentName(row.chat.host)
-  for (const item of items ?? []) {
-    if (item.kind === 'permission' && item.answer === undefined) {
-      showPermission(requests, row, item, apply)
-    } else if (item.kind === 'user' || item.kind === 'reply' || item.kind === 'notice') {
-      const message = log.createDiv('tc-threads__entry')
-      if (item.kind !== 'notice') message.createEl('strong', { text: item.kind === 'user' ? t('aiChat.you') : agent })
-      message.createDiv({ text: item.text })
-      if (item.kind === 'user') {
-        for (const attachment of item.attachments) message.createDiv({ text: attachment.name })
-      }
-    }
-  }
-  if (!items || (!log.childElementCount && !requests.childElementCount)) {
-    log.createDiv({ cls: 'tc-threads__empty', text: t('aiChat.unsent.readFailed') })
-  }
-  for (const question of row.pendingQuestions) {
-    showQuestion(requests, question, option => apply(row, { kind: 'question', question, option }))
-  }
-  if (!slot.firstElementChild?.isEqualNode(log)) slot.replaceChildren(log)
-  slot.querySelector('.tc-threads__requests')?.remove()
-  slot.append(requests)
-  if (follow) slot.scrollTop = slot.scrollHeight
-}
-
-export function mountProjectThreadPanel(slot: HTMLElement, plugin: TaskChutePluginLike, project: string): () => void {
+export function mountProjectThreadPanel(slot: HTMLElement, plugin: TaskChutePluginLike, project: string,
+  createChat?: (thread: FixedThread) => ChatView,
+): () => void {
   if (!isAiTaskFeatureAvailable(plugin)) {
     const unavailable = slot.createDiv({ cls: 'tc-threads__empty', text: t('aiChat.unavailable') })
     return () => unavailable.remove()
   }
   let disposed = false
-  let detail: { target: HTMLElement; row: ThreadRow; items?: readonly ChatItem[] } | undefined
+  let detail: { target: HTMLElement; row: ThreadRow; items?: readonly ChatItem[]; refresh(row: ThreadRow): void } | undefined
   let review: { target?: HTMLElement; row: ThreadRow; action: ThreadAction } | undefined
   let pending = false
   let waitingForList = false
@@ -133,25 +109,94 @@ export function mountProjectThreadPanel(slot: HTMLElement, plugin: TaskChutePlug
         description: task, confirmText: t('threadPanel.resolve'),
       })
     },
+    refreshConversation: row => detail?.refresh(row),
     mountConversation(target, row) {
       if (review && review.target !== target) review = undefined
-      const current = { target, row }
+      const current = { target, row, refresh, items: undefined as readonly ChatItem[] | undefined }
       detail = current
-      const loading = !target.hasChildNodes() && target.createDiv({ text: t('aiChat.loading') })
-      function show(items?: readonly ChatItem[] | null): void {
-        if (detail !== current || items === null) return
-        detail.items = items
-        if (review?.action.kind === 'permission' && !items?.includes(review.action.item)) review = undefined
-        drawHistory(target, row, items, (thread, action, confirmation, valid) => {
-          if (detail === current) void act(thread, action, confirmation, valid)
-        })
-        panel.syncButtons()
+      const cards = new Map<HTMLElement, Permission>()
+      const apply: Apply = (_, action, confirmation, valid) => {
+        if (detail === current) void act(current.row, action, confirmation, valid)
       }
-      void readThreadItems(plugin, project, row).then(show, () => show())
+      const chat = createChat?.({
+        id: row.chat.id, project,
+        permission(card, item) {
+          if (detail !== current) return
+          cards.set(card, item)
+          current.items = [...cards.values()]
+          showPermission(card, current.row, item, apply)
+        },
+      })
+      const requests = target.createDiv('tc-threads__requests')
+      const offline = !chat && localChat(row.chat.host)
+      const log = offline && new ChatMessages(target, plugin.app, offline)
+      if (log) {
+        target.prepend(log.el)
+        log.load()
+        log.startEl.setText(t('aiChat.loading'))
+      }
+      if (chat) {
+        target.prepend(chat.containerEl)
+        chat.load()
+        void chat.onOpen().catch(() => {
+          if (detail === current) panel.actionStatus(t('aiChat.unsent.readFailed'), false)
+        })
+      }
+      let read = 0
+      function refresh(next: ThreadRow) {
+        current.row = next
+        if (chat) {
+          requests.empty()
+          for (const question of next.pendingQuestions) {
+            showQuestion(requests, question, option => apply(next, { kind: 'question', question, option }))
+          }
+          for (const [card, item] of cards) {
+            if (!target.contains(card)) cards.delete(card)
+            else {
+              card.empty()
+              showPermission(card, next, item, apply)
+            }
+          }
+          current.items = [...cards.values()]
+          panel.syncButtons()
+          return
+        }
+        const ticket = ++read
+        if (target.querySelector('.tc-threads__choices')?.contains(target.ownerDocument.activeElement)) {
+          target.parentElement?.querySelector<HTMLElement>('.tc-threads__back')?.focus()
+        }
+        target.querySelectorAll('.tc-threads__choices').forEach(el => el.remove())
+        function show(items?: readonly ChatItem[] | null): void {
+          if (detail !== current || read !== ticket || items === null) return
+          detail.items = items
+          if (review?.action.kind === 'permission' && !items?.includes(review.action.item)) review = undefined
+          if (!offline || !log) return
+          const lines = items?.filter(item => item.kind === 'user' || item.kind === 'reply' || item.kind === 'notice') ?? []
+          if (JSON.stringify(lines) !== JSON.stringify(offline.items)) offline.showItems(lines)
+          log.startEl.setText(items?.length ? '' : t('aiChat.unsent.readFailed'))
+          log.render()
+          requests.empty()
+          for (const item of items ?? []) {
+            if (item.kind === 'permission' && item.answer === undefined) showPermission(requests, next, item, apply)
+          }
+          for (const question of next.pendingQuestions) {
+            showQuestion(requests, question, option => apply(next, { kind: 'question', question, option }))
+          }
+          panel.syncButtons()
+        }
+        void readThreadItems(plugin, project, next).then(show, () => show())
+      }
+      refresh(row)
       return () => {
         detail = undefined
+        if (chat) {
+          void chat.onClose()
+          chat.unload()
+          chat.containerEl.remove()
+        }
+        if (log) log.unload()
+        requests.remove()
         target.querySelectorAll('.tc-threads__choices').forEach(el => el.remove())
-        if (loading) loading.remove()
       }
     },
   })

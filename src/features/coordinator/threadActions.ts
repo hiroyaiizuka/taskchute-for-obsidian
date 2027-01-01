@@ -1,5 +1,5 @@
 import type { TaskChuteViewController } from '@/app/taskchute/TaskChuteViewController'
-import { readDraft } from '@/features/ai-task/chat/ChatDraftStore'
+import { readDraft, threadDraftKey } from '@/features/ai-task/chat/ChatDraftStore'
 import { threadKey } from '@/features/ai-task/chat/ChatThreadStore'
 import type { ChatItem } from '@/features/ai-task/chat/ChatTranscript'
 import { currentRunId } from '@/features/ai-task/services/aiRunTurns'
@@ -161,7 +161,8 @@ export function bindActions(
     const held = () => chat?.waiting.length || chat?.undelivered || chat?.holdsRequest || chat?.queue.length ||
       chat?.deliveries.some(d => d.evidence !== 'received' && (copied ? d.message !== prompt?.message : d !== prompt)) ||
       (copied ? !kept() : manager.chatRecovery(id, sessionId, true)) ||
-      readDraft(plugin.app, threadKey(host, sessionId)).text || (run && readDraft(plugin.app, 'run:' + run.id).text)
+      readDraft(plugin.app, threadDraftKey(id)).text || readDraft(plugin.app, threadKey(host, sessionId)).text ||
+      (run && readDraft(plugin.app, 'run:' + run.id).text)
     if (held()) return 'unverified'
     if (run && ACTIVE_STATUSES.has(run.status)) {
       if (!chat || run !== active || run.status !== 'running' || chat.needsUser) return 'unverified'
