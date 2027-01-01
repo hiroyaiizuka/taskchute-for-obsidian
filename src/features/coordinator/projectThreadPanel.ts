@@ -159,7 +159,6 @@ export function mountProjectThreadPanel(slot: HTMLElement, plugin: TaskChutePlug
         const count = current.row.pendingQuestions.length
         current.row = next
         if (chat) {
-          if (count !== next.pendingQuestions.length) chat.refreshThreadQuestions()
           requests.empty()
           for (const question of next.pendingQuestions) {
             const card = requests.createDiv('ai-chat__card')
@@ -173,6 +172,7 @@ export function mountProjectThreadPanel(slot: HTMLElement, plugin: TaskChutePlug
             }
           }
           current.items = [...cards.values()]
+          if (count !== next.pendingQuestions.length) chat.refreshThreadQuestions(next.pendingQuestions.length > count)
           panel.syncButtons()
           return
         }

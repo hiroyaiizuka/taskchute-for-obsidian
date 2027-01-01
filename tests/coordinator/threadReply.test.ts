@@ -653,7 +653,7 @@ test.each(['same project', 'other project', 'bot', 'goal', 'coordinator', 'diffe
     const apply = prototype.applySettings
     let release!: () => void
     const gate = new Promise<void>(resolve => { release = resolve })
-    jest.spyOn(prototype, 'applySettings').mockImplementationOnce(async function (this: typeof prototype, opening) {
+    const setup = jest.spyOn(prototype, 'applySettings').mockImplementationOnce(async function (this: typeof prototype, opening) {
       await gate
       await apply.call(this, opening)
     })
@@ -661,6 +661,7 @@ test.each(['same project', 'other project', 'bot', 'goal', 'coordinator', 'diffe
     const manager = w.manager!
     const run = await manager.startAgentSession({ project, host: 'claude', name: 'Fresh', cwd: '/vault', prompt: 'Begin' })
     await w.pass(300)
+    setup.mockRestore()
     expect(run.sessionId).toBeTruthy()
     expect(manager.getChatThreads()!.find(run.host, run.sessionId)).toBeUndefined()
     if (kind === 'different session') run.sessionId = 'another'
@@ -686,6 +687,7 @@ test.each(['same project', 'other project', 'bot', 'goal', 'coordinator', 'diffe
     }
     expect(view.contentEl.textContent).toContain('Begin')
     expect(input).not.toBeNull()
+    expect(input!.readOnly).toBe(true)
     await w.pass(500)
     w.processes[0].reply()
     await w.pass(500)
