@@ -275,6 +275,8 @@ export const en = {
     restartAiTerminals: "Restart AI terminals",
   },
   notices: {
+    waitingForConfigSave: 'Waiting for Obsidian to save settings…',
+    configSaveTimeout: 'Settings are still being saved. AI tasks from the previous version will stop. Please restart Obsidian.',
     viewNotOpen: "TaskChute view is not open",
     sessionHistoryUnavailable: "Turn on AI tasks to chat with an AI.",
     folderCreationFailed: "Failed to create {label}",

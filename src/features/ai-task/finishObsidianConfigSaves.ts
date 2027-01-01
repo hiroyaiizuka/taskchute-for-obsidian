@@ -1,9 +1,10 @@
-import type { App, Debouncer } from 'obsidian'
-import { sleepWithStableTimer } from '@/utils/stableTimer'
-import { restartLegacyReleaseTimer } from './services/AiTaskRuntimeLease'
+import { Notice, type App, type Debouncer } from 'obsidian'
+import { initializeLocaleManager, t } from '@/i18n'
+import { stableTimeoutSource } from '@/utils/stableTimer'
+import { AI_TASK_RUNTIME_HANDOFF_GRACE_MS, restartLegacyReleaseTimer } from './services/AiTaskRuntimeLease'
 
-/** Within the 10 s after which the old runtime ends its AI runs (AI_TASK_RUNTIME_HANDOFF_GRACE_MS). */
-const CONFIG_SAVE_WAIT_LIMIT_MS = 8_000
+const CONFIG_SAVE_WAIT_LIMIT_MS = 60_000
+const SLOW_SAVE_MS = 8_000
 /** From here on no save begins. One still booked is dropped: its change is lost, but its file stays whole. */
 const CONFIG_SAVE_START_LIMIT_MS = 3_000
 /** Less than the 500 ms Obsidian holds back a save of core plugins, the shortest of its three delays. */
@@ -18,18 +19,41 @@ type ConfigStore = { requestSaveConfig?: Debouncer<[], Promise<void>>; enabledPl
  * has booked, and wait for those under way. Reload right after this, without
  * another wait: a save booked from now on takes at least 500 ms to begin.
  */
-export async function finishObsidianConfigSaves(app: App, pluginId: string, isCurrent: () => boolean): Promise<void> {
+export async function finishObsidianConfigSaves(app: App, pluginId: string, wait: AbortController): Promise<boolean> {
+  const { signal } = wait
+  const deadline = window.performance.now() + CONFIG_SAVE_WAIT_LIMIT_MS
+  const waiting = () => !signal.aborted && window.performance.now() < deadline
   // Little of it may be left, and it would end the running AI.
   restartLegacyReleaseTimer(app)
-  let waiting = true
-  const limit = sleepWithStableTimer(CONFIG_SAVE_WAIT_LIMIT_MS).then(() => Promise.reject(new Error('Timed out')))
-  await Promise.race([runAndReadBack(app, pluginId, () => waiting && isCurrent()), limit]).catch((error) => {
-    console.warn('[TaskChute] The reload may cut an Obsidian settings save short', error)
+  let notice: Notice | undefined
+  const extendGrace = () => {
+    if (!waiting()) return
+    restartLegacyReleaseTimer(app)
+    renew = stableTimeoutSource.setTimeout(extendGrace, AI_TASK_RUNTIME_HANDOFF_GRACE_MS / 2)
+    if (notice) return
+    initializeLocaleManager()
+    notice = new Notice(t('notices.waitingForConfigSave', 'Waiting for Obsidian to save settings…'), 0)
+  }
+  let renew = stableTimeoutSource.setTimeout(extendGrace, SLOW_SAVE_MS + 1)
+  const timer = stableTimeoutSource.setTimeout(() => wait.abort(), CONFIG_SAVE_WAIT_LIMIT_MS)
+  const cancelled = new Promise<void>(resolve => {
+    signal.addEventListener('abort', () => resolve(), { once: true })
   })
-  waiting = false
+  try {
+    await Promise.race([runAndReadBack(app, pluginId, waiting, signal), cancelled])
+    return waiting()
+  } catch (error) {
+    console.warn('[TaskChute] The reload may cut an Obsidian settings save short', error)
+    return waiting()
+  } finally {
+    wait.abort()
+    stableTimeoutSource.clearTimeout(timer)
+    stableTimeoutSource.clearTimeout(renew)
+    notice?.hide()
+  }
 }
 
-async function runAndReadBack(app: App, pluginId: string, waiting: () => boolean): Promise<void> {
+async function runAndReadBack(app: App, pluginId: string, waiting: () => boolean, signal: AbortSignal): Promise<void> {
   const { plugins, internalPlugins, vault } = app as unknown as Record<string, ConfigStore>
   const saves = [plugins, internalPlugins, vault].flatMap((store) => store.requestSaveConfig ?? [])
     .filter((save) => typeof save.run === 'function' && typeof save.cancel === 'function')
@@ -39,9 +63,17 @@ async function runAndReadBack(app: App, pluginId: string, waiting: () => boolean
   let broken = false
   const stop = window.performance.now() + CONFIG_SAVE_START_LIMIT_MS
   // Obsidian's own timer would start a booked save during a longer round.
-  void sleepWithStableTimer(CONFIG_SAVE_START_LIMIT_MS).then(async () => {
-    for (; waiting(); await sleepWithStableTimer(QUICK_ROUND_MS)) saves.forEach((save) => save.cancel())
-  }).catch(keep)
+  const cancelBooked = () => {
+    if (!waiting()) return
+    try {
+      saves.forEach(save => save.cancel())
+      timer = stableTimeoutSource.setTimeout(cancelBooked, QUICK_ROUND_MS)
+    } catch (error) {
+      keep(error as Error)
+    }
+  }
+  let timer = stableTimeoutSource.setTimeout(cancelBooked, CONFIG_SAVE_START_LIMIT_MS)
+  signal.addEventListener('abort', () => stableTimeoutSource.clearTimeout(timer), { once: true })
   for (let quick = false; waiting();) {
     const begun = window.performance.now()
     const late = broken || begun >= stop
@@ -61,6 +93,7 @@ async function runAndReadBack(app: App, pluginId: string, waiting: () => boolean
     // A save booked during a longer round may have begun by itself, behind the last read.
     if (quick && started.length === 0) break
     await Promise.all(started)
+    if (!waiting()) return
     await readBack(app).catch(keep)
     quick = begun >= stop || window.performance.now() - begun < QUICK_ROUND_MS
   }

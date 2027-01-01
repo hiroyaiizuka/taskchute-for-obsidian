@@ -272,6 +272,8 @@ export const ja = {
     restartAiTerminals: "AI のターミナルを再起動",
   },
   notices: {
+    waitingForConfigSave: '設定の保存を待っています。',
+    configSaveTimeout: '設定の保存が終わっていません。前のバージョンで実行中の AI は停止します。Obsidian を開き直してください。',
     viewNotOpen: "TaskChuteビューが開かれていません",
     sessionHistoryUnavailable: "AI と会話するには、AI タスクを有効にしてください。",
     folderCreationFailed: "{label}の作成に失敗しました",
