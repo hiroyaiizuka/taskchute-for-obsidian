@@ -3592,3 +3592,121 @@ test('changing permissions from a working Bot leaves the prompt and permission c
     { type: 'text', text: '\n\n<taskchute-context>\nBot instructions for Bots/Coach\n</taskchute-context>' },
   ] }])
 })
+
+test('a stopped task offers only a connection and applies Manual after connecting before sending', async () => {
+  const { device, manager, peers, openView } = setup({ loadInAuto: true, replyText: 'Done.' })
+  const file = taskFile('TaskChute/Task/Stopped.md')
+  device.frontmatter.set(file.path, { ai_task: true, ai_task_host: 'claude', ai_task_args: '--permission-mode auto' })
+  const run = await manager.startRun(file, { mode: 'chat' })
+  const view = await openView()
+  view.openRun(run.id)
+  await drawPickers(view)
+  expect(peers[0].successfulPrompts).toBe(1)
+  manager.stopRun(run.id)
+  await drawPickers(view)
+  expect(view['conversation']?.phase.kind).toBe('ended')
+  const input = view.contentEl.querySelector<HTMLTextAreaElement>('.ai-chat__input')!
+  input.value = '/mode'
+  input.dispatchEvent(new Event('input'))
+  const settings = Array.from(view.contentEl.querySelectorAll('.ai-chat__slash-row'), row => row.textContent)
+  input.value = 'Next'
+  input.dispatchEvent(new Event('input'))
+  openModePicker(view)
+  expect({
+    permissions: document.querySelectorAll('.ai-chat-mode__row').length,
+    slash: settings.includes('Mode'),
+  }).toEqual({ permissions: 0, slash: false })
+  expect(peers).toHaveLength(1)
+  const connect = document.querySelector<HTMLButtonElement>('.ai-chat-mode__actions button')!
+  expect(connect.textContent).toBe('Connect to check')
+  connect.click()
+  await drawPickers(view)
+  expect(peers[1].prompts).toEqual([])
+  expect(input.value).toBe('Next')
+  expect(pickerLabels(view)).toContain('Auto')
+  peers[1].holdNextConfig = true
+  pickMode(view, 'Manual')
+  view.contentEl.querySelector<HTMLButtonElement>('.ai-chat__send')!.click()
+  await drawPickers(view)
+  expect(peers[1].setConfigCalls).toEqual([{ configId: 'mode', value: 'default' }])
+  expect(peers[1].prompts).toEqual([])
+  peers[1].releaseConfig()
+  await drawPickers(view)
+  expect(peers[1].prompts).toEqual([{ mode: 'default', prompt: [{ type: 'text', text: 'Next' }] }])
+})
+
+test('an interrupted chat only reapplies the same full access after a fresh confirmation', async () => {
+  const { chat, view, peers, peer } = await openChat('claude', 'right sidebar + menu', {
+    askPermissionOnPrompt: false, holdReopen: 'session/load',
+  })
+  pickMode(view, 'Bypass permissions')
+  await drawPickers(view)
+  chat.send({ text: 'First', attachments: [] })
+  await drawPickers(view)
+  expect(peer.prompts[0]).toHaveProperty('mode', 'bypassPermissions')
+  peer.disconnect()
+  await drawPickers(view)
+  expect(chat.phase.kind).toBe('interrupted')
+  openModePicker(view)
+  expect(document.querySelector('.ai-chat-mode__row[aria-pressed="true"]')).toBeNull()
+  const allow = modeChoice('Bypass permissions')
+  expect(peers).toHaveLength(1)
+  allow()
+  await drawPickers(view)
+  expect(pickerLabels(view)).toContain('Pending: Bypass permissions')
+  chat.send({ text: 'Second', attachments: [] })
+  chat.goOn('Continue')
+  await drawPickers(view)
+  peers[1].holdNextConfig = true
+  peers[1].releaseOpening()
+  await drawPickers(view)
+  expect(peers[1].setConfigCalls).toEqual([{ configId: 'mode', value: 'bypassPermissions' }])
+  expect(peers[1].prompts).toEqual([])
+  peers[1].releaseConfig()
+  await drawPickers(view)
+  expect(peers[1].prompts).toEqual([{ mode: 'bypassPermissions', prompt: [{ type: 'text', text: 'Second' }] }])
+})
+
+test('a task keeps its initial full access through sign-in only until a prompt arrives', async () => {
+  const { device, manager, peers } = setup({ signIn: { ready: true }, expireFirstPrompt: true, replyText: 'Done.' })
+  const file = taskFile('TaskChute/Task/Initial.md')
+  device.frontmatter.set(file.path, { ai_task: true, ai_task_host: 'claude', ai_task_args: '--dangerously-skip-permissions' })
+  const run = await manager.startRun(file, { mode: 'chat', allowSkipPermissions: true })
+  await settle()
+  const chat = manager.getConversation(run.id)!
+  expect(peers[0].successfulPrompts).toBe(0)
+  expect(peers[0].prompts[0]).toHaveProperty('mode', 'bypassPermissions')
+  if (chat.phase.kind !== 'signIn') throw new Error('Expected sign-in')
+  await chat.signIn(chat.phase.methods[0])
+  await settle()
+  expect(peers[1].setConfigCalls).toEqual([{ configId: 'mode', value: 'bypassPermissions' }])
+  expect(peers[1].prompts).toEqual(peers[0].prompts)
+  expect(peers[1].successfulPrompts).toBe(1)
+  peers[1].disconnect()
+  await settle()
+  chat.goOn('Continue')
+  await settle()
+  expect(peers[2].setConfigCalls).toEqual([])
+  expect(peers[2].mode).toBe('default')
+})
+
+test.each([
+  ['cursor', '--force', 'en', 'Bypass permissions (fixed)'],
+  ['antigravity', '--dangerously-skip-permissions', 'ja', '確認なし（固定）'],
+] as const)('%s tasks with automatic approvals display a fixed permission without offering changes', async (host, args, language, label) => {
+  setObsidianLanguage(language)
+  const { device, manager, peers, openView } = setup({ askPermissionOnPrompt: true, replyText: 'Done.' })
+  const file = taskFile('TaskChute/Task/Approved.md')
+  device.frontmatter.set(file.path, { ai_task: true, ai_task_host: host, ai_task_args: args })
+  const run = await manager.startRun(file, { mode: 'chat', allowSkipPermissions: true })
+  const view = await openView({ defaultHost: host })
+  view.openRun(run.id)
+  await drawPickers(view)
+  expect(peers[0].permissionAnswers).toEqual([{ outcome: { outcome: 'selected', optionId: 'allow' } }])
+  const button = view.contentEl.querySelector<HTMLButtonElement>('.ai-chat-mode__trigger')!
+  expect(button.textContent).toBe(label)
+  expect(button.getAttribute('aria-disabled')).toBe('true')
+  button.click()
+  expect(document.querySelector('.ai-chat-mode')).toBeNull()
+  expect(peers[0].setConfigCalls).toEqual([])
+})

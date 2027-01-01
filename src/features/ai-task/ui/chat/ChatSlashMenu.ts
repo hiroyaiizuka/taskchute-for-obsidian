@@ -16,6 +16,7 @@ export interface ChatSlashMenuHost {
 
 /** The list over the input while a message starts with "/": the agent's commands, and its settings. */
 export class ChatSlashMenu extends ChatInputMenu {
+  private drawn = ''
   private query: string | null = null
   private dismissedQuery: string | null = null
   /** The setting whose choices are listed. */
@@ -49,7 +50,20 @@ export class ChatSlashMenu extends ChatInputMenu {
     this.render()
   }
 
+  reset(signedIn: boolean): void {
+    this.drawn = ''
+    if (signedIn) this.dismissedQuery = null
+  }
+
+  protected render(sections = this.sections()): void {
+    const state = JSON.stringify([this.query, this.openOption, sections])
+    if (this.drawn === state) return
+    this.drawn = state
+    super.render(sections)
+  }
+
   close(): void {
+    this.drawn = ''
     this.query = null
     this.openOption = null
     super.close()
@@ -147,6 +161,13 @@ function commandStatus(list: ChatCommandList | undefined, available: number, mat
   const connection = list && list.source !== 'live' ? list.connection : undefined
   switch (connection?.kind) {
     case 'disconnected':
+      if ('reason' in connection) {
+        const { reason } = connection
+        if (reason === 'aiOff') messages.push(t('aiChat.chooseEnabledAgent', 'This AI is turned off. Choose an enabled AI.'))
+        else if (reason === 'startsTask') messages.push(t('aiChat.commandsAfterTaskRestart', "Commands can't be listed before you send in this chat. Sending a message starts the task again."))
+        else messages.push(t('taskChuteView.aiTask.notices.sessionUnavailable', 'This run has no session to resume.'))
+        break
+      }
       if (!available) messages.push(t('aiChat.checkCommands', 'No commands received yet. Connect to see suggestions. No message will be sent.'))
       action = { label: t('aiChat.connectToCheck', 'Connect to check'), run: connection.connect }
       break

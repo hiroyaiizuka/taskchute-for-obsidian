@@ -169,6 +169,9 @@ export class ChatComposer {
 
   /** Goes on with another conversation; what is being written stays. */
   setOptions(options: ChatComposerOptions): void {
+    const changed = this.options.conversation !== options.conversation
+    const leftSignIn = this.options.connection?.kind === 'signIn' && options.connection?.kind !== 'signIn'
+    if (changed || leftSignIn) this.slash.reset(leftSignIn)
     this.options = options
     this.render()
   }

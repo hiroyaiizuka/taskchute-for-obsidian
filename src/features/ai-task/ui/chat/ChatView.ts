@@ -18,6 +18,8 @@ import { splitReply } from '@/features/ai-task/chat/replyBlocks'
 import { defaultChatSessionArgs } from '@/features/ai-task/acp/acpAgents'
 import { chatAgentName, dayAndTime } from '@/features/ai-task/chat/chatWording'
 import type { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
+import { readAiTaskConfig } from '@/features/ai-task/services/AiTaskFrontmatterReader'
+import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
 import type { AgentSessionListItem } from '@/features/ai-task/sessions/AgentSessionHistory'
 import { AI_TASK_HOSTS, type AiRunRecord, type AiTaskHost, type Owner, type Recovery, type Row } from '@/features/ai-task/types'
 import { getEnabledAiHosts, resolveDefaultAiHost } from '@/features/ai-task/config/enabledAgents'
@@ -33,7 +35,7 @@ import { interruptedCard, setupCard, signInCard, type ChatCardHost } from './Cha
 import { localChat, type LocalChat } from './LocalChat'
 import { ChatComposer } from './ChatComposer'
 import { chatModelDefaults, type ChatModelSelection } from './ChatModelPicker'
-import { ChatList, type ActiveChat, type ChatListTab, type ChatPlace, type ElsewhereChat, type KnownChats } from './ChatList'
+import { ChatList, type ActiveChat, type ChatPlace, type ElsewhereChat, type KnownChats } from './ChatList'
 import { ChatMessages, drawChatGreeting, workingRow } from './ChatMessages'
 import { PaneTabs, type PaneTab } from './PaneTabs'
 import { TerminalPane } from './TerminalPane'
@@ -211,6 +213,7 @@ type Shown = { kind: 'new'; tab: PaneChat } | { kind: 'run'; runId: string; reco
 
 /** A chat that was opened in the pane. Its × ends it, as that of the list does. */
 interface PaneChat {
+  listIdentity?: symbol
   initialTab?: ReturnType<NonNullable<DraftSurface['begin']>>
   initialQueue?: { ticket: InitialTicket; drafts: Map<ChatDraft, string>; task?: AiRunRecord }
   beforeFirst?: boolean
@@ -242,6 +245,7 @@ interface PaneChat {
   item?: AgentSessionListItem
   /** What was being written when another tab was opened. */
   draft?: ChatDraft
+  returnedFrom?: Pick<AiRunRecord, 'id' | 'cwd'>
   /** Its text as this tab last read or wrote it on the device; absent until then. */
   saved?: SavedDraft
   /** The message a past chat is being started again with, and by whom. */
@@ -278,6 +282,11 @@ const openingMessages = new WeakMap<ChatConversation, { item: ChatItem; returned
 
 /** Those that are open, to leave alone the empty chat another one shows. */
 const openViews = new Set<ChatView>()
+interface CheckedTask {
+  task: ChatToResume & { taskPath: string }
+  starting: boolean
+}
+const checkedTasks = new WeakMap<ChatConversation, CheckedTask>()
 /** By the Bot's id: another Bot can be looked at in between. */
 const draftsOf = new Map<string, Map<string, ChatDraft>>()
 
@@ -499,13 +508,11 @@ export class ChatView extends ItemView {
       elsewhere: () => this.elsewhereChats(),
       projectName: (path) => this.host.projectName(path) ?? '',
       goalName: (path) => this.host.goalName(path) ?? '',
-      screenName: () => this.currentScreen.scope()?.title,
       selected: () => this.selected(),
       openActive: (runId) => this.openRun(runId),
       openPast: (item) => void this.openPast(item).then((opened) => opened || this.fillScreen()),
       openElsewhere: (id) => this.openElsewhere(id),
       close: ({ runId, title }) => void this.closeChat(title, runId),
-      create: () => this.createHere(),
       createIn: (project) => this.openNew({ project }),
       createForGoal: (goal, button) => this.chooseForGoal(goal, button),
       chooseProject: (button) => this.chooseProject(button),
@@ -531,7 +538,11 @@ export class ChatView extends ItemView {
     this.register(() => resizing.disconnect())
     // The AIs may have been talked with outside of Obsidian.
     this.registerDomEvent(this.contentEl.win, 'focus', () => this.refreshShownList())
-    this.register(this.currentScreen.watch(() => this.scheduleList(false)))
+    this.currentScreen.scope()
+    this.register(this.currentScreen.watch(() => {
+      this.currentScreen.scope()
+      this.scheduleList(false)
+    }))
     const unwatchShared = this.host.sharedChats?.()?.onChange(() => {
       this.scheduleList(false)
       this.followElsewhere()
@@ -569,7 +580,10 @@ export class ChatView extends ItemView {
 
   /** AI was turned on or off. */
   onAiTaskSettingsChanged(): void {
-    if (this.host.manager() === this.manager) return
+    if (this.host.manager() === this.manager) {
+      if (this.conversation) this.screen?.composer.setOptions(this.composerOptions(this.conversation))
+      return
+    }
     this.watchManager()
     if (this.onlyBot || !this.manager) this.showList()
     else void this.restoreRightTabs()
@@ -627,7 +641,7 @@ export class ChatView extends ItemView {
 
   /** Follows the text and the id of the tab; writes only when one of them is another. */
   private saveDraft(tab: PaneChat, writing = tab === this.chatTab && this.screen ? this.screen.composer.draft : tab.draft): void {
-    if (this.onlyBot || tab.recovery || tab.unsaved || tab.beforeFirst) return
+    if ((this.onlyBot && !tab.saved?.text) || tab.recovery || tab.unsaved || tab.beforeFirst) return
     // What waits for its AI to start is not with the chat yet.
     const text = joinDrafts([tab.resuming?.draft, ...(tab.local?.submitted ?? []), writing])?.text ?? ''
     const next = { id: this.rememberedId(tab), text: text.trim() ? text : '' }
@@ -649,7 +663,7 @@ export class ChatView extends ItemView {
 
   /** What the device has of a tab that no pane has shown yet. From then on the tab knows best. */
   private savedDraftOf(tab: PaneChat, id = this.rememberedId(tab)): ChatDraft | undefined {
-    if (this.onlyBot || tab.saved) return undefined
+    if ((this.onlyBot && !tab.sessionId) || tab.saved) return undefined
     // Beside the pane that writes it, it would still be here once it was sent there.
     if ([...openViews].some((view) => view !== this && view.paneTabs.some((each) => each.kind === 'chat' && each.saved?.id === id))) return undefined
     try {
@@ -794,13 +808,12 @@ export class ChatView extends ItemView {
   }
 
   /** Without a list, show the tab that was open last. */
-  showList(tab?: ChatListTab): void {
+  showList(): void {
     if (this.onlyBot !== undefined) {
       this.showTabs(this.onlyBot.room)
       return
     }
     this.opening = null
-    if (tab) this.list?.showTab(tab)
     this.toList()
   }
 
@@ -867,6 +880,7 @@ export class ChatView extends ItemView {
 
   private rememberedId(tab: PaneChat): string {
     const session = tab.conversation?.sessionId ?? tab.sessionId
+    if (this.onlyBot && session) return JSON.stringify([this.onlyBot.id, this.onlyBot.createdAt, tab.host, session])
     if (session !== undefined) return threadKey(tab.host, session)
     if (tab.runId) return 'run:' + tab.runId
     return tab.local && !tab.initial ? tab.id : NEW_CHAT
@@ -1068,6 +1082,20 @@ export class ChatView extends ItemView {
       // One that nothing was sent in is there again, with what is being written, for the next new chat.
       const isUnsent = this.unsentRuns().some((record) => record.id === tab.runId) && !tab.conversation?.undelivered
       const isDiscarded = isUnsent || (tab.local && !tab.local.submitted.length)
+      const failedStart = tab.local?.attempted && !tab.local.starting
+      if (isDiscarded && !failedStart && tab.returnedFrom && !this.onlyBot && !tab.origin?.bot) {
+        const draft = this.boxOf(tab)
+        if (draft && (draft.text.trim() || attachedTo(draft, 'note'))) {
+          const { id: runId, cwd } = tab.returnedFrom
+          const kept = this.manager?.keepWithoutNumber?.({ runId, cwd, host: tab.host, project: tab.origin?.project, isStopped: true }, draft)
+          if (kept === 'saved') notifyNotSent(tab)
+          else if (!await this.confirmLoss([draft.text])) return
+          if (attachedTo(draft, 'image')) new Notice(t('aiChat.unsent.imagesLost', 'Images were not saved. Attach them again before sending.'))
+          if (this.chatTab === tab) this.leaveChat()
+          tab.draft = undefined
+          tab.returnedFrom = undefined
+        }
+      }
       if (isUnsent) this.dropTab(tab)
       else await this.closeChat(tab.title, tab.runId, tab)
       if (isDiscarded && !this.paneTabs.includes(tab)) this.forgetDraft(tab)
@@ -1680,7 +1708,8 @@ export class ChatView extends ItemView {
 
   private bringDraftBack(): void {
     const id = this.openTabs?.active ?? NEW_CHAT
-    const draft = this.drafts.get(id)
+    const saved = this.chatTab && this.savedDraftOf(this.chatTab)
+    const draft = this.drafts.get(id) ?? saved
     this.drafts.delete(id)
     if (!draft || !this.screen) return
     this.screen.composer.restore(draft)
@@ -1721,8 +1750,6 @@ export class ChatView extends ItemView {
   /** A new chat about the project on screen, or about none. */
   private createHere(host?: AiTaskHost): void {
     const project = this.currentScreen.scope()?.project
-    // It is on no screen: the way back leads to where it is listed.
-    if (project === undefined) this.list?.showTab('all')
     this.openNew({ host, project })
   }
 
@@ -1762,7 +1789,7 @@ export class ChatView extends ItemView {
   private blankTab(id: string, host: AiTaskHost, origin: ChatOrigin = {}, selection?: ChatModelSelection): PaneChat & { local: LocalChat } {
     const local = localChat(host, selection ?? chatModelDefaults(this.host.settings(), host, this.manager?.getModelCatalog?.()))
     return {
-      kind: 'chat', id, host, title: t('aiChat.newChat', 'New chat'), origin, local,
+      kind: 'chat', id, host, title: t('aiChat.newChat', 'New chat'), origin, local, listIdentity: Symbol(),
       record: { id, origin, host, mode: 'chat', taskPath: '', taskName: '', status: 'starting', events: [], startedAt: Date.now() },
     }
   }
@@ -1809,6 +1836,7 @@ export class ChatView extends ItemView {
     if (!existing && tab === this.currentDraftTab()) tab.initialTab = this.surface?.begin?.(tab)
     const draft = !occupied && ((transfer && previous.draft) || options?.draft)
     if (transfer) {
+      if (draft && previous.returnedFrom) tab.returnedFrom = from ? previous.returnedFrom : { id: tab.id }
       if (pick && previous.runId) tab.replaces = previous
       previous.draft = undefined
       this.dropTab(previous)
@@ -1832,7 +1860,10 @@ export class ChatView extends ItemView {
       return
     }
     tab.warnedDisabled = false
-    if (draft) local.submitted.push(draft)
+    if (draft) {
+      local.submitted.push(draft)
+      if (tab.origin?.bot) this.scheduleDraw()
+    }
     if (local.starting || (local.attempted && !draft)) return
     local.attempted = true
     local.starting = true
@@ -2095,7 +2126,7 @@ export class ChatView extends ItemView {
       !tab.draft?.text && !tab.draft?.attachments.length
   }
 
-  private addInitialRows(rows: ActiveChat[], scope: ReturnType<CurrentChatScreen['scope']>): boolean {
+  private addInitialRows(rows: ActiveChat[]): boolean {
     const surface = this.surface
     // What is being sent right now is not offered again.
     if (!surface?.pending || !surface.recover || this.onlyBot || this.currentDraftTab()?.sendingFirst) return true
@@ -2113,7 +2144,7 @@ export class ChatView extends ItemView {
         const { runId, tabId, revision } = item
         if (!tabId || !runId || rows.some(r => r.runId === runId) || this.chatTabOf(runId)?.unsaved) continue
         const title = (item.count ? t('aiChat.held', 'Not sent') : t('aiChat.unsent.draft', 'Draft')) + ' · ' + chatAgentName(host)
-        rows.push({ ...this.placeOf({ project }, scope), runId, host, title, snippet: '', state: 'idle', startedAt: 0,
+        rows.push({ ...this.placeOf({ project }), runId, host, title, snippet: '', state: item.count ? 'interrupted' : 'idle', startedAt: 0,
           recover: () => {
             if (this.surface !== surface || this.manager !== this.host.manager() || !openViews.has(this)) return
             const restored = this.chatTabOf(runId)
@@ -2241,15 +2272,15 @@ export class ChatView extends ItemView {
   private activeChats(): ActiveChat[] {
     const { manager } = this
     if (!manager) return []
-    const scope = this.currentScreen.scope()
     const recovered: ActiveChat[] = []
     // The copies whose chat has something of its own to be read: its row is shown as well.
     const besideChat = new Set<string>()
     for (const tab of this.paneTabs) {
       if (tab.kind !== 'chat' || !tab.unsaved || tab.origin?.bot || this.onlyBot) continue
       const copy = tab.unsaved
-      recovered.push({ ...this.placeOf(tab.origin ?? {}, scope), runId: 'unsaved:' + tab.id,
-        host: tab.host, title: t('aiChat.unsent.notSavedTitle', 'Not saved · {title}', { title: tab.title }), state: 'idle', startedAt: tab.record?.startedAt ?? 0, snippet: '',
+      recovered.push({ ...this.placeOf(tab.origin ?? {}), runId: 'unsaved:' + tab.id,
+        host: tab.host, title: t('aiChat.unsent.notSavedTitle', 'Not saved · {title}', { title: tab.title }),
+        state: copy.waiting.length || copy.rows.length ? 'interrupted' : 'idle', startedAt: tab.record?.startedAt ?? 0, snippet: '',
         recover: () => {
           if (this.manager === manager && this.host.manager() === manager && tab.unsaved === copy &&
               this.paneTabs.includes(tab)) this.showCopy(tab)
@@ -2273,12 +2304,18 @@ export class ChatView extends ItemView {
         if (entries.find(each => each.owner.runId === runId && each.owner.sessionId === sessionId) !== item) continue
         const personal = personalRows(item)
         if (!personal.length && !item.draft) continue
+        const record = manager.getRun(runId)
+        const cutOff = record?.mode === 'chat' && record.host === host && record.sessionId === sessionId && wasCutOff(record)
+        const live = sessionId ? manager.liveRunOf(runId, sessionId) : undefined
+        const conversation = live?.host === host ? manager.getConversation(live.id) : undefined
+        const activity = live && conversation ? stateOf(live, conversation) : 'idle'
         const title = personal.some(r => r.evidence === 'unknown') ? t('aiChat.unsent.unconfirmed', 'Delivery unconfirmed') : personal.length ? t('aiChat.held', 'Not sent') : t('aiChat.unsent.draft', 'Draft')
         // A picture is not kept, so what waits with one goes out from the box of the chat alone.
         if (personal.some(row => row.hasImage && row.evidence !== 'unknown') || (sessionId && this.draftOf(threadKey(host, sessionId)).trim())) besideChat.add(runId + sessionId)
         recovered.push({
-          ...this.placeOf({ project, task: taskPath }, scope), runId, sessionId, host, title, state: 'idle', snippet: '',
-          startedAt: manager.getRun(runId)?.startedAt ?? 0,
+          ...this.placeOf({ project, task: taskPath }), runId, sessionId, host, title, snippet: '',
+          state: activity !== 'idle' ? activity : personal.length || cutOff ? 'interrupted' : 'idle',
+          startedAt: record?.startedAt ?? 0,
           recover: () => {
             if (this.closePort() !== port || this.host.manager() !== manager) return
             const latest = this.currentCopy(item)
@@ -2317,15 +2354,16 @@ export class ChatView extends ItemView {
               if (!isLast()) return
               if (!id) return open()
               const again: ActiveChat[] = []
-              this.addInitialRows(again, scope)
+              this.addInitialRows(again)
               again.find(r => r.runId === id)?.recover?.()
             }).catch(notifyFailure)
           },
         })
       }
     }
-    if (!this.addInitialRows(recovered, scope) || unreadable) this.warnUnreadable()
+    if (!this.addInitialRows(recovered) || unreadable) this.warnUnreadable()
     else this.readFailed = false
+    const shared = new Map(this.host.sharedChats?.()?.list().map(chat => [chat.id, chat]))
     return manager
       .getRuns()
       .filter((record) => record.mode === 'chat' && !closedHere.has(record) && !recovered.some(item => item.runId === record.id && (record.sessionId ?? item.sessionId) === item.sessionId) && (LIVE.has(record.status) || record.status === 'interrupted'))
@@ -2336,14 +2374,17 @@ export class ChatView extends ItemView {
         if (this.isCoordinator(record, conversation.sessionId)) return []
         const thread = manager.getChatThreads()?.find(conversation.host, conversation.sessionId)
         if (thread && recovered.some(item => item.runId === thread.id && item.sessionId === thread.sessionId) && manager.liveRunOf(thread.id, thread.sessionId) === record) return []
+        const chat = shared.get(thread?.id ?? record.id)
         return [
           {
-            ...this.placeOf(origin, scope),
+            ...this.placeOf(origin),
             runId: record.id,
             host: record.host,
             title: this.titleInList(origin, titleOf(record.taskName, conversation)),
             snippet: lastText(conversation),
             startedAt: record.startedAt,
+            updatedAt: Math.max(chat?.host === record.host ? chat.updatedAt : 0, record.startedAt,
+              record.turns?.startedAt ?? 0, record.replyEndedAt ?? 0, record.resumedAt ?? 0, record.usedAt ?? 0),
             sessionId: conversation.sessionId,
             state: stateOf(record, conversation),
             select: () => {
@@ -2363,7 +2404,6 @@ export class ChatView extends ItemView {
   }
 
   private knownChats(): KnownChats {
-    const scope = this.currentScreen.scope()
     const threads = this.manager?.getChatThreads()?.list() ?? []
     // Most of them are of the same few projects.
     const present = new Map<string, boolean>()
@@ -2373,7 +2413,7 @@ export class ChatView extends ItemView {
       return known
     }
     const known = new Map<string, (ChatPlace & { name: string }) | undefined>(
-      threads.map((thread) => [threadKey(thread.host, thread.sessionId), { ...this.placeOf(thread, scope, exists), name: this.titleInList(thread, thread.name) }]),
+      threads.map((thread) => [threadKey(thread.host, thread.sessionId), { ...this.placeOf(thread, exists), name: this.titleInList(thread, thread.name) }]),
     )
     for (const key of this.coordinators(threads).sessions) known.set(key, undefined)
     return known
@@ -2382,11 +2422,10 @@ export class ChatView extends ItemView {
   private elsewhereChats(): ElsewhereChat[] {
     const shared = this.manager ? (this.host.sharedChats?.()?.list() ?? []) : []
     const own = new Set(this.manager?.getChatThreads()?.list().map(({ id }) => id))
-    const scope = this.currentScreen.scope()
     return shared
       // Those with a Bot are listed on the device they are on.
       .filter(({ id, bot, role }) => role !== 'coordinator' && bot === undefined && !own.has(id))
-      .map((chat) => ({ ...this.placeOf(chat, scope), id: chat.id, host: chat.host, title: chat.name, updatedAt: chat.updatedAt }))
+      .map((chat) => ({ ...this.placeOf(chat), id: chat.id, host: chat.host, title: chat.name, updatedAt: chat.updatedAt }))
   }
 
   /** What the run on screen, or in the list, was started from. */
@@ -2396,7 +2435,6 @@ export class ChatView extends ItemView {
 
   private placeOf(
     origin: ChatOrigin,
-    scope: ReturnType<CurrentChatScreen['scope']>,
     exists = (path: string): boolean => this.host.projectName(path) !== undefined,
   ): ChatPlace {
     const { project, goal, task } = origin
@@ -2404,13 +2442,13 @@ export class ChatView extends ItemView {
       ...(project !== undefined && exists(project) ? { project } : {}),
       ...(goal !== undefined && exists(goal) ? { goal } : {}),
       ...(task === undefined ? {} : { isTask: true }),
-      onScreen: scope?.has(origin) ?? false,
     }
   }
 
   private selected(): ReturnType<ConstructorParameters<typeof ChatList>[1]['selected']> {
     if (this.elsewhere) return { elsewhereId: this.elsewhere.id }
-    if (this.shown?.kind === 'run') return { runId: this.shown.runId, sessionId: this.conversation?.sessionId }
+    if (this.shown?.kind === 'new') return { tab: this.shown.tab.listIdentity }
+    if (this.shown?.kind === 'run') return { tab: this.chatTab?.listIdentity, runId: this.shown.runId, sessionId: this.conversation?.sessionId }
     return { sessionId: this.shown?.kind === 'past' ? this.shown.chat.sessionId : undefined }
   }
 
@@ -2478,7 +2516,7 @@ export class ChatView extends ItemView {
       if (this.screen && !local.items.length) {
         const start = this.screen.messages.startEl
         start.empty()
-        textButton(start, t('aiChat.back', 'Back to the list'), () => this.showList('all'))
+        textButton(start, t('aiChat.back', 'Back to the list'), () => this.onlyBot ? void this.choosePast() : this.showList())
       }
       return true
     }
@@ -3485,6 +3523,7 @@ export class ChatView extends ItemView {
     const { unsentId } = this.conversation ?? {}
     // Another stop can replace the tab's queue while the first unsent message is still on screen.
     const returned = isGone && this.chatTab?.conversation && this.conversation ? this.takeDraft(this.conversation, keepQueue, goneRun) : null
+    if (returned && !keepQueue && this.chatTab?.record?.status === 'stopped') this.chatTab.returnedFrom = this.chatTab.record
     const draft = joinDrafts([returned, this.screen?.composer.draft])
     this.keepDraft(draft)
     if (this.chatTab && draft && (draft.text.trim() !== '' || draft.attachments.length > 0)) this.chatTab.draft = draft
@@ -3610,6 +3649,25 @@ export class ChatView extends ItemView {
       if (phase.kind === 'signIn') return { kind: 'signIn' }
       if (phase.kind === 'idle' || phase.kind === 'working') return { kind: 'connected' }
     }
+    if (!getEnabledAiHosts(this.host.settings()).includes(conversation.host)) {
+      return { kind: 'disconnected', reason: 'aiOff' }
+    }
+    if (tab?.local !== conversation && phase.kind === 'ended' && !conversation.sessionId) {
+      const record = this.shownOrigin().bot ? undefined : this.shownRecord()
+      const { app } = this.host
+      const manager = this.manager
+      return {
+        kind: 'disconnected',
+        get reason(): 'startsTask' | 'noSession' {
+          if (!record?.taskPath || !manager || manager.getActiveRunForTask(record.taskPath)) return 'noSession'
+          const file = app.vault.getFileByPath(record.taskPath)
+          const data = file && app.metadataCache.getFileCache(file)?.frontmatter
+          if (!data || !readAiTaskConfig(data)) return 'noSession'
+          if (record.taskId !== undefined && record.taskId !== extractTaskIdFromFrontmatter(data)) return 'noSession'
+          return 'startsTask'
+        },
+      }
+    }
     const failed = tab?.checking === 'failed' || tab?.local?.attempted || phase.kind === 'interrupted' || phase.kind === 'setup'
     return {
       kind: failed ? 'failed' : 'disconnected',
@@ -3632,6 +3690,10 @@ export class ChatView extends ItemView {
     const { sessionId, host } = previous
     if (!sessionId || !getEnabledAiHosts(this.host.settings()).includes(host)) return
     const record = this.shownRecord()
+    const origin = this.shownOrigin()
+    const taskPath = !origin.bot && (record?.taskPath || origin.task ||
+      manager.getRuns().find(run => run.host === host && run.sessionId === sessionId && run.taskPath)?.taskPath)
+    const item = this.shown?.kind === 'past' ? this.shown.chat.item : undefined
     const cwd = this.shown?.kind === 'past' ? this.shown.chat.cwd : record?.cwd ?? manager.getSessionHistory()?.folder
     if (!cwd) return
     tab.checking = 'pending'
@@ -3647,16 +3709,31 @@ export class ChatView extends ItemView {
         if (!live && !pane.chatTabOf(run.id)) manager.stopRun(run.id)
         return
       }
-      chat.takeQueue(tab.conversation ?? previous, previous)
-      if (record?.status === 'interrupted') manager.releaseRun(record.id)
-      if (tab.resuming?.manager === manager) {
-        const { draft } = tab.resuming
-        tab.resuming = undefined
-        pane.submitRight(tab, chat, draft, 'user')
+      if (taskPath && !run.taskPath && !checkedTasks.has(chat)) {
+        const firstMessage = previous.items.find(line => line.kind === 'user')?.text
+        const task = { taskPath, record, host, sessionId, cwd, title: tab.title, firstMessage, item }
+        checkedTasks.set(chat, { task, starting: false })
       }
+      chat.takeQueue(tab.conversation ?? previous, previous)
+      const left = pane.takeDraft(previous, true, tab.runId)
+      if (record?.status === 'interrupted') manager.releaseRun(record.id)
       Object.assign(tab, { runId: run.id, record: run, sessionId, item: undefined, conversation: chat })
       if (pane.chatTab === tab) pane.fill(tab, { kind: 'run', runId: run.id, record: run }, chat)
       tab.checking = undefined
+      pane.giveBack(tab, left)
+      if (pane.onlyBot && left) {
+        const writing = pane.chatTab === tab ? pane.screen?.composer.draft : tab.draft
+        if (writing) pane.keepDraftOf(tab, { id: pane.rememberedId(tab), text: writing.text })
+      }
+      if (tab.resuming?.manager === manager) {
+        const { draft } = tab.resuming
+        const checked = checkedTasks.get(chat)
+        if (checked) await pane.resumeCheckedTask(tab, chat, checked, tab.resuming, 'user')
+        else {
+          tab.resuming = undefined
+          pane.submitRight(tab, chat, draft, 'user')
+        }
+      }
     } catch (error) {
       notifyFailure(error)
     } finally {
@@ -3666,6 +3743,58 @@ export class ChatView extends ItemView {
         if (tab.resuming?.manager === manager) pane.giveBack(tab, tab.resuming.draft)
       }
       if (pane.chatTab === tab) pane.draw()
+    }
+  }
+
+  private async resumeCheckedTask(tab: PaneChat, preview: ChatConversation, checked: CheckedTask,
+    request: NonNullable<PaneChat['resuming']>, source?: 'user'): Promise<void> {
+    const { manager, draft } = request
+    const { runId } = tab
+    const { task } = checked
+    // Starting the timer may already have opened the new run in this tab.
+    const current = (next = runId) => !tab.isEnded && tab.resuming === request && this.host.manager() === manager &&
+      (tab.runId === runId || tab.runId === next) && !!runId && manager.getConversation(runId) === preview
+    if (checked.starting || !runId) return this.giveBack(tab, draft)
+    checked.starting = true
+    const active = manager.getActiveRunForTask(task.taskPath)
+    let created: AiRunRecord | undefined
+    try {
+      await preview.whenOpened()
+      if (!current() || preview.phase.kind !== 'idle') return
+      const id = await this.host.resumeTask(task)
+      if (!id) return
+      const record = manager.getRun(id)
+      const started = manager.getConversation(id)
+      if (!record || record.taskPath !== task.taskPath || record.host !== task.host || record.sessionId !== task.sessionId) return
+      if (record !== active) created = record
+      if (!current(id) || !started || record.cwd !== task.cwd ||
+          !await started.matchCheckedSettings(preview) || !current(id) || manager.getConversation(id) !== started) return
+      created = undefined
+      tab.resuming = undefined
+      manager.stopRun(runId)
+      started.takeQueue(preview)
+      Object.assign(tab, { runId: id, record, conversation: started })
+      started.send(draft, source)
+      const pane = this.paneOf(tab)
+      if (pane.chatTab === tab) pane.fill(tab, { kind: 'run', runId: id, record }, started)
+      pane.oneTabOf(tab, id)
+    } catch (error) {
+      notifyFailure(error)
+    } finally {
+      checked.starting = false
+      const pane = this.paneOf(tab)
+      if (tab.resuming === request) {
+        if (created && tab.runId === created.id && current(created.id)) {
+          const record = manager.getRun(runId)
+          Object.assign(tab, { runId, record, conversation: preview })
+          if (pane.chatTab === tab) pane.fill(tab, { kind: 'run', runId, record }, preview)
+        }
+        pane.giveBack(tab, draft)
+        new Notice(t('aiChat.notStartedAnew', 'The task could not be started again, so your message was not sent.'))
+      }
+      pane.draw()
+      pane.drawTabs()
+      if (created && this.host.manager() === manager) await this.host.stop(created).catch(notifyFailure)
     }
   }
 
@@ -3687,7 +3816,10 @@ export class ChatView extends ItemView {
         if (this.chatTab?.local === conversation) this.startInput(this.chatTab)
       } : undefined,
       onDraft: () => {
-        if (this.chatTab && this.screen) this.saveDraft(this.chatTab)
+        if (!this.chatTab || !this.screen) return
+        const draft = this.screen.composer.draft
+        if (!isWritten(draft)) this.chatTab.returnedFrom = undefined
+        this.saveDraft(this.chatTab, draft)
       },
       onSend: (draft) => {
         if (conversation === this.conversation) void this.send(draft, 'user')
@@ -3746,16 +3878,7 @@ export class ChatView extends ItemView {
     else screen.queueEl.empty()
     this.drawEnd(conversation)
     this.containerEl.toggleClass('has-quota', screen.quota.draw(conversation))
-    const options = this.composerOptions(conversation)
-    if (botName !== undefined && chatTab?.local) {
-      // Local submissions wait for startup without a conversation change event.
-      const onSend = options.onSend.bind(options)
-      options.onSend = draft => {
-        onSend(draft)
-        this.scheduleDraw()
-      }
-    }
-    screen.composer.setOptions(options)
+    screen.composer.setOptions(this.composerOptions(conversation))
     screen.messages.follow()
   }
 
@@ -3806,6 +3929,7 @@ export class ChatView extends ItemView {
     el.empty()
     const tab = this.chatTab
     const run = tab?.record
+    const checked = checkedTasks.get(conversation)
     const individual = waits && tab?.runId && run && tab.conversation === conversation
     // Obsidian was closed on it: the one that is chosen starts its AI again, and the others go on waiting.
     const isCutOff = !isOver && this.shown?.kind === 'run' && conversation.phase.kind === 'ended' && tab?.record?.status === 'interrupted'
@@ -3821,7 +3945,7 @@ export class ChatView extends ItemView {
         row.createSpan({ cls: 'ai-chat__queued-text', text: draft.text })
         row.createDiv({ text: reserved ? t('aiChat.unsent.lastUnknown', 'The last attempt could not be verified. Resend is unavailable.') : draft.deliveryWarning })
         if (draft.hadImages) row.createDiv({ text: t('aiChat.unsent.imagesLost', 'Images were not saved. Attach them again before sending.') })
-        else if (!reserved && individual && tab && run && conversation.sessionId && delivery?.evidence === 'unknown') {
+        else if (!reserved && !checked && individual && tab && run && conversation.sessionId && delivery?.evidence === 'unknown') {
           const resend = textButton(row, t('aiChat.unsent.resend', 'Resend'), () => void this.resendLive(tab, run, conversation, delivery, resend))
         }
         iconButton(row, 'x', t('aiChat.remove', 'Remove'), () => {
@@ -3833,11 +3957,11 @@ export class ChatView extends ItemView {
       }
       row.createSpan({ cls: 'ai-chat__queued-label', text: draft.isHeld ? t('aiChat.held', 'Not sent') : t('aiChat.sendLater', 'Send later') })
       row.createSpan({ cls: 'ai-chat__queued-text', text: draft.text || draft.attachments.map(({ name }) => name).join(', ') })
-      const stopped = individual && draft.isHeld && 'stopped' in draft && draft.stopped
+      const stopped = individual && draft.isHeld && (!!checked || ('stopped' in draft && draft.stopped))
       if (stopped || isCutOff || conversation.canSendNow(draft)) {
         const send = textButton(row, t('aiChat.sendNow', 'Send now'), () => {
-          if (isCutOff) {
-            if (this.conversation !== conversation || tab?.resuming || !conversation.queue.includes(draft)) return
+          if (isCutOff || checked) {
+            if (checked?.starting || this.conversation !== conversation || tab?.resuming || !conversation.queue.includes(draft)) return
             // It is with the tab before it leaves the chat: it is never in neither.
             const id = bound(conversation, draft)?.id
             void this.send({ text: draft.text, attachments: draft.attachments }, conversation.isUserDraft?.(draft) ? 'user' : undefined)
@@ -3871,7 +3995,7 @@ export class ChatView extends ItemView {
     }
     el.toggleClass('has-warning', !!el.querySelector('.ai-chat__queued.has-warning'))
     // After a stop they wait until the user says so.
-    if (waits && (!individual || queue.some(draft => !draft.deliveryWarning && !('stopped' in draft && draft.stopped)))) {
+    if (waits && !checked && (!individual || queue.some(draft => !draft.deliveryWarning && !('stopped' in draft && draft.stopped)))) {
       textButton(el.createDiv({ cls: 'ai-chat__queue-send' }), t('aiChat.sendNow', 'Send now'), () => conversation.sendQueued())
     }
   }
@@ -3965,6 +4089,12 @@ export class ChatView extends ItemView {
       return
     }
     if (shown.kind === 'run' && conversation.phase.kind !== 'ended') {
+      const checked = checkedTasks.get(conversation)
+      if (checked) {
+        tab.resuming = { draft, manager }
+        this.draw()
+        return this.resumeCheckedTask(tab, conversation, checked, tab.resuming, source)
+      }
       this.submitRight(tab, conversation, draft, source)
       return
     }
@@ -4128,6 +4258,7 @@ export class ChatView extends ItemView {
     }
     if (!draft && this.isKeptApart(conversation)) return
     const tab = this.tabOf({ kind: 'run', runId: record.id, record }, conversation)
+    if (draft && !keepQueue && record.status === 'stopped') tab.returnedFrom = record
     tab.title ||= this.botOf(tab.origin ?? {})?.name ?? titleOf(record.taskName, conversation)
     if (keepQueue) {
       if (tab.conversation?.phase.kind === 'ended') conversation.takeQueue(tab.conversation)

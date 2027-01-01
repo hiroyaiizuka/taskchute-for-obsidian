@@ -1,3 +1,4 @@
+import { selectRunKind } from '../chatTabs/selectChatKind'
 import { ChatConversation } from '@/features/ai-task/chat/ChatConversation'
 import type { SpawnedProcessHandle } from '@/features/ai-task/services/NodeProcessGateway'
 import { READY } from './fakeAcpClient'
@@ -12,6 +13,7 @@ const visible = (node: Element) => !node.closest('.is-hidden,[hidden],[inert],[a
 const all = (el: Element, selector: string) => Array.from(el.querySelectorAll<HTMLElement>(selector)).filter(visible)
 const texts = (el: Element, selector: string) => all(el, selector).map(n => n.textContent)
 function rows(el: Element, id: string) {
+  selectRunKind(el, id)
   return all(el, '[data-run]').filter(n => n.dataset.run === id).flatMap(n => all(n, '.ai-chat__row-self'))
 }
 function single<T>(items: readonly T[]): T {

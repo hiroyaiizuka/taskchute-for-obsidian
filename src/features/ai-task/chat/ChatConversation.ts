@@ -561,6 +561,10 @@ export class ChatConversation {
     void this.open()
   }
 
+  get allowsEverything(): boolean {
+    return !this.deps.isReplyOnly && this.deps.allowsEverything === true
+  }
+
   get permissionChange() {
     if (this.deps.isReplyOnly) return { kind: 'hidden' } as const
     const opening = this.phase_.kind === 'opening' || (this.phase_.kind === 'signIn' && this.phase_.state === 'checking')
@@ -570,9 +574,46 @@ export class ChatConversation {
     if (this.modeUnconfirmed) return { kind: 'unconfirmed' } as const
   }
 
+  async whenOpened(): Promise<void> {
+    if (this.phase.kind !== 'opening') return
+    await new Promise<void>(resolve => {
+      const off = this.onChange(() => {
+        if (this.phase.kind === 'opening') return
+        off()
+        resolve()
+      })
+    })
+  }
+
+  private get settled(): boolean {
+    return this.phase.kind === 'idle' && !!this.client?.isRunning && !this.modeUnconfirmed &&
+      !this.changingMode && !this.changingModel && !this.modelPending && !this.settingReports.size &&
+      this.recoveryModel === undefined && !this.deps.allowsEverything
+  }
+
+  /** The timer belongs to a fresh run. Confirm its settings before handing over the first message. */
+  async matchCheckedSettings(checked: ChatConversation): Promise<boolean> {
+    await this.whenOpened()
+    if (!this.settled || !checked.settled) return false
+    const valueOf = (chat: ChatConversation, category: ChatSettingCategory) =>
+      chat.options_.find(option => option.category === category && option.type === 'select')
+    const categories = ['model', 'thought_level', 'mode'] as const
+    const wanted = categories.map(category => ({ category, value: valueOf(checked, category)?.currentValue }))
+    for (const { category, value } of wanted) {
+      const option = valueOf(this, category)
+      if (value === option?.currentValue) continue
+      if (!option || typeof value !== 'string' || !choicesOf(option).some(choice => choice.value === value)) return false
+      if (category === 'mode' && !this.canRetryMode(value)) return false
+      await this.setOption(option.id, value)
+      if (!this.settled || !checked.settled) return false
+    }
+    return wanted.every(({ category, value }) =>
+      valueOf(this, category)?.currentValue === value && valueOf(checked, category)?.currentValue === value)
+  }
+
   /** What the user can choose: not the mode, where it may only answer. */
   get options(): readonly SessionConfigOption[] {
-    if (this.deps.isReplyOnly) return this.options_.filter(({ category }) => category !== 'mode')
+    if (this.deps.isReplyOnly || this.phase.kind === 'ended') return this.options_.filter(({ category }) => category !== 'mode')
     // Show the latest choice while the requested mode is being applied.
     const restoring = this.phase_.kind === 'opening' || this.phase_.kind === 'interrupted' ||
       this.phase_.kind === 'setup' || this.phase_.kind === 'signIn'
@@ -594,11 +635,14 @@ export class ChatConversation {
       if (this.ended || this.modeSelection !== modeSelection) return false
       const mode = this.options.find((entry) => entry.category === 'mode' && entry.id === drawn.id)
       if (mode?.type !== 'select' || mode === MANUAL_MODE_OPTION || !choicesOf(mode).some((choice) => choice.value === value)) return false
+      const sameSnapshot = this.generation === generation && mode.currentValue === drawn.currentValue
+      const offline = !this.client?.currentSessionId && this.phase_.kind !== 'idle' && this.phase_.kind !== 'working'
+      if (sameSnapshot && offline && !this.openingMode?.explicit) return true
       if (value === 'plan' && drawn.currentValue === value) {
         return menu === this.modeMenu && mode.currentValue === value && notified !== undefined && notified === this.notifiedPlan()
       }
       if (mode.currentValue === value) return false
-      if (this.generation === generation && mode.currentValue === drawn.currentValue) return true
+      if (sameSnapshot) return true
       // A reconnect or refusal changes the snapshot, not the user's last choice.
       return this.canRetryMode(value)
     }
@@ -1926,7 +1970,8 @@ export class ChatConversation {
   // --- a turn ---
 
   private isCommand({ text }: ChatDraft): boolean {
-    return /^\/[^\s/／@＠]+(?:\s|$)/u.test(text)
+    const name = /^\/([^\s/／@＠]+)(?:\s|$)/u.exec(text)?.[1]
+    return !!name && (this.commands_ === null || this.commands_.some(command => command.name === name))
   }
 
   /** An opening message may already be on screen. */
@@ -2258,7 +2303,8 @@ export class ChatConversation {
     this.restoringMode = undefined
     const { client } = this
     const fullAccess = getAcpAgent(this.host).modes?.['skip-permissions']
-    if (client && this.sessionId && !this.deps.isReplyOnly && fullAccess && this.wantedSettings.mode === fullAccess) {
+    const initialMode = this.isBlank && this.deps.settings?.mode === fullAccess
+    if (client && this.sessionId && !initialMode && !this.deps.isReplyOnly && fullAccess && this.wantedSettings.mode === fullAccess) {
       delete this.wantedSettings.mode
     }
     this.client = null
