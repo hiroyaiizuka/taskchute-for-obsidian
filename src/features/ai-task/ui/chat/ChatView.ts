@@ -11,6 +11,7 @@ import { bound } from '@/features/ai-task/chat/ChatLearner'
 import { chatName } from '@/features/ai-task/chat/chatName'
 import type { ChatItem } from '@/features/ai-task/chat/ChatTranscript'
 import { NEW_CHAT, OpenChatTabs, type BlankChat } from '@/features/ai-task/chat/openChatTabs'
+import { takeChatsWithWords } from '@/features/ai-task/chat/wordsLeftInBotChats'
 import { CurrentChatScreen } from '@/features/ai-task/chat/chatScreen'
 import { moveOrigin, threadKey, type ChatOrigin, type ChatThread } from '@/features/ai-task/chat/ChatThreadStore'
 import type { SharedChat, SharedChatStore } from '@/features/ai-task/chat/SharedChatStore'
@@ -474,6 +475,7 @@ export class ChatView extends ItemView {
     })
     if (unwatchBots) this.register(unwatchBots)
     if (this.onlyBot !== undefined) {
+      this.takeWordsLeft(this.onlyBot.id)
       this.contentEl.addClass('is-only-chat')
       this.tabs = new ChatTabs(this.contentEl, {
         tabs: () => this.chatTabs(),
@@ -1641,6 +1643,14 @@ export class ChatView extends ItemView {
     this.drafts.delete(before)
   }
 
+  /** What was written in a chat that a schedule ended while no pane was there waits for the next new chat. */
+  private takeWordsLeft(botId: string): void {
+    const isOnScreen = (chat: ChatConversation): boolean => [...openViews].some((view) => view.conversation === chat)
+    const chats = takeChatsWithWords(botId).filter((chat) => !isOnScreen(chat))
+    const words = joinDrafts([this.drafts.get(NEW_CHAT), ...chats.map((chat) => chat.takeUndelivered())])
+    if (words) this.drafts.set(NEW_CHAT, words)
+  }
+
   /** Only an explicit new chat may take a message from a session the AI never kept. */
   private moveReturnedDraft(id: string): void {
     const draft = this.drafts.get(NEW_CHAT)
@@ -1655,7 +1665,9 @@ export class ChatView extends ItemView {
     const unsent = this.unsentRuns().find(({ origin }) => origin?.bot === room)
     if (unsent) {
       this.moveReturnedDraft(unsent.id)
-      this.openRun(unsent.id)
+      // On screen already, nothing else would put it in the box.
+      if (this.shown?.kind === 'run' && this.shown.runId === unsent.id) this.bringDraftBack()
+      else this.openRun(unsent.id)
       this.screen?.composer.focus()
     } else this.openNew({ bot: room })
   }
@@ -1820,12 +1832,14 @@ export class ChatView extends ItemView {
     if (!this.isFollowing) this.screen.composer.focus()
   }
 
+  /** The user's own: that of a schedule is opened only where it is chosen. */
   private lastChatWith(room: string, isShown: (status: AiRunRecord['status']) => boolean): AiRunRecord | undefined {
     return (this.manager?.getRuns() ?? [])
       .filter((record) => {
         const conversation = record.mode === 'chat' && isShown(record.status) ? this.manager?.getConversation(record.id) : undefined
         // Of a run from before a restart only the store of the chats knows the Bot.
-        return conversation !== undefined && !this.isCoordinator(record, conversation.sessionId) && this.originOf(record, conversation).bot === room
+        return conversation !== undefined && !this.manager?.isScheduledChat?.(record.id) &&
+          !this.isCoordinator(record, conversation.sessionId) && this.originOf(record, conversation).bot === room
       })
       .sort((left, right) => right.startedAt - left.startedAt)[0]
   }

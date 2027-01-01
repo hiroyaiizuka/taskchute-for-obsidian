@@ -85,7 +85,7 @@ export async function waitUntilChatOpened(conversation: ChatConversation, signal
 
 /** Waits until the agent has what the user wrote in it before the schedule did, or is not about to be given it. */
 export async function waitUntilUserWasHeard(conversation: ChatConversation, signal: AbortSignal): Promise<void> {
-  await waitWhile(conversation, ({ phase, deliveries }) => phase.kind === 'working' && !deliveries.some(({ handed }) => handed), signal)
+  await waitWhile(conversation, ({ phase, deliveries }) => phase.kind === 'working' && !deliveries.some(wasGiven), signal)
 }
 
 async function waitWhile(conversation: ChatConversation, isSo: (conversation: ChatConversation) => boolean, signal: AbortSignal): Promise<void> {
@@ -120,11 +120,18 @@ export function holdsPermission(conversation: ChatConversation, host: BotJobHost
   )
 }
 
+export function permissionFailedText(): string {
+  return t('bot.run.permissionFailed', 'Did not start because the chosen permission mode could not be set')
+}
+
 /** Failure message when an opened conversation is not in `idle` before the first send. */
 export function openingFailureText(conversation: ChatConversation): string {
   if (conversation.phase.kind === 'signIn') return t('bot.run.signIn', 'The AI is signed out')
   if (conversation.phase.kind === 'setup') return t('bot.run.setup', 'The AI is not ready to use')
-  if (conversation.phase.kind === 'interrupted') return conversation.phase.message ?? ''
+  if (conversation.phase.kind === 'interrupted') {
+    const { message } = conversation.phase
+    return message === conversation.unconfirmedModeLabel ? permissionFailedText() : (message ?? '')
+  }
   return ''
 }
 
@@ -133,9 +140,18 @@ export function userTookOver({ deliveries }: ChatConversation, message: symbol |
   return deliveries.some((delivery) => delivery.message !== message)
 }
 
-/** Whether the agent was given it, and may be at work. */
+/** Whether the agent was given it, and may be at work. One that turned it down, as nobody was signed in, is given it again later. */
 export function isHandedOver({ deliveries }: ChatConversation, message: symbol | undefined): boolean {
-  return deliveries.some((delivery) => delivery.message === message && delivery.handed)
+  return deliveries.some((delivery) => delivery.message === message && wasGiven(delivery))
+}
+
+function wasGiven({ handed, evidence }: ChatConversation['deliveries'][number]): boolean {
+  return handed && evidence !== 'authRefused'
+}
+
+/** Whether the agent was given what the user wrote in it. */
+export function hasUserWords({ deliveries }: ChatConversation, message: symbol | undefined): boolean {
+  return deliveries.some((delivery) => delivery.message !== message && wasGiven(delivery))
 }
 
 /** Whether only the schedule was heard in it so far; what the user wrote meanwhile still waits. */

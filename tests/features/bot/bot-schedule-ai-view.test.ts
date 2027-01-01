@@ -141,3 +141,49 @@ describe('while a schedule opens its chat', () => {
     expect(run()).toMatchObject({ status: 'failed', text: 'Did not start because something was written in its chat first', chatRunId })
   })
 })
+
+describe('who presses "Talk to the bot" never writes in the chat of a schedule', () => {
+  test.each([
+    ['opening', 'start'],
+    ['opening', 'plus'],
+    ['waiting', 'start'],
+    ['waiting', 'plus'],
+    ['over', 'start'],
+    ['over', 'plus'],
+  ] as const)('while it is %s (%s)', async (stage, button) => {
+    const { world: w, scheduled, run, goOn } = await opening('manual', false)
+    // The Bots' screen, which has shown nothing yet.
+    w.closePane()
+    if (stage !== 'opening') {
+      await goOn()
+      expect(scheduled.messages).toEqual([TASK.prompt])
+    }
+    if (stage === 'waiting') {
+      void scheduled.events.onPermission({ sessionId: 's', toolCall: { toolCallId: 't', title: 'rm' }, options: [{ optionId: 'y', name: 'Yes', kind: 'allow_once' }] } as never, new AbortController().signal)
+      await w.pass(200)
+      expect(w.manager!.getConversation(run().chatRunId!)!.needsUser).toBe(true)
+    }
+    if (stage === 'over') {
+      scheduled.reply()
+      await w.pass(300)
+      expect(run().status).toBe('done')
+    }
+    w.openPane(true)
+    await w.pass(500)
+    const pane = w.pane!
+    expect(pane.shown).not.toBe(run().chatRunId)
+    if (button === 'start') pane.view.contentEl.querySelector<HTMLElement>('.ai-chat__start-button')!.click()
+    // What "New chat" of the menu does.
+    else pane.view['createTab']()
+    await w.pass(300)
+    expect(pane.shown).not.toBe(run().chatRunId)
+    send(pane.input, 'My own question')
+    await w.pass(200)
+    await goOn()
+
+    expect(scheduled.messages).toEqual([TASK.prompt])
+    const own = w.processes.filter((each) => each !== scheduled)
+    expect(own.flatMap(({ messages }) => messages)).toEqual(['My own question'])
+    expect(own.map(modeOf)).toEqual(['auto'])
+  })
+})

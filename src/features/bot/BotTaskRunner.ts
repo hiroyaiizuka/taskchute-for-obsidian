@@ -1,5 +1,6 @@
 import { t } from '@/i18n'
 import { agentLabel } from '@/features/ai-task/chat/chatWording'
+import { leaveWordsIn } from '@/features/ai-task/chat/wordsLeftInBotChats'
 import { getEnabledAiHosts } from '@/features/ai-task/config/enabledAgents'
 import { getAiQuotas } from '@/features/ai-task/quota/AiQuotas'
 import { isUsedUp } from '@/features/ai-task/quota/aiQuota'
@@ -13,11 +14,13 @@ import {
   buildScheduledTaskArgs,
   firstTurnOutcome,
   hasFirstTurnEnded,
+  hasUserWords,
   holdsPermission,
   isFirstTurn,
   isHandedOver,
   openPermissionDetail,
   openingFailureText,
+  permissionFailedText,
   scheduledChatName,
   takeLock,
   userTookOver,
@@ -28,7 +31,7 @@ import {
   type ScheduledWaitingItem,
   type TaskChat,
 } from './botTaskRun'
-import type { Bot, BotJob, BotJobPermission, BotRunSkipped } from './botTypes'
+import type { Bot, BotJob, BotJobHost, BotJobPermission, BotRunSkipped } from './botTypes'
 
 /** A time that passed longer ago than this is not made up for: the next one comes. */
 const LATE_MS = 60 * 60_000
@@ -66,6 +69,8 @@ export class BotTaskRunner {
   private readonly tasks = new Map<string, Task>()
   private lastLookAt: number | null = null
   private readyAt = 0
+  /** How a run ended that is not in its note yet: writing it failed, or is going on. */
+  private readonly unwritten = new Map<string, Parameters<BotStore['endRun']>[2]>()
 
   constructor(
     private readonly plugin: BotPlugin,
@@ -75,7 +80,12 @@ export class BotTaskRunner {
   ) {}
 
   dispose(): void {
-    for (const task of this.tasks.values()) letGo(task)
+    for (const task of this.tasks.values()) {
+      task.isOver = true
+      letGo(task)
+      // The chats can outlive this, and nothing would check the schedule any more.
+      if (task.chat && !isHandedOver(task.chat.conversation, task.message)) this.holdBack(task.botId, task.chat, task.message)
+    }
     this.tasks.clear()
   }
 
@@ -216,7 +226,7 @@ export class BotTaskRunner {
     if (!host) return
     task.botRunId = await this.store.addRun(bot, { kind: job.id, name: job.name, status: 'running', skipped: null, aiTask: true }, at)
     if (!getEnabledAiHosts(settings).includes(host)) {
-      await this.end(task, 'failed', t('bot.run.hostDisabled', '{agent} is turned off in the settings', { agent: agentLabel(host) }))
+      await this.end(task, 'failed', hostDisabledText(host))
       return
     }
     const cwd = manager?.getSessionHistory()?.folder
@@ -287,12 +297,20 @@ export class BotTaskRunner {
   /** Stops it at once when it must not go on. It can still be held back until the agent has the prompt. */
   private checkBeforeHandover(task: Task, hasPermission: boolean): boolean {
     const { chat, job, permission } = task
-    if (!chat || !job.aiHost || !this.isWanted(task) || !getEnabledAiHosts(this.plugin.settings).includes(job.aiHost)) {
+    if (!chat || !job.aiHost || !this.host.canRun()) {
       void this.end(task, 'failed', '')
       return false
     }
+    if (!getEnabledAiHosts(this.plugin.settings).includes(job.aiHost)) {
+      void this.end(task, 'failed', hostDisabledText(job.aiHost))
+      return false
+    }
+    if (!this.isWanted(task)) {
+      void this.end(task, 'failed', t('bot.run.changedFirst', 'Did not start because the schedule was changed before it began'))
+      return false
+    }
     if (hasPermission && !holdsPermission(chat.conversation, job.aiHost, permission)) {
-      void this.end(task, 'failed', t('bot.run.permissionFailed', 'Did not start because the chosen permission mode could not be set'))
+      void this.end(task, 'failed', permissionFailedText())
       return false
     }
     return true
@@ -319,10 +337,13 @@ export class BotTaskRunner {
     const { conversation } = chat
     if (!isHandedOver(conversation, task.message)) {
       const { kind } = conversation.phase
-      // Back to idle it was held back, as when the user stops it or chooses another permission.
-      const isLost = kind === 'ended' || kind === 'interrupted' || (kind === 'idle' && task.message !== undefined)
-      if (isLost) void this.end(task, 'failed', openingFailureText(conversation))
-      else this.checkBeforeHandover(task, task.message !== undefined)
+      if (kind === 'ended' || kind === 'interrupted') void this.end(task, 'failed', openingFailureText(conversation))
+      else {
+        // While it is opened, or nobody is signed in, there is no permission to look at yet.
+        const isConnected = task.message !== undefined && (kind === 'working' || kind === 'idle')
+        // Back to idle it was held back, as when the user stops it or chooses another permission.
+        if (this.checkBeforeHandover(task, isConnected) && isConnected && kind === 'idle') void this.end(task, 'failed', '')
+      }
       return
     }
     if (hasFirstTurnEnded(chat)) {
@@ -331,31 +352,44 @@ export class BotTaskRunner {
     } else if (conversation.phase.kind === 'idle' || !activeChat(this.plugin.aiTaskManager, chat.record.id)) void this.end(task, 'failed', openingFailureText(conversation))
   }
 
+  /** The schedule's message never reaches the agent. Its chat ends, unless the agent has words of the user: what they wrote stays there to be sent by them. */
+  private holdBack(botId: string, { record, conversation }: TaskChat, message: symbol | undefined): void {
+    if (message) conversation.withdraw(message)
+    if (hasUserWords(conversation, message)) return
+    if (userTookOver(conversation, message)) leaveWordsIn(botId, conversation)
+    this.plugin.aiTaskManager?.stopRun(record.id)
+  }
+
   /** Writes how it went, and ends its agent unless the user went on with the chat. */
   private async end(task: Task, status: 'done' | 'failed', text: string): Promise<void> {
     if (task.isOver) return
     task.isOver = true
     const { chat, botId, botRunId, message } = task
     const wasHandedOver = !!chat && isHandedOver(chat.conversation, message)
-    const stop = (): void => {
-      if (chat && !userTookOver(chat.conversation, message)) this.plugin.aiTaskManager?.stopRun(chat.record.id)
-    }
     // Nothing may go out any more. After a reply the run comes first: stopping takes the chat out of the list.
-    if (!wasHandedOver) stop()
+    if (chat && !wasHandedOver) this.holdBack(botId, chat, message)
     try {
       const bot = this.store.bot(botId)
       if (bot && botRunId) {
         const said = wasHandedOver && task.isDowngraded ? withDowngradeNote(text) : text
         // One in which no agent was asked is not kept, unless the user wrote in it.
         const isKept = wasHandedOver || (!!chat && userTookOver(chat.conversation, message))
-        await this.store.endRun(bot, botRunId, { status, text: said, chatRunId: isKept ? chat?.record.id : null })
+        this.unwritten.set(botRunId, { status, text: said, chatRunId: isKept ? chat?.record.id : null })
+        await this.writeEnd(bot, botRunId)
       }
     } catch (error) {
       console.error('[Bot] Could not keep a run', error)
     } finally {
-      stop()
+      if (chat && wasHandedOver && !userTookOver(chat.conversation, message)) this.plugin.aiTaskManager?.stopRun(chat.record.id)
       this.forget(task)
     }
+  }
+
+  private async writeEnd(bot: Bot, botRunId: string): Promise<void> {
+    const end = this.unwritten.get(botRunId)
+    if (!end) return
+    await this.store.endRun(bot, botRunId, end)
+    this.unwritten.delete(botRunId)
   }
 
   private forget(task: Task): void {
@@ -377,14 +411,17 @@ export class BotTaskRunner {
       if (!release) continue
       const chat = activeChat(this.plugin.aiTaskManager, run.chatRunId)
       const message = chat?.conversation.deliveries[0]?.message
-      const isGoingOn = !own && chat && isHandedOver(chat.conversation, message)
+      const isGoingOn = !own && chat && !this.unwritten.has(run.runId) && isHandedOver(chat.conversation, message)
       if (!isGoingOn) {
         try {
           // Opened, and cut off before its message went out.
           if (chat && !message) this.plugin.aiTaskManager?.stopRun(chat.record.id)
-          // Without its chat nobody knows whether its agent was asked.
-          const wasAsked = !chat || chat.conversation.deliveries.some(({ handed }) => handed)
-          await this.store.endRun(bot, run.runId, { status: 'failed', text: '', chatRunId: wasAsked ? undefined : null })
+          if (!this.unwritten.has(run.runId)) {
+            // Without its chat nobody knows whether its agent was asked.
+            const isKept = !chat || isHandedOver(chat.conversation, message) || userTookOver(chat.conversation, message)
+            this.unwritten.set(run.runId, { status: 'failed', text: '', chatRunId: isKept ? undefined : null })
+          }
+          await this.writeEnd(bot, run.runId)
         } finally {
           release()
         }
@@ -401,6 +438,10 @@ export class BotTaskRunner {
 }
 
 const NO_JOB: BotJob = { id: '', name: '', prompt: '', kind: 'ai-task', on: false, days: [], times: [], path: null, problem: null }
+
+function hostDisabledText(host: BotJobHost): string {
+  return t('bot.run.hostDisabled', '{agent} is turned off in the settings', { agent: agentLabel(host) })
+}
 
 function newTask(botId: string, job: BotJob): Task {
   return { botId, job, permission: 'manual', botRunId: null, isDowngraded: false, chat: null, isOver: false, release: [] }

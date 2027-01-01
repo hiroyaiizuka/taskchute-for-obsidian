@@ -2324,6 +2324,7 @@ export const en = {
       host: "A bot needs Claude Code or Codex",
       busy: "Did not start because the previous run was still active",
       cards: "waiting for you {count}",
+      changedFirst: "Did not start because the schedule was changed before it began",
       closed: "Did not run, Obsidian was closed",
       failed: "Stopped halfway",
       hostDisabled: "{agent} is turned off in the settings",

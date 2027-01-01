@@ -2317,6 +2317,7 @@ export const ja = {
       host: "Bot には Claude Code か Codex が必要です",
       busy: "前の回がまだ動いていたので、始めませんでした",
       cards: "あなた待ち {count}",
+      changedFirst: "始める前に予定が変わったので、始めませんでした",
       closed: "Obsidian が閉じていたので動いていません",
       failed: "途中で止まりました",
       hostDisabled: "{agent} が設定でオフになっているので、始めませんでした",
