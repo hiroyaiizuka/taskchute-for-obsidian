@@ -11,12 +11,14 @@ import { AgentSessionHistory } from '@/features/ai-task/sessions/AgentSessionHis
 import type { AgentSessionSource } from '@/features/ai-task/sessions/AgentSessionTypes'
 import { SessionArchiveStore } from '@/features/ai-task/sessions/SessionArchiveStore'
 import { memorySessionFs } from '../sessions/memorySessionFs'
+import { AcpAuthRequiredError } from '@/features/ai-task/acp/AcpClient'
+import { ChatConversation } from '@/features/ai-task/chat/ChatConversation'
 import { ChatThreadStore } from '@/features/ai-task/chat/ChatThreadStore'
 import type { AiRunSessionStateStore } from '@/features/ai-task/services/AiRunSessionStateStore'
 import { ChatView, type ChatViewHost } from '@/features/ai-task/ui/chat/ChatView'
 import { VIEW_TYPE_AI_CHAT } from '@/types'
 import { flush, type Device, type Window } from '../aiRunTurnsHarness'
-import { EarlierChat, REPORT } from '../earlierChatHarness'
+import { EarlierChat, REPORT, TIMERS } from '../earlierChatHarness'
 import { RUN_ID_ENV } from '@/features/ai-task/services/AiRunEnv'
 import type { AiStreamEvent } from '@/features/ai-task/types'
 import { ChatPane } from './chatPane'
@@ -901,4 +903,176 @@ test('a task interrupted by a window reload keeps its timer until explicitly sto
   await drawn()
   expect(days.timers()).toEqual([])
   expect(days.logged()).toEqual(['Report 16 09:00-09:10'])
+})
+
+describe('after checking a task connection', () => {
+  async function check(wait = false) {
+    heal()
+    await started()
+    await reply()
+    if (wait) {
+      await write('First')
+      days.app.agents.at(-1)!.say('Partial reply')
+      await write('Waiting')
+      days.chat().stopReply()
+      await drawn()
+    }
+    days.app.wait(5)
+    await stopTask()
+    days.app.wait(10)
+    await days.app.views[0].reloadTasksAndRestore({ runBoundaryCheck: false, queueIfInProgress: true })
+    const host = pane.view['host']
+    host.stop = record => closeChatRun(days.app.plugin, record.id)
+    host.cancelStart = record => closeChatRun(days.app.plugin, record.id, true)
+    const resume = jest.spyOn(host, 'resumeTask')
+    pane.write('/')
+    await press('Connect to check')
+    pane.write('')
+    expect(resume).not.toHaveBeenCalled()
+    expect(sent()).toEqual(wait ? [REQUEST, 'First'] : [REQUEST])
+    expect(days.timers()).toEqual([])
+    return resume
+  }
+
+  function rowsAndNote() {
+    return {
+      note: { ...days.app.vault.frontmatter(REPORT) },
+      rows: days.app.views.flatMap(view => view.taskInstances.map(row => [
+        row.instanceId, row.state, row.date, row.slotKey, row.originalSlotKey,
+        row.startTime?.getTime(), row.stopTime?.getTime(), row.comment,
+      ])),
+      timers: days.timers(),
+    }
+  }
+
+  function work() {
+    const month = JSON.parse(days.app.vault.files.get('TaskChute/Log/2026-12-tasks.json')!.text) as {
+      taskExecutions: Record<string, unknown[]>
+      dailySummary: Record<string, { completedTasks: number; completionRate: number }>
+    }
+    const today = month.dailySummary[days.app.today]
+    return { entries: Object.values(month.taskExecutions).flat(), completed: today?.completedTasks ?? 0, rate: today?.completionRate ?? 0 }
+  }
+
+  function delayStart() {
+    let ready!: () => void
+    jest.spyOn(FakeAcpClient.prototype, 'start').mockImplementationOnce(function (this: FakeAcpClient) {
+      return new Promise<void>(resolve => { ready = () => { this.isRunning = true; resolve() } })
+    })
+    return () => ready()
+  }
+
+  test.each(['twice', 'yesterday', 'no list', 'linked', 'linked today', 'future', 'open', 'sign in', 'permission', 'three minutes'])('no work recorded on failure (%s)', async reason => {
+    if (reason.startsWith('linked')) {
+      days.app.humanRoutine('Write', 'tc-write')
+      days.app.linkedRoutine('Report', 'tc-report', 'Write')
+      await days.nextDay(0)
+    }
+    if (reason === 'future') {
+      days.app.aiTask('Report', 'tc-report')
+      await days.nextDay(0)
+    }
+    const resume = await check()
+    if (reason === 'future') {
+      const { vault } = days.app
+      vault.note(REPORT, { ...vault.frontmatter(REPORT), target_date: '2026-12-20' })
+      await days.nextDay()
+    }
+    if (reason === 'yesterday' || reason === 'linked') await days.nextDay()
+    if (reason === 'no list') days.app.closeViews()
+    const before = work()
+    const original = rowsAndNote()
+    if (reason === 'linked today') {
+      expect(days.logged()).toEqual(['Report 16 09:00-09:05', 'Write 16 09:00-09:05'])
+      expect(before).toMatchObject({ completed: 2, rate: 2 })
+    }
+    for (let i = 0; i < (reason === 'twice' ? 2 : 1); i++) {
+      if (reason === 'sign in') jest.spyOn(FakeAcpClient.prototype, 'resumeSession').mockRejectedValueOnce(new AcpAuthRequiredError('sign in', []))
+      else if (reason === 'open') jest.spyOn(FakeAcpClient.prototype, 'resumeSession').mockRejectedValueOnce(new Error('gone'))
+      else if (reason === 'permission') jest.spyOn(ChatConversation.prototype, 'matchCheckedSettings').mockResolvedValueOnce(false)
+      else jest.spyOn(FakeAcpClient.prototype, 'start').mockImplementationOnce(async () => {
+        if (reason === 'three minutes') days.app.wait(3)
+        throw new Error('offline')
+      })
+      await write('New message')
+      expect(rowsAndNote()).toEqual(original)
+      expect(work()).toEqual(before)
+      expect(pane.input.value).toBe('New message')
+      expect(days.timers()).toEqual([])
+      expect(sent()).toEqual([REQUEST])
+    }
+    expect(resume).toHaveBeenCalledTimes(reason === 'twice' ? 2 : 1)
+    expect(work()).toEqual(before)
+  })
+
+  test('closing during startup cancels both runs and the timer before startup answers', async () => {
+    await check()
+    const before = work()
+    const original = rowsAndNote()
+    const ready = delayStart()
+    await write('New message')
+    expect(days.timers()).toHaveLength(1)
+    await pane.press(pane.tabs.find(name => name !== 'New chat')!, 'close')
+    await press('Stop and close', document.body)
+    expect(days.timers()).toEqual([])
+    expect(days.live()).toEqual([])
+    expect(rowsAndNote()).toEqual(original)
+    expect(work()).toEqual(before)
+    ready()
+    await drawn()
+    expect(days.timers()).toEqual([])
+    expect(days.live()).toEqual([])
+    expect(work()).toEqual(before)
+    expect(sent()).toEqual([REQUEST])
+  })
+
+  test('stopping the task row during startup keeps the manual stop time', async () => {
+    await check()
+    const ready = delayStart()
+    await write('New message')
+    days.app.wait(3)
+    await days.app.views[0].stopInstance(days.app.views[0].taskInstances.find(row => row.state === 'running')!)
+    ready()
+    await drawn()
+    expect(days.logged()).toEqual(['Report 16 09:00-09:05', 'Report 16 09:15-09:18'])
+    expect(days.timers()).toEqual([])
+    expect(sent()).toEqual([REQUEST])
+  })
+
+  test.each(['replaced', 'write failed'])('a timer that cannot be rolled back is not recorded or removed (%s)', async why => {
+    await check()
+    const before = work()
+    const ready = delayStart()
+    await write('New message')
+    const { vault } = days.app
+    if (why === 'replaced') {
+      vault.put(TIMERS, JSON.stringify([{ ...days.app.timers()[0], startTime: new Date(2026, 11, 16, 9, 30).toISOString() }]))
+    } else {
+      const { write } = vault.adapter
+      vault.adapter.write = async (path, text) => {
+        if (path === TIMERS) throw new Error('disk full')
+        await write(path, text)
+      }
+    }
+    const timers = days.app.timers()
+    await pane.press(pane.tabs.find(name => name !== 'New chat')!, 'close')
+    await press('Stop and close', document.body)
+    ready()
+    await drawn()
+    expect(days.app.timers()).toEqual(timers)
+    expect(work()).toEqual(before)
+    expect(sent()).toEqual([REQUEST])
+  })
+
+  test('a failure after handoff keeps the work when stopped', async () => {
+    await check()
+    await write('New message')
+    expect(sent()).toEqual([REQUEST, 'New message'])
+    days.app.wait(3)
+    days.app.agents.at(-1)!.fail(new Error('offline'))
+    await drawn()
+    await days.app.views[0].stopInstance(days.app.views[0].taskInstances.find(row => row.state === 'running')!)
+    expect(days.logged()).toEqual(['Report 16 09:00-09:05', 'Report 16 09:15-09:18'])
+    expect(days.timers()).toEqual([])
+  })
 })

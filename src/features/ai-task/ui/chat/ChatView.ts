@@ -75,6 +75,7 @@ export interface ChatViewHost {
   resumeTask(chat: ChatToResume): Promise<string | null | undefined>
   /** Ends the run, or lets go of one that was cut off, and the timer of its task as ■ does. */
   stop(record: AiRunRecord): Promise<void>
+  cancelStart?(record: AiRunRecord): Promise<void>
   openSettings(): void
   /** The projects a chat can be started in. */
   projects(): readonly { path: string; name: string }[]
@@ -250,7 +251,7 @@ interface PaneChat {
   saved?: SavedDraft
   sendingBotDraft?: boolean
   /** The message a past chat is being started again with, and by whom. */
-  resuming?: { draft: ChatDraft; manager: AiTaskManager }
+  resuming?: { draft: ChatDraft; manager: AiTaskManager; cancel?: () => Promise<void> }
   checking?: 'pending' | 'failed'
   /** × was pressed meanwhile: it is ended once it has started, as its timer is that run's by then. */
   isEnded?: boolean
@@ -3144,6 +3145,7 @@ export class ChatView extends ItemView {
     const sessionId = original?.sessionId
     if (!isAtWork && tab === this.chatTab) this.releaseDraft()
     // It may have started again meanwhile.
+    if (pendingStart?.cancel && tab?.resuming === pendingStart) await pendingStart.cancel()
     const last = tab?.resuming ? undefined : run()
     const conversation = last && this.manager?.getConversation(last.id)
     // Its row leads back to what was written, beside the copy of the run before it. Close only its tab.
@@ -3778,8 +3780,19 @@ export class ChatView extends ItemView {
       (tab.runId === runId || tab.runId === next) && !!runId && manager.getConversation(runId) === preview
     if (checked.starting || !runId) return this.giveBack(tab, draft)
     checked.starting = true
-    const active = manager.getActiveRunForTask(task.taskPath)
+    const previous = new Set(manager.getRuns())
     let created: AiRunRecord | undefined
+    const cancelStart = async () => {
+      if (!created || this.host.manager() !== manager) return
+      const run = created
+      created = undefined
+      await (this.host.cancelStart?.(run) ?? this.host.stop(run)).catch(notifyFailure)
+    }
+    request.cancel = async () => {
+      tab.isEnded = true
+      manager.stopRun(runId)
+      await cancelStart()
+    }
     try {
       await preview.whenOpened()
       if (!current() || preview.phase.kind !== 'idle') return
@@ -3788,7 +3801,7 @@ export class ChatView extends ItemView {
       const record = manager.getRun(id)
       const started = manager.getConversation(id)
       if (!record || record.taskPath !== task.taskPath || record.host !== task.host || record.sessionId !== task.sessionId) return
-      if (record !== active) created = record
+      if (!previous.has(record)) created = record
       if (!current(id) || !started || record.cwd !== task.cwd ||
           !await started.matchCheckedSettings(preview) || !current(id) || manager.getConversation(id) !== started) return
       created = undefined
@@ -3816,7 +3829,7 @@ export class ChatView extends ItemView {
       }
       pane.draw()
       pane.drawTabs()
-      if (created && this.host.manager() === manager) await this.host.stop(created).catch(notifyFailure)
+      await cancelStart()
     }
   }
 

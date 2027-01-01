@@ -10,7 +10,7 @@ import { RunningTasksService } from '@/features/core/services/RunningTasksServic
 interface TimerStoppingView {
   hasRunningTimerOnScreen(taskPath: string): boolean
   stopTaskTimersForRequest(taskPath: string, endedAt?: Date): Promise<void>
-  stopTaskOfRun(record: AiRunRecord, endedAt?: Date): Promise<void>
+  stopTaskOfRun(record: AiRunRecord, endedAt?: Date, cancelStart?: boolean): Promise<void>
   reloadTasksAndRestore(options?: { runBoundaryCheck?: boolean; queueIfInProgress?: boolean }): Promise<void>
 }
 
@@ -95,11 +95,15 @@ async function stopTaskTimers(plugin: SessionTaskEndPlugin, taskPath: string, en
 }
 
 /** A dated CLI exit applies only to the original timer. Closing a chat can also end its surviving shared timer. */
-export async function stopTaskOfRun(plugin: SessionTaskEndPlugin, record: AiRunRecord, end?: Date | { closedAt: Date }): Promise<void> {
+export async function stopTaskOfRun(plugin: SessionTaskEndPlugin, record: AiRunRecord, end?: Date | { closedAt: Date; cancelStart?: boolean }): Promise<void> {
   const runs = (plugin.aiTaskManager as WatchedManager | undefined)?.getRuns() ?? []
   const timers = await new RunningTasksService(plugin as TaskChutePluginLike).loadAll()
   // Another device may have renamed the note, and its timer, while Obsidian was closed.
   const own = timers.find((timer) => isTimerOfRun(timer, record, runs))
+  if (end && !(end instanceof Date) && end.cancelStart) {
+    if (own) await stopInView(plugin, own.taskPath, view => view.stopTaskOfRun(record, undefined, true))
+    return
+  }
   const endedAt = end instanceof Date ? end : own ? end?.closedAt : undefined
   await stopInView(plugin, own?.taskPath ?? record.taskPath, (view) => view.stopTaskOfRun(record, endedAt))
 }
