@@ -420,6 +420,15 @@ function normalizeRecord(value: unknown): AiRunRecord | null {
     /^[A-Za-z0-9._:-]{1,256}$/u.test(terminalSessionId)
   ) {
     record.terminalSessionId = terminalSessionId
+    const bot = source.terminalBotId
+    // Never clip or trim an identifier into a match with another Bot.
+    if (
+      host === 'shell' && mode === 'terminal' && ACTIVE_STATUSES.has(status) &&
+      source.terminalSessionId === id &&
+      typeof bot === 'string' && bot.length > 0 && bot.length <= 256 && bot.trim() === bot
+    ) {
+      record.terminalBotId = bot
+    }
   }
   assignString('logNotePath')
   assignString('errorMessage', 8 * 1024)

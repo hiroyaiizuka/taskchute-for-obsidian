@@ -331,7 +331,7 @@ test("the chat and what waits are side by side, and where it is narrow the rest 
 
 test("the chats with a Bot are tabs: a new one, back to the first, closed and opened again", async ({ obsidian, home }) => {
   const { page } = obsidian
-  const agent = writeFakeAgent(home!, { turns: [[reply("Hello.")]] })
+  const agent = writeFakeAgent(home!, { readable: true, turns: [[reply("Hello.")]] })
   await enableAiTasks(page, agent.cli)
   await makeBot(page)
   const tabs = chat(page).locator(".ai-chat__tab")
@@ -346,7 +346,8 @@ test("the chats with a Bot are tabs: a new one, back to the first, closed and op
   // Each chat has an AI of its own.
   writeFakeAgent(home!, { turns: [[reply("Let me see."), "until-stopped"]] })
   await input.fill("Half written")
-  await chat(page).getByRole("button", { name: "New chat", exact: true }).click()
+  await chat(page).locator(".ai-chat__new").click()
+  await page.locator(".menu-item", { hasText: "Claude" }).first().click()
   await expect(tabs).toHaveText(["How are things?", "New chat"])
   await expect(input).toHaveValue("")
   await input.fill("Look around")
@@ -384,10 +385,11 @@ test("the chats with a Bot are tabs: a new one, back to the first, closed and op
   await tabs.first().getByRole("button", { name: "Close" }).click()
   await expect(tabs).toHaveText(["New chat"])
   await expect.poll(live).toBe(0)
-  await chat(page).getByRole("button", { name: "Past chats" }).click()
-  await page.locator(".suggestion-item", { hasText: "How are things?" }).click()
+  const starts = agent.starts()
+  await botView(page).locator(".bot-view__chat", { hasText: "How are things?" }).click()
   await expect(tabs).toHaveText(["How are things?"])
   await expect(chat(page).locator(".ai-chat__reply")).toHaveText("Hello.")
+  expect(agent.starts()).toEqual(starts)
 })
 
 test("no agent starts before the user wants to talk, and the chats on the right are left alone", async ({ obsidian, home }) => {

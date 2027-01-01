@@ -652,6 +652,7 @@ export interface AiAgentSessionOptions {
 }
 
 export interface AiShellSessionOptions {
+  terminalBotId?: string
   /** PTY size derived from the pane panel; defaults apply when omitted */
   cols?: number
   rows?: number
@@ -3834,6 +3835,7 @@ export class AiTaskManager {
       id: this.createRunId(),
       taskPath: '',
       taskName: name !== undefined && name.length > 0 ? name : DEFAULT_SHELL_SESSION_NAME,
+      terminalBotId: options.terminalBotId,
       cwd: options.cwd ?? this.getVaultBasePath(),
       parentRunId: options.parentRunId,
       host: 'shell',
