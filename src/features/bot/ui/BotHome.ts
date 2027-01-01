@@ -28,7 +28,7 @@ const RUN_ICONS: Record<BotRunStatus, string> = {
 }
 
 const ITEM_ICONS: Record<Exclude<BotItemStatus, 'canceled'>, string> = {
-  needs_you: 'circle-dot',
+  needs_you: 'circle-help',
   in_progress: 'loader',
   done: 'circle-check',
 }
