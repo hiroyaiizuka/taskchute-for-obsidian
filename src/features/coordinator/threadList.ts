@@ -1,6 +1,6 @@
 import type { Vault } from 'obsidian'
 import { currentRunId } from '@/features/ai-task/services/aiRunTurns'
-import { projectThreads, type ThreadFacts, type ThreadGroup } from './projectThreads'
+import { groupOf, projectThreads, type ThreadFacts, type ThreadGroup } from './projectThreads'
 import { ThreadMarkStore } from './threadMarks'
 import { ThreadQuestionStore, type ThreadQuestion } from './threadQuestions'
 import { readThreadReport } from './threadReport'
@@ -76,13 +76,16 @@ export class ThreadListStore {
         list.push(question)
         byRun.set(question.runId, list)
       }
-      const rows = await Promise.all(sources.map(async ({ chat, activity, completion, questions, report, summary }) => {
+      const rows = await Promise.all(sources.map(async ({ chat, activity, completion, live, questions, report, summary }) => {
         const pendingQuestions = questions.flatMap(({ runId }) => byRun.get(runId) ?? [])
         const marks = await this.marks.read(chat.id)
         const text = report && await readThreadReport(this.vault, () => logs, report)
-        return Object.freeze({ chat: Object.freeze(chat), activity, completion, ...marks,
+        const row = { chat: Object.freeze(chat), activity, completion, ...marks,
           markedChatId: marks.closedAt === undefined ? undefined : chat.id, summary: text ?? summary,
-          questions: pendingQuestions.length, pendingQuestions: Object.freeze(pendingQuestions) })
+          questions: pendingQuestions.length, pendingQuestions: Object.freeze(pendingQuestions) }
+        // Connecting to check settings has not submitted a reply.
+        if (live?.phase.kind === 'opening' && groupOf({ ...row, activity: 'idle' }) === 'closed') row.activity = 'idle'
+        return Object.freeze(row)
       }))
       if (!current()) return null
       this.shown = { current, rows: new Map(rows.map((row, index) => [row, sources[index]])) }

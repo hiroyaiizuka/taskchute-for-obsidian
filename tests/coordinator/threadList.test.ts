@@ -238,3 +238,13 @@ test('keeps a committed mark distinct from a failed refresh and recovers by read
   expect((await reader.read())?.groups.closed[0].closedAt).toBe(42)
   expect(create).toHaveBeenCalledTimes(1)
 })
+
+test('a resolved thread stays resolved while its agent is only opening', async () => {
+  const { reader, source, marks } = setup()
+  await marks.close(id, 50)
+  source.input = { ...input, runs: [{ chatId: id, record, live: { ...live, phase: { kind: 'opening' } } }] }
+  expect((await reader.read())?.groups.closed.map(row => row.chat.id)).toEqual([id])
+  source.input = input
+  expect((await reader.read())?.groups.working.map(row => row.chat.id)).toEqual([id])
+  expect((await marks.read(id)).closedAt).toBe(50)
+})

@@ -11,8 +11,8 @@ const answer = "よくある質問に、受講開始日と動画の視聴期限�
 const followUp = "視聴期限は受講開始から90日です。掲載文を一文でお願い。"
 const continuation = "講座の動画は、受講開始日から90日間ご覧いただけます。"
 
-async function openProject(page: Page, home: string, firstReply = answer) {
-  const agent = writeFakeAgent(home, { readable: true, turns: [[reply(firstReply)], [reply(continuation)]] })
+async function openProject(page: Page, home: string, firstReply = answer, followUpWork = 0) {
+  const agent = writeFakeAgent(home, { readable: true, turns: [[reply(firstReply)], [{ waitMs: followUpWork }, reply(continuation)]] })
   await enableAiTasks(page, agent.cli)
   await makeBot(page)
   await page.evaluate(async (id) => {
@@ -121,23 +121,27 @@ test("the central project conversation continues after viewing details", async (
   expect(sessions[1]).toBe(sessions[0])
 })
 
-test("the central project conversation renders a structured reply", async ({ obsidian: { page }, home }) => {
-  const markdown = [
-    "## 公開までの手順", "", "- 受講開始日を決める", "- 視聴期限を示す", "",
-    "公開前に確認  ", "公開後に案内", "",
-    "```text", "days = 90", "```", "",
-    "| 項目 | 期限 |", "| --- | --- |", "| 動画 | 90日 |",
-  ].join("\n")
-  const { view, agent } = await openProject(page, home!, markdown)
-  const chat = view.locator(".project-conversation")
-  await chat.getByRole("textbox").fill(question)
-  await sendButton(chat).click()
-  const body = chat.getByRole("log").locator(".ai-chat__reply")
+const markdown = [
+  "## 公開までの手順", "", "- 受講開始日を決める", "- 視聴期限を示す", "",
+  "公開前に確認  ", "公開後に案内", "",
+  "```text", "days = 90", "```", "",
+  "| 項目 | 期限 |", "| --- | --- |", "| 動画 | 90日 |",
+].join("\n")
+
+async function expectStructuredReply(body: Locator) {
   await expect(body.locator("h2")).toHaveText("公開までの手順")
   await expect(body.locator("li")).toHaveText(["受講開始日を決める", "視聴期限を示す"])
   await expect(body.locator("p", { hasText: "公開前に確認" }).locator("br")).toHaveCount(1)
   await expect(body.locator("pre code")).toHaveText("days = 90")
   await expect(body.locator("tbody td")).toHaveText(["動画", "90日"])
+}
+
+test("the central project conversation renders a structured reply", async ({ obsidian: { page }, home }) => {
+  const { view, agent } = await openProject(page, home!, markdown)
+  const chat = view.locator(".project-conversation")
+  await chat.getByRole("textbox").fill(question)
+  await sendButton(chat).click()
+  await expectStructuredReply(chat.getByRole("log").locator(".ai-chat__reply"))
   await expectReplyFinished(chat)
   await capture(view, "markdown")
   expect(agent.messages()).toEqual([expect.stringContaining(question)])
@@ -256,4 +260,81 @@ test("copy the previous draft after recreating a project with the same name", as
   await expect(chat.getByRole("log")).toBeEmpty()
   expect(agent.messages()).toEqual([])
   expect(agent.starts()).toEqual([])
+})
+
+async function openThreadForReply(page: Page, home: string, work = 0, firstReply = answer) {
+  const { view, agent } = await openProject(page, home, firstReply, work)
+  const middle = view.locator(".project-conversation").getByRole("textbox")
+  await middle.fill("真ん中の書きかけ")
+  await page.evaluate(async ({ id, project, prompt }) => {
+    const { aiTaskManager } = window.app.plugins.plugins[id] as {
+      aiTaskManager: { startAgentSession(options: Record<string, string>): Promise<unknown> }
+    }
+    const cwd = (window.app.vault.adapter as unknown as { getBasePath(): string }).getBasePath()
+    await aiTaskManager.startAgentSession({ project, host: "claude", name: "Review", cwd, prompt })
+  }, { id: PLUGIN_ID, project: PROJECT, prompt: question })
+  const resting = view.locator(".tc-threads__list .tc-threads__resting")
+  await expect(resting.locator(".tc-threads__open")).toHaveCount(1)
+  if (!await resting.evaluate(el => el.hasAttribute("open"))) await resting.locator("summary").click()
+  await resting.locator(".tc-threads__open").click()
+  const thread = view.locator(".tc-threads__detail")
+  if (firstReply === answer) {
+    await expect(thread.locator(".ai-chat__reply")).toContainText(answer)
+    expect(agent.messages()).toHaveLength(1)
+  }
+  return { view, middle, thread, agent }
+}
+
+test("the project thread renders a structured reply", async ({ obsidian: { page }, home }) => {
+  const { view, thread, agent } = await openThreadForReply(page, home!, 0, markdown)
+  await expectStructuredReply(thread.locator(".ai-chat__reply"))
+  await expectReplyFinished(thread)
+  await expect(thread.locator(".view-header")).toBeHidden()
+  await capture(view, "thread-markdown")
+  expect(agent.messages()).toEqual([expect.stringContaining(question)])
+})
+
+test("reply in the thread, return to the list and keep the central draft", async ({ obsidian: { page }, home }) => {
+  const { middle, thread, agent } = await openThreadForReply(page, home!)
+  await thread.getByPlaceholder("スレッドで返信").fill(followUp)
+  await sendButton(thread).click()
+  await expect(thread.locator(".ai-chat__reply").last()).toContainText(continuation)
+  await thread.locator(".tc-threads__back").click()
+  await expect(thread).toHaveCount(0)
+  await expect(middle).toHaveValue("真ん中の書きかけ")
+  expect(agent.messages()).toEqual([expect.stringContaining(question), expect.stringContaining(followUp)])
+})
+
+test("a resolved thread returns to working after the reply reaches the agent", async ({ obsidian: { page }, home }) => {
+  const { thread, agent } = await openThreadForReply(page, home!, 3000)
+  await thread.locator(".tc-threads__menu summary").click()
+  await thread.locator(".tc-threads__resolve").click()
+  await page.locator(".taskchute-confirm-modal").getByRole("button", { name: "解決", exact: true }).click()
+  const state = thread.locator(".tc-threads__status")
+  await expect(state).toHaveText("解決済み")
+  await thread.getByPlaceholder("スレッドで返信").fill(followUp)
+  await expect(state).toHaveText("解決済み")
+  await sendButton(thread).click()
+  await expect(state).toHaveText("作業中")
+  await expect(thread.locator(".ai-chat__reply").last()).toContainText(continuation)
+  await expect(state).toHaveText("ひと区切り")
+  // The question is the only prompt before resolving. Learning from it starts a separate session.
+  const prompts = agent.received().filter(entry => entry.method === "session/prompt")
+  const threadId = prompts[0]?.params.sessionId
+  const memory = /^You look after the memory of the project/
+  const messages: string[] = []
+  for (const { params } of prompts) {
+    expect(params.sessionId).toMatch(/\S/)
+    const text = (params.prompt as { type: string; text?: string }[])
+      .filter(block => block.type === "text")
+      .map(block => block.text)
+      .join("\n")
+    if (params.sessionId === threadId) {
+      expect(text).not.toMatch(memory)
+      messages.push(text)
+    } else {
+      expect(text).toMatch(memory)
+    }
+  }
+  expect(messages).toEqual([expect.stringContaining(question), expect.stringContaining(followUp)])
 })

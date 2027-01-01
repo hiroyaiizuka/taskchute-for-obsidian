@@ -1915,3 +1915,199 @@ describe('after checking a task connection', () => {
     }
   })
 })
+
+test.each(['send', 'check'])('a simultaneous project reply and sidebar %s run the task and its timer once', async action => {
+  heal()
+  const { app } = days
+  const { device, window: { deps } } = app as unknown as { device: Device; window: Window }
+  const file = { host: 'claude' as const, id: 'session-1', path: '/s/session-1.jsonl', size: 1, mtimeMs: 1 }
+  const source: AgentSessionSource = {
+    listFiles: async () => [file], lastMessageAt: async () => 1, resumeArgs: () => [],
+    summarize: async () => ({ ...file, cwd: '/vault', title: 'Report' }),
+  }
+  deps.sessionHistory = new AgentSessionHistory(memorySessionFs('/home/me', { [file.path]: { content: 'x' } }, ['/vault']).fs,
+    new Map([['claude', source]]), new SessionArchiveStore({}))
+  Object.assign(app.vault.app, device.storage())
+  const id = await started()
+  await reply()
+  app.wait(5)
+  await stopTask()
+  app.wait(10)
+  const { manager } = app
+  const project = 'Projects/Report.md'
+  const thread = manager.getChatThreads()!.find('claude', file.id)!
+  Object.assign(thread, { project })
+  await app.views[0].reloadTasksAndRestore({ runBoundaryCheck: false, queueIfInProgress: true })
+  const { history, folder } = manager.getSessionHistory()!
+  await history.refresh()
+  const { items } = await history.page({ folder, limit: 5 })
+  jest.spyOn(manager, 'readPastChat').mockImplementation(async session => ({ session, version: '1', items: [] }))
+  await pane.view['openPast'](items[0])
+  const host = pane.view['host']
+  const fixed = new ChatView(pane.view.leaf, host, undefined, { id, project, permission: jest.fn() })
+  await fixed.onOpen()
+  await drawn()
+  try {
+    expect(days.timers()).toHaveLength(0)
+    const before = days.logged().length
+    const task = jest.spyOn(host, 'resumeTask')
+    const input = fixed.contentEl.querySelector('textarea')!
+    input.value = 'Project reply'
+    input.dispatchEvent(new Event('input'))
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    if (action === 'send') await pane.send('Sidebar reply')
+    else {
+      pane.write('/')
+      el().querySelector<HTMLButtonElement>('.ai-chat__slash-check')!.click()
+    }
+    await drawn()
+    expect(task).toHaveBeenCalledTimes(1)
+    expect(thread.task).toBe(REPORT)
+    expect(task.mock.calls[0][0].taskPath).toBe(REPORT)
+    expect(days.live()).toHaveLength(1)
+    expect(days.timers()).toHaveLength(1)
+    await reply()
+    if (action === 'send') await reply()
+    expect(sent()).toEqual([REQUEST, 'Project reply', ...(action === 'send' ? ['Sidebar reply'] : [])])
+    await closeChatRun(app.plugin, days.live()[0].id)
+    await drawn()
+    expect(days.timers()).toEqual([])
+    expect(days.logged().length - before).toBe(1)
+  } finally {
+    await fixed.onClose()
+  }
+})
+
+async function pastProjectThread() {
+  heal()
+  const { app } = days
+  const { device, window: { deps } } = app as unknown as { device: Device; window: Window }
+  const file = { host: 'claude' as const, id: 'session-1', path: '/s/session-1.jsonl', size: 1, mtimeMs: 1 }
+  const source: AgentSessionSource = {
+    listFiles: async () => [file], lastMessageAt: async () => 1, resumeArgs: () => [],
+    summarize: async () => ({ ...file, cwd: '/vault', title: 'Report' }),
+  }
+  deps.sessionHistory = new AgentSessionHistory(memorySessionFs('/home/me', { [file.path]: { content: 'x' } }, ['/vault']).fs,
+    new Map([['claude', source]]), new SessionArchiveStore({}))
+  Object.assign(app.vault.app, device.storage())
+  const id = await started()
+  await reply()
+  app.wait(5)
+  await stopTask()
+  app.wait(10)
+  const { manager } = app
+  const project = 'Projects/Report.md'
+  const thread = manager.getChatThreads()!.find('claude', file.id)!
+  Object.assign(thread, { project })
+  await app.views[0].reloadTasksAndRestore({ runBoundaryCheck: false, queueIfInProgress: true })
+  const { history, folder } = manager.getSessionHistory()!
+  await history.refresh()
+  const { items } = await history.page({ folder, limit: 5 })
+  jest.spyOn(manager, 'readPastChat').mockImplementation(async session => ({ session, version: '1', items: [] }))
+  const host = pane.view['host']
+  host.stop = record => closeChatRun(app.plugin, record.id)
+  host.cancelStart = record => closeChatRun(app.plugin, record.id, true)
+  const open = async () => {
+    const view = new ChatView(pane.view.leaf, host, undefined, { id, project, permission: jest.fn() })
+    await view.onOpen()
+    await drawn()
+    return view
+  }
+  const side = async () => {
+    await pane.view['openPast'](items[0])
+    await drawn()
+    return pane.view
+  }
+  return { open, side, before: days.logged().length }
+}
+
+function writeReply(view: ChatView, text: string, send = true) {
+  const input = view.contentEl.querySelector('textarea')!
+  input.value = text
+  input.dispatchEvent(new Event('input'))
+  if (send) input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+}
+
+function connectPane(view: ChatView) {
+  const state = view['screen']!.composer['options'].connection
+  if (!state || !('connect' in state)) throw new Error('No connection button')
+  state.connect()
+}
+
+test.each(['tab', 'list'])('sidebar %s close confirms and logs once while a project thread stays open', async where => {
+  const { open, side, before } = await pastProjectThread()
+  const right = await side()
+  const thread = await open()
+  try {
+    writeReply(thread, 'Go')
+    await drawn()
+    await reply()
+    days.app.wait(5)
+    expect(days.timers()).toHaveLength(1)
+    writeReply(thread, 'Unfinished', false)
+    const confirm = jest.spyOn(right as unknown as { confirmStop(): Promise<boolean> }, 'confirmStop').mockResolvedValue(true)
+    await right['closeChat']('Report', days.live()[0].id, where === 'tab' ? right['chatTab']! : undefined)
+    await drawn()
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(days.live()).toHaveLength(0)
+    expect(days.timers()).toHaveLength(0)
+    expect(days.logged().length - before).toBe(1)
+    expect(thread['conversation']?.phase.kind).toBe('ended')
+    expect(thread.contentEl.querySelector('textarea')?.value).toBe('Unfinished')
+    writeReply(thread, 'Again')
+    await drawn()
+    expect(sent()).toEqual([REQUEST, 'Go', 'Again'])
+    expect(days.live()).toHaveLength(1)
+    expect(days.timers()).toHaveLength(1)
+    await reply()
+    days.app.wait(3)
+    await closeChatRun(days.app.plugin, days.live()[0].id)
+    await drawn()
+    expect(days.logged().length - before).toBe(2)
+  } finally {
+    await thread.onClose()
+  }
+})
+
+describe.each(['reopened thread', 'other thread', 'sidebar', 'thread from sidebar'])('send from %s after closing the connecting pane', where => {
+  test.each(['during', 'after'])('%s connection, start and log exactly one task', async when => {
+    const { open, side, before } = await pastProjectThread()
+    const starter = where === 'thread from sidebar' ? await side() : await open()
+    const manager = days.app.manager
+    const resume = manager.resumeAgentSession.bind(manager)
+    let go!: () => void
+    const gate = new Promise<void>(resolve => { go = resolve })
+    jest.spyOn(manager, 'resumeAgentSession').mockImplementation(async options => {
+      await gate
+      return resume(options)
+    })
+    connectPane(starter)
+    await drawn()
+    const close = () => starter === pane.view ? pane.close() : starter.onClose()
+    if (where === 'reopened thread') await close()
+    const sender = where === 'sidebar' ? await side() : await open()
+    try {
+      if (when === 'during') writeReply(sender, 'Words')
+      else connectPane(sender)
+      await drawn()
+      if (where !== 'reopened thread') await close()
+      go()
+      await drawn()
+      if (when === 'after') writeReply(sender, 'Words')
+      await drawn()
+      expect(sent()).toEqual([REQUEST, 'Words'])
+      expect(days.live()).toHaveLength(1)
+      expect(days.live()[0].taskPath).toBe(REPORT)
+      expect(days.timers()).toHaveLength(1)
+      await reply()
+      days.app.wait(5)
+      await closeChatRun(days.app.plugin, days.live()[0].id)
+      await drawn()
+      expect(days.timers()).toEqual([])
+      expect(days.logged().length - before).toBe(1)
+    } finally {
+      go()
+      if (sender !== pane.view) await sender.onClose()
+    }
+  })
+})

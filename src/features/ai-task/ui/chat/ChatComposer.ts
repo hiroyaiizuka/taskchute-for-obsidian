@@ -20,6 +20,7 @@ export interface ChatComposerOptions extends ChatModelPickerOptions {
   isOver: boolean
   /** Instead of "Message Claude". */
   placeholder?: string
+  workingPlaceholder?(): string | undefined
   connection?: ChatConnectionState
   cancelSettings?(): void
   onInput?(): void
@@ -267,16 +268,25 @@ export class ChatComposer {
     this.changed()
   }
 
+  refreshPlaceholder(): void {
+    const { host, phase } = this.options.conversation
+    const agent = chatAgentName(host)
+    if (phase.kind !== 'working') {
+      this.input.placeholder = this.options.placeholder ?? t('aiChat.message', 'Message {agent}', { agent })
+    } else if (this.options.manualQueue) {
+      this.input.placeholder = t('projectConversation.waitingHint')
+    } else {
+      const hint = this.locked ? undefined : this.options.workingPlaceholder?.()
+      this.input.placeholder = hint ?? t('aiChat.messageLater', 'Sent when {agent} is done', { agent })
+    }
+  }
+
   private changed(notify = true): void {
     if (notify) this.options.onDraft?.()
     this.fitHeight()
-    const { host, phase } = this.options.conversation
-    const working = phase.kind === 'working'
-    const agent = chatAgentName(host)
+    this.refreshPlaceholder()
+    const working = this.options.conversation.phase.kind === 'working'
     const manual = working && this.options.manualQueue
-    this.input.placeholder = manual ? t('projectConversation.waitingHint') : working
-      ? t('aiChat.messageLater', 'Sent when {agent} is done', { agent })
-      : (this.options.placeholder ?? t('aiChat.message', 'Message {agent}', { agent }))
     const stops = this.stops()
     if (!stops && this.options.canStopWithDraft?.()) {
       if (!this.extraStop) {

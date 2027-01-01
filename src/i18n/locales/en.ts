@@ -2211,6 +2211,9 @@ export const en = {
     reload: "To check the settings before sending, reload Obsidian.",
   },
   threadPanel: {
+    actions: "Thread actions",
+    reply: "Reply in thread",
+    reattach: "Attach your files again before sending.",
     noActive: "There are no threads in progress.",
     title: "Threads",
     working: "Working",

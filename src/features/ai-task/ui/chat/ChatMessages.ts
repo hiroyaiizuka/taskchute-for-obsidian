@@ -106,6 +106,7 @@ export class ChatMessages extends Component {
     private readonly drawBlock?: (el: HTMLElement, block: ReplyBlock, blockId: string) => void,
     /** Puts a command in a terminal, for the person to run; undefined where there is no terminal. */
     private toTerminal?: (command: string) => void,
+    private readonly threadPermission?: (card: HTMLElement, item: Extract<ChatItem, { kind: 'permission' }>) => void,
   ) {
     super()
     this.el = parent.createDiv({ cls: 'ai-chat__messages' })
@@ -129,7 +130,10 @@ export class ChatMessages extends Component {
       el.remove()
       this.drawn.delete(id)
     }
-    for (const item of items) this.draw(item)
+    for (const item of items) {
+      if (this.threadPermission && (item.kind === 'thought' || item.kind === 'tool' || item.kind === 'plan')) continue
+      this.draw(item)
+    }
     this.drawProducts()
     this.follow()
   }
@@ -368,6 +372,7 @@ export class ChatMessages extends Component {
 
   private fillPermission(el: HTMLElement, item: Extract<ChatItem, { kind: 'permission' }>): void {
     const card = el.createDiv({ cls: 'ai-chat__card ai-chat__permission' })
+    if (this.threadPermission && item.answer === undefined) return this.threadPermission(card, item)
     const title = card.createDiv({ cls: 'ai-chat__card-title' })
     createIconSpan(title, 'shield')
     title.createSpan({ text: t('aiChat.permission.title', 'Allow this?') })

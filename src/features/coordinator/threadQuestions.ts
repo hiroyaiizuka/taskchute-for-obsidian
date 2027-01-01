@@ -119,11 +119,11 @@ export class ThreadQuestionStore {
   }
 
   async answer(
-    source: QuestionSource, question: ThreadQuestion, answer: string, owns: () => boolean = () => true,
+    source: QuestionSource, question: ThreadQuestion, answer: string | null, owns: () => boolean = () => true,
   ): Promise<AnswerResult> {
     const snapshot = this.shown.get(question)
     if (!snapshot || source.runId !== question.runId || source.taskId !== question.taskId) return 'stale'
-    if (!question.options.includes(answer)) return 'invalid'
+    if (answer !== null && !question.options.includes(answer)) return 'invalid'
     this.shown.delete(question)
     const { file, mtime, ctime } = snapshot
     const path = `${items}/${question.itemId}.md`
@@ -134,8 +134,8 @@ export class ThreadQuestionStore {
       await this.vault.process(file, (current) => {
         if (!owns() || !sameFile() || file.stat.mtime !== mtime || file.stat.ctime !== ctime || current !== snapshot.text) throw stale
         const live = pending(current, path, ownersOf([source]))
-        if (!live?.options.includes(answer)) throw stale
-        expected = answered(current, answer)
+        if (!live || (answer !== null && !live.options.includes(answer))) throw stale
+        expected = answer === null ? current.replace(statusLine, '$1canceled$2') : answered(current, answer)
         return expected
       })
       if (!expected || !sameFile()) return 'failed'
