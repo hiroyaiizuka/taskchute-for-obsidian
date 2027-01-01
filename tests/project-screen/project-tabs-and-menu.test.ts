@@ -955,15 +955,15 @@ function rightList(plugin: TaskChutePluginLike, project = zeta) {
   const createIn = jest.fn()
   const createForGoal = jest.fn()
   const chat = (startedAt: number, place: { project?: string; goal?: string }): ActiveChat => ({
-    ...place, runId: String(startedAt), title: String(startedAt), state: 'idle', host: 'codex', startedAt, onScreen: true, snippet: '',
+    ...place, runId: String(startedAt), title: String(startedAt), state: 'idle', host: 'codex', startedAt, snippet: '',
   })
   const list = new ChatList(document.body.createDiv(), {
     active: () => [chat(1, { project }), chat(2, { project: alpha }), chat(3, { goal })],
     folded: new FoldedProjects(plugin.app),
     projectMenu: projectMenuActions(plugin),
     projectName: (path) => path, goalName: (path) => path,
-    history: () => undefined, known: () => new Map(), elsewhere: () => [], selected: () => ({}), screenName: () => undefined,
-    openActive: jest.fn(), openPast: jest.fn(), openElsewhere: jest.fn(), close: jest.fn(), create: jest.fn(),
+    history: () => undefined, known: () => new Map(), elsewhere: () => [], selected: () => ({}),
+    openActive: jest.fn(), openPast: jest.fn(), openElsewhere: jest.fn(), close: jest.fn(),
     createIn, createForGoal, chooseProject: jest.fn(),
   })
   list.render()

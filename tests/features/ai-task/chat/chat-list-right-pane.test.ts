@@ -195,7 +195,7 @@ test('remembers width and closed state across ChatView reopen and allows startin
   await open()
   expect(listWidth()).toBe('312px')
   expectIdleNewChat()
-  pane.view.showList('all')
+  pane.view.showList()
   expectListOnly()
   await startChat()
   expectIdleNewChat()
@@ -213,7 +213,7 @@ test('remembers width and closed state across ChatView reopen and allows startin
 })
 
 test('the only visible list cannot be closed', () => {
-  pane.view.showList('all')
+  pane.view.showList()
   expect(styleOf('.ai-chat__chat').display).toBe('none')
   expect(toggle().matches(':disabled')).toBe(true)
   toggle().click()
@@ -230,7 +230,7 @@ test('closing the last tab leaves a fresh input in chat and keeps the list visib
   expectIdleNewChat()
   expect(element('.ai-chat__open-tab').dataset['tab']).not.toBe(closed)
 
-  pane.view.showList('all')
+  pane.view.showList()
   expectListOnly()
   element('.ai-chat__open-tab-button').focus()
   element('.ai-chat__open-tab-close').click()
@@ -261,7 +261,7 @@ test.each([760, 0])('Open AI chats at %ipx reveals the list when wide and preser
   await startChat()
   toggle().click()
   setWidth(px)
-  pane.view.showList('all')
+  pane.view.showList()
   setWidth(760)
   expectListOnly()
   element('.ai-chat__open-tab-button').click()
@@ -275,7 +275,7 @@ async function showTemporaryList(): Promise<void> {
   history.page = () => Promise.resolve({ items: [{ ...past('earlier'), updatedAt: Date.now(), archived: false }], nextCursor: null })
   await startChat()
   toggle().click()
-  pane.view.showList('all')
+  pane.view.showList()
   await settle()
   expectListOnly()
 }
