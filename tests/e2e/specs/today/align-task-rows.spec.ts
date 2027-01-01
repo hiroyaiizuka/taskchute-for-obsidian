@@ -3,7 +3,7 @@ import { expect, test } from "../../fixtures"
 import { enableAiTasks, showBoard, writeFakeClaude } from "../../helpers/aiTask"
 import { misaligned, mixedDayRow, openMixedDay, readRows, setEstimates, setListWidth, useFinger, type RowReading } from "../../helpers/taskRows"
 
-// LEV-694: each row used to place its clock, estimate, project and badges by
+// LEV-694: each row used to place its clock, estimate and project by
 // what that row had, so nothing lined up down the list.
 
 /** A row of one line is its button, 4px above and below it, and the line under it. */
@@ -11,7 +11,7 @@ const ONE_LINE = 9.5
 /** A narrow row is its name, the clock and one line that wraps under it: 61.3px at the most in Obsidian. */
 const TWO_LINES = 62
 
-const places = (rows: RowReading[]) => rows.map((r) => [r.starts, r.nameWidth, r.top, r.height])
+const places = (rows: RowReading[]) => rows.map((r) => [r.starts, r.nameWidth, r.badgeGap, r.top, r.height])
 
 /** The grip shows only while the mouse is on its row, and showing it moves nothing in any row. */
 async function expectGripMovesNothing(page: Page, rest: RowReading[], where: string): Promise<void> {
@@ -44,17 +44,20 @@ async function expectAligned(page: Page, widths: number[], { mouse, twoLines = [
     const where = `in a ${width}px list`
     const rows = await page.evaluate(readRows, null)
     expect(rows).toHaveLength(10)
-    expect.soft(misaligned(rows, width), `columns ${where}`).toEqual([])
+    expect.soft(misaligned(rows), `columns and badge gaps ${where}`).toEqual([])
+    const gaps = rows.flatMap((r) => r.badgeGap === null ? [] : [r.badgeGap])
+    expect.soft(gaps.length, `rows with badges ${where}`).toBeGreaterThanOrEqual(3)
+    expect.soft(gaps.filter((gap) => Math.abs(gap - 8) > 1), `gaps after names ${where}`).toEqual([])
     expect.soft(rows.flatMap((r) => r.wrong.map((w) => `${r.file}: ${w}`)), `overlaps ${where}`).toEqual([])
     // Even where names are cut, a row without badges says what it is.
-    const gone = rows.filter((r) => r.badgesStart === null && r.nameWidth < 20).map((r) => `${r.file}: ${r.nameWidth}`)
+    const gone = rows.filter((r) => r.badgeGap === null && r.nameWidth < 20).map((r) => `${r.file}: ${r.nameWidth}`)
     expect.soft(gone, `names gone ${where}`).toEqual([])
     const isTall = (r: RowReading) => (twoLines.includes(width) ? r.height > TWO_LINES : r.aroundButton > ONE_LINE)
     expect.soft(rows.filter(isTall).map((r) => `${r.file}: ${r.height}`), `tall rows ${where}`).toEqual([])
     if (!tight.includes(width)) {
       const cut = rows.filter((r) => r.cutBadges > 0).map((r) => `${r.file}: ${r.cutBadges}`)
       expect.soft(cut, `cut badges ${where}`).toEqual([])
-      const short = rows.filter((r) => r.nameEnd !== null && !r.file.includes("長い名前")).map((r) => `${r.file}: ${r.nameWidth}`)
+      const short = rows.filter((r) => r.nameCut && !r.file.includes("長い名前")).map((r) => `${r.file}: ${r.nameWidth}`)
       expect.soft(short, `short names cut ${where}`).toEqual([])
     }
     if (mouse) await expectGripMovesNothing(page, rows, where)
@@ -71,8 +74,8 @@ async function expectAligned(page: Page, widths: number[], { mouse, twoLines = [
 /** With the estimates off the columns still line up, and the names get the room the estimates took. */
 async function expectAlignedWithoutEstimates(page: Page, mouse: boolean, withEstimates: Record<number, number>): Promise<void> {
   await setEstimates(page, false)
-  const widths = [1100, 901, 840, 760, 575]
-  const names = await expectAligned(page, widths, { mouse })
+  const widths = [1100, 901, 900, 840, 760, 575]
+  const names = await expectAligned(page, [1680, 1440, ...widths], { mouse })
   for (const width of widths) {
     // An estimate is 64px wide, with a gap of 8px before it.
     expect.soft(names[width] - withEstimates[width], `room the names gained in a ${width}px list`).toBeGreaterThan(70)
@@ -114,9 +117,9 @@ test.describe("Read a day of mixed rows down its columns", () => {
       await openMixedDayWithoutBrowser(page)
       // The grip is read as soon as the mouse is on it, not while it fades in.
       await page.addStyleTag({ content: ".drag-handle { transition: none !important; }" })
-      const names = await expectAligned(page, [1100, 960, 930, 901, 900.5, 900, 840, 760, 640.5, 640, 521, 520, 480, 441, 440.5, 430, 575], {
+      const names = await expectAligned(page, [1680, 1440, 1100, 960, 930, 901, 900.5, 900, 840, 760, 640.5, 640, 521, 520, 480, 441, 440.5, 440, 430, 575], {
         mouse: true,
-        twoLines: [520, 480, 441, 440.5, 430],
+        twoLines: [520, 480, 441, 440.5, 440, 430],
         tight: [521],
       })
 
@@ -138,9 +141,9 @@ test.describe("Read a day of mixed rows down its columns", () => {
     await openMixedDay(page)
     const scrollbar = await page.locator(".taskchute-view-root .task-list").evaluate((el: HTMLElement) => el.offsetWidth - el.clientWidth - 2 * el.clientLeft)
     expect(scrollbar, "the list's scrollbar is as wide as Android's").toBe(5)
-    const names = await expectAligned(page, [1100, 960, 930, 901, 900.5, 900, 840, 760, 640.5, 640, 575, 549, 521, 520, 480, 441, 440.5, 430], {
+    const names = await expectAligned(page, [1680, 1440, 1100, 960, 930, 901, 900.5, 900, 840, 760, 640.5, 640, 575, 549, 521, 520, 480, 441, 440.5, 440, 430], {
       mouse: false,
-      twoLines: [520, 480, 441, 440.5, 430],
+      twoLines: [520, 480, 441, 440.5, 440, 430],
       tight: [549, 521],
     })
     await expectAlignedWithoutEstimates(page, false, names)
