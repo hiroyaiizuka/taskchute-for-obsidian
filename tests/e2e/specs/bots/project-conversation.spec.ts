@@ -2,7 +2,8 @@ import type { Locator, Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, enableAiTasks, openTaskChute, processAlive } from "../../helpers/aiTask"
 import { PROJECT, botView, makeBot } from "../../helpers/bots"
-import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
+import { expectClearComposer } from "../../helpers/chatComposer"
+import { reply, writeFakeAgent, type FakeStep } from "../../helpers/fakeAgent"
 
 test.use({ isolatedHome: true, language: "ja" })
 
@@ -12,7 +13,11 @@ const followUp = "視聴期限は受講開始から90日です。掲載文を一
 const continuation = "講座の動画は、受講開始日から90日間ご覧いただけます。"
 
 async function openProject(page: Page, home: string, firstReply = answer, followUpWork = 0) {
-  const agent = writeFakeAgent(home, { readable: true, turns: [[reply(firstReply)], [{ waitMs: followUpWork }, reply(continuation)]] })
+  const steps: FakeStep[] = firstReply === markdown ? [
+    reply("確認します。"),
+    { update: { sessionUpdate: "tool_call", toolCallId: "read", title: "Read Guide.md", kind: "read", status: "completed" } },
+  ] : []
+  const agent = writeFakeAgent(home, { readable: true, turns: [[...steps, reply(firstReply)], [{ waitMs: followUpWork }, reply(continuation)]] })
   await enableAiTasks(page, agent.cli)
   await makeBot(page)
   await page.evaluate(async (id) => {
@@ -41,6 +46,7 @@ const sendButton = (chat: Locator) => chat.locator(".ai-chat__composer").getByRo
 async function expectReplyFinished(chat: Locator) {
   await expect(chat.getByRole("button", { name: "停止", exact: true })).toBeHidden()
   await expect(sendButton(chat)).toBeDisabled()
+  await expectClearComposer(chat)
 }
 
 test.describe("Comparison on the previous build", () => {
@@ -143,6 +149,8 @@ test("the central project conversation renders a structured reply", async ({ obs
   await sendButton(chat).click()
   await expectStructuredReply(chat.getByRole("log").locator(".ai-chat__reply"))
   await expectReplyFinished(chat)
+  await expect(chat.locator(".ai-chat__work > summary")).toHaveText("作業 1件")
+  await expect(chat.locator(".ai-chat__item-actions button")).toHaveCount(1)
   await capture(view, "markdown")
   expect(agent.messages()).toEqual([expect.stringContaining(question)])
 })
@@ -289,6 +297,8 @@ test("the project thread renders a structured reply", async ({ obsidian: { page 
   const { view, thread, agent } = await openThreadForReply(page, home!, 0, markdown)
   await expectStructuredReply(thread.locator(".ai-chat__reply"))
   await expectReplyFinished(thread)
+  await expect(thread.locator(".ai-chat__work > summary")).toHaveText("作業 1件")
+  await expect(thread.locator(".ai-chat__item-actions button")).toHaveCount(1)
   await expect(thread.locator(".view-header")).toBeHidden()
   await capture(view, "thread-markdown")
   expect(agent.messages()).toEqual([expect.stringContaining(question)])
