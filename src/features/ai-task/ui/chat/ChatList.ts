@@ -81,6 +81,12 @@ const SECTIONS = ['projects', 'goals', 'tasks', 'sessions'] as const
 const SHOWN_ORDER: readonly Section[] = ['goals', 'projects', 'tasks', 'sessions']
 type Section = (typeof SECTIONS)[number]
 
+interface KindSelection {
+  chosen?: Section
+  initial?: Section
+  displayed?: Section
+}
+
 interface ListSection {
   el: HTMLElement
   heading: HTMLElement
@@ -117,8 +123,8 @@ export class ChatList {
   private readonly sections: Record<Section, ListSection>
   private readonly kinds: HTMLElement
   private readonly visibility?: ResizeObserver
-  private choice?: Section
-  private archiveChoice?: Section
+  private readonly liveKinds: KindSelection = {}
+  private readonly archiveKinds: KindSelection = {}
   private lastOpen: ReturnType<ChatListHost['selected']> = {}
   private following?: 'waiting' | 'reveal'
   private readonly revealedPaths = new Set<string>()
@@ -127,13 +133,15 @@ export class ChatList {
   private archived = false
   private groups = new Map<string, Group>()
   private nextCursor: number | null = null
-  private loading = false
+  private refreshing = 0
+  private historyReady = false
+  private loading?: 'listing' | 'more'
+  private listedQuery = ''
   /** Which chats the groups were filled with; others are read when it changes. */
   private filledWith = ''
   /** What the rows of the past chats say, to leave them in place while that stays. */
   private drawn = ''
-  /** Of the last section, which is read in pages. */
-  private readonly paged: AgentSessionListItem[] = []
+  private sessionCount = 0
   /** Bumped by each new listing, so that a page of the one before is dropped. */
   private generation = 0
   private searchTimer: number | undefined
@@ -204,9 +212,8 @@ export class ChatList {
     this.sections = { goals, projects, tasks, sessions }
     this.messageEl = this.scrollEl.createDiv({ cls: 'ai-chat__list-message' })
     this.scrollEl.addEventListener('scroll', () => {
-      this.stopFollowing()
-      const { scrollTop, clientHeight, scrollHeight } = this.scrollEl
-      if (scrollTop + clientHeight >= scrollHeight - LOAD_MORE_DISTANCE) void this.loadMore()
+      if (!this.query) this.stopFollowing()
+      void this.loadMore('scroll')
     })
     if (typeof ResizeObserver !== 'undefined') {
       this.visibility = new ResizeObserver(() => this.fitRows())
@@ -295,11 +302,17 @@ export class ChatList {
       return
     }
     if (!this.drawn && this.groups.size === 0) this.messageEl.setText(t('aiChat.loading', 'Loading…'))
-    this.loading = true
-    await found.history.refresh()
-    // Read ahead for the search, in the background.
-    void found.history.prepareSearch(found.folder)
-    await this.reload()
+    this.refreshing++
+    try {
+      await found.history.refresh()
+      if (this.menuLifetime.signal.aborted) return
+      void found.history.prepareSearch(found.folder)
+      await this.reload()
+    } finally {
+      this.refreshing--
+      this.historyReady = true
+      if (!this.menuLifetime.signal.aborted) this.showSections()
+    }
   }
 
   private get query(): string {
@@ -355,7 +368,7 @@ export class ChatList {
     for (const { rowsEl } of Object.values(this.sections)) rowsEl.empty()
     this.filledWith = ''
     this.drawn = ''
-    this.paged.length = 0
+    this.sessionCount = 0
   }
 
   private group(id: string): Group {
@@ -456,8 +469,8 @@ export class ChatList {
     }
   }
 
-  private get currentKind(): Section | undefined {
-    return this.archived ? this.archiveChoice : this.choice
+  private get selection(): KindSelection {
+    return this.archived ? this.archiveKinds : this.liveKinds
   }
 
   private stopFollowing(): void {
@@ -476,7 +489,7 @@ export class ChatList {
     if (!same) this.following = open.runId || open.sessionId || open.elsewhereId ? 'waiting' : undefined
     if (this.following !== 'waiting') return
 
-    const current = this.currentKind
+    const current = this.selection.displayed
     const target = current && this.selectedRow(current) ? current : SHOWN_ORDER.find(id => this.selectedRow(id))
     if (target) this.following = undefined
     return target
@@ -487,17 +500,19 @@ export class ChatList {
   }
 
   private showSections(requested?: Section): void {
-    const searching = !!this.query
+    const searching = !!this.query || !!this.listedQuery
     this.kinds.toggleClass('is-hidden', searching)
     const populated = SHOWN_ORDER.filter(id => this.sections[id].rowsEl.querySelector('.ai-chat__group:not(.is-hidden)'))
     const sessions = populated.includes('sessions') || !!this.sections.sessions.mark.textContent
     this.kinds.toggleClass('has-sessions', sessions)
-    const previous = this.currentKind
-    let choice = requested ?? previous
-    if (!searching && (!choice || (choice === 'sessions' && !sessions))) choice = populated[0]
-    if (this.archived) this.archiveChoice = choice
-    else this.choice = choice
-    const current = choice ?? 'goals'
+    const selection = this.selection
+    const previous = selection.displayed
+    if (requested) selection.chosen = requested
+    if (!selection.chosen && !searching && this.historyReady && this.loading !== 'listing') selection.initial ??= populated[0]
+    const preferred = selection.chosen ?? selection.initial
+    const fallback = populated[0] ?? 'goals'
+    const current = preferred === 'sessions' && !sessions ? fallback : preferred ?? fallback
+    if (!searching) selection.displayed = current
     for (const id of SHOWN_ORDER) {
       const section = this.sections[id]
       const hasRows = populated.includes(id)
@@ -508,17 +523,17 @@ export class ChatList {
       section.button.toggleClass('is-hidden', id === 'sessions' && !sessions)
       section.button.setAttr('aria-pressed', String(id === current))
     }
-    if (choice !== previous) {
-      if (previous && !searching) this.scrollEl.scrollTop = 0
-      if (requested && this.selectedRow(requested)) this.following = 'reveal'
-    }
+    if (!searching && previous && current !== previous) this.scrollEl.scrollTop = 0
+    if (requested && (searching || current !== previous) && this.selectedRow(requested)) this.following = 'reveal'
     this.renderMessage(populated.length, !searching && !populated.includes(current) ? this.sections[current].name : undefined)
     this.fitRows()
   }
 
   private fitRows(): void {
-    if (this.following === 'reveal' && !this.query && this.currentKind) {
-      const row = this.selectedRow(this.currentKind)
+    if (this.query !== this.listedQuery) return
+    const current = this.selection.displayed
+    if (this.following === 'reveal' && !this.query && current) {
+      const row = this.selectedRow(current)
       const folded = row?.closest<HTMLElement>('.ai-chat__group.is-folded')
       if (folded?.dataset.note) {
         this.revealedPaths.add(folded.dataset.note)
@@ -529,9 +544,7 @@ export class ChatList {
         row.scrollIntoView?.({ block: 'nearest' })
       }
     }
-    if (this.nextCursor === null || this.loading || this.sections.sessions.el.classList.contains('is-hidden')) return
-    const { clientHeight, scrollHeight } = this.scrollEl
-    if (clientHeight && scrollHeight <= clientHeight) void this.loadMore()
+    void this.loadMore('layout')
   }
 
   private markKind({ name, mark, button }: ListSection, chats: readonly ActiveChat[]): void {
@@ -554,7 +567,9 @@ export class ChatList {
     const { generation } = this
     const found = this.host.history()
     if (!found) return
-    this.loading = true
+    const pending = this.loading === 'more' && this.listedQuery === this.query ? SESSION_PAGE_SIZE : 0
+    const limit = Math.max(SESSION_PAGE_SIZE, this.sessionCount + pending)
+    this.loading = 'listing'
     // A first search may have to read whole conversations.
     if (this.query) this.messageEl.setText(t('aiChat.searching', 'Searching…'))
     this.filledWith = this.filling()
@@ -570,20 +585,20 @@ export class ChatList {
         }),
       )
       if (generation !== this.generation) return
-      const limit = Math.max(SESSION_PAGE_SIZE, this.paged.length)
       const rest = await found.history.page({ ...request, ...ofNothing(known, wanted), limit })
       if (generation !== this.generation) return
+      this.listedQuery = request.query
       const groups = new Map(filled.map(({ id, items }) => [id, items]))
       groups.set(SESSIONS, rest.items)
       this.nextCursor = rest.nextCursor
       const { filledWith } = this
       const wording = this.wording(groups, known)
-      if (wording !== this.drawn) {
+      if (wording !== this.drawn || this.sessionCount !== rest.items.length) {
         const { scrollTop } = this.scrollEl
         this.clear()
         this.filledWith = filledWith
         this.drawn = wording
-        this.paged.push(...rest.items)
+        this.sessionCount = rest.items.length
         const elsewhere = this.elsewhere()
         for (const id of new Set([...groups.keys(), ...elsewhere.map((chat) => this.groupOf(chat))])) {
           this.addPast(id, groups.get(id) ?? [], known, elsewhere.filter((chat) => this.groupOf(chat) === id))
@@ -591,7 +606,7 @@ export class ChatList {
         this.scrollEl.scrollTop = scrollTop
       }
     } finally {
-      if (generation === this.generation) this.loading = false
+      if (generation === this.generation) this.loading = undefined
     }
     this.render()
   }
@@ -613,11 +628,16 @@ export class ChatList {
   }
 
   /** More of the chats of no goal, project or task, which are the last ones. */
-  private async loadMore(): Promise<void> {
+  private async loadMore(trigger: 'scroll' | 'layout'): Promise<void> {
+    if (this.loading || this.nextCursor === null || this.sections.sessions.el.classList.contains('is-hidden')) return
+    const { clientHeight, scrollHeight, scrollTop } = this.scrollEl
+    if (trigger === 'layout' && !clientHeight) return
+    const distance = trigger === 'scroll' || scrollTop > 0 ? LOAD_MORE_DISTANCE : 0
+    if (scrollTop + clientHeight < scrollHeight - distance) return
     const found = this.host.history()
-    if (!found || this.loading || this.nextCursor === null || this.sections.sessions.el.classList.contains('is-hidden')) return
+    if (!found || this.query !== this.listedQuery) return
     const { generation } = this
-    this.loading = true
+    this.loading = 'more'
     try {
       const known = this.host.known()
       const page = await found.history.page({
@@ -630,10 +650,10 @@ export class ChatList {
       })
       if (generation !== this.generation) return
       this.nextCursor = page.nextCursor
-      this.paged.push(...page.items)
+      this.sessionCount += page.items.length
       this.addPast(SESSIONS, page.items, known)
     } finally {
-      if (generation === this.generation) this.loading = false
+      if (generation === this.generation) this.loading = undefined
     }
     this.render()
   }
@@ -673,7 +693,7 @@ export class ChatList {
   private renderMessage(categories: number, emptyKind: string | undefined): void {
     if (!this.host.history()) this.messageEl.setText(t('aiChat.unavailable', 'AI is off, or this device cannot run it.'))
     else if (categories && !emptyKind) this.messageEl.setText('')
-    else if (this.loading) this.messageEl.setText(this.query ? t('aiChat.searching', 'Searching…') : t('aiChat.loading', 'Loading…'))
+    else if (this.refreshing || this.loading) this.messageEl.setText(this.query ? t('aiChat.searching', 'Searching…') : t('aiChat.loading', 'Loading…'))
     else if (categories && emptyKind) this.messageEl.setText(t('aiChat.emptyScreen', '“{name}” has no chats yet.', { name: emptyKind }))
     else if (this.archived) this.messageEl.setText(t('aiChat.emptyArchived', 'Nothing is archived.'))
     else if (this.query) this.messageEl.setText(t('aiChat.noMatch', 'No chats match.'))
@@ -753,7 +773,10 @@ export class ChatList {
       attr: { role: 'group', tabindex: '0', 'aria-label': label, title: label },
     })
     markCurrent(el, chat.isOpen)
-    onPress(self, chat.open)
+    onPress(self, () => {
+      if (this.query && self.classList.contains('is-active')) this.following = 'waiting'
+      chat.open()
+    })
     const head = self.createDiv({ cls: 'ai-chat__row-head' })
     const titleEl = head.createDiv({ cls: 'tree-item-inner nav-file-title-content', text: chat.title })
     const tagsEl = head.createDiv({ cls: 'ai-chat__row-tags' })

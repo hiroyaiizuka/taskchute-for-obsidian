@@ -1125,4 +1125,172 @@ describe('the list', () => {
     await flush()
     expect(visible(list)).toEqual(['goals'])
   })
+
+  function pause() {
+    let resume!: () => void
+    const pending = new Promise<void>(resolve => { resume = resolve })
+    return { pending, resume }
+  }
+
+  function longList() {
+    const items = Array.from({ length: 120 }, (_, i) => past(String(i)))
+    const page = jest.fn(async ({ cursor = 0, limit = 50, archived }: AgentSessionPageRequest) => {
+      const end = cursor + limit
+      return { items: archived ? [] : items.slice(cursor, end), nextCursor: !archived && end < items.length ? end : null }
+    })
+    const history = { page, refresh: () => Promise.resolve(), prepareSearch: () => Promise.resolve() }
+    const { list } = setUp([], {
+      active: () => [],
+      history: () => ({ history: history as unknown as AgentSessionHistory, folder: '/vault' }),
+    })
+    const count = () => list.el.querySelectorAll('[data-session]').length
+    const rows = scroller(list)
+    Object.defineProperties(rows, { clientHeight: { value: 300 }, scrollHeight: { get: () => count() * 30 } })
+    const bottom = () => {
+      rows.scrollTop = rows.scrollHeight - rows.clientHeight
+      rows.dispatchEvent(new Event('scroll'))
+    }
+    return { list, history, count, bottom }
+  }
+
+  test.each(['success', 'failure'])('a scroll during a history refresh keeps paging after %s', async result => {
+    const { list, history, count, bottom } = longList()
+    await list.refresh()
+    expect(count()).toBe(50)
+    const read = pause()
+    history.refresh = async () => {
+      await read.pending
+      if (result === 'failure') throw new Error('read failed')
+    }
+    const refresh = list.refresh()
+    bottom()
+    bottom()
+    await flush()
+    const during = count()
+    read.resume()
+    if (result === 'failure') await expect(refresh).rejects.toThrow('read failed')
+    else await refresh
+    const after = count()
+    bottom()
+    await flush()
+    expect([during, after, count()]).toEqual([100, 100, 120])
+    expect(history.page.mock.calls.flatMap(([request]) => request.cursor ?? [])).toEqual([50, 100])
+  })
+
+  test('a scroll while replacing the first page is handled once when it arrives', async () => {
+    const { list, history, count, bottom } = longList()
+    await list.refresh()
+    const read = pause()
+    const page = history.page.getMockImplementation()!
+    history.page.mockImplementationOnce(async request => {
+      await read.pending
+      return page(request)
+    })
+    const refresh = list.refresh()
+    await flush()
+    bottom()
+    bottom()
+    read.resume()
+    await refresh
+    await flush()
+    expect(count()).toBe(100)
+    expect(history.page).toHaveBeenCalledTimes(3)
+  })
+
+  test('a late page cannot add live sessions to the archive', async () => {
+    const { list, history, count, bottom } = longList()
+    await list.refresh()
+    const read = pause()
+    const page = history.page.getMockImplementation()!
+    history.page.mockImplementationOnce(async request => {
+      await read.pending
+      return page(request)
+    })
+    bottom()
+    button(list.el.querySelector('.ai-chat__list-nav')!, 'Archive').click()
+    await flush()
+    read.resume()
+    await flush()
+    expect(count()).toBe(0)
+  })
+
+  test('a refresh includes the pending page without requesting its cursor twice', async () => {
+    const { list, history, count, bottom } = longList()
+    await list.refresh()
+    const read = pause()
+    history.page.mockImplementationOnce(async () => {
+      await read.pending
+      return { items: [past('stale')], nextCursor: null }
+    })
+    bottom()
+    await list.refresh()
+    read.resume()
+    await flush()
+    expect(list.el.querySelector('[data-session="stale"]')).toBeNull()
+    expect(count()).toBe(100)
+    expect(history.page.mock.calls.flatMap(([request]) => request.cursor ?? [])).toEqual([50])
+  })
+
+  test('a temporary fallback does not replace the chosen Sessions kind', async () => {
+    const items = [past('b')]
+    const active = [running]
+    const { list } = setUp(items, { known, active: () => active })
+    await list.refresh()
+    kind(list, 'sessions').click()
+    active.pop()
+    list.render()
+    expect(visible(list)).toEqual(['projects'])
+    items.push(past('a'))
+    await list.refresh()
+    expect(visible(list)).toEqual(['sessions'])
+  })
+
+  test.each(['success', 'failure', 'choice'] as const)('the first history read settles the initial kind on %s', async result => {
+    const items: AgentSessionListItem[] = []
+    const active: ActiveChat[] = [{ ...running, isTask: true }]
+    const { list, history } = setUp(items, { active: () => active, known })
+    const read = pause()
+    history.refresh = async () => {
+      await read.pending
+      if (result === 'failure') throw new Error('read failed')
+    }
+    const refresh = list.refresh()
+    list.render()
+    await flush()
+    expect(visible(list)).toEqual(['tasks'])
+    if (result === 'choice') kind(list, 'goals').click()
+    items.push(past('b'), past('s'))
+    read.resume()
+    if (result === 'failure') await expect(refresh).rejects.toThrow('read failed')
+    else await refresh
+    active.push({ ...running, runId: 'new', goal: 'goal' })
+    list.render()
+    expect(visible(list)).toEqual([{ success: 'projects', failure: 'tasks', choice: 'goals' }[result]])
+  })
+
+  test.each(['same kind', 'already open', 'scroll in results', 'scroll after clearing'])('reveals a folded search hit once: %s', async action => {
+    const selected: ReturnType<ChatListHost['selected']> = action === 'already open' ? { sessionId: 'b' } : {}
+    const { list, host } = setUp([past('b')], { known, selected: () => selected, openPast: item => { selected.sessionId = item.id } })
+    host.folded.toggle(course)
+    await list.refresh()
+    if (action !== 'same kind') kind(list, 'tasks').click()
+    const input = list.el.querySelector('input')!
+    input.value = 'Named'
+    await list.refresh()
+    list.el.querySelector<HTMLElement>('[data-session="b"] .ai-chat__row-self')!.click()
+    list.render()
+    if (action === 'scroll in results') scroller(list).dispatchEvent(new Event('scroll'))
+    input.value = ''
+    await list.refresh()
+    expect(visible(list)).toEqual(['projects'])
+    const row = list.el.querySelector<HTMLElement>('[data-session="b"] .ai-chat__row-self')!
+    row.scrollIntoView = jest.fn()
+    if (action === 'scroll after clearing') scroller(list).dispatchEvent(new Event('scroll'))
+    Object.defineProperty(scroller(list), 'clientHeight', { value: 320 })
+    list.render()
+    list.render()
+    expect(row.scrollIntoView).toHaveBeenCalledTimes(action === 'scroll after clearing' ? 0 : 1)
+    expect(row.closest('.is-folded')).toBeNull()
+    expect(host.folded.has(course)).toBe(true)
+  })
 })
