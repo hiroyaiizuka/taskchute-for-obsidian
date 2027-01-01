@@ -3788,3 +3788,26 @@ describe.each(['handled', 'quit', 'killed'] as const)('after %s', leave => {
     expect(sent()).toEqual([])
   })
 })
+
+test.each([false, true])('× keeps messages stopped before startup separate (visit another tab: %s)', async visit => {
+  jest.spyOn(FakeAcpClient.prototype, 'newSession').mockImplementationOnce(() => new Promise(() => undefined))
+  await start('a new chat')
+  await say('first')
+  await say('next')
+  const id = w.pane!.shown
+  w.manager!.stopRun(live()!.id)
+  await w.pass(2000)
+  if (visit) {
+    await pastRow('past-a')
+    expect(w.pane!.input?.value).toBe('')
+    await press(w.pane!.tabs.find(tab => tab.id === id)?.button, 'original tab')
+  }
+  expect(seen()).toEqual({ rows: ['Not sent: first', 'Not sent: next'], written: '' })
+  await close()
+  expect(sent()).toEqual([])
+  await restart()
+  expect(copies()).toHaveLength(1)
+  await openRow()
+  expect(waiting()).toEqual(['Not sent: first', 'Not sent: next'])
+  expect(sent()).toEqual([])
+})

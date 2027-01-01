@@ -1033,7 +1033,8 @@ export class ChatView extends ItemView {
       this.openRun(tab.runId)
       return
     }
-    if (tab.record?.taskPath && tab.conversation?.phase.kind === 'ended' && tab.conversation.sessionId === undefined) {
+    if (tab.record && tab.conversation?.phase.kind === 'ended' && tab.conversation.sessionId === undefined &&
+        this.keepsQueue(tab.conversation, tab.record)) {
       this.show({ kind: 'run', runId: tab.record.id, record: tab.record }, tab.conversation)
       return
     }
@@ -3428,6 +3429,12 @@ export class ChatView extends ItemView {
     return ids.length > 0 && ids.every((id) => this.manager?.wasCopied?.(conversation, id) || (runId !== undefined && this.hasCopyOf(id, runId)))
   }
 
+  private keepsQueue(chat: ChatConversation, record?: AiRunRecord): boolean {
+    return chat.sessionId !== undefined || !!record?.taskPath ||
+      (!this.onlyBot && record?.status === 'stopped' && !record.origin?.bot && !record.origin?.project &&
+        !record.sessionId && !chat['automatic'] && chat.queue.length > 0)
+  }
+
   private takeDraft(conversation: ChatConversation, keepQueue: boolean, runId?: string): ChatDraft | undefined {
     // In the box as well, it could be sent from both. When AI is turned off, the tab is what is left on screen.
     const isInCopy = runId !== undefined && (conversation.isBlank || this.manager === this.host.manager()) && this.isCopied(conversation, keepQueue, runId)
@@ -3457,7 +3464,7 @@ export class ChatView extends ItemView {
     const goneRun = this.shown?.kind === 'run' && !this.manager?.getRun(this.shown.runId) ? this.shown.runId : undefined
     const isGone = goneRun !== undefined
     const closed = this.shown?.kind === 'run' && this.closedRun === this.shown.runId
-    const keepQueue = !closed && (this.conversation?.sessionId !== undefined || !!this.chatTab?.record?.taskPath)
+    const keepQueue = !closed && !!this.conversation && this.keepsQueue(this.conversation, this.chatTab?.record)
     const { unsentId } = this.conversation ?? {}
     // Another stop can replace the tab's queue while the first unsent message is still on screen.
     const returned = isGone && this.chatTab?.conversation && this.conversation ? this.takeDraft(this.conversation, keepQueue, goneRun) : null
@@ -4005,7 +4012,7 @@ export class ChatView extends ItemView {
       return
     }
     if (!conversation) return
-    const keepQueue = !views.some((view) => view.closedRun === record.id) && (conversation.sessionId !== undefined || !!record.taskPath)
+    const keepQueue = !views.some((view) => view.closedRun === record.id) && this.keepsQueue(conversation, record)
     const isUnsent = !!conversation.undelivered
     const draft = this.takeDraft(conversation, keepQueue, record.id)
     if (!draft && !conversation.queue.length) {
