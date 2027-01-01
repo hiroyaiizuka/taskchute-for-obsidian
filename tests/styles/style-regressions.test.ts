@@ -1131,10 +1131,3 @@ test('the project offer stays hidden after taps in 800–900px lists only when n
   expect(readRule(css, '.taskchute-project-placeholder {')).not.toContain('visibility: hidden')
   expect(readRule(css, '.taskchute-project-placeholder {')).not.toContain('pointer-events: none')
 })
-
-test('how a schedule does the work is broken beside its "·", and not within a Japanese word', () => {
-  const css = styles()
-  expect(readRule(css, '.bot-row.is-task > .bot-row__text > .bot-row__how {')).toContain('word-break: keep-all;')
-  // The times are as before.
-  expect(css).not.toMatch(/\.bot-row__when[^{}]*\{[^}]*word-break/)
-})

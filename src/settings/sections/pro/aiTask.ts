@@ -76,7 +76,7 @@ async function writeCliPath(
 function botsHereDescription({ plugin }: SectionContext): string {
   const about = t(
     "settings.aiTask.botsHereDesc",
-    "Bots work on one computer, at the times of their schedule, while Obsidian is open there. After you switch, the computer before it can still run them until the sync is done.",
+    "Bots work on one computer, at the times of their schedule, while Obsidian is open there.",
   )
   const name = plugin.settings.activeRunnerMachineName
   return plugin.bots?.runner.host === "elsewhere" && name

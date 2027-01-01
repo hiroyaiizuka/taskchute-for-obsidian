@@ -82,7 +82,6 @@ import AccentContrastController from "@/ui/tasklist/AccentContrastController"
 import RoutineController from "@/features/routine/controllers/RoutineController"
 import TaskHeaderController from "@/ui/header/TaskHeaderController"
 import { showConfirmModal, type ConfirmModalOptions } from "@/ui/modals/ConfirmModal"
-import { skipPermissionsConfirmOptions } from "@/features/ai-task/ui/skipPermissionsConfirm"
 import type { DeleteChoice } from "@/ui/task/deleteChoice"
 import { permanentDeleteWarning, trashIsRecoverable } from "@/features/goal/ui/trashWording"
 import { showDisambiguateStopTimeDateModal } from "@/ui/modals/DisambiguateStopTimeDateModal"
@@ -2313,10 +2312,24 @@ export class TaskChuteView
   /** Asked when the user starts a skip-permissions task this device has not allowed. */
   private skipPermissionsConfirmOptions(inst: TaskInstance): ConfirmModalOptions {
     const name = inst.task.file?.basename ?? inst.task.name
-    return skipPermissionsConfirmOptions({
-      name,
-      tv: (key, fallback, vars) => this.tv(key, fallback, vars),
-    })
+    return {
+      title: this.tv(
+        "aiTask.skipPermissions.title",
+        'Run "{name}" with skip permissions?',
+        { name },
+      ),
+      message: this.tv(
+        "aiTask.skipPermissions.message",
+        "This task is set to skip permissions: the AI runs anything without asking.",
+      ),
+      description: this.tv(
+        "aiTask.skipPermissions.description",
+        'Allowing it turns skip permissions on for every AI task on this device, including ones that start automatically. It is kept on this device only (not synced); turn it off any time in the AI task settings.',
+      ),
+      confirmText: this.tv("aiTask.skipPermissions.allow", "Allow on this device"),
+      cancelText: this.tv("aiTask.skipPermissions.useAuto", "Run in auto mode this time"),
+      destructive: true,
+    }
   }
 
   /** Asked when the user starts a task in a folder this device has not approved. */

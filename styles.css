@@ -15752,120 +15752,6 @@ details:not([open]) > summary.tc-section-heading > .tc-section-heading__arrow {
   color: var(--text-error);
 }
 
-/* A schedule that does the work: its lines are under each other. */
-.bot-view__content .bot-section .bot-section__row.is-task {
-  flex-wrap: nowrap;
-  align-items: flex-start;
-  height: auto;
-  min-height: var(--bot-row-height);
-  padding-block: 6px;
-}
-
-.bot-row.is-task > .bot-row__text {
-  flex-direction: column;
-  align-items: stretch;
-  gap: 2px;
-}
-
-.bot-row.is-task > .bot-row__text > div {
-  flex: none;
-  max-width: 100%;
-  margin-inline-start: 0;
-}
-
-.bot-row.is-task > .bot-row__text > div:not(.bot-row__name) {
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-
-/* Turned at the spaces beside each "·", and not within a word. */
-.bot-row.is-task > .bot-row__text > .bot-row__how {
-  word-break: keep-all;
-}
-
-.bot-row__how,
-.bot-run__head {
-  color: var(--text-muted);
-  font-size: var(--font-ui-small);
-}
-
-body:not(.is-mobile) .bot-view__side .bot-row__how,
-body:not(.is-mobile) .bot-view__side .bot-run__head {
-  font-size: max(11px, calc(var(--font-text-size) * 11 / 16));
-}
-
-.bot-row__play {
-  --taskchute-icon-size: 11px;
-
-  margin-inline-end: 5px;
-  color: var(--text-muted);
-}
-
-.bot-row__state {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: 5px;
-  color: var(--text-accent);
-  font-size: var(--font-ui-smaller);
-  white-space: nowrap;
-}
-
-.bot-row__state::before {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: currentcolor;
-  content: "";
-}
-
-.bot-row__state.is-waiting,
-.bot-run.is-waiting > .bot-run__icon,
-.bot-run.is-task.is-skipped > .bot-run__icon {
-  color: var(--tc-waiting-color);
-}
-
-.bot-run__body {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  min-width: 0;
-}
-
-.bot-run__body > .bot-run__text {
-  display: -webkit-box;
-  flex: none;
-  max-width: 100%;
-  color: var(--text-normal);
-  overflow-wrap: anywhere;
-  white-space: pre-line;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 5;
-}
-
-.bot-run__body > button.bot-run__open {
-  height: auto;
-  padding: 2px 0;
-  background: transparent;
-  box-shadow: none;
-  color: var(--text-accent);
-  font-size: var(--font-ui-small);
-}
-
-.bot-run__body > button.bot-run__open:hover {
-  text-decoration: underline;
-}
-
-.bot-run__body > button.bot-run__open:focus-visible {
-  box-shadow: 0 0 0 2px var(--background-modifier-border-focus);
-}
-
-.is-mobile .bot-run__body > button.bot-run__open {
-  min-height: var(--input-height);
-}
-
 body:not(.is-mobile) .bot-view__side :is(span.bot-section__title, .bot-card__title, .bot-suggestion__title, .bot-row__name) {
   font-size: min(var(--font-text-size), max(13px, calc(var(--font-text-size) * 13 / 16)));
 }
@@ -15946,12 +15832,6 @@ body:not(.is-mobile) .bot-view__side :is(.bot-row__reason, .bot-row__when, .bot-
 
 /* Editing one schedule. */
 
-.bot-job-modal {
-  width: min(540px, calc(100vw - 24px));
-  max-width: 100%;
-  box-sizing: border-box;
-}
-
 .bot-job-modal .modal-title {
   display: flex;
   align-items: center;
@@ -15960,72 +15840,6 @@ body:not(.is-mobile) .bot-view__side :is(.bot-row__reason, .bot-row__when, .bot-
 
 .bot-job-modal label.form-group {
   display: block;
-}
-
-.bot-job-modal__ways {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: 8px;
-}
-
-.bot-job-modal__way {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-  height: auto;
-  min-width: 0;
-  padding: 10px 12px;
-  border: 1px solid var(--background-modifier-border);
-  border-radius: var(--tc-radius-lg);
-  background-color: var(--background-secondary);
-  color: var(--text-normal);
-  cursor: pointer;
-  text-align: left;
-  white-space: normal;
-}
-
-.bot-job-modal__way:hover {
-  border-color: var(--background-modifier-border-hover);
-}
-
-.bot-job-modal__way.is-selected {
-  border-color: var(--interactive-accent);
-  background-color: var(--background-modifier-hover);
-}
-
-.bot-job-modal__way-title {
-  font-size: var(--font-ui-small);
-  font-weight: var(--font-semibold);
-  line-height: 1.4;
-}
-
-.bot-job-modal__way-desc {
-  color: var(--text-muted);
-  font-size: var(--font-ui-smaller);
-  font-weight: var(--font-normal);
-  line-height: 1.45;
-}
-
-.bot-job-modal__ai {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  margin-bottom: 16px;
-}
-
-.bot-job-modal__ai[hidden] {
-  display: none;
-}
-
-.bot-job-modal .ai-task-agent-card {
-  height: auto;
-  min-width: 0;
-  white-space: normal;
-}
-
-.bot-job-modal__prompt {
-  position: relative;
 }
 
 .bot-job-modal textarea.form-input {
@@ -16069,22 +15883,6 @@ body:not(.is-mobile) .bot-view__side :is(.bot-row__reason, .bot-row__when, .bot-
 
 .bot-job-modal__error:empty {
   display: none;
-}
-
-@media (pointer: coarse) {
-  .bot-job-modal__way,
-  .bot-job-modal .ai-task-agent-card,
-  .bot-job-modal .ai-model-select__trigger,
-  .bot-job-modal select.form-input,
-  .bot-job-modal input.form-input,
-  .bot-job-modal__days > button {
-    min-height: 40px;
-  }
-
-  .bot-job-modal__times .clickable-icon {
-    min-width: 40px;
-    min-height: 40px;
-  }
 }
 
 /* Answers to press: only under what was said last. */

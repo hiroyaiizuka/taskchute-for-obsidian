@@ -267,8 +267,6 @@ export class ChatConversation {
   /** What was handed over in the middle of this turn: after a stop nobody knows whether the agent read it. */
   private turn: {
     approvedMode?: string
-    /** Its message was taken back while it was prepared. */
-    withdrawn?: true
     injected: QueuedDraft[]; stopped?: true; failed?: true; isHeld?: true; noContinuation?: true
     received?: () => void
     userReceipt?: (attempt: Delivery) => void
@@ -959,21 +957,6 @@ export class ChatConversation {
     this.queue_ = this.queue_.filter((queued) => queued !== draft)
     this.changed()
     return draft
-  }
-
-  /** Takes a message back wherever it waits, also while it is prepared; no longer once the agent may have it. Its line stays. */
-  withdraw(message: symbol): void {
-    const view = this.messages.get(message)?.view
-    if (!view || (view.handed && view.evidence !== 'authRefused')) return
-    const isIt = (draft: Tracked | null | undefined): boolean => draft?.[messageKey] === message
-    this.messages.delete(message)
-    this.queue_ = this.queue_.filter((queued) => !isIt(queued))
-    if (isIt(this.signInHold?.draft)) this.signInHold = undefined
-    if (isIt(this.unsent)) {
-      this.unsent = null
-      if (this.phase_.kind === 'working') this.turn.withdrawn = true
-    }
-    this.changed()
   }
 
   /** An untargeted action cannot release individual holds. */
@@ -1908,8 +1891,7 @@ export class ChatConversation {
     return this.options_.some((option) => option.category === 'mode' && option !== MANUAL_MODE_OPTION && choicesOf(option).length > 0)
   }
 
-  /** Also why a chat is interrupted that could not take the permission it was to start with. */
-  get unconfirmedModeLabel(): string {
+  private get unconfirmedModeLabel(): string {
     return getCurrentLocale() === 'ja' ? 'モード: 未確定（選び直してください）' : 'Mode: Unconfirmed — select again'
   }
 
@@ -2197,11 +2179,6 @@ export class ChatConversation {
       const prompt = retry ? retry.prompt : await this.toPrompt(draft, client)
       const instructions = retry ? retry.instructions : owed ? await this.deps.instructions?.() : undefined
       if (this.client !== client) return
-      if (this.turn.withdrawn) {
-        this.setPhase({ kind: 'idle' })
-        this.sendNext()
-        return
-      }
       if ((client.currentSessionId !== undefined && client.currentSessionId !== this.sessionId) || (retry && !retry.restored && !retry.check()) ||
           (this.deps.coordinatorCurrent && (this.turn.stopped || this.changingMode || this.modeUnconfirmed || this.unapprovedCoordinatorAccess ||
             this.turn.isHeld || !this.deps.coordinatorCurrent('handoff')))) {

@@ -251,7 +251,6 @@ export class World {
   readonly waits: Wait[] = []
   readonly botUpdates = new Set<() => void>()
   hasTerminalTabs: (id: string) => boolean = () => true
-  isOfSchedule: (botId: string, chatRunId: string) => boolean = () => false
   readonly botTerminals = new Set<string>()
   readonly copied: string[] = []
   /** The last of these is the one the person is at. */
@@ -450,7 +449,6 @@ export class World {
       editProject: () => undefined,
       bots: () => ({
         hasTerminalTabs: id => this.hasTerminalTabs(id),
-        isOfSchedule: (botId, chatRunId) => this.isOfSchedule(botId, chatRunId),
         onBotsChanged: listener => {
           this.botUpdates.add(listener)
           return () => this.botUpdates.delete(listener)

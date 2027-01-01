@@ -181,13 +181,6 @@ export class ChatThreadStore {
     return this.threads.delete(key)
   }
 
-  /** Nothing was ever said in this chat after all. */
-  forget(thread: ChatThread): void {
-    if (this.threads.get(threadKey(thread.host, thread.sessionId)) === thread && this.save(thread)) {
-      this.threads.delete(threadKey(thread.host, thread.sessionId))
-    }
-  }
-
   private save(omit?: ChatThread): boolean {
     try {
       const read = () => JSON.stringify(this.storage.loadLocalStorage?.(CHAT_THREADS_STORAGE_KEY) ?? null)

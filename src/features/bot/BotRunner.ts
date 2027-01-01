@@ -12,7 +12,6 @@ import { DeviceIdentityService } from '@/services/DeviceIdentityService'
 import { showUndoNotice } from '@/ui/components/undoNotice'
 import { formatDate } from '@/utils/date'
 import type { BotStore } from './BotStore'
-import { BotHandledTimes } from './botHandledTimes'
 import { MEMORY_NOTE } from './botNoteNames'
 import { hasBots, type BotPlugin } from './BotService'
 import { readBotDigest } from './botDigest'
@@ -20,10 +19,9 @@ import { answerPrompt, lookAroundPrompt, memoryPrompt } from './botPrompt'
 import { readLookAround, readMemory, readTakenAnswers } from './botReply'
 import { lastTime } from './botSchedule'
 import { findTarget } from './botScope'
-import type { ScheduledTaskLiveState, ScheduledWaitingItem } from './botTaskRun'
-import { BotTaskRunner } from './BotTaskRunner'
 import { targetOf, type Bot, type BotItem, type BotItemExchange, type BotJob, type BotRun } from './botTypes'
 
+const HANDLED_STORAGE_KEY = 'taskchute-plus.bot-handled.v1'
 const TICK_MS = 60_000
 /** A time that passed longer ago than this is not made up for: the next one comes. */
 const LATE_MS = 60 * 60_000
@@ -47,20 +45,12 @@ export class BotRunner {
   private isTicking = false
   /** Another computer had the Bots, or AI was off, since the last look. */
   private isResting = false
-  private readonly handled: BotHandledTimes
-  private readonly tasks: BotTaskRunner
 
   constructor(
     private readonly plugin: BotPlugin,
     private readonly store: BotStore,
   ) {
     this.devices = new DeviceIdentityService(plugin)
-    this.handled = new BotHandledTimes(plugin.app)
-    this.tasks = new BotTaskRunner(plugin, store, this.handled, {
-      canRun: () => this.canRun,
-      stopping: this.stopping.signal,
-      readChosen: () => this.readChosen(),
-    })
   }
 
   /** Made when it is first needed: making it settles the logs, too early while the plugin loads. */
@@ -84,7 +74,6 @@ export class BotRunner {
       window.removeEventListener('focus', tick)
       unwatch()
       this.stopping.abort()
-      this.tasks.dispose()
     }
   }
 
@@ -133,7 +122,7 @@ export class BotRunner {
   /** What passed while the Bots worked elsewhere, or not at all, is not made up for. */
   private beginFromNow(): void {
     const now = new Date()
-    for (const bot of this.store.bots) for (const job of bot.jobs) this.handled.set(bot, job, now)
+    for (const bot of this.store.bots) for (const job of bot.jobs) this.setHandled(bot, job, now)
     this.isResting = false
   }
 
@@ -150,30 +139,9 @@ export class BotRunner {
     return this.atWork.has(bot.id)
   }
 
-  /** How a schedule that works with tools is getting on; null when it is not at work. */
-  taskState(botId: string, jobId: string): ScheduledTaskLiveState | null {
-    return this.tasks.state(botId, jobId)
-  }
-
-  /** The chats of schedules that wait for the user: a permission, or a sign-in. */
-  waitingTasks(botId?: string): ScheduledWaitingItem[] {
-    return this.tasks.waiting(botId)
-  }
-
-  /** What waits for the user: questions, and chats of schedules. */
-  waitingCount(botId?: string): number {
-    return this.store.waiting(botId) + this.waitingTasks(botId).length
-  }
-
-  /** Whether a chat now answers a schedule, and the user has said nothing in it. */
-  isUnattended(chat: { runId: string } | { sessionId: string }): boolean {
-    return this.tasks.isUnattended(chat)
-  }
-
   /** Runs a job now. A Bot does one thing at a time; what comes meanwhile waits for the next look. */
   async run(bot: Bot, job: BotJob | 'answer'): Promise<void> {
     if (job === 'answer') await this.work(bot, { kind: 'answer' }, () => this.takeAnswers(bot))
-    else if (job.kind === 'ai-task') await this.tasks.run(bot, job)
     else await this.work(bot, { kind: job.id || job.name, name: job.name }, () => (job.kind === 'memory' ? this.tidyUp(bot, job) : this.lookAround(bot, job)))
   }
 
@@ -196,9 +164,8 @@ export class BotRunner {
     // Obsidian was closed in the middle of these.
     for (const bot of this.store.bots) {
       for (const run of this.store.runs(bot.id)) {
-        if (run.status === 'running' && !run.aiTask) await this.store.endRun(bot, run.runId, { status: 'failed', text: '' })
+        if (run.status === 'running') await this.store.endRun(bot, run.runId, { status: 'failed', text: '' })
       }
-      await this.tasks.settle(bot)
     }
   }
 
@@ -220,13 +187,10 @@ export class BotRunner {
       if (this.host !== 'here' || !isAiTaskSettingEnabled(this.plugin)) this.isResting = true
       if (!this.canRun) return
       if (this.isResting) this.beginFromNow()
-      this.tasks.beginLook()
       for (const { id } of this.store.bots.filter((bot) => !bot.archived)) {
         await this.store.settleJobs(id)
         const bot = this.store.bot(id)
-        if (!bot) continue
-        await this.runDue(bot)
-        await this.tasks.runDue(bot)
+        if (bot) await this.runDue(bot)
       }
     } finally {
       this.isTicking = false
@@ -237,16 +201,16 @@ export class BotRunner {
     if (this.isAtWork(bot)) return
     const now = new Date()
     for (const job of bot.jobs) {
-      if (job.kind === 'ai-task' || job.problem !== null || job.id === '') continue
+      if (job.problem !== null || job.id === '') continue
       const at = job.on ? lastTime(job, now) : null
-      const handled = this.handled.of(bot, job)
+      const handled = this.handled(bot, job)
       // A job that was just made, or turned on, begins with its next time.
       if (!at || handled === null) {
-        this.handled.set(bot, job, now)
+        this.setHandled(bot, job, now)
         continue
       }
       if (at.getTime() <= handled) continue
-      this.handled.set(bot, job, at)
+      this.setHandled(bot, job, at)
       if (now.getTime() - at.getTime() > LATE_MS) {
         await this.store.addRun(bot, { kind: job.id, name: job.name, status: 'skipped', skipped: 'closed' }, at)
         continue
@@ -432,6 +396,25 @@ export class BotRunner {
       signal: this.stopping.signal,
     })
   }
+
+  /** Null for a job that is new, or was given other times since: it begins with its next one. */
+  private handled(bot: Bot, job: BotJob): number | null {
+    const handled = this.handledTimes()[`${bot.id}:${job.id}`]
+    return handled && handled.times === timesOf(job) ? handled.at : null
+  }
+
+  private setHandled(bot: Bot, job: BotJob, at: Date): void {
+    this.plugin.app.saveLocalStorage(HANDLED_STORAGE_KEY, { ...this.handledTimes(), [`${bot.id}:${job.id}`]: { at: at.getTime(), times: timesOf(job) } })
+  }
+
+  private handledTimes(): Record<string, { at: number; times: string } | undefined> {
+    const saved: unknown = this.plugin.app.loadLocalStorage(HANDLED_STORAGE_KEY)
+    return typeof saved === 'object' && saved !== null ? (saved as Record<string, { at: number; times: string }>) : {}
+  }
+}
+
+function timesOf({ days, times }: BotJob): string {
+  return `${days.join()} ${times.join()}`
 }
 
 function problemText(error: unknown): string {

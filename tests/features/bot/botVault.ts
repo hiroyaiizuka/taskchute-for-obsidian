@@ -7,15 +7,9 @@ export class BotVault {
   readonly texts = new Map<string, string>()
   private readonly entries = new Map<string, TAbstractFile>()
   private readonly listeners = new Map<VaultEvent, Set<(...args: unknown[]) => void>>()
-  private readonly storage = new Map<string, unknown>()
   private clock = 1
 
   readonly app = {
-    loadLocalStorage: (key: string) => this.storage.get(key) ?? null,
-    saveLocalStorage: (key: string, value: unknown) => {
-      if (value === null || value === undefined) this.storage.delete(key)
-      else this.storage.set(key, JSON.parse(JSON.stringify(value)))
-    },
     vault: {
       getAbstractFileByPath: (path: string) => this.entries.get(path) ?? null,
       read: async (file: TFile) => this.text(file.path),

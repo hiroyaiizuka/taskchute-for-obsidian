@@ -8,11 +8,11 @@ import { textButton } from '@/features/ai-task/ui/chat/chatDom'
 import { ExecutionLogService } from '@/features/log/services/ExecutionLogService'
 import { createIconSpan } from '@/ui/icons'
 import { hasBots, type BotPlugin } from './BotService'
-import { JobIsTaskError, type BotStore } from './BotStore'
+import type { BotStore } from './BotStore'
 import { changeLines, readNoteChanges, type NoteChange, type WrittenNote } from './botNoteChange'
 import { readBotDigest } from './botDigest'
 import { chatPrompt } from './botPrompt'
-import { isOfTask, readJobChanges, type JobChange } from './botJobChange'
+import { readJobChanges, type JobChange } from './botJobChange'
 import { isSameSchedule, nextTime } from './botSchedule'
 import type { Bot } from './botTypes'
 import { dayAndClock, stateText } from './ui/botText'
@@ -60,10 +60,6 @@ export class BotChats implements ChatBots {
     return !!bot && !bot.archived
   }
 
-  isOfSchedule(botId: string, chatRunId: string): boolean {
-    return this.store.runs(botId).some((run) => run.aiTask === true && run.chatRunId === chatRunId)
-  }
-
   onBotsChanged(update: () => void): () => void {
     return this.store.onChange(update)
   }
@@ -77,8 +73,8 @@ export class BotChats implements ChatBots {
     return host && getEnabledAiHosts(this.plugin.settings).includes(host) ? host : undefined
   }
 
-  /** What the Bot in `room` knows when the chat of `runId` begins; undefined when it is gone. */
-  async instructions(room: string, runId: string): Promise<string | undefined> {
+  /** What the Bot in `room` knows when a chat begins; undefined when it is gone. */
+  async instructions(room: string): Promise<string | undefined> {
     const bot = this.inRoom(room)
     if (!bot) return undefined
     // Not made while the plugin loads: making it settles the logs.
@@ -90,7 +86,6 @@ export class BotChats implements ChatBots {
       items: this.store.items(bot.id).filter((item) => item.status === 'needs_you' || item.status === 'in_progress'),
       suggestions: this.store.suggestions(bot.id).filter((suggestion) => suggestion.status === 'open'),
       jobs: bot.jobs.filter(({ id, problem }) => id !== '' && problem !== 'sameId'),
-      isUnattended: this.plugin.bots?.runner.isUnattended({ runId }) === true,
     })
   }
 
@@ -102,8 +97,6 @@ export class BotChats implements ChatBots {
 
   /** A Bot said in a chat what is to be in its notes. */
   writeNotes(room: string, blockId: string, code: string): void {
-    // What it read while nobody looked on is not to guide it from then on.
-    if (this.plugin.bots?.runner.isUnattended({ sessionId: blockId.slice(0, blockId.indexOf(':')) })) return
     const changes = readNoteChanges(code)
     if (!changes?.length) return
     this.writing = this.writing
@@ -227,11 +220,7 @@ export class BotChats implements ChatBots {
     card.createDiv({ cls: 'bot-section__title', text: t('bot.change.title', 'Change of the schedule') })
     if (!answered && !changes?.length) {
       card.createDiv({
-        text: changes
-          ? t('bot.change.same', 'This is how the schedule is now.')
-          : isOfTask(parse(code), bot.jobs)
-            ? t('bot.change.ofTask', 'A schedule that does the work cannot be changed from a chat. Change it in the window where you edit the schedule.')
-            : t('bot.change.unreadable', 'This change could not be read.'),
+        text: changes ? t('bot.change.same', 'This is how the schedule is now.') : t('bot.change.unreadable', 'This change could not be read.'),
       })
       return
     }
@@ -267,12 +256,7 @@ export class BotChats implements ChatBots {
       }
       this.store.applyJobChanges(current, wanted).then(
         () => answer(true),
-        async (error: unknown) => {
-          if (error instanceof JobIsTaskError) {
-            await this.store.reload()
-            this.drawChange(el, code, chat)
-            return
-          }
+        (error: unknown) => {
           console.error('[Bot] Could not save the schedule', error)
           new Notice(t('bot.saveFailed', 'Could not save it.'))
           apply.disabled = false
