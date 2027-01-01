@@ -1781,7 +1781,7 @@ export class ChatView extends ItemView {
         view.openTabs?.close(runId)
       }
       // Who closed it was asked about what they wrote.
-      if (written && ![...openViews].some((view) => view.closedRun === runId)) this.writeAtHome(home.id, written)
+      if (written && !views.some((view) => view.closedRun === runId)) this.writeAtHome(home.id, written)
       for (const view of shown) {
         if (view.tabs) view.openTab(home.id)
         else view.openTabs?.show(home.id)

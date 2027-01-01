@@ -171,6 +171,41 @@ describe('what the user wrote in the chat of a schedule that did not start is in
     expect(draftOf(pane)).toEqual(WRITTEN)
   })
 
+  test.each([
+    ['words', 0, { text: WRITTEN.text, attachments: [] }],
+    ['words', 1, { text: WRITTEN.text, attachments: [] }],
+    ['words', 2, { text: WRITTEN.text, attachments: [] }],
+    ['words and a picture', 0, WRITTEN],
+    ['words and a picture', 1, WRITTEN],
+    ['words and a picture', 2, WRITTEN],
+  ] as const)('also when that chat is closed in the right sidebar, which does not ask about them (%s, %i pane(s) of the Bot)', async (_what, count, written) => {
+    const { world, conversation, chatRunId, run } = await begin('signed out', count)
+    world.openPane(false)
+    const right = world.pane!
+    await world.pass(500)
+    right.find(`[data-run="${chatRunId}"] .ai-chat__row-self`)!.click()
+    await world.pass(300)
+    expect(right.shown).toBe(chatRunId)
+    right.view['screen']!.composer.restore(written)
+    right.input!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    await world.pass(300)
+    expect(conversation.queue).toMatchObject([written])
+    right.tabs.find(({ id }) => id === right.view['chatTab']!.id)!.close!.click()
+    await world.pass(300)
+    expect(world.confirm?.textContent).not.toContain('unsent')
+    answer('Stop and close')
+    await world.pass(1500)
+
+    expect(run().status).toBe('failed')
+    if (count === 0) world.openPane(true)
+    await world.pass(500)
+    const ofBot = world.panes.filter(({ isMiddle }) => isMiddle)
+    for (const pane of ofBot) expect(pane.shown).toBe(homeOf(pane))
+    expect(world.panes.map(draftOf).filter((draft) => draft?.text || draft?.attachments.length)).toEqual([written])
+    expect(ofBot.map(draftOf)).toContainEqual(written)
+    expect(world.processes.flatMap(({ messages }) => messages)).not.toContain(written.text)
+  })
+
   test('not when the user closed that chat, and was asked about it', async () => {
     const { world, conversation, chatRunId, run } = await begin('signed out', 1)
     const pane = world.pane!
