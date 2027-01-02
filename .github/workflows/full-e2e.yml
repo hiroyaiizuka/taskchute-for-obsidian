@@ -1,38 +1,30 @@
-name: Before and after shots of the chats
-# Draws made-up chats in the commit named below and in the one before it. Lives on verify/320-full only.
+name: Repeat one desktop spec on Linux Obsidian
+# Repeats the spec that failed once, against the commit named below. Lives on verify/320-full only.
 on:
   push:
     branches: [verify/320-full]
 permissions:
   contents: read
 concurrency:
-  group: verify-320-rel4
+  group: verify-320-owed
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: 64e58f57863c51a7d8e79ff049224fc3572ccd29
+  PRODUCT_SHA: 43ec656ccbd97d0eb54b1c75a85bffa36eddea30
 jobs:
   full:
-    name: probe-${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    name: repeat-${{ matrix.ver }}-${{ matrix.part }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { name: linux-chat19, os: ubuntu-24.04, pick: '3.2.0-beta.19, with a chat:', times: 2 }
-          - { name: linux-chatterm, os: ubuntu-24.04, pick: '3.2.0-beta.19, with a chat and a terminal:', times: 2 }
-          - { name: linux-terminals, os: ubuntu-24.04, pick: '3.1.15, with terminals:', times: 2 }
-          - { name: linux-idle, os: ubuntu-24.04, pick: '3.1.15, with AI idle:', times: 2 }
-          - { name: linux-old313, os: ubuntu-24.04, pick: '3.1.3, with', times: 2 }
+part: [1, 2, 3]
+        ver: [1.16.2, 1.13.7]
     env:
-      SIDE: after
-      PICK: ${{ matrix.pick }}
-      TIMES: ${{ matrix.times }}
-      TASKCHUTE_E2E_MEASURE_RELOAD: '1'
-      PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ github.workspace }}/proof/results.json
-      BEFORE_SHA: 0000000000000000000000000000000000000000
-      TZ: Asia/Tokyo
+      PART: ${{ matrix.part }}
+      TZ: UTC
+      TASKCHUTE_E2E_OBSIDIAN_VERSION: ${{ matrix.ver }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -42,17 +34,7 @@ jobs:
         with:
           node-version: "22"
           package-manager-cache: false
-      - name: Install Obsidian
-        if: runner.os == 'macOS'
-        run: brew install --cask obsidian
-      - name: Install Obsidian on Windows
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          choco install obsidian -y --no-progress
-          ls "$LOCALAPPDATA/Programs/Obsidian/Obsidian.exe" "$LOCALAPPDATA/Obsidian/Obsidian.exe" "/c/Program Files/Obsidian/Obsidian.exe" || true
       - name: Install display and libraries
-        if: runner.os == 'Linux'
         run: |
           sudo apt-get -o Acquire::Retries=3 update -qq
           sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libnspr4 libasound2t64
@@ -63,32 +45,34 @@ jobs:
           [[ "$PRODUCT_SHA" =~ ^[0-9a-f]{40}$ ]]
           git diff --exit-code --stat "$PRODUCT_SHA" HEAD -- . ':(exclude).github/workflows/full-e2e.yml'
           export REAL_HOME="$HOME"
-          if [[ "$RUNNER_OS" != Windows ]]; then
           HOME=$(mktemp -d)
           export HOME SHELL=/bin/bash LANG=C.UTF-8
           unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
           node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
-          fi
           npm ci --no-fund --no-audit --ignore-scripts
-          [[ "$SIDE" == after ]] || git checkout "$BEFORE_SHA" -- src styles.css tests package.json package-lock.json
-          grep -rn "AI_TASK_MANAGER_API_VERSION = " src/features/ai-task/services/AiTaskManagerApi.ts
           npm run build
           export TASKCHUTE_E2E_SKIP_BUILD=1
-          [[ "$RUNNER_OS" != Linux ]] || sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
-          true
+          sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
+          grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
           mkdir -p proof
-          [[ "$SIDE" == after ]] || export TC_BEFORE=1
+          npm run test:e2e -- --list > proof/all.txt
+          npm run test:e2e -- --list tests/e2e/specs/bots/talk-with-a-bot.spec.ts -g "only a chat that still owed an answer" --repeat-each=20 > proof/list.txt
+          tail -n 1 proof/all.txt
+          tail -n 1 proof/list.txt
+          grep -Eq '^Total: 20 tests in ' proof/list.txt
+          export PLAYWRIGHT_JSON_OUTPUT_NAME="$PWD/proof/results.json"
           code=0
-          show=(env); [[ "$RUNNER_OS" != Linux ]] || show=(xvfb-run -a -s "-screen 0 1800x1100x24")
-          "${show[@]}" npm run test:e2e -- specs/upgrade/reload-after-update.spec.ts -g "$PICK" --repeat-each="$TIMES" --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
-          find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
-            d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
-          done || true
+          xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:e2e -- tests/e2e/specs/bots/talk-with-a-bot.spec.ts -g "only a chat that still owed an answer" --repeat-each=20 --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
+          if [ "$code" != 0 ]; then
+            mkdir -p proof/failed
+            cp -R e2e-results/output proof/failed/ || true
+            find proof/failed -type d \( -name run -o -name home \) -prune -exec rm -rf {} +
+          fi
           exit "$code"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: probe-${{ matrix.name }}
+          name: repeat-${{ matrix.ver }}-${{ matrix.part }}
           path: proof/
           retention-days: 14
           if-no-files-found: error
