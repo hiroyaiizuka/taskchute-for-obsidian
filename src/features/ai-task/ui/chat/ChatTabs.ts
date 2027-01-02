@@ -6,6 +6,7 @@ import { openMenuAt } from './chatPicker'
 
 export interface ChatTab {
   home?: boolean
+  canRestart?: boolean
   id: string
   title: string
   state: 'waiting' | 'working' | 'interrupted' | 'idle' | 'none'
@@ -71,7 +72,7 @@ export class ChatTabs {
     add.addClass('ai-chat__new')
     this.focusable(add, 'new')
     // Keep the action inside the flexible row so switching tabs cannot shrink its measured width.
-    if (this.host.restart && tabs.some(tab => tab.home && tab.id === active)) {
+    if (this.host.restart && tabs.some(tab => tab.home && tab.canRestart && tab.id === active)) {
       const label = t('bot.homeChat.restart', 'Start fresh')
       const restart = () => this.host.restart?.(active)
       const button = compact ? iconButton(this.rowEl, 'square-pen', label, restart) : textButton(this.rowEl, label, restart)

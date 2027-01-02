@@ -2249,6 +2249,7 @@ export const ja = {
   bot: {
     homeChat: {
       restart: "新しく始める",
+      restarted: "新しい会話を始めました。前の会話は履歴に残っています。",
       restartStop: "AI が作業中です。新しく始めると、作業も止まります。会話は履歴に残ります。",
       restartOne: "まだ送っていない文が {total} 件あります。新しく始めると、消えることがあります。",
       restartMany: "まだ送っていない文が {total} 件あります。新しく始めると、消えることがあります。",
