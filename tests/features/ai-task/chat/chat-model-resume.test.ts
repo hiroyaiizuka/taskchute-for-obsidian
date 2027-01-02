@@ -883,17 +883,15 @@ test('a reply leaves the scrolled list and its close button in place until the c
   expect(menuText(pane)).not.toContain('command-1')
 })
 
-test('Back to the list in a restored Bot chat without a transcript opens the Bot history without starting the AI', async () => {
+test('a restored Bot chat without a transcript offers to read it again, with no list to go back to, without starting the AI', async () => {
   world.canRead = false
   world.reopenBotThread()
   world.openPane(true)
   await pass()
   const pane = world.pane!
-  const history = jest.spyOn(pane.view, 'choosePast')
-  const back = Array.from(pane.el.querySelectorAll('button')).find(button => button.textContent === 'Back to the list')
-  back!.click()
-  await pass()
-  expect(history).toHaveBeenCalledTimes(1)
+  const buttons = Array.from(pane.el.querySelectorAll('button')).map(button => button.textContent)
+  expect(buttons).toContain('Read again')
+  expect(buttons).not.toContain('Back to the list')
   expect(world.processes).toHaveLength(0)
 })
 

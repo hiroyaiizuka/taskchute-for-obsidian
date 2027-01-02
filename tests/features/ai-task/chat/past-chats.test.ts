@@ -84,7 +84,7 @@ describe('past chats', () => {
 
   test('are replayed by the agent when the file holds something that is not known', async () => {
     const { view, started, append } = device()
-    append(pathOf('claude', 0), jsonl({ type: 'brand-new' }), 2)
+    append(pathOf('claude', 0), jsonl({ type: 'user' }), 2)
     const chat = await view('claude')
     expect(started).toHaveLength(1)
     expect(chat.phase.kind).toBe('idle')
@@ -136,6 +136,18 @@ describe('going on with a past chat', () => {
     expect(shown(await goOn(viewed))).toEqual(['user: asked', 'reply: answered', 'user: elsewhere', 'reply: done', 'user: and now?'])
   })
 
+  test('starts the agent only then when a part cannot be shown, and shows all it says', async () => {
+    const { view, goOn, started, append } = device()
+    append(pathOf('claude', 0), jsonl({ type: 'assistant', uuid: 'c', parentUuid: 'b', message: { id: 'c', content: [{ type: 'later' }] } }), 2)
+    const viewed = await view('claude')
+    expect(shown(viewed)).toEqual(['user: asked', 'reply: answered', expect.stringContaining('could not be shown')])
+    expect(started).toHaveLength(0)
+    const chat = await goOn(viewed)
+    expect(started).toHaveLength(1)
+    expect(started[0].prompts).toHaveLength(1)
+    expect(shown(chat)).toEqual(['user: asked', 'reply: replayed', 'user: and now?'])
+  })
+
   test('shows what the agent says when the chat was rewound meanwhile', async () => {
     const { view, goOn, append } = device()
     const viewed = await view('claude')
@@ -151,7 +163,7 @@ describe('going on with a past chat', () => {
     const { view, goOn, append } = device()
     let viewed = await view(host)
     for (let n = 1; n < times; n += 1) viewed = await view(host)
-    append(pathOf(host, 0), jsonl({ type: 'brand-new' }), 2)
+    append(pathOf(host, 0), jsonl({ type: 'user' }), 2)
     const chat = await goOn(viewed)
     expect(shown(chat)).toEqual(['user: asked', 'reply: replayed', 'user: and now?'])
     // Said again by the agent, not left from before.
