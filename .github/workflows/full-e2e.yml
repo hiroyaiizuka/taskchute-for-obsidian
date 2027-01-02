@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: 077022a94d4f1e3b1329c2202133d560bb5c160d
+  PRODUCT_SHA: 470d4766826289c3f903c8665ae35bbaf5d3e18a
 jobs:
   full:
     name: shots-${{ matrix.side }}
@@ -53,11 +53,107 @@ jobs:
           npm run build
           export TASKCHUTE_E2E_SKIP_BUILD=1
           sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
+          cat > tests/e2e/specs/bots/keep-unsent-rows-single.spec.ts <<'SPEC'
+          import type { Page } from "@playwright/test"
+          import { expect, test } from "../../fixtures"
+          import { PLUGIN_ID, enableAiTasks } from "../../helpers/aiTask"
+          import { botView, makeBot } from "../../helpers/bots"
+          import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
+
+          // LEV-857: a message that is not sent is there once, however often Obsidian is
+          // quit and opened again, and never goes out by itself.
+          // Where to put it: tests/e2e/specs/bots/keep-unsent-rows-single.spec.ts
+
+          const FIRST = "Plan the first lesson"
+          const WAITS = "Then write the FAQ"
+          /** Written twice on purpose: two messages, not one row too many. */
+          const TWICE = "Then check the links"
+          const UNSENT = [WAITS, TWICE, TWICE]
+
+          const chat = (page: Page) => botView(page).locator(".ai-chat")
+          const rows = (page: Page) => chat(page).locator(".ai-chat__queued-text")
+
+          /**
+           * Where each message is on screen: in a row that waits, or as a line of the chat.
+           * A quit may keep what waited in either of them, by how far the window got while it closed.
+           */
+          async function places(page: Page): Promise<{ rows: string[]; lines: string[]; input: string }> {
+            return {
+              rows: (await rows(page).allTextContents()).map((text) => text.trim()),
+              lines: (await chat(page).locator('[data-kind="user"]').allTextContents()).map((text) => text.trim()),
+              input: await chat(page).locator(".ai-chat__input").inputValue(),
+            }
+          }
+          const onScreen = async (page: Page): Promise<string[]> => {
+            const { rows: waiting, lines, input } = await places(page)
+            return [...waiting, ...lines, input].filter(Boolean).sort()
+          }
+
+          async function say(page: Page, text: string): Promise<void> {
+            const input = chat(page).locator(".ai-chat__input")
+            await input.fill(text)
+            await input.press("Enter")
+          }
+
+          /** The screen of the Bots again, whether or not Obsidian brought it back by itself. */
+          async function openBots(page: Page): Promise<void> {
+            await page.setViewportSize({ width: 1440, height: 900 })
+            if (!(await botView(page).first().isVisible())) {
+              await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-taskchute-view`)
+              await page.locator('.taskchute-view-root [data-screen="bots"]').click()
+            }
+            await expect(chat(page)).toBeVisible({ timeout: 20_000 })
+          }
+
+          test.describe("Keep each message that was not sent to a Bot once", () => {
+            for (const [how, killed] of [["quit", false], ["killed", true]] as const) {
+              test(`Obsidian ${how} and opened again three times shows each message once, and sends none of them`, async ({ obsidian, home }, testInfo) => {
+                test.setTimeout(240_000)
+                // The first answer never ends, so what is written next has to wait.
+                const agent = writeFakeAgent(home!, { turns: [[reply("Working on it."), "until-stopped"], [reply("Done.")]] })
+                await enableAiTasks(obsidian.page, agent.cli)
+                await makeBot(obsidian.page)
+                await say(obsidian.page, FIRST)
+                await expect(chat(obsidian.page).locator(".ai-chat__reply")).toHaveText("Working on it.", { timeout: 20_000 })
+                for (const [index, text] of UNSENT.entries()) {
+                  await say(obsidian.page, text)
+                  await expect(rows(obsidian.page)).toHaveCount(index + 1)
+                }
+                await expect(rows(obsidian.page)).toHaveText(UNSENT)
+                const before = agent.messages()
+                expect(before).toHaveLength(1)
+                expect(before[0]).toContain(FIRST)
+                // What a killed Obsidian had not written to the disk yet is not what this is about.
+                if (killed) await obsidian.page.waitForTimeout(6_000)
+
+                const all = [FIRST, ...UNSENT].sort()
+                for (let round = 1; round <= 3; round += 1) {
+                  await obsidian.reopen({ killed })
+                  const { page } = obsidian
+                  await enableAiTasks(page, agent.cli)
+                  await openBots(page)
+                  await expect.poll(() => onScreen(page), { message: `each message once after start ${round}`, timeout: 20_000 }).toEqual(all)
+                  // Long enough for one that goes out by itself to have gone out, and for a second row to be drawn.
+                  await page.waitForTimeout(3_000)
+                  const at = await places(page)
+                  console.log(`LEV857 ${how} start ${round} ${JSON.stringify(at)}`)
+                  testInfo.annotations.push({ type: `start ${round}`, description: JSON.stringify(at) })
+                  expect(await onScreen(page), `each message once some time after start ${round}`).toEqual(all)
+                  // Nothing closes a killed Obsidian in order: what waited is still a row.
+                  if (killed) expect(at.rows, `rows after start ${round}`).toEqual(UNSENT)
+                  expect(agent.messages(), `sent after start ${round}`).toEqual(before)
+                  await page.screenshot({ path: testInfo.outputPath(`start-${round}.png`) })
+                  if (killed) await page.waitForTimeout(6_000)
+                }
+              })
+            }
+          })
+          SPEC
           true
           mkdir -p proof
           [[ "$SIDE" == after ]] || export TC_BEFORE=1
           code=0
-          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e --  $([[ "$SIDE" == after ]] && echo specs/app/keep-issue-parent-and-fields.spec.ts) --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
+          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- tests/e2e/specs/bots/keep-unsent-rows-single.spec.ts $([[ "$SIDE" == after ]] && echo ) --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
           find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
             d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
           done || true
