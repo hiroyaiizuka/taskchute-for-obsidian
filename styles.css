@@ -12962,56 +12962,45 @@ body.is-mobile .ai-chat__list {
   }
 }
 
-/* All in one row, or one under another when they do not fit. The box is as wide as all of them in a row, also where
-   that is more than the list has; then each button asks for the whole width of the list, and gets a row of its own. */
 .ai-chat__kinds {
-  --kinds-room: calc(100cqi - 2 * var(--size-4-2) - 4px);
-
-  position: relative;
-  z-index: 0;
   display: flex;
   flex: none;
   flex-wrap: wrap;
   gap: 2px;
-  width: max-content;
-  min-width: calc(var(--kinds-room) + 4px);
   margin: var(--size-4-2) var(--size-4-2) 0;
   padding: 2px;
-}
-
-/* The box can be wider than the list, so what is seen of it is drawn here. */
-.ai-chat__kinds::before {
-  position: absolute;
-  z-index: -1;
-  inset-block: 0;
-  inset-inline-start: 0;
-  width: calc(var(--kinds-room) + 4px);
   border-radius: var(--radius-m);
   background-color: var(--background-modifier-hover);
-  content: "";
 }
 
 .ai-chat__kinds > button {
+  position: relative;
   flex: 1 0 auto;
-  min-width: min(var(--kinds-room), (100% - var(--kinds-room)) * 99999);
-  max-width: var(--kinds-room);
-  margin-inline-end: max(0px, 100% - var(--kinds-room));
   padding: 0 3px;
   border-radius: var(--radius-s);
   font-size: 12px;
-  gap: var(--size-2-2);
   height: var(--ai-chat-touch-height, 26px);
   background-color: transparent;
   box-shadow: none;
   color: var(--text-muted);
 }
 
+.ai-chat__kind-icon {
+  display: none;
+}
+
+/* Over the corner of the button, which stays as wide as it is without one. */
 .ai-chat__kind-mark:not(:empty) {
+  position: absolute;
+  top: -6px;
+  inset-inline-end: 0;
   padding-inline: 3px;
   border-radius: var(--radius-s);
   background: var(--background-modifier-border);
   color: var(--text-normal);
+  font-size: 10px;
   font-weight: var(--font-semibold);
+  line-height: 12px;
 }
 
 .ai-chat__kinds > button:hover {
@@ -13023,6 +13012,40 @@ body.is-mobile .ai-chat__list {
   box-shadow: var(--shadow-s);
   color: var(--text-normal);
   font-weight: var(--font-semibold);
+}
+
+/* One under another, lined up with "New chat" above. From here up all four fit in one row in either language (254px). */
+@container (max-width: 260px) {
+  .ai-chat__kinds {
+    flex-direction: column;
+    flex-wrap: nowrap;
+    padding: 0;
+    background-color: transparent;
+  }
+
+  .ai-chat__kinds > button {
+    flex: none;
+    justify-content: flex-start;
+    gap: var(--size-4-2);
+    padding: 0 var(--size-4-2);
+  }
+
+  .ai-chat__kinds > button[aria-pressed="true"] {
+    background-color: var(--background-modifier-hover);
+    box-shadow: none;
+  }
+
+  .ai-chat__kind-icon {
+    display: inline-flex;
+    order: -1;
+  }
+
+  .ai-chat__kind-mark:not(:empty) {
+    position: static;
+    margin-inline-start: auto;
+    font-size: inherit;
+    line-height: inherit;
+  }
 }
 
 .ai-chat__list-search {
