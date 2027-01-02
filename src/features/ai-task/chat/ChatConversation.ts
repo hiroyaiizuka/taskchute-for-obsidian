@@ -621,9 +621,18 @@ export class ChatConversation {
     }
   }
 
+  /** The permission this chat was in before Obsidian ended, when nothing was said in it. */
+  startsIn?: ChatChoice
+
+  /** It starts in this one, and hands nothing over in another. */
+  startIn(mode: ChatChoice): void {
+    this.startsIn = this.promisedMode = mode
+    this.wantedSettings = { ...this.wantedSettings, mode: mode.value }
+  }
+
   /** Why what was written under the promised permission waits: the agent is not in it. */
   get brokenPromise(): string | undefined {
-    const promised = this.promisedMode
+    const promised = this.promisedMode ?? this.startsIn
     if (!promised || this.changingMode || this.modeUnconfirmed) return undefined
     const { modeNow } = this
     // Empty: the chat showed that the permission is not known.
@@ -1470,7 +1479,7 @@ export class ChatConversation {
     }
     if (option?.category === 'mode') {
       this.modeSelection++
-      this.promisedMode = undefined
+      this.promisedMode = this.startsIn = undefined
       delete this.turn.approvedMode
       this.modeForTask = undefined
       this.manualRefusal = value === 'plan' && this.notifiedPlan() ? 'checking' : undefined
@@ -2290,7 +2299,7 @@ export class ChatConversation {
         if (draft === this.continuation) this.continuation = undefined
         this.holdQueue()
       }
-      this.promisedMode = undefined
+      this.promisedMode = this.startsIn = undefined
       // Preparing attachments or instructions can yield to another permission choice.
       if (this.changingMode || this.modeUnconfirmed || this.turn.isHeld) {
         if (this.unsent === draft) this.deferShown(draft, this.modeUnconfirmed || !!this.turn.isHeld)

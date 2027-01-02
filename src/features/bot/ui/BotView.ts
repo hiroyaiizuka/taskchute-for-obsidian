@@ -31,6 +31,7 @@ import { replyOnlyHost, replyOnlyHosts } from '@/features/ai-task/acp/replyOnlyH
 import { agentLabel } from '@/features/ai-task/chat/chatWording'
 import type { AiTaskHost } from '@/features/ai-task/types'
 import { chatsToShow } from '@/features/ai-task/chat/chatsToShow'
+import { OpenChatTabs } from '@/features/ai-task/chat/openChatTabs'
 import type { BotPlugin, BotService } from '../BotService'
 import { BotNameTakenError } from '../BotStore'
 import { TopGoals, findTarget, projectsOf } from '../botScope'
@@ -577,7 +578,7 @@ export class BotView extends ItemView {
       cancelText: t('common.cancel', 'Cancel'),
       destructive: true,
     })
-    if (confirmed) this.save(this.service.store.remove(bot))
+    if (confirmed) this.save(this.service.store.remove(bot).then(() => void new OpenChatTabs(this.app, bot.id).forgetUnsaid()))
   }
 
   private save(saving: Promise<unknown>): void {
