@@ -7,8 +7,9 @@
  * let one of those answers come.
  */
 import type { StopStyle } from './fakeShells'
+import { selectChatKindFor, visitChatRow } from './selectChatKind'
 import type { Pane, World } from './chatTabsWorld'
-import { chooseFirst, closeMenu, itemsOfMenu, resized } from './fakeObsidian'
+import { closeMenu, itemsOfMenu, resized } from './fakeObsidian'
 
 /** What was pressed to be on screen: a tab's id, or one that is made for it. */
 export type Wanted = { tab: string } | { madeBy: 'new' | 'terminal' } | null
@@ -30,7 +31,7 @@ export interface Done {
 type Act = (world: World, pane: Pane) => Done | null
 
 /** What needs no pane. */
-const WITHOUT_PANE: ReadonlySet<string> = new Set(['open', 'middle', 'reload', 'off', 'on', 'wait', 'reply', 'agent ends', 'program ends', 'shell ends', 'disk', 'disk:last', 'disk:no', 'yes', 'no'])
+const WITHOUT_PANE: ReadonlySet<string> = new Set(['open', 'middle', 'reload', 'off', 'on', 'wait', 'reply', 'agent ends', 'program ends', 'shell ends', 'files', 'disk', 'disk:last', 'disk:no', 'yes', 'no'])
 
 const nothing: Done = {}
 let words = 0
@@ -53,7 +54,8 @@ const pickInMenu = (world: World, opener: HTMLElement | undefined, title: string
 const openRow = (selector: string, wanted: (row: HTMLElement) => Wanted): Act => (world, pane) => {
   if (pane.isMiddle) return null
   if (world.isNarrow && pane.shown !== 'list') pane.find('.ai-chat__back')?.click()
-  const row = pane.find(`${selector}:not(.is-hidden)`)
+  const rows = Array.from(pane.el.querySelectorAll<HTMLElement>(selector))
+  const row = rows.find(each => !each.closest('.ai-chat__list .is-hidden')) ?? rows.find(visitChatRow)
   if (!row) return world.isNarrow ? { wanted: { tab: 'list' } } : null
   return press(row.querySelector<HTMLElement>('.ai-chat__row-self') ?? undefined, { wanted: wanted(row) })
 }
@@ -69,6 +71,13 @@ const answer = (button: string): Act => (world) => press(Array.from(world.confir
 const pressCard = ({ input, el }: Pane, title: string, done: Done): Done | null =>
   press(input && Array.from(el.querySelectorAll<HTMLElement>('.ai-chat__card button')).find(({ textContent }) => textContent === title), done)
 
+const pressNowAnd = (next: string): Act => (_world, pane) => {
+  const now = pane.input && pane.find('.ai-chat__queued-send')
+  const other = now?.parentElement?.querySelector<HTMLElement>(next)
+  now?.click()
+  return press(other ?? undefined, nothing)
+}
+
 const answerWait = (pick: 'first' | 'last', works: boolean): Act => ({ waits }) => {
   const wait = pick === 'first' ? waits.shift() : waits.pop()
   wait?.answer(works)
@@ -77,7 +86,14 @@ const answerWait = (pick: 'first' | 'last', works: boolean): Act => ({ waits }) 
 
 const newTerminal = (stop: StopStyle, bracketed = true, startMs = 40): Act => (world, pane) => {
   world.broker.nextStyle = { stop, bracketed, startMs }
-  return pickInMenu(world, pane.find('.ai-chat__new'), 'New terminal', { wanted: { madeBy: 'terminal' } })
+  const before = world.broker.shells.length
+  const done = pickInMenu(world, pane.find('.ai-chat__new'), 'New terminal', { wanted: { madeBy: 'terminal' } })
+  if (done && pane.isMiddle && world.manager) {
+    const started = world.broker.shells.slice(before)
+    if (started.length !== 1) throw new Error(`Bot + started ${started.length} shells`)
+    world.botTerminals.add(started[0].id)
+  }
+  return done
 }
 
 const tab = (at: number): Act => (_world, pane) => {
@@ -95,17 +111,33 @@ export const ACTIONS = {
   list: (_world, pane) => press(pane.find('.ai-chat__back'), { wanted: { tab: 'list' } }),
   'row:a': openRow('[data-session="past-a"]', () => ({ tab: 'claude:past-a' })),
   'row:b': openRow('[data-session="past-b"]', () => ({ tab: 'claude:past-b' })),
+  'row:bot': openRow('[data-session="past-bot"]', () => ({ tab: 'claude:past-bot' })),
   'row:live': openRow('[data-run]', (row) => ({ tab: row.dataset['run'] ?? '' })),
   'row:far': openRow('[data-elsewhere]', () => ({ tab: 'far' })),
-  'row:close': (_world, pane) => press(pane.find('[data-run] [aria-label="Stop and close"]'), { closed: pane.find('[data-run]')?.dataset['run'] }),
+  'row:close': (_world, pane) => {
+    const close = pane.find('[data-run] [aria-label="Stop and close"]')
+    selectChatKindFor(close)
+    return press(close, { closed: close?.closest<HTMLElement>('[data-run]')?.dataset.run })
+  },
   // What can be opened anew.
-  new: (world, pane) =>
-    pane.isMiddle
-      ? press(pane.find('.ai-chat__tab-row > [aria-label="New chat"]'), { wanted: { madeBy: 'new' } })
-      : pickInMenu(world, pane.find('.ai-chat__new'), 'Claude', { wanted: { madeBy: 'new' } }),
-  // In the middle, the AI of a chat that nothing was sent in is changed.
-  'new:codex': (world, pane) => pickInMenu(world, pane.find(pane.isMiddle ? '.ai-chat__picker[aria-haspopup]' : '.ai-chat__new'), 'Codex', { wanted: { madeBy: 'new' } }),
-  'new:course': (world, pane) => pickInMenu(world, pane.find('.ai-chat__list-heading button'), 'Course', { wanted: { madeBy: 'new' } }),
+  new: (world, pane) => pickInMenu(world, pane.find('.ai-chat__new'), 'Claude', { wanted: { madeBy: 'new' } }),
+  'new:codex': (world, pane) => {
+    if (!pane.isMiddle) return pickInMenu(world, pane.find('.ai-chat__new'), 'Codex', { wanted: { madeBy: 'new' } })
+    const opener = pane.find('.ai-chat-model-picker__trigger')
+    if (!opener) return null
+    opener.click()
+    const dialog = opener.ownerDocument.querySelector('.ai-chat-model-picker')
+    const host = dialog?.querySelector<HTMLButtonElement>('[data-host="codex"]')
+    if (!host) return null
+    const wanted: Wanted = host.getAttribute('aria-pressed') === 'true' ? { tab: pane.shown } : { madeBy: 'new' }
+    host.click()
+    return press(dialog?.querySelector<HTMLButtonElement>('.mod-cta') ?? undefined, { wanted })
+  },
+  'new:course': (world, pane) => {
+    const add = pane.find('.ai-chat__list-heading button')
+    selectChatKindFor(add)
+    return pickInMenu(world, add, 'Course', { wanted: { madeBy: 'new' } })
+  },
   bot: (_world, pane) => (pane.isMiddle ? null : (pane.openBot(), { wanted: { madeBy: 'new' } })),
   term: newTerminal('quick'),
   'term:lingers': newTerminal('lingers'),
@@ -113,8 +145,16 @@ export const ACTIONS = {
   'term:plain': newTerminal('quick', false),
   'term:slow': newTerminal('quick', true, 1200),
   // The past chats with the Bot, in the middle.
-  past: (_world, pane) => press(pane.find('.ai-chat__tab-row > [aria-label="Past chats"]'), nothing),
-  'past:first': (_world, pane) => (pane.isMiddle && chooseFirst() ? { wanted: { tab: 'claude:past-bot' } } : null),
+  past: (_world, pane) => {
+    const fold = pane.list.querySelector<HTMLElement>('.bot-view__fold')
+    if (!fold) return null
+    if (fold.getAttribute('aria-expanded') === 'false') fold.click()
+    const history = pane.list.querySelector<HTMLElement>('.bot-view__all-chats')
+    if (history?.getAttribute('aria-expanded') === 'false') history.click()
+    return nothing
+  },
+  'past:first': (_world, pane) =>
+    press(pane.list.querySelector<HTMLElement>('.bot-view__chat[title="past-bot"], .bot-view__history-chat[title="past-bot"]') ?? undefined, { wanted: { tab: 'claude:past-bot' } }),
   // The tabs.
   'tab:0': tab(0),
   'tab:1': tab(1),
@@ -122,11 +162,11 @@ export const ACTIONS = {
   'x:0': closeTab(0),
   'x:1': closeTab(1),
   'x:2': closeTab(2),
-  yes: answer('Stop and close'),
+  yes: (world, pane) => answer('Stop and close')(world, pane) ?? answer('Close')(world, pane),
   no: answer('Cancel'),
   // In a chat.
   write: (_world, { input }) => {
-    if (!input) return null
+    if (!input || input.readOnly) return null
     words += 1
     const wrote = `word${words}.`
     input.value += wrote
@@ -138,6 +178,13 @@ export const ACTIONS = {
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
     return { sent: true }
   },
+  // What was left of a chat can only be read until its AI is started again.
+  resume: (_world, { el }) => press(Array.from(el.querySelectorAll('button')).find(({ textContent }) => textContent === 'Resume conversation'), nothing),
+  // The first of those that wait, in the middle of a reply.
+  now: (_world, pane) => press(pane.input && pane.find('.ai-chat__queued-send'), nothing),
+  // Another button of it is pressed before the row is drawn again.
+  'now:twice': pressNowAnd('.ai-chat__queued-send'),
+  'now:edit': pressNowAnd('[aria-label="Edit"]'),
   put: (_world, pane) => {
     const button = pane.input && pane.find('.ai-chat__to-terminal')
     return press(button, { wanted: { madeBy: 'terminal' }, command: button?.parentElement?.querySelector('code')?.textContent?.trim() })
@@ -172,6 +219,8 @@ export const ACTIONS = {
     shell?.end()
     return shell ? nothing : null
   },
+  // From now on, the past chats are there without their AI.
+  files: (world) => (world.canRead ? null : ((world.canRead = true), nothing)),
   disk: answerWait('first', true),
   'disk:last': answerWait('last', true),
   'disk:no': answerWait('first', false),

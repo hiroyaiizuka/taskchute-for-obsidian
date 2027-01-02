@@ -17,9 +17,9 @@ const weekly = (poolId: string, label: string, usedPercent: number): QuotaPool =
 })
 
 async function talk(page: Page): Promise<void> {
-  await botView(page).getByRole("button", { name: "Talk" }).click()
-  await page.locator(".ai-chat textarea").fill("Hello")
-  await page.locator(".ai-chat textarea").press("Enter")
+  const input = botView(page).locator(".ai-chat__input")
+  await input.fill("Hello")
+  await input.press("Enter")
 }
 
 test("little left is told over the message box and beside the Bot, with the AI's logo", async ({ obsidian, home }, testInfo) => {
@@ -40,8 +40,6 @@ test("little left is told over the message box and beside the Bot, with the AI's
   await expect(overBox).toContainText("12% left · resets")
   await expect(overBox.locator('[data-ai-icon="claude"] svg')).toBeVisible()
   await expect(besideBot).toBeHidden()
-  // The runs of the day are few.
-  await expect(botView(page).locator(".bot-runs-today")).toHaveCount(0)
   await page.screenshot({ path: testInfo.outputPath("low.png") })
 })
 
@@ -54,6 +52,7 @@ test("with nothing left, a job at its time is left out and says why", async ({ o
   await expect(page.locator(".ai-chat__quota")).toContainText("0% left")
 
   await makePatrolDue(page)
+  await botView(page).locator('[data-section="runs"] .bot-section__fold').click()
   await expect(botView(page).locator(".bot-run")).toContainText("Did not run, nothing was left of the AI’s plan")
   await page.screenshot({ path: testInfo.outputPath("used-up.png") })
   expect(agent.messages()).toHaveLength(1)

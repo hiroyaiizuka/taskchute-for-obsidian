@@ -21,6 +21,7 @@ const item = (over: Partial<BotItem>): BotItem => ({
   answer: 'This week',
   answeredAt: '2026-12-20T00:00:00Z',
   answeredVia: 'ui',
+  exchanges: [],
   reason: '',
   changedAt: Date.parse('2026-12-20T00:00:00Z'),
   ...over,

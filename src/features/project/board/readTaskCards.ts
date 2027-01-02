@@ -1,10 +1,11 @@
+import { runBelongs, linkedRun } from '@/services/observedRename'
 import { TFile, type App } from 'obsidian'
 import type { TaskChutePluginLike } from '@/types'
 import { formatDate } from '@/utils/date'
 import { readProjectTasks } from '@/features/goal/GoalTreeData'
 import type { TreeTaskInput } from '@/features/goal/GoalTreeModel'
 import { TASK_STATUS_KEY } from '@/features/goal/taskDate'
-import { RunningTasksService, type RunningTaskRecord } from '@/features/core/services/RunningTasksService'
+import { RunningTasksService, timerOwner, type RunningTaskRecord } from '@/features/core/services/RunningTasksService'
 import type { ExecutionLogService, LoggedRun } from '@/features/log/services/ExecutionLogService'
 import { readSyncedDays } from './readSyncedDays'
 import { readRunComments } from './TaskRunComments'
@@ -29,6 +30,7 @@ export async function readTaskCards(
   const runs = await logs.loggedRuns()
   const timers = new Map<string, RunningTaskRecord>()
   for (const record of await new RunningTasksService(plugin).loadAll()) {
+    if (await timerOwner(plugin, record) !== 'own') continue
     const known = timers.get(record.taskPath)
     if (!known || record.startTime < known.startTime) timers.set(record.taskPath, record)
   }
@@ -107,6 +109,7 @@ export function readTaskCardFacts(
     handStatus: status === 'todo' || status === 'in-progress' || status === 'done' ? status : null,
     reopenedAt: text(REOPENED_AT_KEY),
     runningSince,
-    runs: runs.get(task.path) ?? [],
+    runs: runs.get(task.path)?.filter(run => runBelongs(app, task.path, run.taskId) ||
+      (!run.taskId && linkedRun(app, task.path, run.date, run.instanceId))) ?? [],
   }
 }

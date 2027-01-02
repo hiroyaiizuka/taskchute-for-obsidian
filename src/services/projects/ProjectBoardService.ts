@@ -2,6 +2,7 @@ import { isProjectInstructionsFrontmatter } from '@/features/project/instruction
 import { normalizePath, TFile } from 'obsidian'
 
 import type { TaskChutePluginLike } from '@/types'
+import type { PathService } from '../PathService'
 import {
   ProjectBoardItem,
   ProjectBoardStatus,
@@ -109,6 +110,9 @@ export class ProjectBoardService {
     /** A template to use instead of the configured one (a project made with AI). */
     templatePath?: string | null
   }): Promise<ProjectBoardItem> {
+    if (!this.plugin.pathManager.getChosenProjectFolderPath?.() && this.plugin.pathManager.resolveGroupFolderPath) {
+      await this.plugin.pathManager.resolveGroupFolderPath('project')
+    }
     const folder = this.getProjectFolderOrThrow()
     await this.plugin.pathManager.ensureFolderExists(folder)
 
@@ -160,6 +164,10 @@ export class ProjectBoardService {
     }
 
     const file = await this.plugin.app.vault.create(filePath, initialContent)
+    const paths: Partial<PathService> = this.plugin.pathManager
+    if (!paths.getChosenProjectFolderPath?.() && paths.peekGroupFolderPath?.('project') === null) {
+      await paths.verifyGroupFolderPath?.('project')
+    }
 
     await this.plugin.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
       delete frontmatter.title

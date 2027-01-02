@@ -5,6 +5,8 @@
  * No runtime dependencies; safe to import from tests and every layer.
  */
 
+import type { ChatDraft } from './chat/ChatConversation'
+import type { ChatAttachment } from './chat/ChatTranscript'
 import type { ChatOrigin } from './chat/ChatThreadStore'
 
 /**
@@ -91,6 +93,8 @@ export interface AiResultEvent {
 export interface AiUserTextEvent {
   kind: 'user-text'
   text: string
+  /** The task's own request, which the person did not write. */
+  request?: boolean
 }
 
 /** A line written to the child process stderr */
@@ -195,6 +199,8 @@ export interface AiRunRecord {
    * row still leads to them, and goes with the last of them.
    */
   viewClosed?: boolean
+  /** Chats of a task only: ■ was pressed before the AI got the task's own request, which waits to be chosen. */
+  requestHeld?: boolean
   host: AiRunHost
   status: AiRunStatus
   /** Execution mode of the child process (see AiRunMode) */
@@ -235,6 +241,8 @@ export interface AiRunRecord {
    * this identifies the live PTY wrapper rather than an AI provider thread.
    */
   terminalSessionId?: string
+  /** Bot whose + opened this shell, also visible in the sidebar. */
+  terminalBotId?: string
   /**
    * Vault path of the persisted run log note. A conversation's notes are in
    * `turns.lastNote`: a release before LEV-562 would add follow-ups to the
@@ -243,6 +251,10 @@ export interface AiRunRecord {
   logNotePath?: string
   /** Bounded event buffer (head + tail with omission marker) */
   events: AiStreamEvent[]
+  /** Chats only: what was sent, but its agent never got before AI went away. */
+  undelivered?: ChatDraft
+  /** Chats only: the messages that wait in it, each by itself. Written as soon as that changes: Obsidian may end without a word. */
+  waiting?: readonly Waiting[]
   /** Number of events dropped from the middle of the buffer */
   omittedEventCount?: number
   /** Child process exit code (null when terminated by signal) */
@@ -308,4 +320,76 @@ export interface AiTerminalNotice {
    * the user did not just do anything with.
    */
   quiet?: boolean
+}
+
+// What is left of a chat when it is closed: on this device only, never part of a run or a shared chat.
+export interface Owner {
+  runId: string
+  tabId: string
+  taskId?: string
+  surface: 'right' | 'bot'
+  host: string
+  project?: string
+  bot?: string
+  taskPath?: string
+  sessionId?: string
+}
+
+export interface Row {
+  /** Only set on a device-local task row when its source is known. */
+  taskPrompt?: boolean
+  hasImage?: boolean
+  /** What else was attached: where it is, not what is in it. */
+  notes?: readonly Extract<ChatAttachment, { kind: 'note' }>[]
+  id: string
+  attempt: number
+  text: string
+  evidence: 'queued' | 'authRefused' | 'notDelivered' | 'unknown'
+  intent: 'stopped' | 'closed' | 'cancelled' | 'unverified'
+  /** Only without a number: it may have reached the AI in the chat it was written in. */
+  unconfirmed?: true
+  /** Only without a number: it was left by ■. */
+  stopped?: true
+}
+
+/** `shown`: a line of the chat says it already. */
+export type Waiting = Row & { shown?: true }
+
+/** What becomes of a chat's words when Obsidian ends before the copy that they belong in was written. */
+export interface KeptCopy {
+  runId: string
+  copy: Recovery | BeforeFirst
+}
+
+/** A rename that the copies of these runs could not be written with yet. */
+export interface CopyRename {
+  from: string
+  to: string
+  runIds: readonly string[]
+}
+
+export interface Recovery {
+  /** Issued copies only. Never infer these from a later history listing. */
+  place?: { folder: string; cwd: string }
+  /** Its AI took no message of the chat, so it may have no conversation of that number. */
+  blank?: true
+  draftHadAttachments?: boolean
+  owner: Owner
+  revision: number
+  rows: readonly Row[]
+  draft?: string
+}
+
+/** What waited in a chat that had no conversation of its AI yet. That it is saved does not allow it to be sent. */
+export interface BeforeFirst {
+  owner: Owner
+  botId?: string
+  botCreatedAt?: string
+  unissued?: true
+  draft?: string
+  targetRun?: string
+  /** The folder it was to work in, unless that is the vault. */
+  cwd?: string
+  revision: number
+  rows: readonly (Row & { hasImage: boolean })[]
 }

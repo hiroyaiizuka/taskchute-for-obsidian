@@ -28,8 +28,9 @@ const flushPromises = () => new Promise<void>((resolve) => setTimeout(resolve, 0
 
 describe('ScheduledTimeModal', () => {
   const createHost = () => {
-    const file = new TFile()
+    const file = Object.assign(new TFile(), { path: 'Tasks/sample.md' })
     return {
+      file,
       tv: (_key: string, fallback: string, vars?: Record<string, string | number>) => {
         if (vars && vars.time) {
           return fallback.replace('{time}', String(vars.time))
@@ -52,8 +53,9 @@ describe('ScheduledTimeModal', () => {
     }
   }
 
-  const createInstance = (): TaskInstance => ({
+  const createInstance = (file: TFile): TaskInstance => ({
     task: {
+      file,
       path: 'Tasks/sample.md',
       frontmatter: {},
       name: 'sample',
@@ -69,7 +71,7 @@ describe('ScheduledTimeModal', () => {
 
   test('initializes input with scheduled time and saves new value', async () => {
     const host = createHost()
-    const instance = createInstance()
+    const instance = createInstance(host.file)
     const modal = new ScheduledTimeModal({ host, instance })
 
     modal.open()
@@ -94,7 +96,7 @@ describe('ScheduledTimeModal', () => {
     const host = createHost()
     const onScheduledTimeSaved = jest.fn().mockResolvedValue(undefined)
     Object.assign(host, { onScheduledTimeSaved })
-    const instance = createInstance()
+    const instance = createInstance(host.file)
     const modal = new ScheduledTimeModal({ host, instance })
 
     modal.open()
@@ -116,7 +118,7 @@ describe('ScheduledTimeModal', () => {
     const saveScheduledTime = jest.fn().mockResolvedValue(true)
     const onScheduledTimeSaved = jest.fn().mockResolvedValue(undefined)
     Object.assign(host, { saveScheduledTime, onScheduledTimeSaved })
-    const instance = createInstance()
+    const instance = createInstance(host.file)
     const modal = new ScheduledTimeModal({ host, instance })
 
     modal.open()
@@ -142,7 +144,7 @@ describe('ScheduledTimeModal', () => {
 
   test('clearing value removes scheduled time', async () => {
     const host = createHost()
-    const instance = createInstance()
+    const instance = createInstance(host.file)
     const modal = new ScheduledTimeModal({ host, instance })
 
     modal.open()
@@ -161,7 +163,7 @@ describe('ScheduledTimeModal', () => {
     host.app.vault.getAbstractFileByPath = jest.fn(
       () => null,
     ) as unknown as typeof host.app.vault.getAbstractFileByPath
-    const instance = createInstance()
+    const instance = createInstance(host.file)
     const modal = new ScheduledTimeModal({ host, instance })
 
     modal.open()

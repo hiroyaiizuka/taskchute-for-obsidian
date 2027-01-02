@@ -631,6 +631,14 @@ export function hasLegacyRetainedAiTaskManager(app: object): boolean {
   return [runtimeWindow(), legacyFocusedRuntimeWindow()].some((win) => isLegacySlot(win?.[AI_TASK_RUNTIME_SLOT_KEY], app))
 }
 
+export function releaseAfterConfigSaveTimeout(app: object): void {
+  for (const win of [runtimeWindow(), legacyFocusedRuntimeWindow()]) {
+    const slot = win?.[AI_TASK_RUNTIME_SLOT_KEY]
+    if (win && slot?.app === app && !speaksCurrentBrokerProtocol(slot.manager)) retireLegacySlot(win, slot)
+  }
+  restartLegacyReleaseTimer(app)
+}
+
 /** Give a retained runtime this bundle cannot adopt its full grace again, counted from now. */
 export function restartLegacyReleaseTimer(app: object): void {
   for (const win of [runtimeWindow(), legacyFocusedRuntimeWindow()]) {

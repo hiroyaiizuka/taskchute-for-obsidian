@@ -68,9 +68,11 @@ for (const { width, height, layout, shown } of [
   { width: 440, height: 900, layout: "", shown: false },
   { width: 600, height: 900, layout: "", shown: false },
   { width: 760, height: 900, layout: "", shown: true },
+  { width: 800, height: 900, layout: "", shown: true },
   { width: 840, height: 504, layout: "is-phone", shown: true },
   { width: 840, height: 900, layout: "is-tablet", shown: true },
   { width: 899, height: 900, layout: "", shown: true },
+  { width: 900, height: 900, layout: "", shown: true },
   { width: 1100, height: 900, layout: "", shown: true },
 ]) {
   const where = `on a touch screen with a ${width}px list${layout && ` (${layout})`}`
@@ -109,10 +111,13 @@ for (const { width, height, layout, shown } of [
           (window.app.workspace as unknown as { getActiveFile(): { path: string } | null }).getActiveFile()?.path ?? null,
       )
 
-    // Wider than 900px the unseen "Set project" can still be tapped here.
+    await expect(row.locator(".taskchute-project-name")).toBeVisible({ visible: width >= 800 })
+
+    // The invisible "Set project" can sit well to the left of the clock.
     if (width <= 900) {
       const before = await activeFile()
-      const spot = await taskRow(page, unassigned).evaluate((el) => {
+      const empty = taskRow(page, unassigned)
+      const spot = await empty.evaluate((el) => {
         const rect = (sel: string) => el.querySelector(sel)!.getBoundingClientRect()
         const name = rect(".task-name")
         const time = rect(".task-time-range")
@@ -120,10 +125,25 @@ for (const { width, height, layout, shown } of [
         return { x: end - 40, y: name.top + name.height / 2, blank: end - 40 > name.right }
       })
       expect(spot.blank).toBe(true)
-      await tap(spot)
-      await page.waitForTimeout(500)
-      await expect(page.locator(".modal, .menu, .taskchute-project-picker")).toHaveCount(0)
-      expect(await activeFile()).toBe(before)
+      const points: Array<{ x: number; y: number }> = [spot]
+      const offer = empty.locator(".taskchute-project-placeholder")
+      if (width >= 800) {
+        await expect(offer).toHaveCSS("opacity", "0")
+        // Measure the space reserved for the hidden offer.
+        const center = await offer.evaluate((el) => {
+          const box = el.getBoundingClientRect()
+          if (!box.width || !box.height) throw new Error("Expected space for Set project")
+          return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+        })
+        points.push(center)
+      }
+      for (const point of points) {
+        await tap(point)
+        await page.waitForTimeout(500)
+        await expect(offer).toBeHidden()
+        await expect(page.locator(".modal, .menu, .taskchute-project-picker")).toHaveCount(0)
+        expect(await activeFile()).toBe(before)
+      }
     }
     if (!shown) return
 

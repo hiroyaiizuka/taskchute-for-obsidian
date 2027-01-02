@@ -1,3 +1,4 @@
+import { notifyNoteChanged, requireTaskNote } from '@/services/taskNoteIdentity'
 import { Notice, TFile, type App } from 'obsidian'
 import { t } from '@/i18n'
 import type { TaskChuteSettings, TaskInstance } from '@/types'
@@ -59,7 +60,7 @@ export class TaskGoalController {
           : null,
       onSubmit: async (goalPath) => {
         const goal = goalPath ? this.app.vault.getAbstractFileByPath(goalPath) : null
-        await this.link(file, goal instanceof TFile ? goal : null)
+        await this.link(inst, file, goal instanceof TFile ? goal : null)
       },
       onCreate: async (name) => {
         let goal: TFile
@@ -76,17 +77,18 @@ export class TaskGoalController {
           return
         }
         new Notice(t('goals.notices.created', 'Created the goal "{name}".', { name: goalName(goal.basename) }), 2000)
-        await this.link(file, goal)
+        await this.link(inst, file, goal)
       },
     }).open()
   }
 
-  private async link(file: TFile, goal: TFile | null): Promise<void> {
+  private async link(inst: TaskInstance, file: TFile, goal: TFile | null): Promise<void> {
     try {
       const indexed = waitForIndexed(this.app, file.path)
-      await setNoteGoal(this.app, file, goal)
+      await setNoteGoal(this.app, file, goal, fields => requireTaskNote(this.app, inst.task, fields, inst, file))
       await indexed
     } catch (error) {
+      if (notifyNoteChanged(error)) return
       console.error('[Goals] Failed to set the task goal', error)
       new Notice(t('goals.notices.linkFailed', 'Could not change the goal.'))
       return

@@ -4,6 +4,7 @@ import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, TASK_FOLDER, aiRunLogStatuses, aiRuns, enableAiTasks, openTaskChute, rowState, taskRow, todayKey } from "../../helpers/aiTask"
 import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
+import { checkComposer } from "../../helpers/chatComposer"
 import { createNotes } from "../../helpers/vault"
 
 // LEV-508: an AI task is a chat in the right sidebar. Its task runs until the
@@ -28,12 +29,23 @@ async function say(page: Page, text: string): Promise<void> {
 
 const replies = (page: Page) => page.locator(".ai-chat__reply")
 
+test("Send and Stop stay equally inset in the sidebar composer", async ({ obsidian, home }) => {
+  const { page } = obsidian
+  const agent = writeFakeAgent(home!, { turns: [[reply("Ready.")], [reply("Reviewing."), "until-stopped"]] })
+  await startTask(page, agent.cli)
+  await expect(replies(page)).toHaveText("Ready.", { timeout: 20_000 })
+  await page.evaluate(() => {
+    ;(window.app.workspace as unknown as { rightSplit: { setSize(width: number): void } }).rightSplit.setSize(500)
+  })
+  await checkComposer(page.locator(".mod-right-split .ai-chat__chat"), agent)
+})
+
 test("a task's prompt opens a chat that is talked in, stopped, and gone on with", async ({ obsidian, home }) => {
   const { page, vaultDir } = obsidian
   const agent = writeFakeAgent(home!, {
     turns: [
       [{ update: { sessionUpdate: "tool_call", toolCallId: "read", title: "Read notes.md", kind: "read", status: "completed" } }, reply("Here is **a draft**.")],
-      [reply("Working on it."), "until-stopped"],
+      [reply("Working on it."), { update: { sessionUpdate: "tool_call", toolCallId: "next", title: "Read Next.md", kind: "read", status: "in_progress" } }, "until-stopped"],
       [reply("Shortened.")],
     ],
   })
@@ -42,15 +54,23 @@ test("a task's prompt opens a chat that is talked in, stopped, and gone on with"
   await expect(page.locator(".mod-right-split .ai-chat__name")).toHaveText("Draft the page")
   await expect(page.locator(".ai-chat__user-text")).toHaveText("Draft it.")
   await expect(replies(page).locator("strong")).toHaveText("a draft", { timeout: 20_000 })
+  const summary = page.locator(".ai-chat__work > summary")
+  await expect(summary).toHaveText("1 step")
+  await expect(page.locator(".ai-chat__tool-title")).toBeHidden()
+  await summary.click()
+  await expect(page.locator(".ai-chat__tool-title")).toBeVisible()
   await expect(page.locator(".ai-chat__tool-title")).toHaveText("Read notes.md")
 
   // While the AI works, a message waits; after a stop it does not go out by itself.
   await say(page, "Longer")
   await expect(page.locator(".ai-chat__working")).toBeVisible()
+  await expect(page.locator(".ai-chat__work > .ai-chat__working")).toHaveText("Reading Next.md…")
   await say(page, "Shorter")
   await expect(page.locator(".ai-chat__queued-text")).toHaveText("Shorter")
   await page.locator(".ai-chat__send").click()
   await expect(page.locator(".ai-chat__working")).toHaveCount(0)
+  await expect(replies(page).last()).toHaveText("Working on it.")
+  await expect(page.locator(".ai-chat__failure")).toHaveCount(0)
   expect(agent.messages()).toEqual(["Draft it.", "Longer"])
   expect(await rowState(taskRow(page, TASK)), "stopping a reply is not stopping the task").toBe("running")
 
@@ -165,8 +185,10 @@ test("what is being written stays when another AI is chosen for a new chat", asy
   await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-session-history`)
   await page.locator(".ai-chat__list").getByRole("button", { name: "New chat" }).first().click()
   await page.locator(".ai-chat__input").fill("A long question")
-  await page.locator(".ai-chat__pickers button").first().click()
-  await page.locator(".menu .menu-item", { hasText: "Cursor" }).click()
+  await page.locator(".ai-chat-model-picker__trigger").click()
+  const picker = page.getByRole("dialog", { name: "Choose AI model" })
+  await picker.getByRole("button", { name: "Cursor" }).click()
+  await picker.getByRole("button", { name: "Apply" }).click()
   await expect(page.locator(".ai-chat__input")).toHaveAttribute("placeholder", "Message Cursor")
   await expect(page.locator(".ai-chat__input")).toHaveValue("A long question")
 })

@@ -88,6 +88,7 @@ export async function openProjectInstructionsEditor(
   projectFile: TFile,
   options: { projectName?: string; onSaved?: () => void } = {},
 ): Promise<void> {
+  if (await plugin.pathManager.resolveGroupFolderPath?.('task') === null) return
   const app: App = plugin.app
   const store = new ProjectInstructionsStore(app, aiRoomsRoot(plugin.pathManager), projectsFolderOf(plugin.pathManager))
   // Without Pro there is no field, so the AGENTS.md is neither shown nor written.

@@ -38,12 +38,13 @@ Preconditions: no spec runs the real `tco`. One writes files the way it does, on
 - **Not covered yet: a human task started or stopped from outside.** No spec writes its timer or log entry and looks at the row or the log. The closest, `specs/ai-pane/stop-one-row-of-note.spec.ts`, adds an AI task's timer to `running-task.json` and sees it after going to that day.
 - **Not covered yet: the log after `stop-timer`.** The specs check the answer, the timers and, for `stop-run-timer`, the row.
 - **Not covered yet: the rest of the ledger.** No spec sees `waiting`, looks for names that must not be in it, opens the vault twice, or makes the file impossible to write.
-- **Not covered yet: the rest of the requests.** No spec opens a real link through the system, closes a finished tab, names a run to `stop-ai`, or gets `ambiguous` with two AI tasks running.
+- **Not covered yet: the rest of the requests.** No spec opens a real link through the system, closes a finished tab, names a run to `stop-ai`, or gets `ambiguous` with two AI tasks running. None sends one after Obsidian closed on a running AI task. In the code `close-ai-tabs` then leaves the timer on, and a timer of another day does not hold back `start-ai`. With one of today, `start-ai` answers `already_running` with `aiRunning: false`, which is there only when that AI is surely over on this device. A chat still open from an earlier day also makes it answer `already_running`, without `aiRunning`, and is not ended. Unit tests look at the last two.
 - **Not covered yet: one note renamed on the disk.** Only a folder is. The rename of a single note is done in Obsidian.
 
 ## Gotchas
 
 - In the code, the open list does not watch `running-task.json` or `<month>-tasks.json`. An outside start or stop shows only at the next redraw: a task note or the month's state file changes, the day is switched, or the list opens again. The [project screen](./project-screen.md) does watch them.
 - The list redraws about half a second after the last note change, and within 3 seconds while changes keep coming. Poll the row.
+- With files in both `Log` and `Logs` and none chosen yet, a request gets a notice and no answer file. `stop-ai` and `close-ai-tabs` are carried out all the same. Only `tests/features/ai-task/uri/ai-request-folder-names.test.ts` checks this.
 - On macOS a new vault can miss the `TaskChute` folder. Call the helper `reindexVault` before writing notes, as the spec does.
 - Do not open the link through the system in a test. It can reach the Obsidian a person is working in.

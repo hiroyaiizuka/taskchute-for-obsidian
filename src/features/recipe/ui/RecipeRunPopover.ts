@@ -1,8 +1,9 @@
-import { Notice, Platform, setIcon } from 'obsidian'
+import { Notice, Platform, setIcon, type TFile } from 'obsidian'
 import type { RecipeProgressEntry, TaskInstance } from '@/types'
 import {
   Recipe,
   RecipeQualityCheck,
+  type RecipeProgressTarget,
   RecipeService,
   RecipeStep,
   createRecipeProgressKeyForInstance,
@@ -15,6 +16,7 @@ let recipeRunPopoverId = 0
 export interface RecipeRunPopoverHost {
   service: RecipeService
   getDateKey: () => string
+  progressTarget?: (instance: TaskInstance, date: string, recipe: string) => RecipeProgressTarget
   getProgress: (key: string, dateKey: string) => RecipeProgressEntry | undefined
   setProgress: (key: string, progress: RecipeProgressEntry, dateKey: string) => void
   openRecipeEditor: (path: string) => void
@@ -31,10 +33,24 @@ export class RecipeRunPopover {
   private anchor: HTMLElement | null = null
   private popoverId: string | null = null
   private pointerDrag: RecipeReorderPointerDrag | null = null
+  private showing?: { file: TFile; date: string; recipe: string }
 
   constructor(private readonly host: RecipeRunPopoverHost) {}
 
+  unconfirmed(file: TFile | null | undefined, date: string, recipe: string): void {
+    const message = t('recipes.run.unsaved')
+    if (this.showing && this.showing.file === file && this.showing.date === date && this.showing.recipe === recipe) {
+      this.showToken += 1
+      this.pointerDrag?.cancel()
+      this.popover?.empty()
+      this.popover?.createDiv({ cls: 'recipe-run-hold', text: message })
+      this.host.onProgressChanged()
+    }
+    new Notice(message)
+  }
+
   close(restoreAnchorFocus = false): void {
+    this.showing = undefined
     this.showToken += 1
     // Escape can land mid-drag. The ghost lives on `body`, so removing the
     // popover alone would leave it behind with no pointer events coming.
@@ -90,8 +106,21 @@ export class RecipeRunPopover {
     }
     if (token !== this.showToken) return
 
-    const progressKey = createRecipeProgressKeyForInstance(instance, recipe.path)
-    const current = this.host.getProgress(progressKey, dateKey)
+    const target = (): RecipeProgressTarget => this.host.progressTarget?.(instance, dateKey, recipe.path)
+      ?? { key: createRecipeProgressKeyForInstance(instance, recipe.path) }
+    const { key: progressKey, hold, taskRecord, rowRecord } = target()
+    if (!hold && !instance.isDuplicate && instance.task.file) {
+      this.showing = { file: instance.task.file, date: dateKey, recipe: recipe.path }
+    }
+    const current = hold ? undefined : this.host.getProgress(progressKey, dateKey)
+    const canChange = () => {
+      if (token !== this.showToken || hold) return false
+      const next = target()
+      if (!next.hold && next.key === progressKey) return true
+      this.close()
+      new Notice(t(next.hold === 'replaced' ? 'recipes.run.replacementNotSaved' : 'recipes.run.changed'))
+      return false
+    }
     const checked = new Set(current?.checkedStepIds ?? [])
     const completedAtByStepId = { ...(current?.completedAtByStepId ?? {}) }
     let stepsUpdatedAt = current?.stepsUpdatedAt
@@ -174,8 +203,9 @@ export class RecipeRunPopover {
         checkedIds: Set<string>,
         order: string[],
         completedAt: Record<string, string>,
+        parent = popover,
       ) => {
-        const section = popover.createDiv({ cls: `recipe-run-section recipe-run-section--${kind}` })
+        const section = parent.createDiv({ cls: `recipe-run-section recipe-run-section--${kind}` })
         const sectionHeader = section.createDiv({ cls: 'recipe-run-section-header' })
         sectionHeader.createDiv({
           cls: 'recipe-run-section-title',
@@ -183,6 +213,13 @@ export class RecipeRunPopover {
             ? t('recipes.run.stepsLabel', 'Steps')
             : t('recipes.run.qualityChecksLabel', 'Quality checks'),
         })
+        const list = section.createDiv({
+          cls: kind === 'steps' ? 'recipe-run-steps' : 'recipe-run-quality-checks',
+        })
+        if (hold && !taskRecord && !rowRecord) {
+          for (const item of items) list.createDiv({ cls: 'recipe-run-step-text', text: item.text })
+          return
+        }
         sectionHeader.createSpan({
           cls: 'recipe-run-section-summary',
           text: t('recipes.run.progress', '{checked}/{total}', {
@@ -191,11 +228,9 @@ export class RecipeRunPopover {
           }),
         })
 
-        const list = section.createDiv({
-          cls: kind === 'steps' ? 'recipe-run-steps' : 'recipe-run-quality-checks',
-        })
         const displayItems = this.applyStepOrder(items, order)
         const commitReorder = (fromIndex: number, toIndex: number): void => {
+          if (!canChange()) return
           const nextOrder = this.reorderStepOrder(displayItems, fromIndex, toIndex)
           const now = Date.now()
           if (kind === 'steps') {
@@ -236,6 +271,14 @@ export class RecipeRunPopover {
             cls: kind === 'steps' ? 'recipe-run-step' : 'recipe-run-step recipe-run-quality-check',
             attr: { 'data-step-index': String(index), 'data-recipe-list-kind': kind },
           })
+          if (hold) {
+            const label = row.createEl('label', { cls: 'recipe-run-step-check' })
+            const input = label.createEl('input', { attr: { type: 'checkbox' } })
+            input.checked = checkedIds.has(item.id)
+            input.disabled = true
+            label.createSpan({ cls: 'recipe-run-step-text', text: item.text })
+            return
+          }
           pointerDrag.registerRow(row, kind, index)
           const handle = row.createEl('button', {
             cls: 'recipe-step-drag-handle',
@@ -267,6 +310,10 @@ export class RecipeRunPopover {
           checkbox.checked = checkedIds.has(item.id)
           label.createSpan({ cls: 'recipe-run-step-text', text: item.text })
           checkbox.addEventListener('change', () => {
+            if (!canChange()) {
+              checkbox.checked = checkedIds.has(item.id)
+              return
+            }
             const now = Date.now()
             if (kind === 'steps') {
               stepsUpdatedAt = now
@@ -302,10 +349,27 @@ export class RecipeRunPopover {
         })
       }
 
-      if (recipe.steps.length > 0) {
+      if (hold) {
+        popover.createDiv({ cls: 'recipe-run-hold', text: t(`recipes.run.${hold}`) })
+        const showRecord = (label: string, record?: RecipeProgressEntry) => {
+          if (!record) return
+          const group = popover.createDiv({ cls: 'recipe-run-record' })
+          group.createEl('strong', { text: label })
+          if (recipe.steps.length) {
+            renderChecklist('steps', recipe.steps, new Set(record.checkedStepIds), record.stepOrder ?? [], {}, group)
+          }
+          if (recipe.qualityChecks?.length) {
+            renderChecklist('quality', recipe.qualityChecks, new Set(record.checkedQualityCheckIds),
+              record.qualityCheckOrder ?? [], {}, group)
+          }
+        }
+        showRecord(t('recipes.run.taskRecord'), taskRecord)
+        showRecord(t('recipes.run.rowRecord'), rowRecord)
+      }
+      if (!taskRecord && !rowRecord && recipe.steps.length > 0) {
         renderChecklist('steps', recipe.steps, checked, stepOrder, completedAtByStepId)
       }
-      if ((recipe.qualityChecks?.length ?? 0) > 0) {
+      if (!taskRecord && !rowRecord && (recipe.qualityChecks?.length ?? 0) > 0) {
         renderChecklist(
           'quality',
           recipe.qualityChecks,

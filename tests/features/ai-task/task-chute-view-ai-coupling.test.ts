@@ -185,6 +185,7 @@ function createPluginStub(): TaskChutePluginLike {
 interface ExecutionStub {
   startInstance: jest.Mock<Promise<boolean>, [TaskInstance]>
   stopInstance: jest.Mock<Promise<boolean>, [TaskInstance, Date?]>
+  isStopping: jest.Mock<boolean, [TaskInstance]>
 }
 
 interface MutationStub {
@@ -215,6 +216,7 @@ function createView(plugin: TaskChutePluginLike): {
       inst.state = 'running'
       return true
     }),
+    isStopping: jest.fn<boolean, [TaskInstance]>(() => false),
     stopInstance: jest.fn(async (inst: TaskInstance) => {
       if (inst.state !== 'running') return false
       inst.state = 'done'
@@ -1395,6 +1397,7 @@ describe('TaskChuteView stop button coupling', () => {
     const { manager, view, execution, mutation } = setUp()
     stubResetInternals(view)
     const inst = makeRunningInstance()
+    if (action === 'reset') view.taskInstances = [inst]
     const register = async () => {
       manager.getActiveRunForTask.mockReturnValue(makeRecord({ id: 'late' }))
       inst.state = 'done'
@@ -1430,7 +1433,7 @@ describe('TaskChuteView stop button coupling', () => {
     const later = new Date(2026, 11, 22, 9, 30)
 
     function setUpRefusedStop(savedStart: Date | 'none' | 'unreadable') {
-      const { view, execution } = setUp()
+      const { view, execution, manager } = setUp()
       const inst = { ...makeRunningInstance(), startTime: start }
       view.taskInstances = [inst]
       execution.stopInstance.mockResolvedValue(false)
@@ -1439,19 +1442,18 @@ describe('TaskChuteView stop button coupling', () => {
           startTime: savedStart.toISOString(), instanceId: inst.instanceId }]
         : []
       const { runningTasksService } = view
-      jest.spyOn(runningTasksService, 'findByInstanceOrPathStrict').mockImplementation(async () => {
+      const find = jest.spyOn(runningTasksService, 'findByInstanceOrPathStrict').mockImplementation(async () => {
         if (savedStart === 'unreadable') throw new Error('unreadable')
         return records[0]
       })
-      const load = jest.spyOn(runningTasksService, 'loadForDate').mockResolvedValue(records)
       const reload = jest.spyOn(view, 'reloadTasksAndRestore').mockResolvedValue()
-      return { view, inst, load, reload }
+      return { view, inst, execution, manager, find, reload }
     }
 
     test.each([
       ['another view stopped the timer', 'none', 1],
       ['another view started it again', later, 1],
-      ['the timer is still saved', start, 0],
+      ['the timer is still saved', start, 1],
       ['the timer file cannot be read', 'unreadable', 0],
     ] as const)('when %s', async (_, savedStart, reloads) => {
       const { view, inst, reload } = setUpRefusedStop(savedStart)
@@ -1459,12 +1461,27 @@ describe('TaskChuteView stop button coupling', () => {
       expect(reload).toHaveBeenCalledTimes(reloads)
     })
 
+    test('leaves the AI of a timer that goes on at work', async () => {
+      const { view, inst, manager } = setUpRefusedStop(start)
+      manager.getActiveRunForTask.mockReturnValue(makeRecord())
+      await view.stopInstance(inst)
+      expect(manager.stopRun).not.toHaveBeenCalled()
+      expect(manager.requestStopForTask).not.toHaveBeenCalled()
+    })
+
     test('does not reload for a second click while the first stop is finishing', async () => {
-      const { view, inst, load, reload } = setUpRefusedStop('none')
-      load.mockImplementation(async () => {
+      const { view, inst, find, reload } = setUpRefusedStop('none')
+      find.mockImplementation(async () => {
         inst.state = 'done'
-        return []
+        return undefined
       })
+      await view.stopInstance(inst)
+      expect(reload).not.toHaveBeenCalled()
+    })
+
+    test('does not reload for a second click while the first stop is at work', async () => {
+      const { view, inst, execution, reload } = setUpRefusedStop(start)
+      execution.isStopping.mockReturnValue(true)
       await view.stopInstance(inst)
       expect(reload).not.toHaveBeenCalled()
     })
@@ -1682,6 +1699,7 @@ describe('TaskChuteView reset-to-idle coupling', () => {
     manager.getActiveRunForTask.mockReturnValue(makeRecord({ id: 'ai-run-7' }))
     const inst = makeInstance()
     inst.state = 'running'
+    view.taskInstances = [inst]
 
     await asResetCapable(view).resetTaskToIdle(inst)
 
@@ -1695,6 +1713,7 @@ describe('TaskChuteView reset-to-idle coupling', () => {
     manager.getActiveRunForTask.mockReturnValue(makeRecord())
     const inst = makeInstance()
     inst.state = 'done'
+    view.taskInstances = [inst]
 
     await asResetCapable(view).resetTaskToIdle(inst)
 
@@ -2017,6 +2036,7 @@ describe('TaskChuteView stop coupling during the AI start window', () => {
     manager.getActiveRunForTask.mockReturnValue(undefined)
     const inst = makeInstance()
     inst.state = 'running'
+    view.taskInstances = [inst]
 
     await (
       view as unknown as { resetTaskToIdle(inst: TaskInstance): Promise<void> }
@@ -3095,4 +3115,156 @@ describe('stopping a session task at its CLI end (LEV-607)', () => {
     ])
     expect(after.state).toBe('running')
   })
+})
+
+describe('resetting a task across a list reload', () => {
+  function board() {
+    const { view, manager } = setUp()
+    stubResetInternals(view)
+    const human = makeHumanInstance('CEO review')
+    const ai = makeLinkedAiInstance('CEO review')
+    human.state = ai.state = 'done'
+    view.taskInstances = [human, ai]
+    view.restoreRunningTaskState = jest.fn(async () => undefined)
+    jest.spyOn(view.taskReloadCoordinator, 'scheduleBoundaryCheck').mockImplementation(() => undefined)
+
+    function beginReload(rows: TaskInstance[]) {
+      let release!: () => void
+      const gate = new Promise<void>((resolve) => { release = resolve })
+      view.loadTasks = async () => {
+        await gate
+        view.taskInstances = rows
+      }
+      const reload = view.reloadTasksAndRestore()
+      return async () => {
+        release()
+        await reload
+      }
+    }
+
+    return { view, manager, human, ai, beginReload }
+  }
+
+  test('the open settings menu resets both current rows after a reload', async () => {
+    const { view, human, ai, beginReload } = board()
+    view.taskSettingsTooltipController.show(human, document.createElement('button'))
+    const rows = [human, ai].map(row => ({ ...row, task: { ...row.task } }))
+    const finish = beginReload(rows)
+    await finish()
+
+    const item = Array.from(document.querySelectorAll<HTMLElement>('.task-settings-tooltip .tooltip-item'))
+      .find(el => el.textContent?.includes('Reset to not started'))
+    expect(item).toBeDefined()
+    item?.click()
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushPromises()
+
+    expect(view.taskInstances.map(row => row.state)).toEqual(['idle', 'idle'])
+    expect(human.state).toBe('done')
+    expect(view['removeTaskLogForInstanceOnCurrentDate']).toHaveBeenCalledTimes(2)
+  })
+
+  test('reset waits for the new row and includes a hidden linked AI candidate', async () => {
+    const { view, human, ai, beginReload } = board()
+    const current = { ...human }
+    const finish = beginReload([current])
+    const reset = view['resetTaskToIdle'](human)
+    await flushPromises()
+    expect(view.saveRunningTasksState).not.toHaveBeenCalled()
+    view.linkedAiTaskCandidates = [{ ...ai }]
+    await finish()
+    await reset
+    expect([current.state, view.linkedAiTaskCandidates[0].state]).toEqual(['idle', 'idle'])
+    expect([human.state, ai.state]).toEqual(['done', 'done'])
+  })
+
+  test('a running task missing from an empty board is not stopped or reset', async () => {
+    const { view, manager, ai } = board()
+    ai.state = 'running'
+    view.taskInstances = []
+    await view['resetTaskToIdle'](ai)
+    expect(ai.state).toBe('running')
+    expect(view.saveRunningTasksState).not.toHaveBeenCalled()
+    expect(view['removeTaskLogForInstanceOnCurrentDate']).not.toHaveBeenCalled()
+    expect(manager.requestStopForTask).not.toHaveBeenCalled()
+  })
+
+  test.each([
+    'gone', 'duplicate', 'different instance', 'another note at the same path',
+    'different task ID', 'started', 'finished', 'changed in place',
+  ])('reset leaves rows and records alone if the target is %s', async change => {
+    const { view, manager, human, ai, beginReload } = board()
+    if (change === 'finished') human.state = 'running'
+    const row = { ...human, task: { ...human.task } }
+    const rows = change === 'gone' ? [ai] : [row, ai]
+    const finish = beginReload(rows)
+    const reset = view['resetTaskToIdle'](human)
+    if (change === 'duplicate') Object.assign(row, { instanceId: 'copy', isDuplicate: true })
+    if (change === 'different instance') row.instanceId = 'later'
+    if (change === 'another note at the same path') row.task.file = makeTaskFile(human.task.path)
+    if (change === 'different task ID') row.task.taskId = 'replacement'
+    if (change === 'started') row.state = 'running'
+    if (change === 'finished') row.state = 'done'
+    if (change === 'changed in place') human.state = row.state = 'running'
+    const states = [human.state, row.state, ai.state]
+    await finish()
+    await reset
+
+    expect([human.state, row.state, ai.state]).toEqual(states)
+    expect(view.saveRunningTasksState).not.toHaveBeenCalled()
+    expect(view['removeTaskLogForInstanceOnCurrentDate']).not.toHaveBeenCalled()
+    expect(manager.stopRun).not.toHaveBeenCalled()
+  })
+
+  test('a timed-out reset reports failure and never resumes when the reload finishes', async () => {
+    jest.useFakeTimers()
+    try {
+      const { view, human, ai, beginReload } = board()
+      const current = { ...human }
+      const finish = beginReload([current, ai])
+      const reset = view['resetTaskToIdle'](human)
+      await jest.advanceTimersByTimeAsync(5000)
+      await reset
+      expect(noticeMessages()).toEqual(['Failed to reset task'])
+      await finish()
+      expect([human.state, current.state, ai.state]).toEqual(['done', 'done', 'done'])
+      expect(view.saveRunningTasksState).not.toHaveBeenCalled()
+      expect(view['removeTaskLogForInstanceOnCurrentDate']).not.toHaveBeenCalled()
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+})
+
+test('a linked task first given a note ID during timing can still be reset from its open menu', async () => {
+  const { Obsidian, TASKS } = await import('./renamedNoteHarness')
+  const app = new Obsidian()
+  try {
+    const path = `${TASKS}/Write.md`
+    app.vault.note(path, { tags: ['task'], target_date: app.today })
+    app.linkedRoutine('Review', 'tc-review', 'Write')
+    const view = await app.openView()
+    await app.play(path)
+    app.wait(2)
+    await app.stop(path)
+    expect(app.states()).toEqual({ Write: 'done', Review: 'done' })
+    const before = app.row(path)
+    view.taskSettingsTooltipController.show(before, document.createElement('button'))
+    await view.reloadTasksAndRestore()
+    const current = app.row(path)
+    expect(before.task.taskId).toBeUndefined()
+    expect(current.task.taskId).toBeDefined()
+    expect(current).not.toBe(before)
+    const item = Array.from(document.querySelectorAll<HTMLElement>('.task-settings-tooltip .tooltip-item'))
+      .find(el => el.textContent?.includes('Reset to not started'))
+    item?.click()
+    await flushPromises()
+    expect(app.states()).toEqual({ Write: 'idle', Review: 'idle' })
+    expect(app.log()).toEqual([])
+  } finally {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    app.closeViews()
+    jest.useRealTimers()
+    jest.restoreAllMocks()
+  }
 })

@@ -221,3 +221,84 @@ test("a linked human task started again after reset and a reload still starts it
   await expect.poll(() => rowState(ai())).toBe("running")
   await expect.poll(() => aiRuns(page)).toEqual([{ taskPath: pair.aiPath, status: "running" }])
 })
+
+test("reset from an open menu affects both linked rows after a reload", async ({ obsidian, home }) => {
+  const { page } = obsidian
+  await enableAiTasks(page, writeFakeAgent(home!).cli)
+  await showBoard(page, "mixed")
+  const pair = await createLinkedPair(page)
+  await openTaskChute(page)
+  const human = () => taskRow(page, pair.humanPath)
+  const ai = () => taskRow(page, pair.aiPath)
+
+  await human().locator(".play-stop-button").click()
+  await expect.poll(() => rowState(ai())).toBe("running")
+  await human().locator(".play-stop-button").click()
+  await expect.poll(() => rowState(human())).toBe("done")
+  await expect.poll(() => rowState(ai())).toBe("done")
+
+  await human().locator(".settings-task-button").click()
+  await page.evaluate(async () => {
+    const leaf = window.app.workspace.getLeavesOfType("taskchute-view")[0] as {
+      view: { reloadTasksAndRestore(): Promise<void> }
+    }
+    await leaf.view.reloadTasksAndRestore()
+  })
+  await page.locator(".task-settings-tooltip .tooltip-item", { hasText: "Reset to not started" }).click()
+  await expect.poll(() => rowState(human())).toBe("idle")
+  await expect.poll(() => rowState(ai())).toBe("idle")
+})
+
+test("a start pressed during a reload leaves one timer and one execution", async ({ obsidian }) => {
+  const { page, vaultDir } = obsidian
+  const today = await todayKey(page)
+  const timers = path.join(vaultDir, "TaskChute", "Logs", "running-task.json")
+  const phases = ["loading", "restoring", "before render"] as const
+  const paths = []
+  for (const phase of phases) paths.push(await createTask(page, `Write during ${phase}`))
+  await openTaskChute(page)
+
+  for (const [index, phase] of phases.entries()) {
+    const taskPath = paths[index]
+    const row = taskRow(page, taskPath)
+    await expect(row.locator(".play-stop-button")).toBeVisible()
+    // The loader can redraw the row before it restores timers. Press the button on screen.
+    await page.evaluate(async ({ taskPath, when }) => {
+      const leaf = window.app.workspace.getLeavesOfType("taskchute-view")[0] as {
+        view: {
+          loadTasks: (options?: unknown) => Promise<void>
+          restoreRunningTaskState: () => Promise<void>
+          reloadTasksAndRestore(): Promise<void>
+        }
+      }
+      const view = leaf.view
+      const method = when === "loading" ? "loadTasks" : "restoreRunningTaskState"
+      const original = view[method]
+      view[method] = async (options?: unknown) => {
+        view[method] = original
+        const pending = original.call(view, options)
+        if (when === "before render") await pending
+        const button = document.querySelector<HTMLButtonElement>(
+          `.taskchute-view-root .task-item[data-task-path="${taskPath}"] .play-stop-button`,
+        )
+        if (!button) throw new Error("Missing start button")
+        button.click()
+        return pending
+      }
+      try {
+        await view.reloadTasksAndRestore()
+      } finally {
+        view[method] = original
+      }
+    }, { taskPath, when: phase })
+    await expect(page.locator(".notice", { hasText: `Started Write during ${phase}` })).toHaveCount(1)
+    await expect.poll(() => rowState(row)).toBe("running")
+    const saved = await readJsonFile<Array<{ taskPath: string; instanceId: string }>>(timers)
+    expect(saved).toEqual([expect.objectContaining({ taskPath, instanceId: expect.any(String) })])
+    await row.locator(".play-stop-button").click()
+    await expect.poll(() => rowState(row)).toBe("done")
+    await expect.poll(() => readLogEntries(vaultDir, today, taskPath))
+      .toEqual([expect.objectContaining({ instanceId: saved[0].instanceId })])
+    expect(await readJsonFile(timers)).toEqual([])
+  }
+})

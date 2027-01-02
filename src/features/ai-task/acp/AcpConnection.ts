@@ -33,6 +33,7 @@ const METHOD_NOT_FOUND = -32601
 const INTERNAL_ERROR = -32603
 
 interface PendingRequest {
+  prompt: boolean
   resolve(result: unknown): void
   reject(error: Error): void
 }
@@ -88,13 +89,17 @@ export class AcpConnection {
     this.buffer = rest
   }
 
-  /** Aborted, the request fails with the signal's reason and the agent is told. */
-  request<T>(method: string, params: unknown, signal?: AbortSignal): Promise<T> {
+  /** Aborted, the request fails with the signal's reason and the agent is told. `onAnswer` comes before the next line is read. */
+  request<T>(method: string, params: unknown, signal?: AbortSignal, onAnswer?: (answer: T) => void): Promise<T> {
     if (this.closedWith) return Promise.reject(this.closedWith)
     const id = this.nextId
     this.nextId += 1
     return new Promise<T>((resolve, reject) => {
-      this.pending.set(id, { resolve: (result) => resolve(result as T), reject })
+      const answer = (result: unknown): void => {
+        resolve(result as T)
+        onAnswer?.(result as T)
+      }
+      this.pending.set(id, { prompt: method === 'session/prompt', resolve: answer, reject })
       this.send({ id, method, params })
       signal?.addEventListener('abort', () => {
         if (!this.pending.delete(id)) return
@@ -141,6 +146,14 @@ export class AcpConnection {
     const request = this.pending.get(id)
     if (!request) return
     this.pending.delete(id)
+    if (request.prompt) {
+      const error = message['error']
+      if (message['jsonrpc'] !== '2.0' || 'method' in message || ('error' in message) === ('result' in message) ||
+          ('error' in message && (!isRecord(error) || !Number.isInteger(error['code']) || typeof error['message'] !== 'string'))) {
+        request.reject(new Error('Invalid response to session/prompt'))
+        return
+      }
+    }
     if ('error' in message) request.reject(toRequestError(message['error']))
     else request.resolve(message['result'])
   }

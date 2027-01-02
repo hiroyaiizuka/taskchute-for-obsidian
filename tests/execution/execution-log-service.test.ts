@@ -2,6 +2,8 @@ import { TFile, type WorkspaceLeaf } from 'obsidian';
 import { TaskChuteView } from '@/features/core/views/TaskChuteView'
 import { createPluginStub as createVault, seedDeltaFile, seedVaultFile } from './logTestUtils'
 import { ExecutionLogService } from '@/features/log/services/ExecutionLogService';
+import { LogReconciler } from '@/features/log/services/LogReconciler';
+import { AmbiguousFolderError } from '@/services/folderNames';
 import { DEVICE_ID_STORAGE_KEY } from '@/services/DeviceIdentityService';
 import type { TaskInstance, TaskChutePluginLike } from '@/types';
 
@@ -168,6 +170,34 @@ function createInstance(overrides: Partial<TaskInstance> = {}): TaskInstance {
     ...overrides,
   } as TaskInstance;
 }
+
+test('defers reconciliation until a log folder is chosen and then scans only that folder', async () => {
+  const { plugin, adapter } = createPluginStub()
+  let chosen: string | null = null
+  plugin.pathManager.peekGroupFolderPath = kind => kind === 'log' ? chosen : 'TASKS'
+  plugin.pathManager.getLogDataPath = () => {
+    if (!chosen) throw new AmbiguousFolderError('log', ['Log', 'Logs'])
+    return chosen
+  }
+  const reconcile = jest.spyOn(LogReconciler.prototype, 'reconcilePendingDeltas')
+  const warn = jest.spyOn(console, 'warn')
+  try {
+    const service = new ExecutionLogService(plugin)
+    await service.ensureReconciled()
+    expect(reconcile).not.toHaveBeenCalled()
+    expect(adapter.list).not.toHaveBeenCalled()
+
+    chosen = 'Log'
+    await service.ensureReconciled()
+    expect(reconcile).toHaveBeenCalledTimes(1)
+    expect(adapter.list).toHaveBeenCalledWith('Log/inbox')
+    expect(adapter.list.mock.calls.every(([path]) => path.startsWith('Log/'))).toBe(true)
+    expect(warn).not.toHaveBeenCalled()
+  } finally {
+    warn.mockRestore()
+    reconcile.mockRestore()
+  }
+})
 
 describe('ExecutionLogService.saveTaskLog', () => {
   afterEach(() => { jest.useRealTimers() })

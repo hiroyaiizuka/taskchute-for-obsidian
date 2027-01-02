@@ -128,7 +128,7 @@ test.describe("Keep the timer of an AI task when Obsidian closes", () => {
     await page.locator(".ai-chat__open-tab", { hasText: "AI review" }).locator(".ai-chat__open-tab-close").click()
     await expect.poll(states).toEqual(["done", "done"])
     await expect(page.locator(".taskchute-confirm-modal")).toHaveCount(0)
-    await expect(page.locator(".ai-chat__open-tab")).toHaveCount(0)
+    await expect(page.locator(".ai-chat__open-tab"), "only an empty chat is left").toHaveText(["New chat"])
     expect((await completedTaskPaths(obsidian.vaultDir)).sort()).toEqual([aiPath, humanPath].sort())
   })
 })

@@ -4,6 +4,7 @@ import { goalFolderForUi } from '@/features/goal/GoalLinks'
 import { GoalRepository } from '@/features/goal/GoalRepository'
 import { readLinkedGoal, resolveTaskGoal } from '@/features/goal/EffectiveGoal'
 import { listOpenProjects } from '@/features/project/openProjects'
+import { peekTaskFolder } from '@/services/folderNames'
 import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
 import type { TaskChutePluginLike } from '@/types'
 import { listFilesInFolder } from '@/utils/vaultFiles'
@@ -50,7 +51,8 @@ export class TopGoals {
     if (this.parents.has(file.path)) return this.top(file.path)
     const { app, pathManager } = this.plugin
     const frontmatter = app.metadataCache.getFileCache(file)?.frontmatter
-    const goal = file.path.startsWith(`${pathManager.getTaskFolderPath()}/`)
+    const taskFolder = peekTaskFolder(pathManager)
+    const goal = taskFolder !== null && file.path.startsWith(`${taskFolder}/`)
       ? resolveTaskGoal(app, file.path, frontmatter, this.folder)?.goal
       : readLinkedGoal(app, file.path, frontmatter, this.folder)
     return goal ? this.top(goal.path) : null
@@ -75,8 +77,10 @@ export function findTarget(plugin: ScopePlugin, target: string): TFile | null {
   const { app, pathManager } = plugin
   const file = app.vault.getAbstractFileByPath(target)
   if (file instanceof TFile) return file
+  const taskFolder = peekTaskFolder(pathManager)
+  if (taskFolder === null) return null
   return (
-    listFilesInFolder(app, pathManager.getTaskFolderPath(), { markdownOnly: true }).find(
+    listFilesInFolder(app, taskFolder, { markdownOnly: true }).find(
       (task) => extractTaskIdFromFrontmatter(app.metadataCache.getFileCache(task)?.frontmatter) === target,
     ) ?? null
   )

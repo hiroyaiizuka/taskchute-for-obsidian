@@ -1,16 +1,23 @@
-import { ItemView, Menu, Notice, type TFile, type ViewStateResult, type WorkspaceLeaf } from 'obsidian'
+import { ItemView, Menu, Notice, setIcon, type TFile, type ViewStateResult, type WorkspaceLeaf } from 'obsidian'
 import { t } from '@/i18n'
 import { VIEW_TYPE_BOT } from '@/types'
-import type { ChatView, OnlyBot } from '@/features/ai-task/ui/chat/ChatView'
+import { isAiTaskFeatureAvailable, isAiTaskLicensed } from '@/features/ai-task/availability'
+import { mountProjectThreadPanel } from '@/features/coordinator/projectThreadPanel'
+import type { ChatView, OnlyBot, FixedThread } from '@/features/ai-task/ui/chat/ChatView'
 import { chatScreenChanged, type ChatScope } from '@/features/ai-task/chat/chatScreen'
 import { iconButton, textButton } from '@/features/ai-task/ui/chat/chatDom'
 import { openMenuAt } from '@/features/ai-task/ui/chat/chatPicker'
 import { trashIsRecoverable } from '@/features/goal/ui/trashWording'
 import { createTodayTask } from '@/features/project/addProjectTask'
 import { openCreateProject } from '@/features/project/createProjectFromDialog'
+import { confirmAndDeleteProject } from '@/features/project/deleteProject'
 import { projectDisplayName } from '@/features/project/instructions/openProjectInstructionsEditor'
-import { listOpenProjects } from '@/features/project/openProjects'
-import { ProjectView } from '@/features/project/ui/ProjectView'
+import {
+  listOpenProjects,
+  syncPinnedProjectsOnDelete,
+} from '@/features/project/openProjects'
+import { bindProjectMove, onProjectPinsChanged, orderedProjects, projectMenu } from '@/features/project/projectMenuActions'
+import { ProjectView, type ProjectShowOptions } from '@/features/project/ui/ProjectView'
 import { createNameModal } from '@/ui/components/NameModal'
 import { createResizeHandle } from '@/ui/components/resizeHandle'
 import { showUndoNotice } from '@/ui/components/undoNotice'
@@ -29,6 +36,7 @@ import { BotNameTakenError } from '../BotStore'
 import { TopGoals, findTarget, projectsOf } from '../botScope'
 import { targetOf, type Bot, type BotItem, type BotSuggestion } from '../botTypes'
 import { getAiQuotas } from '@/features/ai-task/quota/AiQuotas'
+import { drawBotChats, redrawBotList } from './botChatRows'
 import { BotHome } from './BotHome'
 import { BotMemo } from './BotMemo'
 import { BotOutputs } from './BotOutputs'
@@ -57,10 +65,16 @@ interface BotViewState {
   project?: string
 }
 
+type PrepareProjectConversation = (
+  selection: { path: string; file: TFile; signal: AbortSignal },
+) => Promise<{ containerEl: HTMLElement; dispose(): void }>
+
 /** The Bots (LEV-505): on the left the Bots and the projects, beside them the one chosen: of a Bot the chat with it, and what it does. */
 export class BotView extends ItemView {
   private botId: string | null = null
   private projectPath: string | null = null
+  private projectRow: TFile | null = null
+  private conversation: AbortController | null = null
   private tab: BotTab = 'home'
   private isWide = true
   private query = ''
@@ -72,7 +86,10 @@ export class BotView extends ItemView {
   private memo: BotMemo | null = null
   private outputs: BotOutputs | null = null
   private project: ProjectView | null = null
+  private projectOpenReady: Promise<void> = Promise.resolve()
+  private pendingProjectOptions: ProjectShowOptions | undefined = undefined
   private chat: ChatView | null = null
+  private readonly folded = new Set<string>()
   /** What is beside the chat, or in a drawer over it. */
   private sideEl: HTMLElement | null = null
   private sideButton: HTMLElement | null = null
@@ -89,6 +106,8 @@ export class BotView extends ItemView {
     private readonly service: BotService,
     /** The chat with the Bot of a folder, as a part of this screen. */
     private readonly createChat: (leaf: WorkspaceLeaf, bot: OnlyBot) => ChatView,
+    private readonly prepareProjectConversation?: PrepareProjectConversation,
+    private readonly createThread?: (leaf: WorkspaceLeaf, thread: FixedThread) => ChatView,
   ) {
     super(leaf)
   }
@@ -112,7 +131,10 @@ export class BotView extends ItemView {
   async setState(state: unknown, result: ViewStateResult): Promise<void> {
     const { bot, project } = (state ?? {}) as BotViewState
     if (typeof bot === 'string') this.botId = bot
-    if (typeof project === 'string') this.projectPath = project
+    if (typeof project === 'string' && project !== this.projectPath) {
+      this.projectPath = project
+      this.projectRow = null
+    }
     await super.setState(state, result)
     this.draw()
   }
@@ -143,7 +165,12 @@ export class BotView extends ItemView {
     this.drawTop()
     this.rowsEl = this.listEl.createDiv({ cls: 'bot-view__rows' })
 
-    this.unwatch = this.service.store.onChange(() => this.draw())
+    const unwatchStore = this.service.store.onChange(() => this.draw())
+    const unwatchPins = onProjectPinsChanged(this.app, () => this.drawList())
+    this.unwatch = () => {
+      unwatchStore()
+      unwatchPins()
+    }
     const notesChanged = (): void => {
       window.clearTimeout(this.notesTimer)
       this.notesTimer = window.setTimeout(() => {
@@ -152,6 +179,7 @@ export class BotView extends ItemView {
       }, NOTES_SETTLE_MS)
     }
     this.registerEvent(this.app.metadataCache.on('changed', notesChanged))
+    this.registerEvent(this.app.vault.on('create', notesChanged))
     this.registerEvent(this.app.vault.on('delete', notesChanged))
     this.registerEvent(
       this.app.vault.on('rename', (file, oldPath) => {
@@ -173,6 +201,7 @@ export class BotView extends ItemView {
   async onClose(): Promise<void> {
     window.clearTimeout(this.notesTimer)
     this.unwatch?.()
+    this.projectRow = null
     this.leaveMain()
     this.contentEl.empty()
     await Promise.resolve()
@@ -211,12 +240,47 @@ export class BotView extends ItemView {
   private showBot(id: string): void {
     this.botId = id
     this.projectPath = null
+    this.projectRow = null
+    this.pendingProjectOptions = undefined
     this.chosen()
   }
 
-  private showProject(path: string): void {
+  showProject(target: string | TFile, options?: ProjectShowOptions): void {
+    if (options && !this.service.store.loaded) {
+      new Notice(t('taskChuteView.notices.projectOpenFailed', 'Failed to open project file'))
+      return
+    }
+    const path = typeof target === 'string' ? target : target.path
+    const row = this.prepareProjectConversation && typeof target !== 'string' && !options ? target : null
+    if (row || options) {
+      const file = this.app.vault.getFileByPath(path)
+      if (!file || (typeof target !== 'string' && target !== file) ||
+          !listOpenProjects(this.app, this.plugin.pathManager).includes(file)) return
+    }
+    if (row && this.projectRow && row !== this.projectRow) this.built = ''
+    this.projectRow = row
+    const current = this.projectPath === path ? this.project : null
     this.projectPath = path
+    if (!current) this.pendingProjectOptions = options
     this.chosen()
+    if (current && options) this.showWhenReady(current, path, options)
+  }
+
+  private showWhenReady(project: ProjectView, path: string, options?: ProjectShowOptions): void {
+    const file = this.app.vault.getFileByPath(path)
+    void this.projectOpenReady.then(async () => {
+      if (this.project !== project) return
+      if ((options || this.projectRow) && (!file || file.path !== path || !this.isOpenProject(file))) {
+        this.projectPath = null
+        this.chosen()
+        return
+      }
+      await project.show(path, options?.tab === 'rules-memory' && !isAiTaskLicensed(this.plugin) ? { tab: 'tasks' } : options)
+    }).catch((error: unknown) => {
+      if (this.project !== project) return
+      console.error('[Project] Could not show project', error)
+      new Notice(t('taskChuteView.notices.projectOpenFailed', 'Failed to open project file'))
+    })
   }
 
   private chosen(): void {
@@ -248,15 +312,24 @@ export class BotView extends ItemView {
   private setListClosed(closed: boolean): void {
     this.app.saveLocalStorage(COLLAPSED_STORAGE_KEY, closed || null)
     this.bodyEl.toggleClass('is-list-closed', closed)
+    this.bodyEl.querySelector<HTMLElement>(closed ? '.bot-view__open-list' : '.bot-view__close-list')?.focus()
   }
 
   private draw(): void {
-    if (!this.service.store.loaded || !this.rowsEl) return
-    this.drawList()
+    if (!this.service.store.loaded || !this.rowsEl || !this.contentEl.contains(this.rowsEl)) return
+    if (this.projectRow && !this.isOpenProject(this.projectRow)) {
+      this.projectRow = null
+      this.projectPath = null
+    }
     this.drawMain()
+    this.drawList()
   }
 
   private drawList(): void {
+    redrawBotList(this.rowsEl, () => this.drawRows())
+  }
+
+  private drawRows(): void {
     const { store } = this.service
     const el = this.rowsEl
     const shown = this.projectPath === null ? this.shownBot()?.id : undefined
@@ -266,11 +339,23 @@ export class BotView extends ItemView {
     this.heading(el, t('taskChuteView.navigation.projects', 'Projects'), t('bot.create.createProject', 'Create a project'), () =>
       openCreateProject(this.plugin, (file) => this.showProject(file.path)),
     )
-    for (const file of listOpenProjects(this.app, this.plugin.pathManager)) {
+    const { files, pins } = orderedProjects(this.plugin)
+    for (const file of files) {
       const name = projectDisplayName(this.plugin, file)
       if (!name.toLowerCase().includes(this.query)) continue
-      const row = this.row(el, `📁 ${name}`, file.path === this.projectPath, () => this.showProject(file.path))
+      const pinned = pins.has(file.path)
+      const row = this.row(el, `📁 ${name}`, file.path === this.projectPath, () => this.showProject(file))
       row.dataset.project = file.path
+      bindProjectMove(this.plugin, el, row, row.querySelector<HTMLElement>('.bot-view__open')!, file.path, () => !this.query)
+      if (pinned) {
+        row.dataset.pinned = 'true'
+        const pinMark = row.createSpan({
+          cls: 'tc-project-pin-mark',
+          attr: { 'aria-label': t('projectScreen.materials.pinned', 'Pinned'), title: t('projectScreen.materials.pinned', 'Pinned') },
+        })
+        setIcon(pinMark, 'pin')
+      }
+      this.menuButton(row, () => this.projectMenu(file, name, row))
     }
     const archived = store.bots.filter((bot) => bot.archived)
     if (archived.length === 0) return
@@ -303,12 +388,48 @@ export class BotView extends ItemView {
   private botRow(parent: HTMLElement, bot: Bot, isShown: boolean): void {
     const row = this.row(parent, `🤖 ${bot.name}`, isShown, () => this.showBot(bot.id))
     row.dataset.bot = bot.id
-    drawBadge(row.createSpan({ cls: 'bot-badge' }), this.service.store.waiting(bot.id))
+    drawBadge(row.createSpan({ cls: 'bot-badge' }), this.service.runner.waitingCount(bot.id))
     this.menuButton(row, () => this.botMenu(bot))
+    const chat = this.chat
+    if (isShown && chat?.botChats) drawBotChats(row, chat, this.folded.has(bot.id), () => {
+      if (!this.folded.delete(bot.id)) this.folded.add(bot.id)
+      this.drawList()
+    })
   }
 
   private menuButton(row: HTMLElement, menu: () => Menu): void {
     iconButton(row, 'more-horizontal', t('bot.more', 'More'), (button) => openMenuAt(menu(), button)).addClass('bot-view__more')
+  }
+
+  private projectMenu(file: TFile, name: string, row: HTMLElement): Menu {
+    const path = row.dataset.project ?? file.path
+    const rows = this.rowsEl
+    const doc = rows.ownerDocument
+    const active = () => this.plugin.aiTaskLifecycleActive !== false && this.rowsEl === rows &&
+      rows.isConnected && rows.ownerDocument === doc && file.path === path
+    const details = this.conversationHosts() ? t('projectScreen.menu.projectDetails') : undefined
+    const menu = projectMenu(this.plugin, file, (options) => this.showProject(path, options), active, details)
+    menu.addItem((item) =>
+      item
+        .setTitle(t('bot.delete', 'Delete'))
+        .setIcon('trash-2')
+        .setWarning(true)
+        .onClick(() => {
+          if (!active() || this.app.vault.getFileByPath(path) !== file ||
+              !listOpenProjects(this.app, this.plugin.pathManager).includes(file)) return
+          void confirmAndDeleteProject(this.app, this.plugin.pathManager, file, name).then((deleted) => {
+            if (!deleted) return
+            syncPinnedProjectsOnDelete(this.plugin, file.path)
+            if (this.projectPath === file.path) {
+              this.projectPath = null
+              this.chosen()
+            } else {
+              this.drawList()
+            }
+          })
+        }),
+    )
+    return menu
   }
 
   private botMenu(bot: Bot): Menu {
@@ -470,15 +591,30 @@ export class BotView extends ItemView {
 
   // --- the right side ---
 
+  private isOpenProject(file: TFile): boolean {
+    return file.path === this.projectPath && this.app.vault.getFileByPath(file.path) === file
+  }
+
+  private conversationHosts(): string {
+    if (!this.prepareProjectConversation || !this.service.chats.canOpen || !isAiTaskFeatureAvailable(this.plugin) ||
+        this.plugin.aiTaskLifecycleActive === false) return ''
+    return replyOnlyHosts(this.plugin.settings).join(',')
+  }
+
   private drawMain(): void {
     const bot = this.shownBot()
-    const shown = this.projectPath !== null ? `project:${this.projectPath}` : bot ? `bot:${bot.room}:${this.service.chats.canOpen}` : 'none'
+    const hosts = this.projectRow ? this.conversationHosts() : ''
+    const shown = this.projectPath !== null
+      ? `project:${hosts}:${this.projectPath}`
+      : bot ? `bot:${bot.id}:${bot.createdAt}:${bot.room}:${this.service.chats.canOpen}` : 'none'
     if (shown !== this.built) {
+      const listFocused = this.mainEl.querySelector('.bot-view__open-list:focus')
       this.leaveMain()
       this.built = shown
-      if (this.projectPath !== null) this.buildProject(this.projectPath)
+      if (this.projectPath !== null) this.buildProject(this.projectPath, hosts)
       else if (bot) this.buildBot(bot)
       else this.buildNone()
+      if (listFocused) this.mainEl.querySelector<HTMLElement>('.bot-view__open-list')?.focus()
     }
     if (bot) {
       this.home?.draw(bot)
@@ -486,11 +622,13 @@ export class BotView extends ItemView {
     }
     void this.memo?.update()
     const badge = this.mainEl.querySelector<HTMLElement>('.bot-view__open-list .bot-badge')
-    if (badge) drawBadge(badge, this.service.store.waiting())
+    if (badge) drawBadge(badge, this.service.runner.waitingCount())
     this.drawWaiting()
   }
 
   private leaveMain(): void {
+    this.conversation?.abort()
+    this.conversation = null
     this.memo?.destroy()
     this.memo = null
     this.home = null
@@ -510,7 +648,7 @@ export class BotView extends ItemView {
       project.unload()
     }
     this.built = ''
-    this.mainEl.removeClasses(['is-project', 'is-bot'])
+    this.mainEl.removeClasses(['is-project', 'is-bot', 'has-threads'])
     this.mainEl.empty()
   }
 
@@ -529,11 +667,21 @@ export class BotView extends ItemView {
     textButton(none, t('bot.create.title', 'Create a bot'), () => this.createBot(), 'mod-cta')
   }
 
-  private buildProject(path: string): void {
-    this.openListButton(this.mainEl.createDiv({ cls: 'bot-view__bar' }))
+  private buildProject(path: string, hosts: string): void {
+    const options = this.pendingProjectOptions
+    this.pendingProjectOptions = undefined
+    const bar = this.mainEl.createDiv({ cls: 'bot-view__bar' })
+    this.openListButton(bar)
+    if (hosts && this.projectRow && this.prepareProjectConversation) {
+      const controller = new AbortController()
+      this.conversation = controller
+      void this.openConversation(this.prepareProjectConversation, this.projectRow, hosts, controller.signal, bar)
+      return
+    }
     // The screen of the project, as in a tab of its own.
     const project = new ProjectView(this.leaf, this.plugin, {
       onDeleted: () => {
+        if (this.project !== project) return
         this.projectPath = null
         this.chosen()
       },
@@ -542,21 +690,75 @@ export class BotView extends ItemView {
     this.mainEl.addClass('is-project')
     this.mainEl.appendChild(project.containerEl)
     project.load()
-    void project.onOpen().then(() => project.show(path))
+    this.projectOpenReady = project.onOpen()
+    this.showWhenReady(project, path, options)
+  }
+
+  private async openConversation(
+    prepare: PrepareProjectConversation, file: TFile, hosts: string, signal: AbortSignal, bar: HTMLElement,
+  ): Promise<void> {
+    const { path } = file
+    const current = () => !signal.aborted && this.projectRow === file && path === file.path &&
+      this.isOpenProject(file) && hosts === this.conversationHosts()
+    try {
+      const view = await prepare({ path, file, signal })
+      if (!current()) {
+        view.dispose()
+        if (!signal.aborted) this.draw()
+        return
+      }
+      signal.addEventListener('abort', () => view.dispose(), { once: true })
+      if (typeof this.plugin.aiTaskManager?.onChange !== 'function') {
+        this.mainEl.appendChild(view.containerEl)
+        return
+      }
+      this.mainEl.addClass('has-threads')
+      const columns = this.mainEl.createDiv('bot-view__columns')
+      columns.appendChild(view.containerEl)
+      columns.createDiv('bot-view__shade').addEventListener('click', () => this.toggleSide())
+      const side = columns.createDiv('bot-view__side')
+      side.addEventListener('keydown', event => {
+        if (event.key !== 'Escape' || !this.isDrawerOpen) return
+        event.stopPropagation()
+        this.toggleSide()
+      })
+      const close = iconButton(side, 'x', t('common.close'), () => this.toggleSide())
+      close.addClass('bot-view__close-side')
+      this.sideButton = textButton(bar, t('threadPanel.title'), () => {
+        this.toggleSide()
+        if (this.isDrawerOpen) close.focus()
+      }, 'bot-view__threads-toggle')
+      this.showSide()
+      const create = this.createThread
+      signal.addEventListener('abort', mountProjectThreadPanel(side, this.plugin, path,
+        create && (thread => create(this.leaf, thread))), { once: true })
+    } catch (error) {
+      if (signal.aborted) return
+      if (current()) {
+        this.projectRow = null
+        console.error('[Project] Could not open conversation', error)
+        new Notice(t('taskChuteView.notices.projectOpenFailed', 'Failed to open project file'))
+      }
+      this.draw()
+    }
   }
 
   private buildBot(bot: Bot): void {
-    const head = this.mainEl.createDiv({ cls: 'bot-view__bot' })
-    this.openListButton(head)
-    head.createEl('h2', { cls: 'bot-view__bot-name', text: `🤖 ${bot.name}`, attr: { title: bot.name } })
-    iconButton(head, 'more-horizontal', t('bot.more', 'More'), (button) => {
-      // Its name may have been changed since.
-      const current = this.service.store.bots.find(({ id }) => id === bot.id)
-      if (current) openMenuAt(this.botMenu(current), button)
-    })
+    const bar = this.mainEl.createDiv({ cls: 'bot-view__bar' })
+    this.openListButton(bar)
     const columns = this.mainEl.createDiv({ cls: 'bot-view__columns' })
     if (this.service.chats.canOpen) {
-      const chat = this.createChat(this.leaf, { id: bot.id, room: bot.room, drawEnd: (el) => this.drawSideButton(el) })
+      const chat = this.createChat(this.leaf, {
+        id: bot.id,
+        room: bot.room,
+        createdAt: bot.createdAt,
+        chatsChanged: () => { if (this.chat === chat) this.drawList() },
+        currentBot: () => this.service.store.bot(bot.id),
+        drawEnd: (end) => {
+          end.parentElement?.prepend(bar)
+          this.drawSideButton(end)
+        },
+      })
       this.chat = chat
       this.mainEl.addClass('is-bot')
       columns.appendChild(chat.containerEl)
@@ -570,7 +772,6 @@ export class BotView extends ItemView {
       if (event.key !== 'Escape' || !this.isDrawerOpen) return
       event.stopPropagation()
       this.toggleSide()
-      this.sideButton?.focus()
     })
     this.showSide()
     this.buildSide(bot)
@@ -585,6 +786,7 @@ export class BotView extends ItemView {
   }
 
   private get isSideOpen(): boolean {
+    if (this.conversation) return this.isWide || this.isDrawerOpen
     if (!this.chat) return true
     return this.isWide ? this.app.loadLocalStorage(SIDE_CLOSED_STORAGE_KEY) !== true : this.isDrawerOpen
   }
@@ -593,6 +795,7 @@ export class BotView extends ItemView {
     if (this.isWide) this.app.saveLocalStorage(SIDE_CLOSED_STORAGE_KEY, this.isSideOpen || null)
     else this.isDrawerOpen = !this.isDrawerOpen
     this.showSide()
+    if (!this.isWide && !this.isDrawerOpen) this.sideButton?.focus()
   }
 
   private showSide(): void {
@@ -608,7 +811,7 @@ export class BotView extends ItemView {
   private drawWaiting(): void {
     const badge = this.sideButton?.querySelector<HTMLElement>('.bot-badge')
     const bot = this.shownBot()
-    if (badge && bot) drawBadge(badge, this.isSideOpen ? 0 : this.service.store.waiting(bot.id))
+    if (badge && bot) drawBadge(badge, this.isSideOpen ? 0 : this.service.runner.waitingCount(bot.id))
   }
 
   private resizeHandle(parent: HTMLElement, column: Column): void {
@@ -649,14 +852,14 @@ export class BotView extends ItemView {
     side.empty()
     const top = side.createDiv({ cls: 'bot-view__side-top' })
     const tabsEl = top.createDiv({
-      cls: 'ai-board-view-switch project-screen__tabs bot-view__tabs',
+      cls: 'bot-view__tabs',
       attr: { role: 'group', 'aria-label': t('projectScreen.tabs.label', 'What to show') },
     })
     const names: Record<BotTab, string> = { home: t('bot.tab.home', 'Home'), memo: t('bot.tab.memo', 'Notes'), outputs: t('aiChat.outputs', 'Outputs') }
     for (const tab of TABS) {
       const isActive = tab === this.tab
       const button = tabsEl.createEl('button', {
-        cls: `ai-board-view-switch__segment${isActive ? ' is-active' : ''}`,
+        cls: 'bot-view__tab',
         attr: { type: 'button', 'data-tab': tab, 'aria-pressed': String(isActive) },
         text: names[tab],
       })
@@ -682,6 +885,7 @@ export class BotView extends ItemView {
       goalOf: (about) => this.goalOf(about),
       makeTask: (shownBot, suggestion) => this.makeTask(shownBot, suggestion),
       openNote: (path) => void this.openNote(path),
+      openChat: (chatRunId) => this.openChat(chatRunId),
     })
     this.home.draw(bot)
   }
@@ -717,6 +921,15 @@ export class BotView extends ItemView {
       throw error
     }
     new Notice(t('bot.taskMade', 'Added "{title}" to today', { title: suggestion.title }))
+  }
+
+  /** In the middle; what tells of it goes out of the way where it is over the chat. */
+  private openChat(chatRunId: string): void {
+    if (!this.chat?.openBotRun(chatRunId)) {
+      new Notice(t('bot.task.noChat', 'This chat cannot be opened here. It was deleted, or it is on another computer.'))
+      return
+    }
+    if (!this.isWide && this.isDrawerOpen) this.toggleSide()
   }
 
   private async openNote(path: string): Promise<void> {

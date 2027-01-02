@@ -3,13 +3,15 @@ import type { TaskChutePluginLike } from '@/types'
 import type { TaskLogSnapshot, TaskLogSnapshotMeta } from '@/types/ExecutionLog'
 import { SnapshotConflictError, SnapshotCorruptedError, LegacySnapshotError } from '@/types/ExecutionLog'
 import { LEGACY_REVISION } from '../constants'
-import { type BackupClaim, claimBackup, dayStatePath, readIfExists, writeMonthBackupSet } from './MonthBackupSet'
+import { type BackupClaim, claimBackup, dayStatePath, readIfExists, withLogFolder, writeMonthBackupSet } from './MonthBackupSet'
 import { parseTaskLogSnapshot } from '@/utils/executionLogUtils'
 
 export interface SnapshotWriteOptions {
   existingFile?: TFile | null
   previousRaw?: string | null
   forceBackup?: boolean
+  /** The log folder the snapshot was read from; the one in use when left out. */
+  logBase?: string
 }
 
 export class LogSnapshotWriter {
@@ -18,8 +20,7 @@ export class LogSnapshotWriter {
   /**
    * スナップショットのパスを取得
    */
-  getSnapshotPath(monthKey: string): string {
-    const logBase = this.plugin.pathManager.getLogDataPath()
+  getSnapshotPath(monthKey: string, logBase = this.plugin.pathManager.getLogDataPath()): string {
     return normalizePath(`${logBase}/${monthKey}-tasks.json`)
   }
 
@@ -40,7 +41,10 @@ export class LogSnapshotWriter {
     expectedRevision: number,
     options?: SnapshotWriteOptions
   ): Promise<void> {
-    const logPath = this.getSnapshotPath(monthKey)
+    if (options?.logBase === undefined && this.plugin.pathManager.requireGroupFolderPath) {
+      await this.plugin.pathManager.requireGroupFolderPath('log')
+    }
+    const logPath = this.getSnapshotPath(monthKey, options?.logBase)
 
     // LEGACY_REVISION(-1)の場合: 現在のファイルを再読込して判定
     if (expectedRevision === LEGACY_REVISION) {
@@ -127,7 +131,7 @@ export class LogSnapshotWriter {
   }
 
   async write(monthKey: string, snapshot: TaskLogSnapshot, options?: SnapshotWriteOptions): Promise<void> {
-    const logBase = this.plugin.pathManager.getLogDataPath()
+    const logBase = options?.logBase ?? this.plugin.pathManager.getLogDataPath()
     const logPath = normalizePath(`${logBase}/${monthKey}-tasks.json`)
 
     const existingFile =
@@ -135,13 +139,13 @@ export class LogSnapshotWriter {
     if (existingFile && existingFile instanceof TFile) {
       const previousRaw =
         options?.previousRaw ?? (await this.safeRead(existingFile)) ?? null
-      const claim = previousRaw ? this.claimBackup(monthKey, snapshot.meta, options?.forceBackup) : null
+      const claim = previousRaw ? this.claimBackup(monthKey, logBase, snapshot.meta, options?.forceBackup) : null
       if (claim) {
         this.markBackupTimestamp(snapshot)
       }
       const payload = JSON.stringify(snapshot, null, 2)
       if (claim && previousRaw) {
-        await this.writeBackup(monthKey, previousRaw, claim)
+        await this.writeBackup(monthKey, logBase, previousRaw, claim)
       }
       await this.plugin.app.vault.modify(existingFile, payload)
       return
@@ -165,10 +169,11 @@ export class LogSnapshotWriter {
    * Backs up the month as a set: the execution log as it was before this
    * write, and the month's day state (comments and the rest) as it is now.
    */
-  private async writeBackup(monthKey: string, contents: string, claim: BackupClaim): Promise<void> {
+  private async writeBackup(monthKey: string, logBase: string, contents: string, claim: BackupClaim): Promise<void> {
+    const plugin = withLogFolder(this.plugin, logBase)
     try {
-      const state = await readIfExists(this.plugin, dayStatePath(this.plugin, monthKey))
-      await writeMonthBackupSet(this.plugin, monthKey, { tasks: contents, state })
+      const state = await readIfExists(plugin, dayStatePath(plugin, monthKey))
+      await writeMonthBackupSet(plugin, monthKey, { tasks: contents, state })
     } catch (error) {
       claim.release()
       console.warn('[LogSnapshotWriter] Failed to write backup', error)
@@ -180,9 +185,9 @@ export class LogSnapshotWriter {
    * state's backups (`claimBackup`); this log's own `lastBackupAt` also counts,
    * since it travels with the file to other devices.
    */
-  private claimBackup(monthKey: string, meta?: TaskLogSnapshotMeta, force = false): BackupClaim | null {
+  private claimBackup(monthKey: string, logBase: string, meta?: TaskLogSnapshotMeta, force = false): BackupClaim | null {
     const recorded = meta?.lastBackupAt ? Date.parse(meta.lastBackupAt) : Number.NaN
-    return claimBackup(this.plugin, monthKey, {
+    return claimBackup(withLogFolder(this.plugin, logBase), monthKey, {
       force,
       knownLast: Number.isNaN(recorded) ? null : recorded,
     })

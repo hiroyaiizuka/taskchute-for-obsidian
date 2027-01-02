@@ -97,13 +97,30 @@ export const goalSection: SectionModule = {
  * made if it is not there.
  */
 async function useDefaultGoalFolder(ctx: SectionContext): Promise<void> {
-  const folder = ctx.plugin.pathManager.getGroupFolderPath?.("goal") ?? "TaskChute/Goals"
+  const pm = ctx.plugin.pathManager
+  let savedWithChoice = false
+  const folder = pm.resolveGroupFolderPath
+    ? await pm.resolveGroupFolderPath("goal", (chosenPath) => {
+        const prev = ctx.plugin.settings.goalsFolder
+        ctx.plugin.settings.goalsFolder = chosenPath
+        savedWithChoice = true
+        return () => {
+          savedWithChoice = false
+          if (ctx.plugin.settings.goalsFolder === chosenPath) {
+            ctx.plugin.settings.goalsFolder = prev
+          }
+        }
+      })
+    : (pm.getGroupFolderPath?.("goal") ?? "TaskChute/Goals")
+  if (!folder) return
   try {
-    await ctx.plugin.pathManager.ensureFolderExists(folder)
+    await pm.ensureFolderExists(folder)
   } catch (error) {
     console.warn("[Goals] Could not create the goal folder", error)
     return
   }
-  ctx.plugin.settings.goalsFolder = folder
-  await ctx.plugin.saveSettings()
+  if (!savedWithChoice) {
+    ctx.plugin.settings.goalsFolder = folder
+    await ctx.plugin.saveSettings()
+  }
 }

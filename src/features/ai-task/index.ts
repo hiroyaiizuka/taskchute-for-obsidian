@@ -9,6 +9,7 @@
  */
 
 import { buildTaskGoalPath } from '@/features/goal/GoalPath'
+import { ThreadMarkStore } from '@/features/coordinator/threadMarks'
 import { goalFolderForUi } from '@/features/goal/GoalLinks'
 import { readLinkedGoal } from '@/features/goal/EffectiveGoal'
 import { ProjectInstructionsProvider, resolveTaskProjectFile } from '@/features/project/instructions/ProjectInstructionsProvider'
@@ -16,11 +17,13 @@ import { memoryLearner } from '@/features/project/learned/projectMemoryOf'
 import { Platform, type App } from 'obsidian'
 import type { PathManagerLike, PluginLogFn, TaskChutePluginLike, TaskChuteSettings } from '@/types'
 import { evaluateAiTaskAvailability } from './availability'
+import { listFilesInFolder } from '@/utils/vaultFiles'
 import { joinVaultPath } from '@/utils/vaultPath'
 import { resolveAcpLaunch } from './acp/acpAgents'
 import { checkAcpSetup, signInToAgent, type AcpSetupDeps } from './acp/acpSetup'
 import { getAiQuotas } from './quota/AiQuotas'
 import { chatThreadStoreOf } from './chat/ChatThreadStore'
+import { ChatCommandStore } from './chat/ChatCommandStore'
 import { ChatConversation, type ChatConversationDeps } from './chat/ChatConversation'
 import { BotNoteFollower } from './chat/BotNoteFollower'
 import { ChatLearner } from './chat/ChatLearner'
@@ -81,7 +84,7 @@ export interface AiTaskPluginLike {
    */
   licenseManager?: { isActive: () => boolean }
   manifest?: { version: string }
-  bots?: { chats: { instructions(room: string): Promise<string | undefined>; writeNotes(room: string, blockId: string, code: string): void } }
+  bots?: { chats: { instructions(room: string, runId: string): Promise<string | undefined>; writeNotes(room: string, blockId: string, code: string): void } }
   sharedChats?: SharedChatStore
   aiTaskManager?: Pick<AiTaskManager, 'ask'>
   _log?: PluginLogFn
@@ -122,6 +125,7 @@ function chatDeps(
   const deps = acpDeps(plugin, gateway, locator, cwd)
   return {
     clientVersion: deps.clientVersion,
+    commandStore: new ChatCommandStore(plugin.app),
     gateway,
     resolveLaunch: () => resolveAcpLaunch(host, deps),
     checkSetup: (onChange) => checkAcpSetup(host, deps, onChange),
@@ -311,6 +315,7 @@ export function createAiTaskManager(plugin: AiTaskPluginLike): AiTaskManager | u
   const setupDeps = acpDeps(plugin, gateway, binaryLocator, vaultBasePath(plugin.app) ?? '')
   const projectInstructionsProvider = new ProjectInstructionsProvider(plugin.app, () => plugin.settings.projectTitlePrefix ?? '')
   const chatThreads = chatThreadStoreOf(plugin.app)
+  const aiPath = plugin.pathManager.getAiPath?.bind(plugin.pathManager)
   const learn = memoryLearner(plugin, projectInstructionsProvider)
   const deps: AiTaskManagerDeps = {
     app: plugin.app,
@@ -396,9 +401,11 @@ export function createAiTaskManager(plugin: AiTaskPluginLike): AiTaskManager | u
         const frontmatter = plugin.app.metadataCache.getFileCache(project)?.frontmatter
         return (await buildTaskGoalPath(plugin.app, path, frontmatter, folder))?.entries ?? []
       },
-      getBotInstructions: async (room) => plugin.bots?.chats.instructions(room),
+      getBotInstructions: async (room, runId) => plugin.bots?.chats.instructions(room, runId),
     },
     chatThreads,
+    threadMarks: aiPath && new ThreadMarkStore(plugin.app.vault,
+      () => `${aiPath()}/Chats`, path => plugin.pathManager.ensureFolderExists(path)),
     recordChat: (conversation, thread) => {
       const recorder =
         plugin.sharedChats &&
@@ -412,7 +419,7 @@ export function createAiTaskManager(plugin: AiTaskPluginLike): AiTaskManager | u
           const room = thread()?.bot
           if (room !== undefined) bots.writeNotes(room, blockId, code)
         })
-      const learner = new ChatLearner(conversation, thread, learn, ({ host, sessionId }, count) => chatThreads.learned(host, sessionId, count))
+      const learner = new ChatLearner(conversation, thread, learn, ({ host, sessionId }, count) => deps.chatThreads?.learned(host, sessionId, count))
       return {
         look: () => {
           recorder?.look()
@@ -443,6 +450,7 @@ export function createAiTaskManager(plugin: AiTaskPluginLike): AiTaskManager | u
     getRunMode: (): AiRunMode => 'chat',
     isOwnedByTaskNote: (owner, taskPath) =>
       isOwnedByTaskNote(plugin.app, plugin.pathManager.getTaskFolderPath(), owner, taskPath),
+    listTaskNotes: () => listFilesInFolder(plugin.app, plugin.pathManager.getTaskFolderPath(), { markdownOnly: true }),
     // A folder (or trust) this device has not approved never spawns (LEV-390).
     isWorkingFolderAllowed: (run) => folderConsentNeeded(localStorageApp, run) === null,
     sessionState,

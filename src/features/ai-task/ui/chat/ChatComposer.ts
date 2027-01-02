@@ -1,60 +1,92 @@
-import { Menu, Notice, type App } from 'obsidian'
+import type { ChatConnectionState } from '@/features/ai-task/chat/ChatCommandStore'
+import { Menu, Notice, type App, type EventRef } from 'obsidian'
 import { t } from '@/i18n'
 import { applyIcon } from '@/ui/icons'
-import { aiAgentIconId } from '../agentIcons'
-import type { ChatConversation, ChatDraft } from '@/features/ai-task/chat/ChatConversation'
+import { ChatModelPicker, type ChatModelPickerOptions } from './ChatModelPicker'
+import type { ChatDraft } from '@/features/ai-task/chat/ChatConversation'
 import type { ChatAttachment } from '@/features/ai-task/chat/ChatTranscript'
-import { choicesOf } from '@/features/ai-task/chat/chatLaunchSettings'
-import { agentText, chatAgentName } from '@/features/ai-task/chat/chatWording'
-import type { AiTaskHost } from '@/features/ai-task/types'
+import { ChatModePicker, modeState } from './ChatModePicker'
+import { onStartedMode } from './chatModeText'
+import { chatAgentName } from '@/features/ai-task/chat/chatWording'
 import { ChatMentionMenu } from './ChatMentionMenu'
 import { ChatSlashMenu } from './ChatSlashMenu'
 import { attachmentPreview } from './ChatMessages'
 import { iconButton } from './chatDom'
-import { chatPicker, openMenuAt } from './chatPicker'
+import { observeClearance } from './composerClearance'
+import { observeRoom } from './composerRoom'
+import { openMenuAt } from './chatPicker'
 
-export interface ChatComposerOptions {
+export interface ChatComposerOptions extends ChatModelPickerOptions {
   app: App
   recordsFolder(): string
-  conversation: ChatConversation
-  /** The agents to choose from before anything is sent; empty once the chat has started. */
-  hosts: readonly AiTaskHost[]
+  /** Nothing can be sent any more. */
+  isOver: boolean
   /** Instead of "Message Claude". */
   placeholder?: string
-  onSend(draft: ChatDraft): void
-  onHost(host: AiTaskHost): void
+  workingPlaceholder?(): string | undefined
+  connection?: ChatConnectionState
+  cancelSettings?(): void
+  onInput?(): void
+  /** The text may be another one, also when nothing was typed. */
+  onDraft?(): void
+  readOnly?: boolean
+  /** Project rows wait for an explicit send and have room for one image. */
+  manualQueue?: boolean
+  beforeStop?(): void
+  /** Keep Stop available alongside Send, including when editing is locked. */
+  canStopWithDraft?(): boolean
+  /** With a manual queue, return true only after saving the draft as a row. */
+  onSend(draft: ChatDraft): void | boolean
 }
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024
 const MAX_INPUT_HEIGHT = 240
-/** The settings that have a button of their own; the others are in the "/" menu. */
-const PICKED = ['model', 'thought_level', 'mode'] as const
 
-/** The box a message is written in, and the row under it with the agent and its settings. */
 export class ChatComposer {
+  static recoveredText(parent: HTMLElement, text: string): void {
+    const input = parent.createEl('textarea', { cls: 'ai-chat__input' })
+    input.setAttribute('aria-label', t('aiChat.unsent.draft', 'Draft'))
+    input.readOnly = true
+    input.value = text
+  }
+
   private readonly boxEl: HTMLElement
   private readonly attachmentsEl: HTMLElement
   private readonly input: HTMLTextAreaElement
   private readonly fileInput: HTMLInputElement
   private readonly sendButton: HTMLButtonElement
-  private readonly pickersEl: HTMLElement
+  private extraStop?: HTMLButtonElement
+  private readonly modelPicker: ChatModelPicker
+  private readonly modePicker: ChatModePicker
+  private readonly signInHint: HTMLElement
   private readonly slash: ChatSlashMenu
   private readonly mention: ChatMentionMenu
+  private readonly stopClearance: () => void
+  private readonly unfollowModes: () => void
+  private showsStartingMode = false
+  private readonly cssChange?: EventRef
   private readonly resizing: ResizeObserver
+  private readonly stopRoom: () => void
   private attachments: ChatAttachment[] = []
-  /** What the row of pickers was drawn from. */
-  private drawnPickers = ''
+  private destroyed = false
+  private imageRequest?: symbol
+  private missingImage = false
 
   constructor(
     parent: HTMLElement,
     private options: ChatComposerOptions,
+    onResize?: () => void,
   ) {
     this.boxEl = parent.createDiv({ cls: 'ai-chat__composer' })
     this.slash = new ChatSlashMenu(this.boxEl, {
-      commands: () => this.options.conversation.commands,
+      commands: () => this.options.conversation.commandList(this.options.connection ?? { kind: 'connected' }),
+      agent: () => chatAgentName(this.options.conversation.host),
       options: () => this.options.conversation.options,
       insert: (text) => this.replaceBeforeCursor(0, text),
-      setOption: (id, value) => void this.options.conversation.setOption(id, value),
+      setOption: (id, value) => {
+        const { conversation } = this.options
+        if (!this.modePicker.confirmFullAccess(conversation, id, value)) void conversation.setOption(id, value)
+      },
     })
     this.mention = new ChatMentionMenu(this.boxEl, {
       app: this.options.app,
@@ -67,17 +99,23 @@ export class ChatComposer {
     })
     this.attachmentsEl = this.boxEl.createDiv({ cls: 'ai-chat__attachments is-hidden' })
     this.input = this.boxEl.createEl('textarea', { cls: 'ai-chat__input', attr: { rows: '1' } })
+    let composing = false
+    this.input.addEventListener('compositionstart', () => { composing = true })
+    this.input.addEventListener('compositionend', () => { composing = false })
     this.input.addEventListener('input', () => {
+      if (this.locked) return
+      if (this.input.value && !/^[/／][^\s/／]*(?:\s|$)/u.test(this.input.value)) this.options.onInput?.()
       this.changed()
       this.updateMenus()
     })
     this.input.addEventListener('click', () => this.updateMenus())
     this.input.addEventListener('blur', () => this.closeMenus())
     this.input.addEventListener('keydown', (event) => {
+      if (this.locked || composing || event.isComposing) return
       if (this.slash.handleKey(event) || this.mention.handleKey(event)) {
         event.preventDefault()
         event.stopPropagation()
-      } else if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+      } else if (event.key === 'Enter' && !event.shiftKey) {
         event.preventDefault()
         this.submit()
       }
@@ -105,23 +143,54 @@ export class ChatComposer {
       void this.addImages(Array.from(this.fileInput.files ?? []))
       this.fileInput.value = ''
     })
+    if (options.manualQueue) this.fileInput.multiple = false
 
-    const toolbar = this.boxEl.createDiv({ cls: 'ai-chat__toolbar' })
+    this.signInHint = this.boxEl.createDiv({
+      cls: 'ai-chat-mode__hint',
+      text: t('aiChat.permissions.signInHint', 'Follow the sign-in instructions at the end of the chat.'),
+    })
+    const toolbar = this.boxEl.createDiv({ cls: 'ai-chat__toolbar ai-chat__composer-tools' })
     iconButton(toolbar, 'plus', t('aiChat.add', 'Add'), (button) => this.openAddMenu(button))
+    const pickers = toolbar.createDiv({ cls: 'ai-chat__pickers' })
+    this.modelPicker = new ChatModelPicker(pickers, options)
+    this.modePicker = new ChatModePicker(pickers.createSpan({ cls: 'ai-chat__composer-mode' }),
+      chat => !this.locked && this.options.conversation === chat)
     this.sendButton = toolbar.createEl('button', { cls: 'mod-cta ai-chat__send', attr: { type: 'button' } })
     this.sendButton.addEventListener('click', () => {
-      if (this.stops()) this.options.conversation.stopReply()
-      else this.submit()
+      if (this.locked) return
+      if (!this.stops()) this.submit()
+      else if (this.options.cancelSettings) this.options.cancelSettings()
+      else this.stop()
     })
-    this.pickersEl = parent.createDiv({ cls: 'ai-chat__pickers' })
     // The height follows the text, also when the pane gets narrower.
-    this.resizing = new ResizeObserver(() => this.fitHeight())
+    const refit = () => {
+      this.fitHeight()
+      onResize?.()
+    }
+    this.resizing = new ResizeObserver(refit)
     this.resizing.observe(this.boxEl)
+    this.cssChange = options.app.workspace?.on?.('css-change', refit)
+    const room = observeRoom({ box: this.boxEl, input: this.input, toolbar, inBox: [this.attachmentsEl, this.signInHint] })
+    this.stopRoom = room.stop
+    this.stopClearance = observeClearance(this.boxEl, options.app, () => {
+      room.fit()
+      onResize?.()
+    })
+    // Only a chat with no agent yet shows it. Any other may have its menu open.
+    this.unfollowModes = onStartedMode(options.app, () => { if (this.showsStartingMode) this.renderPickers() })
     this.render()
   }
 
   destroy(): void {
+    this.destroyed = true
+    this.closeMenus()
+    this.modelPicker.close()
+    this.modePicker.close()
     this.resizing.disconnect()
+    this.stopRoom()
+    if (this.cssChange) this.options.app.workspace?.offref(this.cssChange)
+    this.stopClearance()
+    this.unfollowModes()
   }
 
   focus(): void {
@@ -130,22 +199,55 @@ export class ChatComposer {
 
   /** Goes on with another conversation; what is being written stays. */
   setOptions(options: ChatComposerOptions): void {
+    const changed = this.options.conversation !== options.conversation
+    const leftSignIn = this.options.connection?.kind === 'signIn' && options.connection?.kind !== 'signIn'
+    if (changed || leftSignIn) this.slash.reset(leftSignIn)
     this.options = options
     this.render()
   }
 
   render(): void {
-    const { conversation } = this.options
+    if (this.locked) {
+      this.imageRequest = undefined
+      this.closeMenus()
+      this.modePicker.close()
+      this.modelPicker.close()
+    }
     this.renderPickers()
+    if (this.options.readOnly !== undefined) {
+      this.input.readOnly = this.fileInput.disabled = this.locked
+      this.boxEl.querySelectorAll<HTMLButtonElement>('.ai-chat__composer-tools button, .ai-chat__attachments button')
+        .forEach(button => { button.disabled = this.locked })
+    }
     this.slash.refresh()
-    this.boxEl.toggleClass('is-hidden', conversation.phase.kind === 'ended' && conversation.sessionId === undefined)
-    this.changed()
+    this.boxEl.toggleClass('is-hidden', this.options.isOver)
+    this.changed(!this.options.manualQueue)
+  }
+
+  /** Restore the saved revision without writing it back or moving an unchanged caret. */
+  replaceDraft(draft: ChatDraft): void {
+    this.missingImage = !!draft.hadImages
+    if (this.input.value !== draft.text) {
+      this.closeMenus()
+      this.input.value = draft.text
+    }
+    if (draft.attachments.length !== this.attachments.length ||
+        draft.attachments.some((item, i) => item !== this.attachments[i])) {
+      this.attachments = [...draft.attachments]
+      this.renderAttachments()
+    }
+    this.changed(false)
+  }
+
+  private get locked(): boolean {
+    return this.destroyed || !!this.options.readOnly
   }
 
   /** Puts a message back to change it. What is being written comes after it. */
   restore(draft: ChatDraft): void {
     this.input.value = [draft.text, this.input.value].filter((text) => text !== '').join('\n')
     this.attachments = [...draft.attachments, ...this.attachments]
+    if (draft.hadImages) new Notice(t('aiChat.unsent.imagesLost', 'Images were not saved. Attach them again before sending.'))
     this.renderAttachments()
     this.changed()
   }
@@ -161,43 +263,90 @@ export class ChatComposer {
 
   /** Whether the button stops the reply instead of sending. */
   private stops(): boolean {
-    return this.isEmpty && this.options.conversation.phase.kind === 'working'
+    if (!this.isEmpty) return false
+    if (this.options.canStopWithDraft) return !this.locked && this.options.canStopWithDraft()
+    return !!this.options.cancelSettings || this.options.conversation.canStop
+  }
+
+  private stop(): void {
+    if (this.destroyed || (this.options.canStopWithDraft && !this.options.canStopWithDraft())) return
+    this.options.beforeStop?.()
+    this.options.conversation.stopReply()
+    if (this.options.canStopWithDraft) this.focus()
   }
 
   private submit(): void {
-    if (this.isEmpty) return
+    if (this.locked || this.imageRequest || (this.isEmpty && !this.options.manualQueue)) return
     this.closeMenus()
     const draft: ChatDraft = { text: this.input.value.trim(), attachments: this.attachments }
+    if (this.options.manualQueue) {
+      if (this.options.onSend(draft)) {
+        this.replaceDraft({ text: '', attachments: [] })
+      }
+      return
+    }
     this.input.value = ''
+    this.slash.update('')
     this.attachments = []
     this.renderAttachments()
-    this.changed()
     this.options.onSend(draft)
+    // Only now: until the chat has the message, it is still a draft.
+    this.changed()
   }
 
-  private changed(): void {
-    this.fitHeight()
+  refreshPlaceholder(): void {
     const { host, phase } = this.options.conversation
-    const working = phase.kind === 'working'
     const agent = chatAgentName(host)
-    this.input.placeholder = working
-      ? t('aiChat.messageLater', 'Sent when {agent} is done', { agent })
-      : (this.options.placeholder ?? t('aiChat.message', 'Message {agent}', { agent }))
+    if (phase.kind !== 'working') {
+      this.input.placeholder = this.options.placeholder ?? t('aiChat.message', 'Message {agent}', { agent })
+    } else if (this.options.manualQueue) {
+      this.input.placeholder = t('projectConversation.waitingHint')
+    } else {
+      const hint = this.locked ? undefined : this.options.workingPlaceholder?.()
+      this.input.placeholder = hint ?? t('aiChat.messageLater', 'Sent when {agent} is done', { agent })
+    }
+  }
+
+  private changed(notify = true): void {
+    if (notify) this.options.onDraft?.()
+    this.fitHeight()
+    this.refreshPlaceholder()
+    const working = this.options.conversation.phase.kind === 'working'
+    const manual = working && this.options.manualQueue
     const stops = this.stops()
-    const label = stops ? t('aiChat.stop', 'Stop') : working ? t('aiChat.sendLater', 'Send later') : t('aiChat.send', 'Send')
-    if (this.sendButton.getAttribute('aria-label') === label && this.sendButton.disabled === (this.isEmpty && !stops)) return
+    if (!stops && this.options.canStopWithDraft?.()) {
+      if (!this.extraStop) {
+        this.extraStop = iconButton(this.sendButton.parentElement!, 'square', t('aiChat.stop', 'Stop'), button => {
+          if (button === this.extraStop) this.stop()
+        })
+        this.sendButton.before(this.extraStop)
+      }
+      this.extraStop.disabled = false
+    } else if (this.extraStop) {
+      this.extraStop.remove()
+      this.extraStop = undefined
+    }
+    const label = stops ? t('aiChat.stop', 'Stop') : manual ? t('projectConversation.hold')
+      : working ? t('aiChat.sendLater', 'Send later') : t('aiChat.send', 'Send')
+    // A manual draft may still have a saved image marker after a reload.
+    const disabled = this.locked || (!stops && (!!this.imageRequest || (this.isEmpty && !this.missingImage)))
+    if (this.sendButton.getAttribute('aria-label') === label && this.sendButton.disabled === disabled) return
     applyIcon(this.sendButton, stops ? 'square' : 'arrow-up')
     this.sendButton.setAttr('aria-label', label)
-    this.sendButton.disabled = this.isEmpty && !stops
+    this.sendButton.disabled = disabled
   }
 
   private fitHeight(): void {
-    // Measured with the height let go.
+    const messages = this.boxEl.closest('.ai-chat__body')?.querySelector(':scope > .ai-chat__messages')
+    const at = messages?.scrollTop
+    // Measured with the height let go. That can move the messages up from their end.
     this.input.style.setProperty('--ai-chat-input-height', 'auto')
     this.input.style.setProperty('--ai-chat-input-height', `${Math.min(this.input.scrollHeight, MAX_INPUT_HEIGHT)}px`)
+    if (messages && at !== undefined && messages.scrollTop !== at) messages.scrollTop = at
   }
 
   private updateMenus(): void {
+    if (this.locked) return
     const before = this.input.value.slice(0, this.input.selectionStart)
     this.slash.update(before)
     this.mention.update(before)
@@ -210,6 +359,7 @@ export class ChatComposer {
 
   /** Puts the text in the place of what is from there to the cursor. */
   private replaceBeforeCursor(from: number, text: string): void {
+    if (this.locked) return
     const { value, selectionStart } = this.input
     this.input.value = value.slice(0, from) + text + value.slice(selectionStart)
     this.input.setSelectionRange(from + text.length, from + text.length)
@@ -219,11 +369,17 @@ export class ChatComposer {
 
   private openAddMenu(button: HTMLElement): void {
     const menu = new Menu()
+    const replace = this.options.manualQueue && this.attachments.some(item => item.kind === 'image')
     menu.addItem((item) =>
-      item.setTitle(t('aiChat.addImage', 'Add image')).setIcon('image').onClick(() => this.fileInput.click()),
+      item.setTitle(replace ? t('projectConversation.replaceImage') : t('aiChat.addImage', 'Add image')).setIcon('image').onClick(() => {
+        if (this.locked) return
+        this.fileInput.value = ''
+        this.fileInput.click()
+      }),
     )
     menu.addItem((item) =>
       item.setTitle(t('aiChat.addFile', 'Add file')).setIcon('file-text').onClick(() => {
+        if (this.locked) return
         this.focus()
         const before = this.input.value.slice(0, this.input.selectionStart)
         this.replaceBeforeCursor(before.length, /(^|\s)$/u.test(before) ? '@' : ' @')
@@ -232,7 +388,9 @@ export class ChatComposer {
     )
     menu.addItem((item) =>
       item.setTitle(t('aiChat.addCommand', 'Commands')).setIcon('square-slash').onClick(() => {
-        if (!this.input.value.startsWith('/')) this.input.value = `/${this.input.value}`
+        if (this.locked) return
+        this.slash.update('')
+        if (!/^[/／]/u.test(this.input.value)) this.input.value = `/${this.input.value}`
         this.focus()
         this.input.setSelectionRange(1, 1)
         this.changed()
@@ -243,6 +401,28 @@ export class ChatComposer {
   }
 
   private async addImages(files: readonly File[]): Promise<void> {
+    if (this.locked) return
+    if (!this.options.manualQueue) return this.addAttachments(await this.readImages(files))
+    // Do not send the previous image while its replacement is still loading.
+    const request = this.imageRequest = Symbol()
+    this.changed(false)
+    try {
+      const images = await this.readImages(files)
+      const image = images.at(-1)
+      if (!image || this.locked || request !== this.imageRequest) return
+      const notes = this.attachments.filter(item => item.kind === 'note')
+      if (notes.length !== this.attachments.length || images.length > 1) new Notice(t('projectConversation.imageReplaced'))
+      this.attachments = notes
+      this.addAttachments([image])
+    } finally {
+      if (request === this.imageRequest) {
+        this.imageRequest = undefined
+        this.changed(false)
+      }
+    }
+  }
+
+  private async readImages(files: readonly File[]): Promise<ChatAttachment[]> {
     const images: ChatAttachment[] = []
     for (const file of files) {
       if (!file.type.startsWith('image/')) continue
@@ -252,10 +432,11 @@ export class ChatComposer {
       }
       images.push({ kind: 'image', name: file.name, mimeType: file.type, data: toBase64(await file.arrayBuffer()) })
     }
-    this.addAttachments(images)
+    return images
   }
 
   private addAttachments(added: readonly ChatAttachment[]): void {
+    if (this.locked) return
     this.attachments = [...this.attachments, ...added]
     this.renderAttachments()
     this.changed()
@@ -269,49 +450,23 @@ export class ChatComposer {
       const chip = this.attachmentsEl.createDiv()
       attachmentPreview(chip, attachment)
       iconButton(chip, 'x', t('aiChat.remove', 'Remove'), () => {
+        if (this.locked) return
         this.attachments = this.attachments.filter((kept) => kept !== attachment)
         this.renderAttachments()
         this.changed()
-      })
+      }).disabled = this.locked
     }
   }
 
   private renderPickers(): void {
-    const { conversation, hosts } = this.options
-    const drawn = JSON.stringify([conversation.host, hosts, conversation.options])
-    if (drawn === this.drawnPickers) return
-    this.drawnPickers = drawn
-    this.pickersEl.empty()
-    chatPicker(this.pickersEl, {
-      label: t('aiChat.agent', 'AI'),
-      choices: (hosts.length > 0 ? hosts : [conversation.host]).map((host) => ({
-        value: host,
-        name: chatAgentName(host),
-        icon: aiAgentIconId(host),
-      })),
-      value: conversation.host,
-      locked: hosts.length > 0 ? undefined : t('aiChat.agentLocked', 'The AI cannot be changed once a chat has started'),
-      onPick: (host) => this.options.onHost(host as AiTaskHost),
-    })
-    for (const category of PICKED) {
-      const option = conversation.options.find((candidate) => candidate.category === category && candidate.type === 'select')
-      if (!option) continue
-      chatPicker(this.pickersEl, {
-        label: agentText(option.name),
-        choices: choicesOf(option).map((choice) => {
-          const name = agentText(choice.name)
-          const short =
-            category === 'thought_level'
-              ? t('aiChat.effort', 'Effort: {name}', { name })
-              : category === 'mode'
-                ? t('aiChat.mode', 'Mode: {name}', { name })
-                : undefined
-          return { value: choice.value, name, short }
-        }),
-        value: String(option.currentValue),
-        onPick: (value) => void conversation.setOption(option.id, value),
-      })
-    }
+    this.modelPicker.update(this.options)
+    const { conversation } = this.options
+    const mode = modeState(conversation, this.options.connection ?? { kind: 'connected' }, this.options.app)
+    // What is written from here on is meant for the permission now on screen.
+    this.showsStartingMode = 'next' in mode
+    if ('next' in mode) conversation.promisedMode = mode.next
+    this.signInHint.hidden = mode.kind !== 'signIn'
+    this.modePicker.update(conversation, mode)
   }
 }
 

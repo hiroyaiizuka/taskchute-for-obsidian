@@ -12,8 +12,8 @@ export interface TaskItemActionHost {
   registerManagedDomEvent: (target: Document | HTMLElement, event: string, handler: EventListener) => void
   showTaskCompletionModal: (inst: TaskInstance) => Promise<void> | void
   hasCommentData: (inst: TaskInstance) => Promise<boolean>
-  showRoutineEditModal: (task: TaskInstance['task'], element: HTMLElement) => void
-  toggleRoutine: (task: TaskInstance['task'], element?: HTMLElement) => Promise<void> | void
+  showRoutineEditModal: (row: TaskInstance, element: HTMLElement) => void
+  toggleRoutine: (row: TaskInstance, element?: HTMLElement) => Promise<void> | void
   showTaskSettingsTooltip: (inst: TaskInstance, element: HTMLElement) => void
   showProjectModal?: (inst: TaskInstance) => Promise<void> | void
   showUnifiedProjectModal?: (inst: TaskInstance) => Promise<void> | void
@@ -220,10 +220,10 @@ export class TaskItemActionController {
         // Delay modal opening to ensure touch events are fully processed
         // This prevents touch events from propagating to modal content
         window.setTimeout(() => {
-          this.host.showRoutineEditModal(inst.task, button)
+          this.host.showRoutineEditModal(inst, button)
         }, 50)
       } else {
-        void this.host.toggleRoutine(inst.task, button)
+        void this.host.toggleRoutine(inst, button)
       }
     })
   }

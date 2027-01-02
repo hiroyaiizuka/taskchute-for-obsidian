@@ -797,11 +797,11 @@ describe('AiTaskRuntimeLease', () => {
     expect(acquireRetainedAiTaskManager(app, deps(), runtimeWindow(win))).toBeUndefined()
   })
 
-  test('at plugin start, a retained runtime with an older runtime API is let go', () => {
+  test.each([...new Set([10, 11, AI_TASK_MANAGER_API_VERSION - 1])])('at plugin start, retire incompatible API %i', version => {
     const win = new FakeRuntimeWindow()
     const app = {}
     const old = makeManager()
-    old.runtimeApiVersion = AI_TASK_MANAGER_API_VERSION - 1
+    old.runtimeApiVersion = version
 
     retainAiTaskManager(app, manager(old), runtimeWindow(win))
 
@@ -824,4 +824,21 @@ describe('AiTaskRuntimeLease', () => {
     expect(current.dispose).not.toHaveBeenCalled()
     expect(win.pageHideListeners.size).toBe(0)
   })
+})
+
+test.each([
+  { version: 12, compatible: false },
+  // 3.2.0-beta.18: its manager would hand over messages without the permission check until Obsidian is opened again.
+  { version: 13, compatible: false },
+  { version: 14, compatible: true },
+])('chat connection checks require a retained manager with the new API ($version)', ({ version, compatible }) => {
+  const win = new FakeRuntimeWindow()
+  const app = {}
+  const current = makeManager()
+  current.runtimeApiVersion = version
+  retainAiTaskManager(app, manager(current), runtimeWindow(win))
+
+  expect(retireLegacyRetainedAiTaskManager(app, runtimeWindow(win), undefined)).toBe(!compatible)
+  expect(current.prepareForRendererReload).toHaveBeenCalledTimes(compatible ? 0 : 1)
+  expect(acquireRetainedAiTaskManager(app, deps(), runtimeWindow(win))).toBe(compatible ? current : undefined)
 })

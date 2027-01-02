@@ -1,14 +1,21 @@
 name: Proposal save
 
 # Not a required check. It runs only when a pull request changes how a proposal
-# from the AI is saved, or this check itself. See .claude/skills/proposal-inbox/SKILL.md.
+# from the AI is saved, the shared code that creates or matches task notes, or
+# this check itself. See .claude/skills/proposal-inbox/SKILL.md.
 on:
   pull_request:
     paths:
+      - 'src/features/core/services/TaskCreationService.ts'
       - 'src/features/goal/proposal/**'
       - 'src/features/goal/goalSession.ts'
       - 'src/features/goal/resumeSessionTask.ts'
+      - 'src/features/project/instructions/ProjectInstructionsConfig.ts'
       - 'src/features/project/instructions/ProjectInstructionsStore.ts'
+      - 'src/features/project/instructions/roomFolder.ts'
+      - 'src/features/project/taskProject.ts'
+      - 'src/utils/vaultFiles.ts'
+      - 'src/utils/wikilink.ts'
       - 'tests/features/goal/proposal-save.replay.ts'
       - 'tests/features/goal/proposalDisk.ts'
       # What the check copies to run the code. Not package.json, which every release changes.

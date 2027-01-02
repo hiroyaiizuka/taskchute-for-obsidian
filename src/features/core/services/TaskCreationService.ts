@@ -16,6 +16,7 @@ interface PluginLike {
   app: App
   pathManager: {
     getTaskFolderPath(): string
+    requireGroupFolderPath?: (kind: 'task') => Promise<string>
     getRecipeFolderPath?: () => string
     ensureFolderExists?: (path: string) => Promise<void>
   }
@@ -129,7 +130,9 @@ export class TaskCreationService {
     scheduledTime?: string,
     options?: CreateTaskFileOptions,
   ): Promise<TFile> {
-    const taskFolderPath = this.plugin.pathManager.getTaskFolderPath()
+    const taskFolderPath = this.plugin.pathManager.requireGroupFolderPath
+      ? await this.plugin.pathManager.requireGroupFolderPath('task')
+      : this.plugin.pathManager.getTaskFolderPath()
     // Ensure folder exists if the API is available
     if (typeof this.plugin.pathManager.ensureFolderExists === 'function') {
       await this.plugin.pathManager.ensureFolderExists(taskFolderPath)

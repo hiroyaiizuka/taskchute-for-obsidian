@@ -179,12 +179,18 @@ export class Vault {
     return info.exists ? (parseYaml(info.frontmatter) as Record<string, unknown>) : {}
   }
 
+  /** Obsidian keeps one object for a folder and updates its children. */
+  private readonly folders = new Map<string, TFolder>()
+
   private folder(path: string): TFolder | null {
     const inside = [...this.files.keys()].filter((name) => name.startsWith(`${path}/`))
-    if (inside.length === 0) return null
+    // The plugin makes the log folder as it starts.
+    if (inside.length === 0 && path !== LOG_DATA) return null
     const names = new Set(inside.map((name) => `${path}/${name.slice(path.length + 1).split('/')[0]}`))
     const children = [...names].map((name) => this.files.get(name)?.file ?? this.folder(name))
-    return Object.assign(new TFolder(), { path, children })
+    const folder = this.folders.get(path) ?? new TFolder()
+    this.folders.set(path, folder)
+    return Object.assign(folder, { path, children })
   }
 }
 
@@ -473,6 +479,7 @@ export class Obsidian {
         getTaskFolderPath: () => TASKS,
         getProjectFolderPath: () => 'TaskChute/Project',
         getLogDataPath: () => LOG_DATA,
+        peekGroupFolderPath: (kind: string) => kind === 'log' ? LOG_DATA : TASKS,
         getReviewDataPath: () => 'TaskChute/Review',
         ensureFolderExists: async () => undefined,
         getLogYearPath: (year: string | number) => `${LOG_DATA}/${year}`,

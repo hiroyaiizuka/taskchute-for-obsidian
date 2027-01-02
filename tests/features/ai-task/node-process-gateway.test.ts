@@ -322,6 +322,13 @@ describe('NodeProcessGateway', () => {
   })
 
   describe('runtime helpers', () => {
+    test('a folder that is not there has nothing in it, and one that cannot be read is not said to be empty', async () => {
+      const gateway = new NodeProcessGateway()
+      await expect(gateway.listEntries(path.join(__dirname, 'not-there'))).resolves.toEqual([])
+      expect((await gateway.listEntries(__dirname)).find(({ name }) => name === path.basename(__filename))).toEqual({ name: path.basename(__filename), isFile: true, isDirectory: false })
+      await expect(gateway.listEntries(__filename)).rejects.toMatchObject({ code: 'ENOTDIR' })
+    })
+
     test('reports an injected platform for deterministic Windows resolution', () => {
       expect(new NodeProcessGateway(undefined, 'win32').getPlatform()).toBe('win32')
     })

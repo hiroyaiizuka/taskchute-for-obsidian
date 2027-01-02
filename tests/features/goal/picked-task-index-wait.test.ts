@@ -4,7 +4,7 @@
  * Obsidian indexes each write a moment later. Whatever else changes the note
  * around those writes, the picked AI gets the note as it was picked, or nothing.
  */
-import { Notice, TFile, getFrontMatterInfo } from 'obsidian'
+import { Notice, TFile, WorkspaceLeaf, getFrontMatterInfo } from 'obsidian'
 import { parse, stringify } from 'yaml'
 import { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
 import { TaskActionAiTaskStarter } from '@/features/task-actions/TaskActionAiTaskStarter'
@@ -65,7 +65,7 @@ function setup(kind: string, change?: string) {
     startLinkedAiTask(target: TaskInstance, pick?: AiLaunchChoice): Promise<TaskInstance | null>
   }
   const app = {
-    workspace: { getLeavesOfType: () => [{ view }] },
+    workspace: { getLeavesOfType: () => [Object.assign(new WorkspaceLeaf(), { view })] },
     vault: {
       getAbstractFileByPath: (path: string) => path === file.path ? file : null,
       cachedRead: async () => text,

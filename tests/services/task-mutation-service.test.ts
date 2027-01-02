@@ -85,8 +85,11 @@ function createHost(overrides: Partial<HostStub> = {}): HostStub {
     tv: (_key: string, fallback: string) => fallback,
     app: {
       vault: {
-        getAbstractFileByPath: jest.fn(),
-        read: jest.fn(async () => JSON.stringify(logSnapshot)),
+        getAbstractFileByPath: jest.fn((path: string) => tasks.find(task => task.path === path)?.file),
+        read: jest.fn(async (file: TFile) => {
+          const task = tasks.find(candidate => candidate.file === file)
+          return task ? `---\ntaskId: ${task.taskId}\n---\n` : JSON.stringify(logSnapshot)
+        }),
         modify: jest.fn(async (_file, data: string) => {
           Object.assign(logSnapshot, JSON.parse(data))
         }),
@@ -777,7 +780,7 @@ describe('TaskMutationService', () => {
     expect(host.dayState.slotOverridesMeta?.[nonRoutineTask.taskId!]?.slotKey).toBe('16:00-0:00')
     expect(host.plugin.settings.slotKeys?.[nonRoutineTask.taskId!]).toBeUndefined()
     expect(host.plugin.saveSettings).not.toHaveBeenCalled()
-    expect(host.persistDayState).toHaveBeenCalledTimes(1)
+    expect(host.persistDayState).toHaveBeenCalledTimes(2)
     expect(host.persistDayState).toHaveBeenCalledWith('2025-10-09')
   })
 

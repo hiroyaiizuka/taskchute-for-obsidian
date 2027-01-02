@@ -1,10 +1,63 @@
-import { TFile } from 'obsidian'
+import { TFile, TFolder } from 'obsidian'
+import { PathService } from '@/services/PathService'
 import { setObsidianLanguage } from '@tests/utils/locale'
 import { ProjectUpdateConfirmModal } from '@/features/goal/proposal/ProjectUpdateConfirmModal'
 import { path, record, rules, header, tick, modal, save, check, submit, fixture } from './proposalFixture'
 
 beforeEach(() => { jest.useFakeTimers() })
 afterEach(() => { document.body.replaceChildren(); jest.restoreAllMocks(); jest.useRealTimers() })
+
+test.each(['Tasks', 'cancel'])('Review asks which task folder to use before showing a pending task (%s)', async choice => {
+  const s = fixture()
+  const lookup = s.vault.getAbstractFileByPath
+  s.vault.getAbstractFileByPath = p => {
+    if (p !== 'TaskChute/Task' && p !== 'TaskChute/Tasks') return lookup(p)
+    const note = Object.assign(new TFile(), { path: p + '/Other.md', basename: 'Other', extension: 'md' })
+    return Object.assign(Object.create(TFolder.prototype) as TFolder, { path: p, children: [note] })
+  }
+  const paths = new PathService(s.host as unknown as ConstructorParameters<typeof PathService>[0])
+  Object.assign(s.host, { pathManager: paths })
+  const before = [...s.files]
+  await tick()
+  expect(document.querySelector('[data-folder-choice]')).toBeNull()
+  const notice = s.notify.mock.calls[0][0] as DocumentFragment
+  notice.querySelector('button')!.click()
+  await tick()
+  expect(document.body.textContent).toContain('TaskChute/Tasks')
+  expect(modal()).toBeNull()
+  if (choice === 'cancel') {
+    document.querySelector<HTMLElement>('.modal-bg')!.click()
+    await tick()
+    expect(modal()).toBeNull()
+    expect(paths.peekGroupFolderPath('task')).toBeNull()
+  } else {
+    document.querySelector<HTMLButtonElement>('[data-folder-choice="Tasks"]')!.click()
+    await tick()
+    expect(paths.getTaskFolderPath()).toBe('TaskChute/Tasks')
+    expect(check('task-0').disabled).toBe(false)
+    expect(save().disabled).toBe(true)
+  }
+  expect([...s.files]).toEqual(before)
+  expect(s.create).not.toHaveBeenCalled()
+  s.stop()
+})
+
+test('Review shows a read error when the task folders cannot be listed', async () => {
+  const s = fixture()
+  const lookup = s.vault.getAbstractFileByPath
+  const folder = Object.assign(Object.create(TFolder.prototype) as TFolder, { path: 'TaskChute/Task', children: [] })
+  s.vault.getAbstractFileByPath = p => p === folder.path ? folder : lookup(p)
+  Object.assign(s.host, { pathManager: new PathService(s.host as unknown as ConstructorParameters<typeof PathService>[0]) })
+  await tick()
+  s.adapter.list.mockRejectedValue(Object.assign(new Error('Permission denied'), { code: 'EPERM' }))
+  const notice = s.notify.mock.calls[0][0] as DocumentFragment
+  notice.querySelector('button')!.click()
+  await tick()
+  expect(document.body.textContent).toContain('Could not read the proposal, application record, or destination.')
+  expect(s.files.get(path)).toBe(s.text)
+  expect(s.create).not.toHaveBeenCalled()
+  s.stop()
+})
 
 test.each(['cancel', 'close', 'backdrop', 'unload'])('opening and %s write nothing', async action => {
   const s = fixture()
@@ -118,7 +171,8 @@ describe.each(['ja', 'en'] as const)('before saving (%s)', locale => {
     expect(s.adapter.remove).not.toHaveBeenCalled()
     expect(s.notify).toHaveBeenCalledTimes(1)
     const notice = s.notify.mock.calls[0][0] as DocumentFragment
-    expect(notice.querySelector('.taskchute-proposal-notice')?.textContent).toBe((locale === 'ja' ? ja : en) + '\n' + path)
+    expect(notice.querySelector('.taskchute-proposal-notice')?.textContent).toBe(locale === 'ja' ? ja : en)
+    expect(notice.textContent).not.toContain('.taskchute')
     expect(notice.querySelector('button')).toBeTruthy()
   })
 })
@@ -167,13 +221,49 @@ test('saving instructions first keeps only the project body available until it i
   expect(JSON.parse(s.files.get(record)!)).toEqual([expect.stringMatching(/^update:instructions:/)])
   await s.review()
   expect(check('instructions').disabled).toBe(true)
+  const section = check('instructions').closest('section')!
+  expect(section.textContent).toContain('✓ Already applied')
+  expect({
+    path: section.querySelector('.taskchute-proposal-confirm__path')?.textContent,
+    diff: section.querySelector('.taskchute-proposal-diff')?.textContent,
+  }).toEqual({ path: rules, diff: 'No changes' })
   expect(check('content').disabled).toBe(false)
   check('content').click()
   await submit()
   expect(s.files.get(s.note)).toBe(header + 'New body\n')
   expect(s.files.get(rules)).toBe('---\ntype: guide\n---\n\nNew rules\n')
+  expect(s.vault.process.mock.calls.filter(([file]) => file.path === rules)).toHaveLength(1)
   expect(s.files.has(path)).toBe(false)
   expect(JSON.parse(s.files.get(record)!)).toHaveLength(2)
+})
+
+test.each(['edited', 'unreadable'])('already saved instructions are for display only when %s', async state => {
+  const s = fixture(true)
+  await s.review()
+  check('instructions').click()
+  await submit()
+  if (state === 'edited') {
+    s.files.set(rules, 'Edited rules\n')
+  } else {
+    s.vault.read.mockImplementation(async file => {
+      if (file.path === rules) throw new Error('denied')
+      return s.files.get(file.path)!
+    })
+  }
+  await s.review()
+  const section = check('instructions').closest('section')!
+  expect(check('instructions').disabled).toBe(true)
+  if (state === 'edited') {
+    expect(section.querySelector('del')?.textContent).toBe('Edited rules')
+    expect(section.querySelector('ins')?.textContent).toBe('New rules')
+  } else {
+    expect(section.querySelector('.taskchute-proposal-diff')).toBeNull()
+  }
+  s.files.set(rules, 'Latest rules\n')
+  check('content').click()
+  await submit()
+  expect(s.files.get(s.note)).toBe(header + 'New body\n')
+  expect(s.files.get(rules)).toBe('Latest rules\n')
 })
 
 test('selecting only the project body leaves the instructions and tasks untouched', async () => {

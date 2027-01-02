@@ -2,6 +2,7 @@ import { ChangedElsewhereError, guardFrontmatter, noticeChangedElsewhere } from 
 import { App, Modal, Notice, TFile } from 'obsidian'
 
 import { t, getCurrentLocale, type ScopedKey, type Variables } from "@/i18n"
+import { peekTaskFolder } from "@/services/folderNames"
 import { DATE_FORMAT_DISPLAY } from "@/constants"
 
 import {
@@ -409,7 +410,7 @@ export default class RoutineEditModal extends Modal {
         app: this.app,
         initialValue: frontmatter.obsidian_sync,
         excludePath: this.file.path,
-        taskFolderPath: this.plugin.pathManager?.getTaskFolderPath?.(),
+        taskFolderPath: peekTaskFolder(this.plugin.pathManager) ?? undefined,
       })
     }
 
@@ -422,7 +423,7 @@ export default class RoutineEditModal extends Modal {
       aiAvailability: (this.plugin as Partial<TaskChutePluginLike>).settings
         ? evaluateAiTaskAvailability(this.plugin)
         : { available: false, reason: "disabled" },
-      taskFolderPath: this.plugin.pathManager?.getTaskFolderPath?.(),
+      taskFolderPath: peekTaskFolder(this.plugin.pathManager) ?? undefined,
       excludePath: this.file.path,
       showHeading: true,
       proUpgrade:

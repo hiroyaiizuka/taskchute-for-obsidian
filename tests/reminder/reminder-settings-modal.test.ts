@@ -122,6 +122,58 @@ describe('ReminderSettingsModal', () => {
   });
 
   describe('button interactions', () => {
+    it.each(['save', 'clear'])('keeps a pending reminder %s readable and allows closing without cancelling', async action => {
+      let finish!: () => void;
+      const pending = new Promise<void>(resolve => { finish = resolve; });
+      const submit = action === 'save' ? onSave : onClear;
+      submit.mockReturnValue(pending);
+      modal = new ReminderSettingsModal(modal.app, { ...options, currentTime: '08:30' });
+      modal.open();
+      const input = modal.contentEl.querySelector('input')!;
+      input.value = '12:34';
+      const button = modal.contentEl.querySelector<HTMLButtonElement>(action === 'save' ? '.create' : '.danger')!;
+      button.click();
+      button.click();
+      expect(submit).toHaveBeenCalledTimes(1);
+      expect(input.readOnly).toBe(true);
+      expect(input.value).toBe('12:34');
+      expect(modal.contentEl.textContent).toMatch(/saving.*closing.*cancel|保存中.*閉じ.*取り消/i);
+      const close = modal.contentEl.querySelector<HTMLButtonElement>('.mod-cancel')!;
+      expect(close.textContent).toBe(t('common.close'));
+      close.click();
+      expect(modal.containerEl.isConnected).toBe(false);
+      finish();
+      await pending;
+      expect(submit).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not start a pending reminder clear from a closed dialog', () => {
+      modal = new ReminderSettingsModal(modal.app, { ...options, currentTime: '08:30' });
+      modal.open();
+      const clear = modal.contentEl.querySelector<HTMLButtonElement>('.danger')!;
+      modal.close();
+      clear.click();
+      expect(onClear).not.toHaveBeenCalled();
+    });
+
+    it('keeps the time readable if the pending reminder callback rejects', async () => {
+      let fail!: (error: Error) => void;
+      const pending = new Promise<void>((_, reject) => { fail = reject; });
+      onSave.mockReturnValue(pending);
+      modal.open();
+      const input = modal.contentEl.querySelector('input')!;
+      input.value = '12:34';
+      modal.contentEl.querySelector<HTMLButtonElement>('.create')!.click();
+      expect(modal.contentEl.querySelector('[role="status"]')).not.toBeNull();
+      fail(new Error('save failed'));
+      await expect(pending).rejects.toThrow('save failed');
+      expect(modal.contentEl.querySelector('[role="alert"]')?.textContent).toBeTruthy();
+      expect(input.isConnected).toBe(true);
+      expect(input.value).toBe('12:34');
+      modal.contentEl.querySelector<HTMLButtonElement>('.mod-cancel')!.click();
+      expect(modal.containerEl.isConnected).toBe(false);
+    });
+
     it('should call onSave with input value when save button is clicked', () => {
       modal.onOpen();
       const input = modal.contentEl.querySelector(

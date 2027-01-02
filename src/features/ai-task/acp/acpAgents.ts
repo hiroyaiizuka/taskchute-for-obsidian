@@ -6,8 +6,11 @@
  * codex-acp 2.16.1.
  */
 
+import type { SessionConfigOption } from '@agentclientprotocol/sdk'
+import { getAiAgent } from '../agents'
 import { windowsJoin } from '../agents/windowsPaths'
-import type { AiExecModeId } from '../config/AiTaskArgsCodec'
+import { DEFAULT_AI_EXEC_MODE, type AiExecModeId } from '../config/AiTaskArgsCodec'
+import { RUN_ID_ENV, TASK_ID_ENV } from '../services/AiRunEnv'
 import type { AiTaskHost } from '../types'
 import type { AiCliLaunchSpec, BinaryLocator, LocatableId } from '../services/BinaryLocator'
 import type { ExecCaptureResult, ProcessGateway } from '../services/NodeProcessGateway'
@@ -102,11 +105,33 @@ export function getAcpAgent(host: AiTaskHost): AcpAgent {
   return ACP_AGENTS[host]
 }
 
+/** Execution-mode CLI arguments for a new `+` chat, for agents that offer modes over ACP. */
+export function defaultChatSessionArgs(host: AiTaskHost): readonly string[] {
+  return getAcpAgent(host).modes ? getAiAgent(host).execModes[DEFAULT_AI_EXEC_MODE] : []
+}
+
+/** Identified by reference: an agent may later offer its own 'manual' choice. */
+export const MANUAL_MODE_OPTION: SessionConfigOption = {
+  id: 'mode',
+  name: 'Mode',
+  category: 'mode',
+  type: 'select',
+  currentValue: 'manual',
+  options: [{ value: 'manual', name: 'Manual' }],
+}
+
+export function manualModeForNewChat({ manualOnly, env }: AcpLaunch): SessionConfigOption | undefined {
+  if (!manualOnly || env[RUN_ID_ENV] !== undefined || env[TASK_ID_ENV] !== undefined) return
+  return MANUAL_MODE_OPTION
+}
+
 /** A command ready to be spawned; `env` is complete. */
 export interface AcpLaunch {
   command: string
   args: string[]
   env: Env
+  /** The agent has no ACP mode selector of its own. */
+  manualOnly?: boolean
 }
 
 export interface AcpLaunchDeps {
@@ -158,6 +183,7 @@ export async function resolveAcpLaunch(host: AiTaskHost, deps: AcpLaunchDeps): P
     const cli = await deps.locator.resolve(host)
     return {
       command: cli.executable,
+      manualOnly: !agent.modes,
       args: [...cli.argvPrefix, ...agent.args],
       env: { ...childEnv(deps.gateway), ...cli.envPatch },
     }

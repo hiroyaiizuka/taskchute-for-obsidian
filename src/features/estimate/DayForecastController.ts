@@ -1,3 +1,4 @@
+import { notifyNoteChanged, requireTaskNote, TaskNoteChanged } from '@/services/taskNoteIdentity'
 import { Notice, Platform, TFile, type App } from 'obsidian'
 import type { ScopedTranslator } from '@/i18n'
 import type { TaskInstance } from '@/types'
@@ -94,10 +95,11 @@ export class DayForecastController {
     const file = inst.task.file instanceof TFile
       ? inst.task.file
       : this.host.app.vault.getAbstractFileByPath(inst.task.path ?? '')
-    if (!(file instanceof TFile)) return
     try {
+      if (!(file instanceof TFile)) throw new TaskNoteChanged()
       const content = minutes > 0 ? '' : await this.host.app.vault.cachedRead(file)
       await this.host.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
+        requireTaskNote(this.host.app, inst.task, fm, inst, file)
         if (minutes > 0) fm[ESTIMATE_FIELD] = minutes
         else {
           delete fm[ESTIMATE_FIELD]
@@ -115,6 +117,7 @@ export class DayForecastController {
       await released
       this.host.renderTaskList()
     } catch (error) {
+      if (notifyNoteChanged(error)) return
       console.error('[TaskChute] estimate save failed', error)
       new Notice(this.host.tv('estimate.saveFailed', 'Could not save the estimate'))
     }

@@ -1,4 +1,5 @@
 import { ChangedElsewhereError } from '@/utils/changedElsewhere'
+import { TaskNoteChanged } from '@/services/taskNoteIdentity'
 import type { App } from 'obsidian'
 import { TFile } from 'obsidian'
 import { parse as parseYaml } from 'yaml'
@@ -46,7 +47,7 @@ function createHarness(initial: string, cachedReadError?: Error) {
       modify,
       process,
       getAbstractFileByPath: jest.fn((path: string) =>
-        path === recipeFile.path ? recipeFile : null,
+        path === file.path ? file : path === recipeFile.path ? recipeFile : null,
       ),
     },
   } as unknown as App
@@ -58,6 +59,7 @@ function createHarness(initial: string, cachedReadError?: Error) {
   return {
     file,
     service: new AiTaskEditService(app, assignments),
+    process,
     cachedRead,
     read,
     modify,
@@ -190,8 +192,31 @@ describe('AiTaskEditService', () => {
         ].join('\n'))
         const shown = (await harness.service.load(harness.file, parseFrontmatter(harness.getContent()), 'AI Review'))!
         const aiTask = { host: 'claude' as const, args: [], prompt: 'Review.' }
-        return { ...harness, aiTask, opened: { shown, scheduledTime: '07:00', aiTask } }
+        return { ...harness, aiTask, opened: { shown, scheduledTime: '07:00', aiTask, selection: { file: harness.file } } }
       }
+
+      test('rejects a new ID after the service reads the selected note', async () => {
+        const h = await openDialog()
+        const replacement = h.getContent().replace('ai_task: true', 'taskId: tc-B\nai_task: true')
+        h.read.mockImplementationOnce(async () => {
+          const original = h.getContent()
+          h.changeOutside(original, replacement)
+          return original
+        })
+        await expect(h.service.save(h.file, '08:00', h.aiTask, undefined, h.opened)).rejects.toBeInstanceOf(TaskNoteChanged)
+        expect(h.getContent()).toBe(replacement)
+      })
+
+      test('rejects unreadable fields at the update even for an ID-less selection', async () => {
+        const h = await openDialog()
+        const invalid = h.getContent().replace('ai_task: true', 'broken: [\nai_task: true')
+        h.process.mockImplementationOnce(async (_file, change) => {
+          h.changeOutside(h.getContent(), invalid)
+          return change(invalid)
+        })
+        await expect(h.service.save(h.file, '08:00', h.aiTask, undefined, h.opened)).rejects.toBeInstanceOf(TaskNoteChanged)
+        expect(h.getContent()).toBe(invalid)
+      })
 
       test('what was not edited stays as it is now', async () => {
         const { service, file, aiTask, opened, changeOutside, getContent } = await openDialog()
@@ -211,6 +236,16 @@ describe('AiTaskEditService', () => {
         await expect(service.save(file, '08:00', { ...aiTask, prompt: 'Review half.' }, undefined, opened)).rejects.toBeInstanceOf(ChangedElsewhereError)
         expect(getContent()).toBe(before)
       })
+    })
+
+    test('a non-dialog caller can still cancel before writing', async () => {
+      const initial = '---\ntags: [task]\n---\nOriginal body'
+      const h = createHarness(initial)
+      const saved = await h.service.save(h.file, undefined, { host: 'claude', prompt: 'Review', args: [] }, () => false)
+      expect(saved).toBeUndefined()
+      expect(h.getContent()).toBe(initial)
+      expect(h.modify).not.toHaveBeenCalled()
+      expect(h.process).not.toHaveBeenCalled()
     })
 
     test('updates only managed frontmatter and marked prompt while preserving task metadata and custom Markdown', async () => {

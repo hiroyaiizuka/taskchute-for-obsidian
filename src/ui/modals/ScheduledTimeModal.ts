@@ -1,3 +1,4 @@
+import { notifyNoteChanged, requireTaskNote } from '@/services/taskNoteIdentity'
 import { Modal, Notice, TFile } from 'obsidian'
 import { t, type ScopedTranslator } from '@/i18n'
 import { createModalFooter } from '../components/modalFooter'
@@ -105,7 +106,7 @@ export default class ScheduledTimeModal extends Modal {
             : false
 
           if (!handledByHost) {
-            const path = instance.task.path
+            const path = instance.task.file?.path ?? instance.task.path
             if (!path) {
               new Notice(host.tv('notices.taskFileMissing', 'Task file not found'))
               return
@@ -116,6 +117,7 @@ export default class ScheduledTimeModal extends Modal {
               return
             }
             await host.app.fileManager.processFrontMatter(file, (frontmatter) => {
+              requireTaskNote(host.app, instance.task, frontmatter, instance, file)
               setScheduledTime(frontmatter, value || undefined, { preferNew: true })
             })
           }
@@ -135,6 +137,7 @@ export default class ScheduledTimeModal extends Modal {
           )
           close()
         } catch (error) {
+          if (notifyNoteChanged(error)) return
           console.error('[ScheduledTimeModal] Failed to update scheduled time', error)
           new Notice(host.tv('forms.startTimeUpdateFailed', 'Failed to update scheduled start time'))
         }

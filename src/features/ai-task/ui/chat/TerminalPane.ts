@@ -63,6 +63,11 @@ export class TerminalPane {
     isKeptNext = transcriptPath === undefined
   }
 
+  moveTo(parent: HTMLElement): void {
+    this.show(false)
+    parent.appendChild(this.el)
+  }
+
   show(shown: boolean): void {
     this.el.toggleClass('is-hidden', !shown)
     if (!shown) return

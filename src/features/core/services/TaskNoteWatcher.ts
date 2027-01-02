@@ -12,7 +12,8 @@ const MOST_WAIT_MS = 3_000
 
 export interface TaskNoteWatcherHost {
   app: App
-  getTaskFolderPath(): string
+  getTaskFolderPath(): string | null
+  getPendingTaskFolders?(): string[]
   registerEvent(ref: EventRef): void
   /** While true a settled change waits: a redraw would drop the row being dragged. */
   isDragging(): boolean
@@ -50,9 +51,12 @@ export class TaskNoteWatcher {
 
   start(): void {
     const { vault, metadataCache } = this.host.app
-    for (const file of listTaskFolderNotes(this.host.app, this.host.getTaskFolderPath())) {
-      const frontmatter = metadataCache.getFileCache(file)?.frontmatter
-      if (isTaskFile('', frontmatter)) this.seen.set(file.path, listedPart(frontmatter, ''))
+    const initialFolder = this.host.getTaskFolderPath()
+    if (initialFolder) {
+      for (const file of listTaskFolderNotes(this.host.app, initialFolder)) {
+        const frontmatter = metadataCache.getFileCache(file)?.frontmatter
+        if (isTaskFile('', frontmatter)) this.seen.set(file.path, listedPart(frontmatter, ''))
+      }
     }
     this.host.registerEvent(vault.on('create', (file) => {
       if (this.isTaskNote(file)) this.schedule()
@@ -92,18 +96,26 @@ export class TaskNoteWatcher {
     }
   }
 
-  private isTaskNote(file: TAbstractFile): file is TFile {
-    return file instanceof TFile && isTaskFolderNote(file, this.host.getTaskFolderPath())
+  /** Candidate paths can trigger a check, but are never used to load notes. */
+  private watchedFolders(): string[] {
+    const folder = this.host.getTaskFolderPath()
+    return folder ? [folder] : this.host.getPendingTaskFolders?.() ?? []
   }
 
-  /** A folder inside the task folder, whose notes go or move with it. */
+  private isTaskNote(file: TAbstractFile): file is TFile {
+    return file instanceof TFile && this.watchedFolders().some(folder => isTaskFolderNote(file, folder))
+  }
+
+  /** A task folder or a subfolder whose notes go or move with it. */
   private isTaskFolder(file: TAbstractFile): boolean {
     return !(file instanceof TFile) && this.isUnderTaskFolder(file.path)
   }
 
   private isUnderTaskFolder(path: string): boolean {
-    const base = this.host.getTaskFolderPath().replace(/\/+$/, '')
-    return base.length > 0 && path.startsWith(`${base}/`)
+    return this.watchedFolders().some(folder => {
+      const base = folder.replace(/\/+$/, '')
+      return base.length > 0 && (path === base || path.startsWith(`${base}/`))
+    })
   }
 
   private schedule(): void {

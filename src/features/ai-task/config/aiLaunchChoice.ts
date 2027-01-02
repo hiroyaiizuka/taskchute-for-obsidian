@@ -27,6 +27,10 @@ export interface AiLaunchChoice extends AiAgentDefaults {
   mode: 'advance' | 'brainstorm'
   /** In-memory guard for the linked notes resolved when the picker opened. */
   referencesCurrent?: PickedReferencesCheck
+  /** The run Obsidian cut off whose chat starts anew: the timer it left goes on. */
+  cutOffRunId?: string
+  /** The chat that starts anew was stopped before its AI got the task's own request: it is not asked by itself. */
+  holdsRequest?: boolean
 }
 
 /**

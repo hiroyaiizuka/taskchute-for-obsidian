@@ -1,4 +1,5 @@
 import { execSync } from "node:child_process"
+import { summarizeIllegalAccessAtExit } from "./obsidian/illegalAccessSummary"
 import { locateObsidian } from "./obsidian/locate"
 import { REPO_ROOT } from "./obsidian/paths"
 
@@ -26,4 +27,5 @@ export default async function globalSetup(): Promise<void> {
   process.env.TASKCHUTE_E2E_OBSIDIAN = executable
   process.env.TASKCHUTE_E2E_LD_LIBRARY_PATH = ldLibraryPath
   process.env.TASKCHUTE_E2E_APP_ASAR = appAsar
+  summarizeIllegalAccessAtExit()
 }

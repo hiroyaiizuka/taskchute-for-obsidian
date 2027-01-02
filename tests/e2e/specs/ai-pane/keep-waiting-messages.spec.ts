@@ -13,7 +13,7 @@ const PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QD
 const waiting = (page: Page) => page.locator(".ai-chat__queued-text")
 const labels = (page: Page) => page.locator(".ai-chat__queued-label")
 const answer = (page: Page, text: string) => page.locator(".ai-chat__reply", { hasText: text })
-const sendNow = (page: Page) => page.locator(".ai-chat__queue-send").getByRole("button", { name: "Send now" })
+const sendNow = (page: Page) => page.locator(".ai-chat__queued").getByRole("button", { name: "Send now" })
 
 async function say(page: Page, text: string): Promise<void> {
   const input = page.locator(".ai-chat__input")
@@ -86,15 +86,23 @@ test.describe("Stop the AI while messages wait for it", () => {
     expect(agent.messages()).toEqual(["Draft it.", "Fix the title first", "Publish the page"])
   })
 
-  test("after Stop with two waiting, Send now sends the first and then the other", async ({ obsidian, home }) => {
+  test("after Stop with two waiting, Send now sends the one it is beside, and the other waits until it is chosen", async ({ obsidian, home }) => {
     const { page } = obsidian
     const agent = await startWorking(page, home!)
     await say(page, "Fix the title")
     await say(page, "Publish the page")
     await expect(waiting(page)).toHaveText(["Fix the title", "Publish the page"])
     await page.locator(".ai-chat__send").click()
+    await expect(sendNow(page)).toHaveCount(2)
+    await sendNow(page).first().click()
+    await expect(answer(page, "First answer.")).toBeVisible({ timeout: 20_000 })
+    await expect(sendNow(page)).toBeVisible()
+    await expect(waiting(page)).toHaveText("Publish the page")
+    await expect(labels(page)).toHaveText("Not sent")
+    expect(agent.messages()).toEqual(["Draft it.", "Fix the title"])
+
     await sendNow(page).click()
-    await expect(answer(page, "Second answer.")).toBeVisible({ timeout: 20_000 })
+    await expect(answer(page, "Second answer.")).toBeVisible()
     await expect(waiting(page)).toHaveCount(0)
     expect(agent.messages()).toEqual(["Draft it.", "Fix the title", "Publish the page"])
   })

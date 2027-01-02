@@ -10,6 +10,13 @@ function createFile(path: string): TFile {
   return file
 }
 
+function taskRow(file: TFile) {
+  return {
+    task: { file, path: file.path, name: file.basename, frontmatter: {} },
+    instanceId: 'task', state: 'idle' as const, slotKey: 'none',
+  }
+}
+
 function createPlugin(files: Map<string, { file: TFile; content: string; frontmatter?: Record<string, unknown> }>) {
   return {
     app: {
@@ -255,7 +262,7 @@ describe('RecipeService', () => {
     ])
     const service = new RecipeService(createPlugin(files) as never)
 
-    await service.assignRecipeToTask(task.path, recipe.path)
+    await service.assignRecipeToTask(taskRow(task), recipe.path)
 
     expect(files.get(task.path)?.frontmatter?.recipe).toBe('[[TaskChute/Recipes/Gym.md]]')
     expect(normalizeRecipeReference(files.get(task.path)?.frontmatter?.recipe)).toBe(recipe.path)
@@ -271,10 +278,10 @@ describe('RecipeService', () => {
     const plugin = createPlugin(files)
     const service = new RecipeService(plugin as never)
 
-    await expect(service.assignRecipeToTask(task.path, externalRecipe.path)).rejects.toThrow(
+    await expect(service.assignRecipeToTask(taskRow(task), externalRecipe.path)).rejects.toThrow(
       'outside the configured recipe folder',
     )
-    await expect(service.assignRecipeToTask(task.path, 'TaskChute/Recipes/Missing.md')).rejects.toThrow(
+    await expect(service.assignRecipeToTask(taskRow(task), 'TaskChute/Recipes/Missing.md')).rejects.toThrow(
       'Recipe not found',
     )
     expect(plugin.app.fileManager.processFrontMatter).not.toHaveBeenCalled()
@@ -313,7 +320,7 @@ describe('RecipeService', () => {
     ])
     const service = new RecipeService(createPlugin(files) as never)
 
-    await service.unassignRecipeFromTask(task.path)
+    await service.unassignRecipeFromTask(taskRow(task))
 
     expect(files.get(task.path)?.frontmatter).toEqual({ title: 'ジムに行く', custom: true })
   })

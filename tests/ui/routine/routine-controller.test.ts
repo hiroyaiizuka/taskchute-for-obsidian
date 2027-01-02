@@ -16,6 +16,7 @@ describe('RoutineController', () => {
   const baseWeekdays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
   const noticeMock = Notice as unknown as jest.Mock
 
+  const sample = Object.assign(new TFile(), { path: 'TASKS/sample.md' })
   const createHost = (overrides?: Partial<RoutineControllerHost>) => {
     const frontmatterStore = new Map<string, Record<string, unknown>>()
     const createFile = (path: string): TFile => {
@@ -45,7 +46,7 @@ describe('RoutineController', () => {
         if (!frontmatterStore.has(path)) {
           frontmatterStore.set(path, {})
         }
-        return createFile(path)
+        return path === sample.path ? sample : createFile(path)
       }),
     }
     const metadataCache = {
@@ -82,6 +83,7 @@ describe('RoutineController', () => {
   }
 
   const createTask = (overrides?: Partial<RoutineTaskShape>): RoutineTaskShape => ({
+    file: sample,
     name: 'Sample Task',
     title: 'Sample Task',
     path: 'TASKS/sample.md',
@@ -122,7 +124,7 @@ describe('RoutineController', () => {
     const button = createButton()
     const spy = jest.spyOn(controller, 'showRoutineEditModal')
     await controller.toggleRoutine(task, button)
-    expect(spy).toHaveBeenCalledWith(task, button)
+    expect(spy).toHaveBeenCalledWith(task, button, undefined)
   })
 
   it('sets routine details via setRoutineTaskWithDetails', async () => {

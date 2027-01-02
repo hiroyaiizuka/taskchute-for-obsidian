@@ -1,4 +1,6 @@
 import { ChangedElsewhereError, settleEdit } from '@/utils/changedElsewhere'
+import { requireTaskNote, TaskNoteChanged } from '@/services/taskNoteIdentity'
+import type { TaskInstance } from '@/types'
 import type { App, TFile } from 'obsidian'
 import type { CreateTaskFileAiTaskOptions } from '@/features/core/services/TaskCreationService'
 import { getScheduledTime } from '@/utils/fieldMigration'
@@ -29,8 +31,15 @@ export interface AiTaskEditValue {
   isAiTask?: boolean
 }
 
+interface SelectedTaskNote {
+  file: TFile
+  taskId?: string
+  row?: TaskInstance
+}
+
 /** For {@link AiTaskEditService.save} from a dialog: what it opened with. */
 export interface AiTaskEditOpened {
+  selection: SelectedTaskNote
   /** The note as it was loaded for the dialog. */
   shown: AiTaskEditValue
   /** The dialog's own fields right after it opened, which may word the same settings otherwise. */
@@ -308,13 +317,13 @@ export class AiTaskEditService {
 
   /** The settings to write: those that changed in the note since the dialog opened stay, unless edited too. */
   private settle(
+    file: TFile,
     content: string,
     scheduledTime: string | undefined,
     aiTask: CreateTaskFileAiTaskOptions,
-    { shown, scheduledTime: openedTime, aiTask: openedTask }: AiTaskEditOpened,
+    { selection, shown, scheduledTime: openedTime, aiTask: openedTask }: AiTaskEditOpened,
   ): { scheduledTime: string | undefined; aiTask: CreateTaskFileAiTaskOptions } {
-    const { frontmatter } = parseFrontmatterRecord(content)
-    if (!frontmatter) throw new ChangedElsewhereError()
+    const frontmatter = this.selectedFields(file, selection, content)
     const config = readAiTaskConfig(frontmatter)
     // Turned into, or back from, an AI task meanwhile.
     if ((config !== null) !== (shown.isAiTask === true)) throw new ChangedElsewhereError()
@@ -385,24 +394,33 @@ export class AiTaskEditService {
     }
   }
 
+  private requireSelectedNote(file: TFile): void {
+    if (this.app.vault.getAbstractFileByPath(file.path) !== file) throw new TaskNoteChanged()
+  }
+
+  private selectedFields(file: TFile, selection: SelectedTaskNote, content: string) {
+    const { frontmatter } = parseFrontmatterRecord(content)
+    if (!frontmatter) throw new TaskNoteChanged()
+    requireTaskNote(this.app, selection, frontmatter, selection.row, file)
+    return frontmatter
+  }
+
   /**
    * Turns an AI task back into a human task: removes the AI keys from the
    * frontmatter and leaves every other line, and the body, as they were.
    */
-  async convertToHuman(file: TFile): Promise<void> {
+  async convertToHuman(file: TFile, selection: SelectedTaskNote): Promise<void> {
+    this.requireSelectedNote(file)
+    const update = (content: string): string => {
+      this.selectedFields(file, selection, content)
+      const lines = content.split(/\r?\n/u)
+      const endIndex = findFrontmatterEnd(lines)
+      if (endIndex < 0) return content
+      const frontmatter = stripManagedFrontmatterLines(lines.slice(1, endIndex), AI_ONLY_KEYS)
+      return [lines[0], ...frontmatter.lines, ...lines.slice(endIndex)].join(lineEndingOf(content))
+    }
     const original = await this.app.vault.read(file)
-    const newline = lineEndingOf(original)
-    const lines = original.split(/\r?\n/u)
-    const endIndex = findFrontmatterEnd(lines)
-    if (endIndex < 0) return
-    const frontmatter = stripManagedFrontmatterLines(lines.slice(1, endIndex), AI_ONLY_KEYS)
-    const updated = [
-      lines[0],
-      ...frontmatter.lines,
-      lines[endIndex],
-      ...lines.slice(endIndex + 1),
-    ].join(newline)
-    await this.writeIfChanged(file, original, updated)
+    if (update(original) !== original) await this.app.vault.process(file, update)
   }
 
   /**
@@ -424,10 +442,11 @@ export class AiTaskEditService {
       throw new Error('Recipe assignment service is unavailable')
     }
     const update = (content: string): string => {
-      const value = opened ? this.settle(content, scheduledTime, aiTask, opened) : { scheduledTime, aiTask }
+      const value = opened ? this.settle(file, content, scheduledTime, aiTask, opened) : { scheduledTime, aiTask }
       const withFrontmatter = updateFrontmatter(content, value.scheduledTime, value.aiTask, resolvedRecipePath)
       return updatePrompt(withFrontmatter, value.aiTask.prompt, file.path)
     }
+    if (opened) this.requireSelectedNote(file)
     const original = await this.app.vault.read(file)
     if (beforeWrite && !beforeWrite()) return undefined
     let updated = update(original)
@@ -441,7 +460,6 @@ export class AiTaskEditService {
     return updated
   }
 
-  /** The one place this service writes: only the selected task note, only when it changed. */
   private async writeIfChanged(file: TFile, original: string, updated: string): Promise<void> {
     if (updated === original) return
     await this.app.vault.modify(file, updated)

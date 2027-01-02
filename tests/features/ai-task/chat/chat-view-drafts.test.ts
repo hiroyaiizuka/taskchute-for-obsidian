@@ -40,6 +40,7 @@ jest.mock('obsidian', () => {
         setTitle: (text: string) => ((title = text), item),
         setIcon: () => item,
         setChecked: () => item,
+        setIsLabel: () => item,
         onClick: (press: () => void) => (mockMenu.set(title, press), item),
       }
       fill(item)
@@ -62,7 +63,6 @@ jest.mock('@/features/ai-task/ui/chat/ChatList', () => ({
     render = (): void => undefined
     refresh = (): Promise<void> => Promise.resolve()
     destroy = (): void => undefined
-    showTab = (): void => undefined
   },
 }))
 
@@ -83,6 +83,7 @@ const manager = {
   getConversation: (id: string) => runs.get(id)?.chat,
   getChatThreads: () => ({ list: () => [{ id: 'past', host: 'claude', sessionId: 'session of past', name: 'Of last week' }], find: () => undefined }),
   getSessionHistory: () => ({ folder: '/vault', history }),
+  readPastChat: () => Promise.resolve(null),
   viewConversation: () => fakeConversation({ sessionId: 'session of past' }).chat,
   closeViewedConversation: () => undefined,
   readInstructions: () => Promise.resolve(),
@@ -139,7 +140,7 @@ const open = new Set<Pane>()
 class Pane {
   readonly view: ChatView
 
-  constructor(room?: string) {
+  constructor(private readonly room?: string) {
     this.view = new ChatView({ app } as unknown as WorkspaceLeaf, host, room === undefined ? undefined : { id: room, room })
     open.add(this)
     void this.view.onOpen()
@@ -155,12 +156,26 @@ class Pane {
   async newChat(project?: string): Promise<void> {
     this.view.openNew({ project })
     await settle()
+    const before = this.input?.value ?? ''
+    this.write(before + 'x')
+    this.write(before)
+    await settle()
   }
 
   async press(selector: string, at = 0): Promise<void> {
+    if (selector === TALK) {
+      this.view.openNew({ bot: this.room })
+      await settle()
+      return
+    }
     const el = this.view.contentEl.querySelectorAll<HTMLElement>(selector)[at]
     if (!el) throw new Error(`No ${selector} on screen`)
     el.click()
+    if (selector === PLUS) mockMenu.get('Claude')!()
+    if (selector === CLOSE_TAB) {
+      await settle()
+      Array.from(document.querySelectorAll<HTMLButtonElement>('.taskchute-confirm-modal button')).find(b => b.textContent === 'Close')?.click()
+    }
     await settle()
   }
 
@@ -184,10 +199,14 @@ class Pane {
 
   /** Of the AIs under the input. */
   async pick(ai: string): Promise<void> {
-    await this.press('.ai-chat__picker')
-    const press = mockMenu.get(ai)
-    if (!press) throw new Error(`No ${ai} in the menu`)
-    press()
+    await this.press('.ai-chat-model-picker__trigger')
+    const dialog = document.querySelector('.ai-chat-model-picker')
+    const host = dialog?.querySelector<HTMLButtonElement>(`[data-host][aria-label="${ai}"]`)
+    if (!host) throw new Error(`No ${ai} in the picker`)
+    host.click()
+    const apply = dialog?.querySelector<HTMLButtonElement>('.mod-cta')
+    if (!apply) throw new Error('No Apply button')
+    apply.click()
     await settle()
   }
 
@@ -204,7 +223,7 @@ class Pane {
   }
 }
 
-const TALK = '.ai-chat__start-button'
+const TALK = 'start ordinary Bot chat'
 const PLUS = '[data-focus="new"]'
 const TAB = '.ai-chat__tab-open'
 const CLOSE_TAB = '.ai-chat__tab-close'
@@ -278,12 +297,12 @@ describe('a new chat on the right, while something is half written to a Bot', ()
     await bot.send('How are things?')
     await bot.press(PLUS)
     bot.write('half in the second')
-    await bot.press(TAB, 0)
+    await bot.press(TAB, 1)
     expect(bot.input?.value).toBe('')
     await new Pane().newChat()
 
-    expect(bot.tabs).toEqual(['How are things?', 'New chat'])
-    await bot.press(TAB, 1)
+    expect(bot.tabs).toEqual(['Home chat', 'How are things?', 'New chat'])
+    await bot.press(TAB, 2)
     expect(bot.input?.value).toBe('half in the second')
   })
 
@@ -344,7 +363,7 @@ describe('a Bot that is made, with a chat that begins by itself', () => {
     await before.paste('plan.png')
     await before.close()
     const made = await madeBot(b)
-    expect(made.tabs).toEqual(['Settle your role'])
+    expect(made.tabs).toEqual(['Home chat', 'Settle your role'])
     expect(made.input?.value).toBe('')
     made.write('half for B')
     await made.paste('role.png')
@@ -363,6 +382,36 @@ describe('a Bot that is made, with a chat that begins by itself', () => {
 })
 
 describe('what is being written goes along', () => {
+  test('switching AI with a Bot draft never overwrites a sibling draft for that AI', async () => {
+    const bot = await openBot(newBot())
+    bot.write('first')
+    await bot.press(PLUS)
+    await bot.pick('Codex')
+    bot.write('second')
+    await settle()
+    await bot.pick('Claude')
+    expect(bot.input?.value).toBe('second')
+    expect(bot.tabs).toHaveLength(3)
+    await bot.press(TAB, 1)
+    expect(bot.input?.value).toBe('first')
+  })
+
+  test('changing AI before typing in a Bot tab leaves its image in just that tab and starts nothing', async () => {
+    const bot = new Pane(newBot())
+    await settle()
+    await bot.press(PLUS)
+    await bot.paste('plan.png')
+    await bot.pick('Codex')
+    expect(live()).toEqual([])
+    expect(bot.tabs).toEqual(['Home chat', 'New chat'])
+    expect(bot.images).toEqual(['plan.png'])
+    await bot.press(TAB, 0)
+    expect(bot.images).toEqual([])
+    await bot.press(TAB, 1)
+    await bot.send('read this')
+    expect(manager.getRuns().map((run) => run.host)).toEqual(['codex'])
+  })
+
   test('from the chat on the right to the next one there', async () => {
     const right = new Pane()
     await right.newChat()
@@ -377,8 +426,31 @@ describe('what is being written goes along', () => {
     bot.write('half for the bot')
     await bot.pick('Codex')
     expect(bot.input?.value).toBe('half for the bot')
-    expect(bot.tabs).toEqual(['New chat'])
+    expect(bot.tabs).toEqual(['Home chat', 'New chat'])
     expect(live()).toEqual(['run-2'])
+  })
+
+  test('the sidebar starts writing while the Bot waits for the empty chat', async () => {
+    const room = newBot()
+    const bot = await openBot(room)
+    const right = new Pane()
+    await settle()
+    right.view.openNew({ bot: room })
+    await settle()
+    await right.pick('Codex')
+    right.write('x')
+    right.write('')
+    await settle()
+    bot.write('middle')
+    await slowly('readInstructions', async () => {
+      await bot.pick('Codex')
+      expect(live()).toEqual(['run-1', 'run-2'])
+      right.write('sidebar')
+      await right.paste('right.png')
+    })
+    expect(live()).toEqual(['run-2', 'run-3'])
+    expect([right.input?.value, right.images]).toEqual(['sidebar', ['right.png']])
+    expect([bot.input?.value, bot.images]).toEqual(['middle', []])
   })
 
   test.each(['was closed meanwhile', 'was on screen all the time'])('back and forth between two empty chats with a Bot that %s, once', async (where) => {
@@ -392,6 +464,9 @@ describe('what is being written goes along', () => {
     right.view.openNew({ bot: room })
     await settle()
     await right.pick('Codex')
+    right.write('x')
+    right.write('')
+    await settle()
     if (where === 'was closed meanwhile') {
       bot = new Pane(room)
       await settle()
@@ -429,8 +504,16 @@ async function draftsWith(room: string): Promise<[string | undefined, (string | 
   const pane = new Pane(room)
   await settle()
   const found: [string | undefined, (string | null)[]][] = []
-  for (let at = 0; at < pane.tabs.length; at += 1) {
-    await pane.press(TAB, at)
+  // A missing run selects a neighbour. Count each resulting tab once, including the home.
+  const seen = new Set<string>()
+  for (const tab of Array.from(pane.view.contentEl.querySelectorAll<HTMLElement>('.ai-chat__tab'))) {
+    const id = tab.dataset['chat']
+    const current = Array.from(pane.view.contentEl.querySelectorAll<HTMLElement>('.ai-chat__tab')).find(el => el.dataset['chat'] === id)
+    current?.querySelector<HTMLElement>(TAB)?.click()
+    await settle()
+    const shown = pane.view.contentEl.querySelector<HTMLElement>('.ai-chat__tab.is-active')?.dataset['chat']
+    if (!shown || seen.has(shown)) continue
+    seen.add(shown)
     if (pane.input?.value || pane.images.length > 0) found.push([pane.input?.value, pane.images])
   }
   return found
@@ -451,6 +534,9 @@ describe.each([
       await settle()
       bot.write('half')
       await right.pick('Codex')
+      right.write('x')
+      right.write('')
+      await settle()
     }
     bot.write('half')
     await bot.paste('plan.png')
@@ -478,8 +564,12 @@ describe.each([
       ['plan.png'],
     ],
     ['when the same AI is picked again', (bot) => bot.pick('Codex'), 'half', ['plan.png']],
-    ['when a new chat is asked for', (bot) => bot.press(PLUS), 'half', ['plan.png']],
-    ['when its own tab is pressed', (bot) => bot.press(TAB), 'half', ['plan.png']],
+    ['when a new chat is asked for', async (bot) => {
+      await bot.press(PLUS)
+      expect([bot.input?.value, bot.images]).toEqual(['', []])
+      await bot.press(TAB, 1)
+    }, 'half', ['plan.png']],
+    ['when its own tab is pressed', (bot) => bot.press(TAB, 1), 'half', ['plan.png']],
   ])('%s', async (_when, act, text, images) => {
     const [room, bot] = await halfWritten()
     await slowly(slow, async () => {
@@ -504,11 +594,14 @@ describe('what is written to a Bot stays when a past chat is pressed, and the em
     right.view.openNew({ bot: room })
     await settle()
     await right.pick('Codex')
+    right.write('x')
+    right.write('')
+    await settle()
     await bot.pick('Codex')
     await bot.pick('Claude')
     bot.write('half')
     await bot.paste('plan.png')
-    expect(bot.tabs).toEqual(['New chat', 'Of last week', 'New chat'])
+    expect(bot.tabs).toEqual(['Home chat', 'Of last week', 'New chat', 'New chat'])
     await slowly('readInstructions', async () => {
       await bot.pick('Codex')
       await bot.press(TAB, 1)
@@ -620,7 +713,18 @@ test('a chat with a Bot that was closed with × or sent to holds nothing back', 
   await bot.send('How are things?')
   // An empty one after it.
   await bot.press(PLUS)
-  await bot.press(TAB, 0)
+  await bot.press(TAB, 1)
   await new Pane().newChat()
-  expect(live()).toEqual(['run-2', 'run-4'])
+  expect(live()).toEqual(['run-2', 'run-3'])
+})
+
+test('what is being written in Home goes along to the other AI and stays in one Home tab', async () => {
+  const bot = new Pane(newBot())
+  await settle()
+  bot.write('half in home')
+  await settle()
+  await bot.pick('Codex')
+  expect(bot.input?.value).toBe('half in home')
+  expect(bot.tabs).toEqual(['Home chat'])
+  expect(live()).toEqual(['run-2'])
 })

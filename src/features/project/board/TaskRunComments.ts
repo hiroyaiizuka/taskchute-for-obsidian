@@ -4,21 +4,18 @@ import type { RunningCommentChange } from '@/features/comments/CommentsControlle
 import { readSyncedDays } from './readSyncedDays'
 import type { CardRun } from './taskBoardModel'
 
-type CommentsPlugin = Pick<TaskChutePluginLike, 'dayStateService'>
+type CommentsPlugin = Pick<TaskChutePluginLike, 'dayStateService'> & Partial<Pick<TaskChutePluginLike, 'pathManager'>>
 
 function parseDay(key: string): Date {
   const [year, month, day] = key.split('-').map(Number)
   return new Date(year, month - 1, day)
 }
 
-/**
- * A store for one reading or one write. It is not kept: the whole day is
- * saved with a comment, and a day read earlier would undo what today's list
- * saved since.
- */
-function openStore(plugin: CommentsPlugin, date: string): DayStateStoreService {
+/** A fresh store for each operation so it sees what today's list saved since the last one. */
+function openStore(plugin: CommentsPlugin, date: string, getLogDataPath?: () => string): DayStateStoreService {
   return new DayStateStoreService({
     dayStateService: plugin.dayStateService,
+    getLogDataPath,
     getCurrentDateString: () => date,
     parseDateString: parseDay,
   })
@@ -61,8 +58,12 @@ export class TaskRunComments {
   }
 
   async add(text: string): Promise<void> {
+    if (!text.trim()) return
     const { instanceId, date } = this.run
-    await this.write('add', (store) => store.addComment({ text, instanceId }, date))
+    const store = await this.load(() => this.plugin.pathManager?.getLogDataPath() ?? '')
+    const comment = await store.addCommentAndPersist({ text, instanceId }, date)
+    if (!comment) throw new Error('The comment was not saved')
+    await this.onChanged({ type: 'add', dateKey: date, comment })
   }
 
   async update(comment: DayComment, text: string): Promise<void> {
@@ -89,9 +90,9 @@ export class TaskRunComments {
     await this.onChanged({ type, dateKey: this.run.date, comment })
   }
 
-  private async load(): Promise<DayStateStoreService> {
+  private async load(getLogDataPath?: () => string): Promise<DayStateStoreService> {
     await readSyncedDays(this.plugin, [this.run.date])
-    const store = openStore(this.plugin, this.run.date)
+    const store = openStore(this.plugin, this.run.date, getLogDataPath)
     await store.ensure(this.run.date)
     return store
   }

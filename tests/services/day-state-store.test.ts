@@ -136,6 +136,39 @@ describe('DayStateStoreService', () => {
     ]);
   });
 
+  test('only the same service, log folder and month wait for a failed write in another tab', async () => {
+    const { deps, updateDay } = createDeps();
+    const tab = (folder: string, source = deps) => {
+      const options = { ...source, cache: new Map<string, DayState>(), getLogDataPath: () => folder };
+      return new DayStateStoreService(options);
+    };
+    const first = tab('Log');
+    const second = tab('Log');
+    const elsewhere = tab('Other/Log');
+    const otherVault = tab('Log', createDeps().deps);
+    let fail!: (error: Error) => void;
+    updateDay.mockImplementationOnce(() => new Promise<DayState>((_, reject) => {
+      fail = reject;
+    }));
+
+    const pending = first.mutateSnapshot('2025-10-10', () => undefined);
+    const next = jest.fn();
+    const waiting = second.mutateSnapshot('2025-10-11', next);
+    const independent = jest.fn();
+    await Promise.all([
+      second.mutateSnapshot('2025-11-10', independent),
+      elsewhere.mutateSnapshot('2025-10-10', independent),
+      otherVault.mutateSnapshot('2025-10-10', independent),
+    ]);
+    expect(independent).toHaveBeenCalledTimes(3);
+    const startedEarly = next.mock.calls.length;
+    fail(new Error('write failed'));
+    await expect(pending).rejects.toThrow('write failed');
+    await waiting;
+    expect(startedEarly).toBe(0);
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+
   test('persist waits for an in-flight monthly mutation and saves the cleaned cache', async () => {
     const ghost = {
       instanceId: 'dup-persist-race',

@@ -5,6 +5,8 @@ import type { BotJob } from './botTypes'
 const MAX_NAME = 80
 const MAX_PROMPT = 4000
 const MAX_NEW = 5
+/** What lets a job work with tools. Only the user sets these, in the window of the schedule. */
+const USER_ONLY = ['kind', 'aiHost', 'aiModel', 'aiEffort', 'aiPermission'] as const
 
 /** What becomes of one job of a Bot: null before it is made, and after it is deleted. */
 export interface JobChange {
@@ -16,7 +18,8 @@ export interface JobChange {
 /**
  * What an AI offers to change, by the ids of the jobs; new ones are under
  * "new". Without those that would stay as they are. Null when any of it cannot
- * be read, or it is of a job there is not.
+ * be read, is of a job there is not or one that works with tools, or would have
+ * a job work with them.
  */
 export function readJobChanges(value: unknown, jobs: readonly BotJob[]): JobChange[] | null {
   if (!isObject(value) || Object.keys(value).length === 0) return null
@@ -32,7 +35,7 @@ export function readJobChanges(value: unknown, jobs: readonly BotJob[]): JobChan
       continue
     }
     const job = jobs.find((known) => known.id === id && known.problem !== 'sameId')
-    if (!job || !isObject(given)) return null
+    if (!job || job.kind === 'ai-task' || !isObject(given) || isUserOnly(given)) return null
     const before = inputOf(job)
     if (given['delete'] === true) {
       changes.push({ id, before, after: null })
@@ -46,13 +49,22 @@ export function readJobChanges(value: unknown, jobs: readonly BotJob[]): JobChan
   return changes
 }
 
+/** Whether any of it is of a schedule that works with tools, which only the user changes. */
+export function isOfTask(value: unknown, jobs: readonly BotJob[]): boolean {
+  return isObject(value) && jobs.some(({ id, kind }) => kind === 'ai-task' && id in value)
+}
+
 function readNew(given: unknown): JobInput | null {
-  if (!isObject(given)) return null
+  if (!isObject(given) || isUserOnly(given)) return null
   const { name } = given
   const prompt = promptOf(given['task'])
   const schedule = readJobSchedule({ on: given['on'] ?? true, days: given['days'], times: given['times'] })
   if (typeof name !== 'string' || name.trim() === '' || name.length > MAX_NAME || prompt === null || !schedule) return null
   return { name: name.trim(), prompt, ...schedule }
+}
+
+function isUserOnly(given: Record<string, unknown>): boolean {
+  return USER_ONLY.some((key) => key in given)
 }
 
 function promptOf(value: unknown): string | null {

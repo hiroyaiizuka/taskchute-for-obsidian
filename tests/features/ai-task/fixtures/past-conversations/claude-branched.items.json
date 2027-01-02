@@ -1,0 +1,7 @@
+[
+  {"kind":"user","text":"短い会話1の1つ目です。品書きには何がありますか。","attachments":[]},
+  {"kind":"tool","callId":"toolu_s1_0_0","title":"Read menu.md","toolKind":"read","status":"completed","content":[{"type":"content","content":{"type":"text","text":"```\n1\t# 品書き\n2\t\n3\t| 品 | 値段 |\n4\t|---|---|\n5\t| 深煎り | 480円 |\n6\t| 浅煎り | 500円 |\n7\t| 焼き菓子 | 260円 |\n8\t\n```"}}],"input":{"file_path":"/work/vault/menu.md"}},
+  {"kind":"reply","text":"深煎り、浅煎り、焼き菓子の3つです（会話1）。"},
+  {"kind":"user","text":"言い直します。いちばん高い物はどれですか。","attachments":[]},
+  {"kind":"reply","text":"**浅煎り**が 500円で、いちばん高いです。"}
+]

@@ -29,7 +29,9 @@ interface Answer {
 }
 
 type PathManagerWindow = {
-  plugins: { plugins: Record<string, { pathManager: { getLogDataPath(): string } }> }
+  plugins: {
+    plugins: Record<string, { pathManager: { getLogDataPath(): string; peekGroupFolderPath?(kind: "log"): string | null } }>
+  }
 }
 
 test.beforeEach(async ({ obsidian, home }) => {
@@ -86,9 +88,19 @@ async function createTasks(page: Page): Promise<void> {
   )
 }
 
+/**
+ * Waits while the folder's name is not settled, as getLogDataPath() throws then.
+ * In a new vault this waits for nothing: with no folder yet, the name is the
+ * one the folder will get. To know that it is there, look for it on disk.
+ */
 async function logFolder(page: Page): Promise<string> {
   await page.waitForFunction(() => window.app.workspace.layoutReady)
-  return page.evaluate((id) => (window.app as unknown as PathManagerWindow).plugins.plugins[id].pathManager.getLogDataPath(), PLUGIN_ID)
+  const settled = await page.waitForFunction((id) => {
+    const { pathManager } = (window.app as unknown as PathManagerWindow).plugins.plugins[id]
+    if (pathManager.peekGroupFolderPath?.("log") === null) return null
+    return pathManager.getLogDataPath()
+  }, PLUGIN_ID)
+  return (await settled.jsonValue()) as string
 }
 
 function taskchuteUri(vault: string, params: Record<string, string>): string {
@@ -249,6 +261,8 @@ test("a request is refused when it names no known op, and is not answered withou
   const { page, vaultDir } = obsidian
   await enableAiTasks(page, writeFakeAgent(home!).cli)
   const vault = await page.evaluate(() => window.app.vault.getName())
+  // The answer to a request that comes before the log folder is made can be lost.
+  await expect.poll(() => fs.existsSync(path.join(vaultDir, "TaskChute", "Logs"))).toBe(true)
 
   expect(await request(page, vaultDir, { op: "launch-rocket" })).toMatchObject({ op: "launch-rocket", ok: false, reason: "unknown_op", runs: [] })
   expect(await request(page, vaultDir, { op: "stop-ai" })).toMatchObject({ ok: false, reason: "invalid_params" })
@@ -288,9 +302,9 @@ test.describe("a vault an older version made, without a Pro license", () => {
 
   test("answers in its Log folder that AI tasks need Pro, and starts nothing", async ({ obsidian }) => {
     const { page, vaultDir } = obsidian
-    expect(await logFolder(page)).toBe("TaskChute/Log")
-
+    // Sent before anything waits for the folder names, so it can come while the startup check goes on.
     const answer = await request(page, vaultDir, { op: "start-ai", taskId: AI_TASK_ID })
+    expect(await logFolder(page)).toBe("TaskChute/Log")
     expect(answer).toMatchObject({ op: "start-ai", ok: false, reason: "unlicensed", runs: [] })
     expect(fs.existsSync(answerFile(vaultDir, "TaskChute/Log", answer.requestId))).toBe(true)
     expect(fs.existsSync(path.join(vaultDir, "TaskChute", "Logs"))).toBe(false)

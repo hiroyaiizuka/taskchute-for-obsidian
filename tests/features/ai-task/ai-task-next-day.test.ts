@@ -7,6 +7,7 @@ import type { AiRunRecord } from '@/features/ai-task/types'
 import { resumeChatTask } from '@/features/goal/resumeSessionTask'
 import { setObsidianLanguage } from '@tests/utils/locale'
 import { flush } from './aiRunTurnsHarness'
+import { FakeAcpClient } from './chat/fakeAcpClient'
 import { DAY, EarlierChat, HOUR, REPORT, TIMERS, type Left } from './earlierChatHarness'
 import { TASKS } from './renamedNoteHarness'
 
@@ -192,6 +193,35 @@ describe('a chat that is still needed', () => {
     await days.check()
     expect(days.prompts()).toEqual([1, 1])
     expect(days.timers()).toEqual(['Report 17 09:14'])
+  })
+
+  test('2. stopping before the automatic prompt is not an unsent user message', async () => {
+    jest.spyOn(FakeAcpClient.prototype, 'start').mockImplementationOnce(() => new Promise(() => undefined))
+    const earlier = await firstDay('in the middle of a reply')
+    days.chat().stopReply()
+    expect(days.chat().phase.kind).toBe('interrupted')
+    await days.nextDay()
+    await days.check()
+    expectHeld(earlier, [0], 'open')
+  })
+
+  test('2. Send now still handing a message to the agent when its reply ends is not a waiting message', async () => {
+    await firstDay('in the middle of a reply')
+    const agent = days.app.agents[0]
+    agent.steering = () => new Promise(() => undefined)
+    const chat = days.chat()
+    chat.send({ text: 'Take this now', attachments: [] })
+    void chat.sendNow(chat.queue[0].id)
+    await flush()
+    expect(agent.steered.length).toBe(1)
+    await days.leave('after the reply')
+    expect(chat.phase.kind).toBe('idle')
+    expect(chat.queue.length).toBe(0)
+    await days.nextDay()
+    await days.check()
+    expect(held()).toEqual([])
+    expect(days.prompts()).toEqual([1, 1])
+    expect(days.timers()).toEqual(['Report 17 09:10'])
   })
 
   test('2. a message that waits in it is not lost', async () => {

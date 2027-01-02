@@ -1,13 +1,9 @@
+import { ProjectCommentsWindow } from "@/features/project/ui/ProjectCommentsWindow"
 import { t } from "@/i18n"
 import { toggle } from "@/settings/controlHandlers"
 import { rerenderTaskLists } from "@/settings/services/viewNotifications"
 import type { SectionModule } from "@/settings/types"
 
-/**
- * Comments: the button for the day's comments at the bottom right of the task
- * list (#181, LEV-346), and a task's comments from while it ran under its row
- * (LEV-412). Both off until turned on.
- */
 export const dayCommentsSection: SectionModule = {
   items: () => [
     {
@@ -34,6 +30,18 @@ export const dayCommentsSection: SectionModule = {
         defaultValue: false,
       },
     },
+    {
+      name: t("settings.advanced.projectComments", "Show the comment button on projects"),
+      desc: t(
+        "settings.advanced.projectCommentsDesc",
+        "Show a button at the bottom right of each project to read and write comments.",
+      ),
+      control: {
+        type: "toggle",
+        key: "projectCommentsEnabled",
+        defaultValue: false,
+      },
+    },
   ],
 
   handlers: {
@@ -45,7 +53,15 @@ export const dayCommentsSection: SectionModule = {
       // Only whether the button is drawn changes, so a re-render is enough.
       after: (_value, ctx) => {
         rerenderTaskLists(ctx.app)
+        ProjectCommentsWindow.settingsChanged(ctx.app)
       },
+    }),
+    projectCommentsEnabled: toggle({
+      read: (settings) => settings.projectCommentsEnabled,
+      write: (settings, value) => {
+        settings.projectCommentsEnabled = value
+      },
+      after: (_value, ctx) => ProjectCommentsWindow.settingsChanged(ctx.app),
     }),
     // LEV-412: the lists under the rows are drawn with the task list.
     rowCommentsEnabled: toggle({

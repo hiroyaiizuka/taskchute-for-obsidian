@@ -23,23 +23,31 @@ export type FakeStep =
   | { write: { file: string; text: string } }
 
 export interface FakeAgentOptions {
+  /** Write a readable first exchange for tests that reopen it without launching an agent. */
+  readable?: boolean
   /** Claude Code when left out. */
-  host?: "claude" | "cursor" | "antigravity"
+  host?: "claude" | "codex" | "cursor" | "antigravity"
   /** One list for each message; the last one also answers what comes after. "Done." when left out. */
   turns?: readonly (readonly FakeStep[])[]
   /** What it answers to a message that has a text in it, whichever message that is. */
   answersTo?: Readonly<Record<string, string>>
   signedIn?: boolean
+  /** Answers nothing before this file is there: the chat stays at its start. */
+  startsWith?: string
   /** Conversations it knows from before, by id. */
   past?: Readonly<Record<string, readonly SessionUpdate[]>>
   /** The models it offers, the first one chosen. */
   models?: readonly string[]
+  /** The permission mode the user's own settings have it begin in. It asks when left out. */
+  mode?: "default" | "auto" | "bypassPermissions"
   /** What is left of the plan, told once a conversation is open, as Claude Code does. It cannot say so when left out. */
   quota?: readonly QuotaPool[]
   /** Takes messages in the middle of a turn, and goes on with an "until-stopped" one then. */
   steers?: boolean
   /** What `claude --version` says. */
   version?: string
+  /** The commands it lists after "/". Two when left out. */
+  commands?: readonly { name: string; description: string }[]
 }
 
 export interface FakeAgent {
@@ -80,12 +88,12 @@ export const writes = (file: string, text: string): FakeStep[] => [
 const AGENT_SOURCE = String.raw`
 const fs = require("node:fs")
 const path = require("node:path")
-const { turns, answersTo, signedIn, steers, log, sessions, projects, models, quota } = JSON.parse(fs.readFileSync(CONFIG, "utf8"))
+const { commands, readable, turns, answersTo, signedIn, steers, log, sessions, projects, models, mode: firstMode, quota, startsWith, cursorHome, host } = JSON.parse(fs.readFileSync(CONFIG, "utf8"))
 const record = (entry) => fs.appendFileSync(log, JSON.stringify(entry) + "\n")
 const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n")
 record({
   method: "started",
-  params: { cwd: fs.realpathSync(process.cwd()), taskId: process.env.TCO_TASK_ID ?? null, runId: process.env.TCO_RUN_ID ?? null },
+  params: { pid: process.pid, cwd: fs.realpathSync(process.cwd()), taskId: process.env.TCO_TASK_ID ?? null, runId: process.env.TCO_RUN_ID ?? null },
 })
 if (process.argv.includes("login")) {
   setTimeout(() => process.exit(0), 300)
@@ -93,8 +101,13 @@ if (process.argv.includes("login")) {
   const config = [
     { id: "model", category: "model", name: "Model", type: "select", currentValue: models[0], options: models.map((value) => ({ value, name: value[0].toUpperCase() + value.slice(1) })) },
     { id: "effort", category: "thought_level", name: "Effort", type: "select", currentValue: "high", options: [{ value: "low", name: "Low" }, { value: "medium", name: "Medium" }, { value: "high", name: "High" }] },
-    { id: "mode", category: "mode", name: "Mode", type: "select", currentValue: "default", options: [{ value: "default", name: "Manual" }, { value: "auto", name: "Auto" }, { value: "bypassPermissions", name: "Bypass permissions" }] },
+    { id: "mode", category: "mode", name: "Mode", type: "select", currentValue: firstMode, options: [{ value: "default", name: "Manual" }, { value: "auto", name: "Auto" }, { value: "bypassPermissions", name: "Bypass permissions" }] },
   ]
+  if (host === "codex") {
+    const mode = config.find(item => item.id === "mode")
+    mode.currentValue = "agent"
+    mode.options = [{ value: "agent", name: "Auto" }, { value: "workspace-write", name: "Manual" }]
+  }
   const waiting = new Map()
   let nextId = 1
   let stopTurn = null
@@ -112,6 +125,7 @@ if (process.argv.includes("login")) {
     send({ id, method, params })
   })
   const turn = async (sessionId, prompt) => {
+    record({ method: "prompt-mode", params: { mode: config.find(item => item.id === "mode").currentValue } })
     const stopped = new Promise((resolve) => { stopTurn = () => resolve("cancelled") })
     const steered = new Promise((resolve) => { steerTurn = resolve })
     const said = history(sessionId).filter((item) => item.sessionUpdate === "user_message_chunk").length
@@ -119,13 +133,17 @@ if (process.argv.includes("login")) {
       ...history(sessionId),
       { sessionUpdate: "user_message_chunk", content: prompt.find((block) => block.type === "text") || { type: "text", text: "" } },
     ]))
-    if (said === 0) {
+    if (said === 0 && cursorHome) {
+      const dir = path.join(cursorHome, sessionId)
+      fs.mkdirSync(dir, { recursive: true })
+      fs.writeFileSync(path.join(dir, "meta.json"), JSON.stringify({ schemaVersion: 1, cwd: process.cwd() }))
+    } else if (said === 0) {
       const line = (value) => JSON.stringify(value) + "\n"
       const content = (prompt.find((block) => block.type === "text") || { text: "" }).text
       fs.mkdirSync(projects, { recursive: true })
       fs.writeFileSync(
         path.join(projects, sessionId + ".jsonl"),
-        line({ type: "user", cwd: process.cwd(), message: { role: "user", content } }) + line({ type: "ai-title", aiTitle: "Fake conversation" }),
+        line({ type: "user", ...(readable && { uuid: "first", parentUuid: null }), cwd: process.cwd(), message: { role: "user", content } }) + line({ type: "ai-title", aiTitle: "Fake conversation" }),
       )
     }
     const asked = prompt.map((block) => block.text || "").join("\n")
@@ -138,6 +156,11 @@ if (process.argv.includes("login")) {
         const over = await Promise.race([stopped, steered])
         if (over) return over
         continue
+      }
+      if (readable && !said && step.update?.sessionUpdate === "agent_message_chunk") {
+        const message = { id: "reply", role: "assistant", content: [step.update.content] }
+        const row = { type: "assistant", cwd: process.cwd(), uuid: require("node:crypto").randomUUID(), parentUuid: "first", message }
+        fs.appendFileSync(path.join(projects, sessionId + ".jsonl"), JSON.stringify(row) + "\n")
       }
       if (step.update) update(sessionId, step.update)
       if (step.write) fs.appendFileSync(step.write.file, step.write.text)
@@ -165,8 +188,8 @@ if (process.argv.includes("login")) {
     }
     return "end_turn"
   }
-  const commands = [{ name: "review", description: "Reviews the changes" }, { name: "compact", description: "Shortens the conversation" }]
   const answer = async ({ method, params }) => {
+    if (method === "initialize" && startsWith) while (!fs.existsSync(startsWith)) await new Promise((resolve) => setTimeout(resolve, 20))
     if (method === "initialize") return {
       protocolVersion: 1,
       agentInfo: { name: "fake-agent", version: "0.119.0" },
@@ -223,7 +246,7 @@ else if (process.argv[2] === "status") console.log(signedIn ? "Logged in" : "Not
 else process.exit(signedIn ? 0 : 1)
 `
 
-const COMMANDS = { claude: "claude", cursor: "cursor-agent", antigravity: "agy" }
+const COMMANDS = { claude: "claude", codex: "codex", cursor: "cursor-agent", antigravity: "agy" }
 
 /** Installs the fake in `home`, over an earlier one: its next process is this one. */
 export function writeFakeAgent(home: string, options: FakeAgentOptions = {}): FakeAgent {
@@ -236,13 +259,19 @@ export function writeFakeAgent(home: string, options: FakeAgentOptions = {}): Fa
   fs.writeFileSync(
     config,
     JSON.stringify({
+      host,
+      cursorHome: host === "cursor" ? path.join(home, ".cursor", "acp-sessions") : undefined,
+      readable: options.readable,
       turns: options.turns ?? [[reply("Done.")]],
       answersTo: options.answersTo ?? {},
       signedIn: options.signedIn ?? true,
       steers: options.steers ?? false,
       models: options.models ?? ["opus", "sonnet"],
+      mode: options.mode ?? "default",
       quota: options.quota,
+      startsWith: options.startsWith,
       version: options.version ?? "2.9.0",
+      commands: options.commands ?? [{ name: "review", description: "Reviews the changes" }, { name: "compact", description: "Shortens the conversation" }],
       log,
       sessions,
       projects: host === "claude" ? path.join(home, ".claude", "projects", "e2e") : path.join(data, "projects"),
@@ -255,12 +284,13 @@ export function writeFakeAgent(home: string, options: FakeAgentOptions = {}): Fa
   const cli = writeNodeCli(
     bin,
     COMMANDS[host],
-    withConfig(host === "claude" ? CLI_SOURCE : `if (process.argv[2] === "acp") {${AGENT_SOURCE}} else {${CLI_SOURCE}}`),
+    withConfig(host === "claude" || host === "codex" ? CLI_SOURCE : `if (process.argv[2] === "acp") {${AGENT_SOURCE}} else {${CLI_SOURCE}}`),
   )
-  if (host === "claude") {
-    writeNodeCli(bin, "claude-agent-acp", withConfig(AGENT_SOURCE))
+  if (host === "claude" || host === "codex") {
+    const adapter = host === "claude" ? "claude-agent-acp" : "codex-acp"
+    writeNodeCli(bin, adapter, withConfig(AGENT_SOURCE))
     // npm's folder under the home, where the plugin looks for the adapter on Windows.
-    const dist = path.join(home, "AppData", "Roaming", "npm", "node_modules", "@agentclientprotocol", "claude-agent-acp", "dist")
+    const dist = path.join(home, "AppData", "Roaming", "npm", "node_modules", "@agentclientprotocol", adapter, "dist")
     if (process.platform === "win32") {
       fs.mkdirSync(dist, { recursive: true })
       fs.writeFileSync(path.join(dist, "index.js"), withConfig(AGENT_SOURCE))
@@ -288,7 +318,7 @@ export function writeFakeAgent(home: string, options: FakeAgentOptions = {}): Fa
           .join("\n"),
       ),
     answers: () => of("answered").map(({ params }) => String(params.optionId ?? params.outcome)),
-    starts: () => of("started").map(({ params }) => params as ReturnType<FakeAgent["starts"]>[number]),
+    starts: () => of("started").map(({ params: { cwd, taskId, runId } }) => ({ cwd, taskId, runId }) as ReturnType<FakeAgent["starts"]>[number]),
     chosen: (setting) =>
       of("session/set_config_option")
         .filter(({ params }) => params.configId === setting)

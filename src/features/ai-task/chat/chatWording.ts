@@ -23,6 +23,23 @@ export function chatNoticeText(host: AiTaskHost, notice: ChatNotice): string {
   return t(`aiChat.notice.${notice}`, notice, { agent })
 }
 
+/**
+ * Why a message waits that was written while `shown` was on screen, empty when the permission was not known there.
+ * Without `actual` the agent did not say which one it is in.
+ */
+export function heldForPermission(shown: string, actual?: string): string {
+  const isJa = getCurrentLocale() === 'ja'
+  let why = isJa ? `権限が「${shown}」になったか確かめられないため` : `it could not be confirmed that permissions are ${shown}`
+  if (actual) {
+    why = isJa
+      ? `権限が${shown && `「${shown}」ではなく`}「${actual}」で始まったため`
+      : `permissions started as ${actual}${shown && `, not ${shown}`}`
+  }
+  return isJa
+    ? `${why}、まだ送っていません。このままでよければ「今すぐ送る」を押してください。`
+    : `Not sent yet: ${why}. To go on like this, press "Send now".`
+}
+
 /** Japanese for the fixed English texts agents send. What is not here stays as it was sent. */
 const JA: Readonly<Record<string, string>> = {
   // Settings
@@ -57,9 +74,18 @@ const JA: Readonly<Record<string, string>> = {
   'bypass permissions': '確認なし',
   'read-only': '読み取りのみ',
   'read only': '読み取りのみ',
-  'workspace access': '作業フォルダのみ',
+  'workspace access': '作業フォルダへのアクセス',
   'auto review': '自動で確認',
   'full access': 'フルアクセス',
+  'always ask before making changes': '変更する前に毎回確認します。',
+  'automatically accept all file edits': 'すべてのファイル編集を自動で許可します。',
+  'create a plan before making changes': '変更の前に計画を立てます。',
+  'claude handles permission decisions': 'Claude が許可を判断します。',
+  'accepts all permissions': 'すべての操作を許可します。',
+  'requires approval to edit files and access the internet.': 'ファイルの編集や通信の前に確認します。',
+  'edit workspace files; ask before writing outside the workspace or accessing the network.': '作業フォルダ内は編集できます。外への書き込みや通信は確認します。',
+  'only ask for actions detected as potentially unsafe': '危険の可能性がある操作だけ確認します。',
+  'unrestricted access to the internet and any file on your computer': 'すべてのファイルとインターネットへのアクセスを許可します。',
   // Permissions
   yes: '許可する',
   no: '許可しない',

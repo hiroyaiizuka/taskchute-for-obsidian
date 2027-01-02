@@ -135,14 +135,14 @@ function ownNotes(plugin: MaterialsPlugin, project: TFile, tasks: readonly TFile
   const { app, pathManager, settings } = plugin
   const own = new Set([project.path, ...tasks.map((task) => task.path)])
   const folders = [
-    pathManager.getTaskFolderPath(),
-    pathManager.getLogDataPath(),
-    pathManager.getReviewDataPath(),
+    pathManager.peekGroupFolderPath ? pathManager.peekGroupFolderPath('task') : pathManager.getTaskFolderPath(),
+    pathManager.peekGroupFolderPath ? pathManager.peekGroupFolderPath('log') : pathManager.getLogDataPath(),
+    pathManager.peekGroupFolderPath ? pathManager.peekGroupFolderPath('review') : pathManager.getReviewDataPath(),
     pathManager.getAiLogsPath?.(),
     pathManager.getRecipeFolderPath?.(),
     goalFolderForUi(settings),
     // The vault itself as one of them would leave nothing.
-  ].filter((folder) => folder && folder !== '/')
+  ].filter((folder): folder is string => Boolean(folder) && folder !== '/')
   const isRoomFile = ({ name, parent }: TFile) =>
     ROOM_FILES.has(name.toLowerCase()) && isRoomPath(aiRoomsRoot(pathManager), `${parent?.path ?? ''}/${ROOM_INSTRUCTIONS_FILE}`)
   return (file) =>

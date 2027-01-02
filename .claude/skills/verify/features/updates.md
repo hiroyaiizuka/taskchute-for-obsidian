@@ -30,7 +30,7 @@ All seven tests are partly by code in the same way: the spec copies `main.js` in
 - **Turn it off, update, turn it on.** Partly by code: the spec does all three by calls, with 12 seconds in between. Run `npm run test:e2e -- specs/upgrade/hand-over-terminals-on-update.spec.ts -g "handoff expired while the plugin was off"`. The window reloads and the listener gets nothing.
 - **Not covered yet: a real update.** No spec presses anything in `Community plugins` or uses BRAT, or updates from a release other than 3.0.1.
 - **Not covered yet: today's list after the update.** No spec looks at the row or timer of an AI task whose terminal was let go, or waits until the old terminal process has ended.
-- **Not covered yet: running things when the plugin is turned off and on.** No spec does it with a task, chat, reminder or Bot schedule running and checks that each is there once. The closest reload Obsidian instead: [timer](./timer.md), [chat](./ai-chat.md), [Bots](./bots.md) and [goal sessions](./goal-sessions.md).
+- **Not covered yet: running things when the plugin is turned off and on.** No spec does it with a task, chat, reminder or Bot schedule running and checks that each is there once. The closest reload or close Obsidian instead: [timer](./timer.md), [AI tasks](./ai-tasks.md), [chat](./ai-chat.md), [Bots](./bots.md) and [goal sessions](./goal-sessions.md).
 - **Not covered yet: the `Version` line.** Only the unit test `tests/settings/settings-version.test.ts` reads it.
 - **Not covered yet: other things carried over.** Separate folder paths from an old `data.json`, estimates that stay on for a person who had set an end time, and a start time under its old name `開始時刻`.
 
@@ -38,6 +38,10 @@ All seven tests are partly by code in the same way: the spec copies `main.js` in
 
 - On Windows six of the seven tests are skipped, because 3.0.1 kept no separate terminal process there. Only the AI task that was starting runs.
 - Only `main.js` is the old one. The manifest and styles are this build's, and the vault is new. So the spec proves nothing about the version shown, old folders or old settings.
-- The reload does not come with every update. It comes on a computer when 2.1.0 to 3.0.1 ran in the same window, or when the AI part a later version left running does not fit the new one. In the code no message announces it, and it can wait up to 8 seconds for Obsidian to save its settings. It clears the stubbed license and settings, so set them again.
+- The reload does not come with every update. It comes on a computer when 2.1.0 to 3.0.1 ran in the same window, or when the AI part a later version left running does not fit the new one. A reload clears the stubbed license and settings, so set them again. Check how long Obsidian takes to save its settings.
+  - If the save finishes within 8 seconds, the window reloads once without a notice.
+  - After 8 seconds, a waiting notice appears once. If the save finishes before 60 seconds, the notice disappears and the window reloads once.
+  - At 60 seconds, the notice asks you to wait about another minute before restarting Obsidian. It stays until dismissed. The window does not reload even if the save finishes later. AI tasks from version 3.0.2 or later stop 10 seconds after the timeout. For version 3.0.1 or earlier, check detachment and process exit separately. TaskChute disconnects from the old runtime, but terminal AI tasks may keep running for the default 30 minutes after the last client disconnects or longer.
+  - If you turn the plugin off during the wait, any waiting notice disappears and the window does not reload.
 - "This build" is the `main.js` in the repository root. With `TASKCHUTE_E2E_SKIP_BUILD=1` a stale one is tested.
 - The tests wait 3 to 12 seconds on purpose to see that nothing happens. Do not shorten that.

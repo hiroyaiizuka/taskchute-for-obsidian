@@ -17,8 +17,10 @@
  * search does not wait for it. A search still extracts whatever is missing.
  */
 
+import type { SessionUpdate } from '@agentclientprotocol/sdk'
 import type { AiTaskHost } from '../types'
 import type { AgentSessionFile, AgentSessionSource, AgentSessionSummary, SessionFileSystem } from './AgentSessionTypes'
+import { isAgentSessionId, joinSessionPath } from './AgentSessionTypes'
 import { SessionArchiveStore, sessionArchiveKey } from './SessionArchiveStore'
 import { searchWords } from './sessionSearch'
 import { snippetAround } from './sessionText'
@@ -58,6 +60,18 @@ interface ConversationText {
   lower: string
 }
 
+/** A session as its file holds it. */
+export interface RecordedConversation {
+  /** Another one when the file has changed. */
+  version: string
+  /** What the agent would replay; null when only the agent can tell. */
+  updates: readonly SessionUpdate[] | null
+  /** Its file was there and was read. */
+  isThere?: true
+}
+
+const isGone = (error: unknown): boolean => (error as { code?: unknown } | null)?.code === 'ENOENT'
+
 export interface AgentSessionPage {
   items: AgentSessionListItem[]
   /** null when there is nothing more to list. */
@@ -67,6 +81,21 @@ export interface AgentSessionPage {
 export const SESSION_PAGE_SIZE = 50
 /** Session files read at once for their last message's time. */
 const MESSAGE_TIME_READS = 8
+
+// Desktop only: asked once a home folder is known.
+declare const process: { env: Record<string, string | undefined> }
+/** What a person sets to have a CLI keep its sessions somewhere else than where they are looked for. */
+const MOVES_SESSIONS: Partial<Record<string, readonly string[]>> = {
+  claude: ['CLAUDE_CONFIG_DIR'],
+  codex: ['CODEX_HOME'],
+  cursor: ['CURSOR_CONFIG_DIR', 'XDG_CONFIG_HOME'],
+  antigravity: ['ANTIGRAVITY_GEMINI_DIR', 'ANTIGRAVITY_APP_DATA_DIR', 'GEMINI_HOME'],
+}
+/** Where a CLI keeps conversations that are not in the list. Cursor has those of the chat pane there. */
+const BESIDE_LIST: Partial<Record<string, readonly string[]>> = {
+  cursor: ['.cursor', 'acp-sessions'],
+  antigravity: ['.gemini', 'antigravity-cli', 'conversations'],
+}
 
 interface ListedSession {
   file: AgentSessionFile
@@ -89,7 +118,7 @@ async function mapLimited<T, R>(items: readonly T[], limit: number, map: (item: 
 }
 
 /** Folder paths compared the way the OS does: `\\` as `/`, case-blind on Windows drives. */
-function normalizeFolder(path: string): string {
+export function normalizeFolder(path: string): string {
   const slashed = path.replace(/\\/gu, '/').replace(/\/+$/u, '')
   return /^[a-z]:\//iu.test(slashed) ? slashed.toLowerCase() : slashed
 }
@@ -125,9 +154,11 @@ export class AgentSessionHistory {
   async refresh(): Promise<void> {
     this.generation += 1
     const generation = this.generation
+    // What cannot be read is left out of the list.
+    const fs: SessionFileSystem = { ...this.fs, listEntries: (path) => this.fs.listEntries(path).catch(() => []) }
     const lists = await Promise.all(
       Array.from(this.sources.values()).map((source) =>
-        source.listFiles(this.fs).catch(() => [] as AgentSessionFile[]),
+        source.listFiles(fs).catch(() => [] as AgentSessionFile[]),
       ),
     )
     const files = lists.flat()
@@ -197,6 +228,10 @@ export class AgentSessionHistory {
     return { items, nextCursor: null }
   }
 
+  isArchived(host: AiTaskHost, id: string): boolean {
+    return this.archive.has(sessionArchiveKey(host, id))
+  }
+
   archiveSession(host: AiTaskHost, id: string): void {
     this.archive.archive(sessionArchiveKey(host, id))
   }
@@ -215,6 +250,51 @@ export class AgentSessionHistory {
     const file = await this.fs.stat(session.path)
     const folder = await this.fs.stat(session.cwd)
     return file !== null && !file.isDirectory && folder !== null && folder.isDirectory
+  }
+
+  /**
+   * Whether the agent certainly keeps no session of that id. False as well
+   * when nobody can tell: a folder cannot be read or may be another one, or
+   * something in it has the id and is no session that the list shows.
+   */
+  async isMissing(host: string, id: string): Promise<boolean> {
+    const source = this.sources.get(host as AiTaskHost)
+    const home = this.fs.homeDirectory()
+    if (!source || !home || MOVES_SESSIONS[host]?.some((name) => process.env[name] !== undefined)) return false
+    let isNamed = false
+    const listEntries: SessionFileSystem['listEntries'] = async (path) => {
+      const entries = await this.fs.listEntries(path)
+      isNamed ||= entries.some(({ name }) => name.includes(id))
+      return entries
+    }
+    try {
+      const files = await source.listFiles({ ...this.fs, listEntries })
+      const beside = BESIDE_LIST[host]
+      if (beside) await listEntries(joinSessionPath(home, ...beside))
+      return !isNamed && !files.some((file) => file.id === id)
+    } catch {
+      return false
+    }
+  }
+
+  /** A chat of the pane that its CLI keeps where the list does not look. */
+  async unlisted(host: string, id: string): Promise<AgentSessionListItem | undefined> {
+    const home = this.fs.homeDirectory()
+    if (host !== 'cursor' || !home || !isAgentSessionId(id)) return undefined
+    const path = joinSessionPath(home, '.cursor', 'acp-sessions', id, 'meta.json')
+    const stat = await this.fs.stat(path)
+    const summary = stat && (await this.summarize({ host, id, path, size: stat.size, mtimeMs: stat.mtimeMs }))
+    return summary ? { ...summary, archived: this.archive.has(sessionArchiveKey(host, id)), updatedAt: stat.mtimeMs } : undefined
+  }
+
+  /** Cursor keeps chats started over ACP outside its ordinary list. Only look up this Bot's ids. */
+  async cursorChats(folder: string, ids: string[]): Promise<AgentSessionListItem[]> {
+    const only = new Set(ids.map(id => sessionArchiveKey('cursor', id)))
+    const { items } = await this.page({ folder, only, limit: Infinity })
+    const listed = new Map(items.map(item => [item.id, item]))
+    const chats = await mapLimited(ids, MESSAGE_TIME_READS, async id =>
+      listed.get(id) ?? await this.unlisted('cursor', id))
+    return chats.filter((item): item is AgentSessionListItem => !!item && !item.archived && item.cwd === folder)
   }
 
   /** A listed session's whole conversation, as search reads it; null when it cannot be read. */
@@ -241,6 +321,41 @@ export class AgentSessionHistory {
     } catch {
       return null
     }
+  }
+
+  /**
+   * The conversation of a session as its agent replays it, read from its
+   * file; null when the file is gone. Rejects when that cannot be told.
+   */
+  async recordOf(session: Pick<AgentSessionSummary, 'host' | 'id' | 'path' | 'cwd'>): Promise<RecordedConversation | null> {
+    const source = this.sources.get(session.host)
+    const stat = await this.fs.stat(session.path)
+    if (stat === null || stat.isDirectory) {
+      // Only opening it says why it is not seen.
+      const error: unknown = source?.conversationUpdates && (await this.fs.readRange(session.path, 0, 0).catch((reason: unknown) => reason))
+      if (isGone(error)) return null
+      throw new Error('The file of the session cannot be seen')
+    }
+    const file = { host: session.host, id: session.id, path: session.path, size: stat.size, mtimeMs: stat.mtimeMs }
+    const version = await this.versionOf(session, stat)
+    try {
+      const updates = await source?.conversationUpdates?.(this.fs, file, session.cwd)
+      return updates === undefined ? { version, updates: null } : { version, updates, isThere: true }
+    } catch (error) {
+      return isGone(error) ? null : { version, updates: null }
+    }
+  }
+
+  /** The `version` recordOf gives now, without reading the file; null when it is gone. */
+  async recordVersion(session: Pick<AgentSessionSummary, 'host' | 'path'>): Promise<string | null> {
+    const stat = await this.fs.stat(session.path)
+    return stat === null || stat.isDirectory ? null : this.versionOf(session, stat)
+  }
+
+  private async versionOf({ host, path }: Pick<AgentSessionSummary, 'host' | 'path'>, own: { size: number; mtimeMs: number }): Promise<string> {
+    const besidePath = this.sources.get(host)?.besidePath?.(path)
+    const beside = besidePath === undefined ? null : await this.fs.stat(besidePath)
+    return [own, beside].flatMap((stat) => (stat ? `${stat.size}:${stat.mtimeMs}` : [])).join(' ')
   }
 
   /**

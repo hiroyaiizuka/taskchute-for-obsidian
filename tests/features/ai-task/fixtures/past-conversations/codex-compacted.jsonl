@@ -1,0 +1,21 @@
+{"type":"session_meta","payload":{"id":"00000000-0000-4000-8000-000000000001","cwd":"/work/vault","history_mode":"paginated"}}
+{"type":"event_msg","payload":{"type":"task_started"}}
+{"type":"response_item","payload":{"type":"additional_tools"}}
+{"type":"response_item","payload":{"type":"message"}}
+{"type":"world_state","payload":{}}
+{"type":"turn_context","payload":{}}
+{"type":"event_msg","payload":{"type":"thread_settings_applied"}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"00000000-0000-4000-8000-000000000004","content":[{"type":"text","text":"圧縮の前の1つ目です。品書きを読んでください。","text_elements":[]}]}}}
+{"type":"response_item","payload":{"type":"custom_tool_call"}}
+{"type":"token_usage_record","payload":{}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"exec-00000000-0000-4000-8000-000000000005","process_id":"47670","command":["/bin/bash","-lc","cat menu.md"],"cwd":"file:///work/vault","parsed_cmd":[{"type":"read","cmd":"cat menu.md","name":"menu.md","path":"menu.md"}],"source":"unified_exec_startup","status":"completed","aggregated_output":"# 品書き\n\n| 品 | 値段 |\n|---|---|\n| 深煎り | 500円 |\n| 浅煎り | 500円 |\n| 焼き菓子 | 260円 |\n","exit_code":0,"duration":{"secs":0,"nanos":1000000}}}}
+{"type":"response_item","payload":{"type":"custom_tool_call_output"}}
+{"type":"event_msg","payload":{"type":"token_count"}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","id":"msg_s37_1","content":[{"type":"Text","text":"読みました（圧縮の前）。"}]}}}
+{"type":"event_msg","payload":{"type":"task_complete"}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"00000000-0000-4000-8000-000000000007","content":[{"type":"text","text":"圧縮の前の2つ目です。値段は税込みですか。","text_elements":[]}]}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","id":"msg_s38_0","content":[{"type":"Text","text":"はい、税込みです（圧縮の前）。"}]}}}
+{"type":"compacted","payload":{}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"ContextCompaction","id":"00000000-0000-4000-8000-000000000010"}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"00000000-0000-4000-8000-000000000012","content":[{"type":"text","text":"圧縮の後の1つ目です。続けられますか。","text_elements":[]}]}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","id":"msg_s40_0","content":[{"type":"Text","text":"はい、続けられます（圧縮の後）。"}]}}}

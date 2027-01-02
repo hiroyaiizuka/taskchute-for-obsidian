@@ -1,4 +1,6 @@
 import { registerViewIcons } from "@/ui/viewIcons"
+import { watchNoteIds } from "@/services/observedRename"
+import { peekLogFolder } from "@/services/folderNames"
 import { goalName } from "@/features/goal/GoalConfig"
 import { startGoalSession } from "@/features/goal/goalSession"
 import { registerGoalCommands } from "@/features/goal/registerGoalCommands"
@@ -10,6 +12,8 @@ import { TaskChuteView } from "../features/core/views/TaskChuteView"
 import { TaskChuteSettingTab } from "../settings"
 import { VIEW_TYPE_TASKCHUTE, VIEW_TYPE_PROJECT_BOARD, VIEW_TYPE_GOAL_TREE, VIEW_TYPE_GOALS, VIEW_TYPE_PROJECT, VIEW_TYPE_AI_CHAT, VIEW_TYPE_BOT, type TaskChutePlugin } from "../types"
 import { BotService } from "@/features/bot/BotService"
+import { projectConversation } from "@/features/coordinator/projectConversation"
+import { moveConversation } from "@/features/coordinator/projectLinks"
 import { BotView } from "@/features/bot/ui/BotView"
 import { GoalTreeView } from "@/features/goal/ui/GoalTreeView"
 import { GoalsView } from "@/features/goal/ui/GoalsView"
@@ -17,7 +21,8 @@ import { closeChatRun } from "@/features/goal/closeChatRun"
 import { resumeChatTask } from "@/features/goal/resumeSessionTask"
 import { openCreateProject } from "@/features/project/createProjectFromDialog"
 import { openProjectInstructionsEditor, projectDisplayName } from "@/features/project/instructions/openProjectInstructionsEditor"
-import { listOpenProjects } from "@/features/project/openProjects"
+import { listOpenProjects, watchPinnedProjects } from "@/features/project/openProjects"
+import { projectMenuActions } from "@/features/project/projectMenuActions"
 import { chatScreenChanged } from "@/features/ai-task/chat/chatScreen"
 import { chatThreadStoreOf } from "@/features/ai-task/chat/ChatThreadStore"
 import { SharedChatStore } from "@/features/ai-task/chat/SharedChatStore"
@@ -31,6 +36,8 @@ import { ensureRequiredFolders, initializeServices } from "./serviceFactory"
 import { isRendererReloadRequested } from "@/features/ai-task/registerProcessCleanup"
 import { DEFAULT_SETTINGS } from "../settings"
 import type { TaskChuteSettings } from "../types"
+import { createProjectCommentsInitializer } from "@/features/project/services/initialProjectComments"
+import { ProjectCommentsWindow } from "@/features/project/ui/ProjectCommentsWindow"
 import { ProjectView } from "@/features/project/ui/ProjectView"
 import ProjectBoardView from "../ui/project/ProjectBoardView"
 import {
@@ -65,6 +72,8 @@ export async function prepareSettings(
   if (typeof settings.showTaskCreationAdvancedSettings !== "boolean") {
     settings.showTaskCreationAdvancedSettings = false
   }
+  // Leave the choice unset until the project folder is available at layout ready.
+  if (loaded.projectCommentsEnabled === undefined) delete settings.projectCommentsEnabled
   if (typeof loaded.estimateEnabled !== "boolean") {
     // Always on until 3.2.0-beta.14: who set a time to end by goes on using it.
     settings.estimateEnabled = Array.isArray(settings.desiredEndTimes) && settings.desiredEndTimes.some(Boolean)
@@ -167,6 +176,7 @@ export async function prepareSettings(
 export async function bootstrapPlugin(
   plugin: TaskChutePlugin,
 ): Promise<PluginContext> {
+  const initializeProjectComments = createProjectCommentsInitializer(plugin)
   const { pathManager, dayStateService, routineAliasService } =
     await initializeServices(plugin)
 
@@ -174,6 +184,8 @@ export async function bootstrapPlugin(
   // settings writes: one cut short leaves data.json half-written.
   pathManager.canSaveSettingsNow = () => !isRendererReloadRequested(plugin.app)
   plugin.register(() => pathManager.dispose())
+
+  watchNoteIds(plugin)
 
   // Not during load: Obsidian lists the vault's folders only later, and
   // deciding Task or Tasks before that would make an empty Tasks (LEV-458).
@@ -191,7 +203,15 @@ export async function bootstrapPlugin(
   plugin.app.workspace.onLayoutReady(() => {
     if (unloaded) return
     void (async () => {
-      await ensureRequiredFolders(pathManager)
+      const foldersSaved = await ensureRequiredFolders(pathManager)
+      if (unloaded) return
+      try {
+        if (foldersSaved && await initializeProjectComments(() => !unloaded && pathManager.canSaveSettingsNow())) {
+          ProjectCommentsWindow.settingsChanged(plugin.app)
+        }
+      } catch (error) {
+        plugin._log?.("warn", "Failed to initialize the project comments setting", error)
+      }
       if (unloaded) return
       try {
         settingTab?.update()
@@ -242,6 +262,7 @@ export async function bootstrapPlugin(
     (leaf) => new ProjectBoardView(leaf, plugin),
   )
 
+  watchPinnedProjects(plugin)
   plugin.registerView(
     VIEW_TYPE_PROJECT,
     (leaf) => new ProjectView(leaf, plugin),
@@ -259,11 +280,12 @@ export async function bootstrapPlugin(
 
   const chatHost: ChatViewHost = {
     app: plugin.app,
-    recordsFolder: () => plugin.pathManager.getLogDataPath(),
+    recordsFolder: () => peekLogFolder(plugin.pathManager) ?? '',
     manager: () => plugin.aiTaskManager,
     settings: () => plugin.settings,
     resumeTask: (chat) => resumeChatTask(plugin, chat),
     stop: (record) => closeChatRun(plugin, record.id),
+    cancelStart: (record) => closeChatRun(plugin, record.id, true),
     openSettings: () => {
       plugin.app.setting?.open()
       plugin.app.setting?.openTabById(plugin.manifest.id)
@@ -293,6 +315,7 @@ export async function bootstrapPlugin(
       const file = plugin.app.vault.getFileByPath(path)
       if (file) void openProjectInstructionsEditor(plugin, file)
     },
+    projectMenu: projectMenuActions(plugin),
     bots: () => plugin.bots?.chats,
     sharedChats: () => plugin.sharedChats,
   }
@@ -306,11 +329,17 @@ export async function bootstrapPlugin(
   plugin.app.workspace.onLayoutReady(() => {
     if (!unloaded) plugin.register(sharedChats.watch())
   })
+  function followProject(from: string, to?: string) {
+    try { moveConversation(plugin.app, from, to, plugin.aiTaskManager) }
+    catch (error) { plugin._log?.("warn", "Failed to update the project chat index", error) }
+  }
   plugin.registerEvent(
     plugin.app.vault.on("rename", (file, oldPath) => {
       // Also while AI is off: the chats are there again once it is on.
       const threads = plugin.aiTaskManager?.getChatThreads() ?? chatThreadStoreOf(plugin.app)
       threads.rename(oldPath, file.path)
+      followProject(oldPath, file.path)
+      ChatView.renameRightTabs(plugin.app, oldPath, file.path)
       sharedChats.rename(oldPath, file.path).catch((error: unknown) => console.error("[AiTask] Could not follow a rename in the chats", error))
       chatScreenChanged(plugin.app)
     }),
@@ -319,7 +348,11 @@ export async function bootstrapPlugin(
   // Before the views that Obsidian brings back.
   const bots = new BotService(plugin)
   plugin.bots = bots
-  plugin.registerView(VIEW_TYPE_BOT, (leaf) => new BotView(leaf, plugin, bots, (chatLeaf, bot) => new ChatView(chatLeaf, chatHost, bot)))
+  plugin.registerEvent(plugin.app.vault.on("delete", file => followProject(file.path)))
+  plugin.registerView(VIEW_TYPE_BOT, (leaf) => new BotView(leaf, plugin, bots,
+    (chatLeaf, bot) => new ChatView(chatLeaf, chatHost, bot),
+    selection => projectConversation(plugin, selection, () => chatHost.openSettings()),
+    (chatLeaf, thread) => new ChatView(chatLeaf, chatHost, undefined, thread)))
   plugin.app.workspace.onLayoutReady(() => {
     if (!unloaded) plugin.register(bots.start())
   })

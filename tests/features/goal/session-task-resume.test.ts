@@ -71,6 +71,42 @@ test('opening the conversation again adds a run with a new run_id to the same ta
   }
 })
 
+/** The vault finds the task by its path, as the chat view asks for it. */
+const findable = (h: Awaited<ReturnType<typeof resumable>>['h'], file: { path: string }): void =>
+  void Object.assign(h.plugin.app.vault, { getFileByPath: (path: string) => (path === file.path ? file : null) })
+
+test.each(['the history', 'the chat'])('a conversation with an id is started from %s with that id and no message', async (from) => {
+  const { h, file, firstRun } = await resumable()
+  findable(h, file)
+  try {
+    if (from === 'the history') await resumeSessionTask(h.plugin as never, item())
+    else await resumeChatTask(h.plugin as never, { host: 'codex', sessionId: item().id, cwd: VAULT, title: 'Brainstorm', taskPath: file.path, firstMessage: 'Hello', record: { id: 'run-before', taskId: firstRun.taskId } })
+    expect(h.startPickedAiTask.mock.calls[1][3]).toEqual({
+      host: 'codex', modelId: '', effort: 'automatic', mode: 'brainstorm', session: { prompt: '', cwd: VAULT, resumeSessionId: item().id },
+    })
+  } finally {
+    h.manager.dispose()
+  }
+})
+
+test("a session's task whose AI never got a message starts anew with the message its chat shows (LEV-763)", async () => {
+  const { h, file } = await resumable()
+  findable(h, file)
+  const firstMessage = (h.start.mock.calls[0][0] as { prompt: string }).prompt
+  const watch = jest.spyOn(goalSession, 'watchSessionProposals')
+  try {
+    const runId = await resumeChatTask(h.plugin as never, { host: 'codex', cwd: VAULT, title: 'Brainstorm', taskPath: file.path, firstMessage, record: { id: 'run-before' } })
+    expect(h.startPickedAiTask.mock.calls[1][3]).toEqual({
+      host: 'codex', modelId: '', effort: 'automatic', mode: 'brainstorm', session: { prompt: firstMessage, cwd: VAULT }, cutOffRunId: 'run-before',
+    })
+    expect(h.start.mock.calls[1][0]).toMatchObject({ prompt: firstMessage })
+    // What the AI proposes is written, as in its first run.
+    expect(watch.mock.calls.map(([, , id]) => id)).toEqual([runId])
+  } finally {
+    h.manager.dispose()
+  }
+})
+
 test('the session is found by the proposal file wherever it ran', async () => {
   let prompt: string | null = null
   const { h, firstRun } = await startedSession(() => prompt)
@@ -320,6 +356,89 @@ test('another conversation of a task that is running is not mixed up with the on
 
     firstRun.sessionId = item().id
     await expect(resumeChatTask(h.plugin as never, { ...past, sessionId: item().id })).resolves.toBe(firstRun.id)
+  } finally {
+    h.manager.dispose()
+  }
+})
+
+test('a session id does not start another task at the original path', async () => {
+  const { h, file } = await resumable()
+  findable(h, file)
+  try {
+    const resumed = await resumeChatTask(h.plugin as never, {
+      host: 'codex', sessionId: item().id, cwd: VAULT, title: 'Brainstorm', taskPath: file.path,
+      record: { id: 'run-before', taskId: 'tc-other' },
+    })
+    expect(resumed).toBeUndefined()
+    expect(h.startPickedAiTask).toHaveBeenCalledTimes(1)
+  } finally {
+    h.manager.dispose()
+  }
+})
+
+test.each(['history', 'chat', 'row'])('a renamed session task resumes from its %s', async from => {
+  let prompt: string | null = null
+  const { h, firstRun, file } = await startedSession(() => prompt, { findStartedWith: () => item() })
+  prompt = (h.start.mock.calls[0][0] as { prompt: string }).prompt
+  const note = h.files.get(file.path)!
+  h.files.delete(file.path)
+  file.path = 'Tasks/Renamed.md'
+  h.files.set(file.path, note)
+  findable(h, file)
+  try {
+    const plugin = h.plugin as never
+    const id = await (from === 'history' ? resumeSessionTask(plugin, item()) :
+      from === 'row' ? resumeSessionOfTask(plugin, file) : resumeChatTask(plugin, {
+        host: 'codex', sessionId: item().id, cwd: VAULT, title: 'Brainstorm', taskPath: file.path, record: firstRun,
+      }))
+    expect(h.manager.getRun(id!)).toMatchObject({ taskId: firstRun.taskId, taskPath: file.path })
+    expect(h.startPickedAiTask.mock.calls[1][3].session).toMatchObject({ resumeSessionId: item().id, prompt: '' })
+  } finally {
+    h.manager.dispose()
+  }
+})
+
+test.each(['explicit', 'inferred', 'reversed'])('a chat-only run finds the task with an id among mixed paths (%s)', async kind => {
+  const { h, firstRun, file } = await resumable()
+  findable(h, file)
+  const original = { ...firstRun, sessionId: item().id, taskId: 'tc-original' }
+  const later = { ...original, startedAt: firstRun.startedAt + 1, taskId: firstRun.taskId }
+  const runs = [
+    { ...original, id: 'no-id', taskId: undefined },
+    { ...later, id: 'elsewhere', taskPath: 'Tasks/Elsewhere.md' },
+    { ...later, id: 'replacement' },
+    original,
+  ]
+  const explicit = kind === 'explicit'
+  if (explicit) runs[1].startedAt = original.startedAt - 1
+  jest.spyOn(h.manager, 'getRuns').mockReturnValueOnce(kind === 'reversed' ? runs.reverse() : runs)
+  try {
+    const resumed = await resumeChatTask(h.plugin as never, {
+      host: 'codex', sessionId: item().id, cwd: VAULT, title: 'Brainstorm',
+      taskPath: explicit ? file.path : undefined, record: { id: 'chat-only' },
+    })
+    expect(resumed).toBeUndefined()
+    expect(h.startPickedAiTask).toHaveBeenCalledTimes(1)
+  } finally {
+    h.manager.dispose()
+  }
+})
+
+test.each(['run', 'note'])('a missing id on the %s still allows the same session', async missing => {
+  const { h, firstRun, file } = await resumable()
+  findable(h, file)
+  const active = { ...firstRun, sessionId: item().id }
+  if (missing === 'note') {
+    const note = h.files.get(file.path)!
+    note.content = note.content.replace(/^taskId:.*$/m, '')
+    expect(frontmatterOf(note.content).taskId).toBeUndefined()
+  }
+  jest.spyOn(h.manager, 'getRuns').mockReturnValueOnce([{ ...active, taskId: missing === 'run' ? undefined : 'tc-original' }])
+  jest.spyOn(h.manager, 'getActiveRunForTask').mockReturnValue(active)
+  try {
+    expect(await resumeChatTask(h.plugin as never, {
+      host: 'codex', sessionId: item().id, cwd: VAULT, title: 'Brainstorm', taskPath: file.path, record: { id: 'chat-only' },
+    })).toBe(active.id)
   } finally {
     h.manager.dispose()
   }

@@ -272,6 +272,7 @@ test("the round button opens the comments on the project, and today's", async ({
   fs.appendFileSync(projectNote, "\n## Log\n- [[2026-01-05]]\n    - 💬 18:10 Opens on 1/31\n")
   await page.evaluate(async (id) => {
     const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown>; saveSettings(): Promise<void> }
+    plugin.settings.projectCommentsEnabled = true
     plugin.settings.dayCommentsEnabled = true
     await plugin.saveSettings()
   }, PLUGIN_ID)

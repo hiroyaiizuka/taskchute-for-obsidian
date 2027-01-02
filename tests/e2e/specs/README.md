@@ -23,7 +23,7 @@ calculations belong in unit tests.
 | `upgrade/` | Updating the plugin from an older release with terminals running |
 | `docs/` | Screenshots for the documentation. Not a test; skipped unless its env vars are set |
 
-`routine/`, `review/`, `log/` and `recipes/` are created with their first spec.
+`routine/`, `review/` and `recipes/` are created with their first spec.
 
 ## Names
 
@@ -44,3 +44,28 @@ npm run test:e2e                         # every screen
 npm run test:e2e -- specs/today          # one screen
 npm run test:e2e -- specs/goals/edit-goal.spec.ts
 ```
+
+## Errors while a test runs
+
+A `console.error` line or an uncaught error in Obsidian's window fails the test, whatever
+its steps found. One error is counted instead: the "illegal access" Obsidian itself throws
+on Linux as its settings window closes, with no plugin installed as well. It is counted
+only when it
+
+- is an uncaught error, on Linux, whose whole message is `illegal access`, with no name, no
+  stack and no origin (file, line and column);
+- comes 0 to 100 ms after a settings window closed in the same start of Obsidian. Another
+  window, such as one with a note, does not count.
+
+A promise rejected with `illegal access` always fails the test. When it meets these conditions
+too, it is also in the count, so the count of a failed test can be too high by it.
+
+Every run ends with how often that was and in which tests, whatever `--reporter` is, and
+adds it to `GITHUB_STEP_SUMMARY` where that is set:
+
+```
+illegal access（設定の窓を閉じた直後、Linux）：4件
+- projects/project-comments.spec.ts › project comments › …：4件
+```
+
+The conditions are in `tests/e2e/obsidian/illegalAccess.ts`.

@@ -1,5 +1,13 @@
+import type { AiReasoningBudget } from '@/features/ai-task/config/AiTaskAdvancedOptions'
+import type { AiExecModeId } from '@/features/ai-task/config/AiTaskArgsCodec'
 import type { AiTaskHost } from '@/features/ai-task/types'
 import type { JobSchedule } from './botSchedule'
+
+export const BOT_JOB_HOSTS = ['claude', 'codex'] as const
+export type BotJobHost = (typeof BOT_JOB_HOSTS)[number]
+export type BotJobEffort = AiReasoningBudget | 'ultra'
+export type BotJobPermission = AiExecModeId
+export type BotJobKind = 'look' | 'memory' | 'ai-task'
 
 /** Which projects a Bot looks after: these notes, or every open one. */
 export type BotProjects = 'all' | readonly string[]
@@ -26,6 +34,21 @@ export interface Bot {
 /** needs_you → in_progress (answered) → done (the Bot took it), or canceled. */
 export type BotItemStatus = 'needs_you' | 'in_progress' | 'done' | 'canceled'
 
+export type BotAnswerVia = 'ui' | 'cli'
+
+/** One user answer on an item card and the Bot's reply paired to that specific answer. */
+export interface BotItemExchange {
+  id: string
+  answer: string
+  answeredAt: string
+  answeredVia: BotAnswerVia | null
+  /** Older completed notes have no recorded reply and must not be sent again. */
+  pending: boolean
+  reply: string | null
+  repliedAt: string | null
+  movedTo: string | null
+}
+
 /** A question of a Bot: a note in `TaskChute/AI/Items`, shared by every Bot. */
 export interface BotItem {
   itemId: string
@@ -39,7 +62,9 @@ export interface BotItem {
   options: readonly string[]
   answer: string | null
   answeredAt: string | null
-  answeredVia: 'ui' | 'cli' | null
+  answeredVia: BotAnswerVia | null
+  /** Exchanges recorded on this item note itself; never inferred from `runs/*.md`. */
+  exchanges: readonly BotItemExchange[]
   /** Why it is asked; the note's text. */
   reason: string
   /** When its note was last written. */
@@ -66,15 +91,20 @@ export interface BotJob extends JobSchedule {
   /** The name of its note. */
   name: string
   prompt: string
-  /** The memory is written by the plugin; everything else ends in questions, suggestions and a text. */
-  kind: 'look' | 'memory'
+  /** The memory is written by the plugin; an AI task runs a tool chat; everything else ends in questions, suggestions and a text. */
+  kind: BotJobKind
+  aiHost?: BotJobHost | null
+  aiModel?: string | null
+  aiEffort?: BotJobEffort | null
+  aiPermission?: BotJobPermission
   /** Null while it is only in `bot.json`. */
   path: string | null
   /** Why it is not run. */
-  problem: 'times' | 'sameId' | null
+  problem: 'times' | 'sameId' | 'host' | null
 }
 
 export type BotRunStatus = 'running' | 'done' | 'failed' | 'skipped'
+export type BotRunSkipped = 'closed' | 'limit' | 'quota' | 'busy'
 
 /** One time a Bot worked: a note in its room's `runs`. */
 export interface BotRun {
@@ -89,10 +119,14 @@ export interface BotRun {
   /** Questions and suggestions it left. */
   cards: number
   suggestions: number
-  /** Why it was skipped: Obsidian was closed, the runs of the day or the AI's plan were used up. */
-  skipped: 'closed' | 'limit' | 'quota' | null
+  /** Why it was skipped: Obsidian was closed, the previous run was still active, or the runs of the day or the AI's plan were used up. */
+  skipped: BotRunSkipped | null
   /** What it said, or why it failed. */
   text: string
+  /** Set when the run belongs to an `ai-task` schedule. */
+  aiTask?: boolean
+  /** The conversation (`AiRunRecord.id` / `ChatThread.id`) started by this run, or still running when skipped as busy. */
+  chatRunId?: string | null
 }
 
 /** What a rule or an answer is about: the part of the key after the rule. */

@@ -1,5 +1,6 @@
 import { Plugin, normalizePath, Notice, TFile } from 'obsidian'
 import { TaskChuteSettings, PathManagerLike } from '@/types'
+import { isAmbiguousFolderError } from '@/services/folderNames'
 import { t } from '@/i18n'
 
 interface PluginWithManagers extends Plugin {
@@ -23,6 +24,9 @@ export class RoutineAliasService {
 
   async loadAliases(): Promise<Record<string, string[]>> {
     if (Object.keys(this.aliasCache).length > 0) return this.aliasCache;
+    if (this.plugin.pathManager.peekGroupFolderPath && this.plugin.pathManager.peekGroupFolderPath('task') === null) {
+      return this.aliasCache;
+    }
 
     const path = this.getAliasFilePath();
     try {
@@ -48,7 +52,10 @@ export class RoutineAliasService {
 
   async saveAliases(aliases: Record<string, string[]>): Promise<void> {
     try {
-      const path = this.getAliasFilePath();
+      const folder = this.plugin.pathManager.requireGroupFolderPath
+        ? await this.plugin.pathManager.requireGroupFolderPath('task')
+        : this.plugin.pathManager.getTaskFolderPath();
+      const path = normalizePath(`${folder}/routine-aliases.json`);
       const file = this.plugin.app.vault.getAbstractFileByPath(path);
       const content = JSON.stringify(aliases, null, 2);
       
@@ -59,7 +66,8 @@ export class RoutineAliasService {
       }
       
       this.aliasCache = aliases;
-    } catch {
+    } catch (error) {
+      if (isAmbiguousFolderError(error)) return;
       const message = t(
         'notices.routineAliasSaveFailed',
         'Failed to save routine alias history',

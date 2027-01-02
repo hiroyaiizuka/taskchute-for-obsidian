@@ -680,7 +680,8 @@ describe('a background save that fails', () => {
   const leftBehind = async (failure: Error) => {
     const dayStore = makeDayStore(new DayStatePersistenceService(createPlugin().plugin))
     let left: Promise<unknown> | undefined
-    jest.spyOn(dayStore, 'persist').mockImplementation(() => {
+    const writes = dayStore as unknown as { persistChange(): Promise<void> }
+    jest.spyOn(writes, 'persistChange').mockImplementation(() => {
       const rejected = Promise.reject(failure)
       return Object.assign(rejected, {
         catch: (onRejected: (error: unknown) => unknown) => (left = Promise.prototype.catch.call(rejected, onRejected)),

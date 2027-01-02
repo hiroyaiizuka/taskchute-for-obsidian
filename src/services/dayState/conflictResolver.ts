@@ -617,6 +617,24 @@ export function mergeRecipeProgress(
   }
 }
 
+/** `kept` with each setting of the copy that `other` has a later change of. */
+function withNewerSettings(
+  kept: DuplicatedInstance & { slotKey?: string; originalSlotKey?: string },
+  other: DuplicatedInstance & { slotKey?: string; originalSlotKey?: string },
+): DuplicatedInstance & { slotKey?: string; originalSlotKey?: string } {
+  const merged = { ...kept, changedAt: { ...kept.changedAt } }
+  const take = (key: 'slotKey' | 'scheduledTime' | 'reminderTime'): void => {
+    const at = other.changedAt?.[key]
+    if (at === undefined || at <= (kept.changedAt?.[key] ?? 0)) return
+    Object.assign(merged, { [key]: other[key] })
+    merged.changedAt[key] = at
+  }
+  take('slotKey')
+  take('scheduledTime')
+  take('reminderTime')
+  return Object.keys(merged.changedAt).length > 0 ? merged : kept
+}
+
 /**
  * DuplicatedInstances のマージ
  * instanceId ベースで重複排除し、削除済みインスタンスを抑制
@@ -673,10 +691,11 @@ export function mergeDuplicatedInstances(
         continue
       }
       if (duplicatedMap.has(item.instanceId)) {
-        // Keep first writer. Count conflict only when payload differs.
+        // Keep first writer, but for what was changed later. Count conflict only when payload differs.
         const existing = duplicatedMap.get(item.instanceId)
         if (existing && !isSameDuplicate(existing, item)) {
           conflictCount++
+          duplicatedMap.set(item.instanceId, withNewerSettings(existing, item))
         }
       } else {
         duplicatedMap.set(item.instanceId, item)

@@ -377,6 +377,7 @@ describe('TaskChuteView reminder scheduling', () => {
       buildTodaySchedules,
       onTaskReminderTimeChanged: jest.fn(),
       onTaskComplete: jest.fn(),
+      onTaskDuplicated: jest.fn(),
     };
     jest
       .spyOn(view as unknown as { getActualTodayString: () => string }, 'getActualTodayString')
@@ -419,6 +420,7 @@ describe('TaskChuteView reminder scheduling', () => {
       buildTodaySchedules,
       onTaskReminderTimeChanged: jest.fn(),
       onTaskComplete: jest.fn(),
+      onTaskDuplicated: jest.fn(),
     };
     jest
       .spyOn(view as unknown as { getActualTodayString: () => string }, 'getActualTodayString')
@@ -858,6 +860,7 @@ describe('TaskChuteView duplication and deletion', () => {
       buildTodaySchedules: jest.fn(),
       onTaskReminderTimeChanged: jest.fn(),
       onTaskComplete: jest.fn(),
+      onTaskDuplicated: jest.fn(),
     };
     const persistSpy = jest
       .spyOn(view as unknown as { persistDayState: (date: string) => Promise<void> }, 'persistDayState')
@@ -981,9 +984,10 @@ describe('TaskChuteView duplication and deletion', () => {
     const file = new TFile();
     file.path = 'TASKS/base.md';
     Object.setPrototypeOf(file, TFile.prototype);
+    jest.mocked(view.app.vault.getAbstractFileByPath).mockImplementation(path => path === file.path ? file : null);
     const processFrontMatter = jest.fn(
       async (_file: TFile, updater: (frontmatter: Record<string, unknown>) => void) => {
-        updater({ reminder_time: '08:55' });
+        updater({ taskId: baseTask.taskId, reminder_time: '08:55' });
       },
     );
     view.app = {
@@ -996,6 +1000,7 @@ describe('TaskChuteView duplication and deletion', () => {
       buildTodaySchedules: jest.fn(),
       onTaskReminderTimeChanged: jest.fn(),
       onTaskComplete: jest.fn(),
+      onTaskDuplicated: jest.fn(),
     };
     jest
       .spyOn(view as unknown as { getActualTodayString: () => string }, 'getActualTodayString')
@@ -1086,9 +1091,10 @@ describe('TaskChuteView duplication and deletion', () => {
     const file = new TFile();
     file.path = 'TASKS/base.md';
     Object.setPrototypeOf(file, TFile.prototype);
+    jest.mocked(view.app.vault.getAbstractFileByPath).mockImplementation(path => path === file.path ? file : null);
     const processFrontMatter = jest.fn(
       async (_file: TFile, updater: (frontmatter: Record<string, unknown>) => void) => {
-        updater({ reminder_time: '08:55' });
+        updater({ taskId: baseTask.taskId, reminder_time: '08:55' });
       },
     );
     view.app = {
@@ -1564,7 +1570,7 @@ describe('TaskChuteView duplication and deletion', () => {
     );
     expect(persistSpy).toHaveBeenCalledWith('2025-01-01');
     expect(deleteInstanceSpy).toHaveBeenCalledWith(instance);
-    expect(deleteLogsSpy).toHaveBeenCalledWith('ROUTINE/base.md', 'routine-1');
+    expect(deleteLogsSpy).toHaveBeenCalledWith('ROUTINE/base.md', 'routine-1', instance);
 
     deleteLogsSpy.mockRestore();
     deleteInstanceSpy.mockRestore();

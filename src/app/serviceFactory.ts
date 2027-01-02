@@ -19,6 +19,11 @@ export async function initializeServices(plugin: TaskChutePlugin): Promise<Initi
   // RoutineAliasService expects plugin.pathManager to exist when loading aliases
   plugin.pathManager = pathManager;
   const dayStateService = new DayStatePersistenceService(plugin);
+  pathManager.onFolderChosen((kind) => {
+    if (kind === "log") {
+      dayStateService.clearCache();
+    }
+  });
   const routineAliasService = new RoutineAliasService(plugin);
   await routineAliasService.loadAliases();
 
@@ -29,43 +34,53 @@ export async function initializeServices(plugin: TaskChutePlugin): Promise<Initi
   };
 }
 
-export async function ensureRequiredFolders(pathManager: PathService): Promise<void> {
+export async function ensureRequiredFolders(pathManager: PathService): Promise<boolean> {
+  const finish = pathManager.beginStartupFolderCheck();
+  let projectFolderFailed = false;
   const targets: Array<{
     labelKey: TranslationKey;
     fallback: string;
-    getter: () => string | null;
+    kind: "task" | "project" | "log" | "review";
   }> = [
     {
       labelKey: "paths.taskFolder",
       fallback: "Task folder",
-      getter: () => pathManager.getTaskFolderPath(),
+      kind: "task",
     },
     {
       labelKey: "paths.projectFolder",
       fallback: "Project folder",
-      // Not the default: an empty Projects folder would appear in every vault
-      // that never used projects. Creating a project makes it.
-      getter: () => pathManager.getChosenProjectFolderPath(),
+      kind: "project",
     },
     {
       labelKey: "paths.logDataFolder",
       fallback: "Log data folder",
-      getter: () => pathManager.getLogDataPath(),
+      kind: "log",
     },
     {
       labelKey: "paths.reviewDataFolder",
       fallback: "Review data folder",
-      getter: () => pathManager.getReviewDataPath(),
+      kind: "review",
     },
   ];
 
   for (const target of targets) {
     const label = t(target.labelKey, target.fallback);
     try {
-      const path = target.getter();
-      if (!path) continue; // Skip when projectFolder is unset
+      const { kind } = target;
+      if (kind === "project") {
+        const chosen = pathManager.getChosenProjectFolderPath();
+        if (chosen) await pathManager.ensureFolderExists(chosen);
+        else await pathManager.verifyGroupFolderPath(kind); // Discover an older Project without creating Projects.
+        continue;
+      }
+      const path = await pathManager.verifyGroupFolderPath(kind);
+      if (!path) continue;
       await pathManager.ensureFolderExists(path);
+      // A new vault has no name to remember until the folder exists.
+      if (pathManager.peekGroupFolderPath(kind) === null) await pathManager.verifyGroupFolderPath(kind);
     } catch {
+      if (target.kind === "project") projectFolderFailed = true;
       try {
         new Notice(
           t("notices.folderCreationFailed", "Failed to create {label}", { label }),
@@ -75,6 +90,6 @@ export async function ensureRequiredFolders(pathManager: PathService): Promise<v
       }
     }
   }
-  // The names decided above (Task or Tasks, …) are saved once, here.
-  await pathManager.flushRememberedFolderNames();
+  const saved = await finish();
+  return saved && !projectFolderFailed;
 }

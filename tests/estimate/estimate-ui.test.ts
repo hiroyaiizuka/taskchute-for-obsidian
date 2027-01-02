@@ -76,7 +76,7 @@ describe('clearing an estimate', () => {
     const file = Object.assign(new TFile(), { path: 'a.md' })
     const fm: Record<string, unknown> = { ...rest, estimatedMinutes: 30 }
     const app = {
-      vault: { cachedRead: () => Promise.resolve(content) },
+      vault: { cachedRead: () => Promise.resolve(content), getAbstractFileByPath: () => file },
       fileManager: { processFrontMatter: (_file: TFile, write: (fm: Record<string, unknown>) => void) => Promise.resolve(write(fm)) },
     } as unknown as App
     const renderTaskList = jest.fn()
@@ -141,10 +141,10 @@ describe('the estimate on a row', () => {
     expect(draw(inst({}, { ai_task: true })).querySelector('.tc-estimate-cell')).toBeNull()
   })
 
-  it('shows the scheduled start of a task not started', () => {
-    const main = draw(inst({}, {}, { scheduledTime: '13:00' }))
-    expect(main.querySelector('.task-time-start')?.textContent).toBe('13:00')
-    expect(main.querySelector('.time-hidden')).toBeNull()
+  it.each([false, true])('hides the scheduled start until the task runs (AI task: %s)', (ai) => {
+    const main = draw(inst({}, ai ? { ai_task: true } : {}, { scheduledTime: '13:00' }))
+    expect(main.querySelector('.task-time-start')?.textContent).toBe('--:--')
+    expect(main.querySelector('.task-time-range')?.classList.contains('time-hidden')).toBe(true)
   })
 })
 

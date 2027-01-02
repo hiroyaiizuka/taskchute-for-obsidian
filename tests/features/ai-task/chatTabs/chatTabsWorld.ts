@@ -5,20 +5,22 @@
  */
 import type { SessionUpdate, ContentBlock, StopReason } from '@agentclientprotocol/sdk'
 import type { App, View, WorkspaceLeaf } from 'obsidian'
-import type { AcpClient } from '@/features/ai-task/acp/AcpClient'
+import { AcpExitError, type AcpClient } from '@/features/ai-task/acp/AcpClient'
 import { ChatConversation } from '@/features/ai-task/chat/ChatConversation'
 import { CHAT_THREADS_STORAGE_KEY, ChatThreadStore } from '@/features/ai-task/chat/ChatThreadStore'
 import type { SharedChat, SharedChatStore } from '@/features/ai-task/chat/SharedChatStore'
 import { AiRunSessionStateStore } from '@/features/ai-task/services/AiRunSessionStateStore'
 import { AiTaskManager, type AiTaskManagerDeps } from '@/features/ai-task/services/AiTaskManager'
 import { AgentSessionHistory } from '@/features/ai-task/sessions/AgentSessionHistory'
+import { cursorSessions } from '@/features/ai-task/sessions/cursorSessions'
 import type { AgentSessionSource, SessionFileSystem } from '@/features/ai-task/sessions/AgentSessionTypes'
 import { SessionArchiveStore } from '@/features/ai-task/sessions/SessionArchiveStore'
 import type { AiTaskHost } from '@/features/ai-task/types'
 import { ChatView, type ChatViewHost } from '@/features/ai-task/ui/chat/ChatView'
+import { drawBotChats, redrawBotList } from '@/features/bot/ui/botChatRows'
 import type { TaskChuteSettings } from '@/types'
-import { FakeAcpClient, READY } from '../chat/fakeAcpClient'
-import { forgetElements } from './fakeObsidian'
+import { FakeAcpClient, READY, startingModeOf } from '../chat/fakeAcpClient'
+import { chooseFirst, forgetElements } from './fakeObsidian'
 import { FakeBroker, xtermIn, type FakeShell, type FakeXterm } from './fakeShells'
 
 const VAULT = '/vault'
@@ -30,11 +32,16 @@ const HOSTS: readonly AiTaskHost[] = ['claude', 'codex']
 let worlds = 0
 
 interface Session {
+  /** Where it works, unless that is the vault. */
+  cwd?: string
   id: string
   host: AiTaskHost
   said: { by: 'user' | 'agent'; text: string }[]
   at: number
 }
+
+const updatesOf = (session: Session | undefined): SessionUpdate[] =>
+  (session?.said ?? []).map(({ by, text }) => ({ sessionUpdate: by === 'user' ? 'user_message_chunk' : 'agent_message_chunk', content: { type: 'text', text } }))
 
 /** The process of one agent. */
 export class AgentProcess extends FakeAcpClient {
@@ -42,15 +49,21 @@ export class AgentProcess extends FakeAcpClient {
   session: Session | undefined
   isNew = false
   isWorking = false
+  /** What was said in the past chats could be read without it when it was started. */
+  readonly couldRead: boolean
   /** What the person sent to this process. */
   readonly sent: string[] = []
+  /** The same, without what is told beside it. */
+  readonly messages: string[] = []
 
   constructor(
     private readonly world: World,
     readonly host: AiTaskHost,
     options: ConstructorParameters<typeof FakeAcpClient>[0],
+    readonly cwd: string,
   ) {
     super(options)
+    this.couldRead = world.canRead
   }
 
   get isAlive(): boolean {
@@ -60,26 +73,49 @@ export class AgentProcess extends FakeAcpClient {
   async newSession(): Promise<string> {
     await super.newSession()
     this.isNew = true
-    this.session = { id: `new-${this.world.processes.length}`, host: this.host, said: [], at: Date.now() }
+    const number = this.world.processes.indexOf(this) + 1 || this.world.processes.length
+    const id = this.host === 'cursor' ? `12345678-1234-4321-8765-${String(number).padStart(12, '0')}` : `new-${number}`
+    this.session = { id, host: this.host, said: [], at: Date.now(), cwd: this.cwd }
     this.world.sessions.set(this.session.id, this.session)
     return this.session.id
   }
 
   async resumeSession(id: string): Promise<{ replayed: boolean }> {
     this.session = this.world.sessions.get(id)
-    for (const { by, text } of this.session?.said ?? []) {
-      const update = { sessionUpdate: by === 'user' ? 'user_message_chunk' : 'agent_message_chunk', content: { type: 'text', text } }
-      this.events.onUpdate(update as SessionUpdate)
-    }
+    for (const update of updatesOf(this.session)) this.events.onUpdate(update)
     return super.resumeSession(id)
   }
 
-  prompt(blocks: ContentBlock[]): Promise<StopReason> {
+  /** Of a message in the middle of a reply. */
+  readonly steering = async (): Promise<boolean> => {
+    const isTaken = await this.world.wait('steer')
+    if (!this.isAlive) throw new AcpExitError('It has ended', null)
+    return isTaken && this.isWorking
+  }
+
+  async steer(...given: Parameters<FakeAcpClient['steer']>): Promise<boolean> {
+    const isTaken = await super.steer(...given)
+    if (isTaken) this.hear(given[0])
+    return isTaken
+  }
+
+  private hear(blocks: ContentBlock[]): void {
     const text = blocks.map((block) => (block.type === 'text' ? block.text : '')).join('\n')
     this.sent.push(text)
+    const [first] = blocks
+    this.messages.push(first?.type === 'text' ? first.text : '')
     this.session?.said.push({ by: 'user', text })
+  }
+
+  /** The conversation it has open, as AcpClient tells. */
+  get currentSessionId(): string | null {
+    return this.session?.id ?? null
+  }
+
+  prompt(blocks: ContentBlock[], onEndTurn?: () => void): Promise<StopReason> {
+    this.hear(blocks)
     this.isWorking = true
-    return super.prompt(blocks)
+    return super.prompt(blocks, onEndTurn)
   }
 
   reply(): void {
@@ -96,12 +132,26 @@ export class AgentProcess extends FakeAcpClient {
 export class Pane {
   readonly view: ChatView & { unload(): void }
 
-  constructor(world: World, host: ChatViewHost, readonly isMiddle = false) {
-    this.view = new ChatView({ app: host.app } as unknown as WorkspaceLeaf, host, isMiddle ? { id: world.botId, room: BOT } : undefined)
+  readonly list = document.createElement('div')
+  private folded = false
+
+  private drawList(): void {
+    redrawBotList(this.list, () => this.drawRows())
+  }
+
+  private drawRows(): void {
+    this.list.empty()
+    drawBotChats(this.list.createDiv(), this.view, this.folded, () => {
+      this.folded = !this.folded
+      this.drawList()
+    })
+  }
+
+  constructor(private readonly world: World, host: ChatViewHost, readonly isMiddle = false) {
+    this.view = new ChatView({ app: host.app } as unknown as WorkspaceLeaf, host, isMiddle ? { ...world.bot, currentBot: () => world.bot, chatsChanged: () => this.drawList() } : undefined)
     Object.defineProperty(this.el, 'clientWidth', { get: () => (world.isNarrow ? 400 : 800) })
     void this.view.onOpen()
-    // "This screen" lists nothing beside a screen that is not of TaskChute.
-    this.el.querySelectorAll<HTMLElement>('.ai-chat__list-tab')[1]?.click()
+    if (isMiddle) this.drawList()
   }
 
   get el(): HTMLElement {
@@ -117,6 +167,25 @@ export class Pane {
     this.view.onAiTaskSettingsChanged()
   }
 
+  /** Start an ordinary Bot chat when a test needs a live agent before its first prompt. */
+  startBotChat(): void {
+    this.view.openNew({ bot: this.world.bot.room })
+  }
+
+  async fromHistory(title?: string): Promise<void> {
+    const toggle = this.list.querySelector<HTMLElement>('.bot-view__all-chats')!
+    if (toggle.getAttribute('aria-expanded') !== 'true') toggle.click()
+    await this.world.pass(500)
+    const match = Array.from(this.list.querySelectorAll<HTMLButtonElement>('.bot-view__history-chat')).find(row => !title || row.title === title)
+    if (match) match.click()
+    else {
+      this.list.querySelector<HTMLElement>('.bot-view__history-more')!.click()
+      await this.world.pass(500)
+      expect(chooseFirst(title)).toBe(true)
+    }
+    await this.world.pass(500)
+  }
+
   openBot(): void {
     this.view.openBot(BOT)
   }
@@ -130,7 +199,7 @@ export class Pane {
     return Array.from(this.el.querySelectorAll<HTMLElement>(tab), (el) => ({
       id: el.dataset['tab'] ?? el.dataset['chat'] ?? '',
       name: el.querySelector(`${tab}-name`)?.textContent ?? '',
-      isTerminal: el.querySelector('.ai-chat__open-tab-icon') !== null,
+      isTerminal: this.isMiddle ? !!this.world.shellOf(el.dataset['chat'] ?? '') : el.querySelector('.ai-chat__open-tab-icon') !== null,
       button: el.querySelector<HTMLElement>(button) ?? undefined,
       close: el.querySelector<HTMLElement>(`${tab}-close`) ?? undefined,
     }))
@@ -159,18 +228,31 @@ export class Pane {
 
 /** An answer the disk, or a timer that is saved, still owes. */
 export interface Wait {
-  what: 'file' | 'instructions' | 'task start' | 'task stop'
+  what: 'file' | 'list' | 'instructions' | 'task start' | 'task stop' | 'start' | 'steer'
   during: string
   answer(works: boolean): void
 }
 
 const clone = (value: unknown): unknown => (value === undefined || value === null ? null : JSON.parse(JSON.stringify(value)))
 
+/**
+ * How the window goes away: Obsidian loads it again and tells the panes and the manager, it is closed
+ * (only the runs are saved then, as `quit` and `beforeunload` do), or it is killed and nothing runs any more.
+ */
+export type Leave = 'handled' | 'quit' | 'killed'
+
 export class World {
+  static leave = (process.env['TC_LEAVE'] ?? 'handled') as Leave
+  /** Of a window that is gone nothing is saved. */
+  private window = {}
   readonly broker = new FakeBroker()
   readonly processes: AgentProcess[] = []
   readonly sessions = new Map<string, Session>()
   readonly waits: Wait[] = []
+  readonly botUpdates = new Set<() => void>()
+  hasTerminalTabs: (id: string) => boolean = () => true
+  isOfSchedule: (botId: string, chatRunId: string) => boolean = () => false
+  readonly botTerminals = new Set<string>()
   readonly copied: string[] = []
   /** The last of these is the one the person is at. */
   readonly panes: Pane[] = []
@@ -178,10 +260,19 @@ export class World {
   readonly botId = `bot-${(worlds += 1)}`
   manager: AiTaskManager | undefined
   isNarrow = false
+  /** What was said in the past chats can be read from the agents' files. */
+  canRead = false
+  oldRoomOccupied = true
+  rename!: (file: { path: string }, old: string) => void
+  reopenBotThread(): void {
+    this.storage.set('taskchute-plus.bot-chat-tabs.v1', { [this.bot.id]: { ids: ['bot-run'], active: 'bot-run' } })
+  }
   /** The action whose waits are kept until they are answered. */
   holding: string | null = null
   private readonly storage = new Map<string, unknown>()
   private readonly leaving: AiTaskManager[] = []
+  /** One for all panes of a window, as with Obsidian. */
+  private app = this.newApp()
   private readonly far: SharedChat = {
     id: 'far-run',
     host: 'claude',
@@ -192,7 +283,9 @@ export class World {
     outputs: [],
   }
 
-  constructor() {
+  bot = { id: this.botId, room: BOT, createdAt: '2025-12-01' }
+
+  constructor(private readonly hosts = HOSTS, private readonly instructions = 'You are a coach.') {
     jest.clearAllTimers()
     jest.setSystemTime(NOW)
     // The shared mock of `setIcon` remembers every element it was given.
@@ -258,16 +351,27 @@ export class World {
     this.panes.pop()?.close()
   }
 
-  /** Obsidian loads its window again: nothing of the old one goes on, the broker does. */
-  reload(): void {
-    this.manager?.prepareForRendererReload()
+  /** Obsidian loads its window again: nothing of the old one goes on, the broker does. `isOpen`: it stays open, and only the plugin is loaded again. */
+  reload(isOpen = false): void {
     const were = this.panes.map(({ isMiddle }) => isMiddle)
+    if (isOpen || World.leave === 'handled') this.manager?.prepareForRendererReload()
+    else {
+      if (World.leave === 'quit') for (let i = 0; i < 2; i += 1) this.manager?.persistSessionStateForRendererReload()
+      // The panes are closed below only to be forgotten.
+      this.window = {}
+    }
     while (this.panes.length > 0) this.closePane()
+    // That puts the clock back to when the tests began.
+    const at = Date.now()
     jest.clearAllTimers()
+    jest.setSystemTime(at)
     for (const process of this.processes) process.stop()
     this.waits.length = 0
     this.leaving.length = 0
     document.body.empty()
+    // What the plugin holds in memory for as long as Obsidian is open.
+    if (!isOpen) Object.assign(AiTaskManager, { cardOwners: new WeakMap(), copiedNow: new Set(), busyThreads: new Map() })
+    this.app = this.newApp()
     // AI that is off stays off.
     if (this.manager) this.manager = this.newManager()
     for (const isMiddle of were) this.openPane(isMiddle)
@@ -297,14 +401,15 @@ export class World {
     return this.broker.shells.find(({ id }) => id === tabId)
   }
 
-  private wait(what: Wait['what']): Promise<boolean> {
+  wait(what: Wait['what']): Promise<boolean> {
     const during = this.holding
     if (during === null) return Promise.resolve(true)
     return new Promise((answer) => this.waits.push({ what, during, answer }))
   }
 
-  private host(): ChatViewHost {
-    const app = {
+  private newApp(): App {
+    const { window } = this
+    return {
       vault: { adapter: {} },
       metadataCache: { on: () => ({}) },
       workspace: {
@@ -317,9 +422,13 @@ export class World {
         revealLeaf: () => Promise.resolve(),
       },
       loadLocalStorage: (key: string) => clone(this.storage.get(key)),
-      saveLocalStorage: (key: string, value: unknown) => this.storage.set(key, clone(value)),
+      saveLocalStorage: (key: string, value: unknown) => void (window === this.window && this.storage.set(key, clone(value))),
     } as unknown as App
-    const settings = { aiTaskEnabled: true, aiTaskEnabledHosts: HOSTS, aiTaskDefaultHost: 'claude' } as unknown as TaskChuteSettings
+  }
+
+  private host(): ChatViewHost {
+    const { app } = this
+    const settings = { aiTaskEnabled: true, aiTaskEnabledHosts: this.hosts, aiTaskDefaultHost: 'claude' } as unknown as TaskChuteSettings
     return {
       app,
       recordsFolder: () => 'TaskChute/Log',
@@ -339,7 +448,14 @@ export class World {
       createProject: () => undefined,
       openNote: () => undefined,
       editProject: () => undefined,
-      bots: () => ({ host: () => undefined, name: (room) => (room === BOT ? 'Coach' : undefined), lastRun: () => '', drawBlock: () => undefined }),
+      bots: () => ({
+        hasTerminalTabs: id => this.hasTerminalTabs(id),
+        isOfSchedule: (botId, chatRunId) => this.isOfSchedule(botId, chatRunId),
+        onBotsChanged: listener => {
+          this.botUpdates.add(listener)
+          return () => this.botUpdates.delete(listener)
+        },
+        host: () => undefined, name: (room) => (room === BOT && this.oldRoomOccupied ? 'Coach' : undefined), lastRun: () => '', drawBlock: () => undefined }),
       sharedChats: () => ({ list: () => [this.far], onChange: () => () => undefined }) as unknown as SharedChatStore,
     }
   }
@@ -359,15 +475,25 @@ export class World {
   }
 
   private newManager(): AiTaskManager {
+    const { window } = this
     const storage = {
       loadLocalStorage: (key: string) => clone(this.storage.get(key)),
-      saveLocalStorage: (key: string, value: unknown) => void this.storage.set(key, clone(value)),
+      saveLocalStorage: (key: string, value: unknown) => void (window === this.window && this.storage.set(key, clone(value))),
     }
     const unused = { start: () => { throw new Error('Not of this test') } }
     const deps: AiTaskManagerDeps = {
       app: {
-        vault: { cachedRead: () => Promise.resolve(''), adapter: { getBasePath: () => VAULT } },
+        vault: {
+          cachedRead: () => Promise.resolve(''), adapter: { getBasePath: () => VAULT },
+          on: (_event, callback) => {
+            this.rename = callback as typeof this.rename
+            return {}
+          },
+          offref: () => undefined,
+        },
         metadataCache: { getFileCache: () => null },
+        // As in Obsidian, where it is one app: what was being written is read as the manager starts.
+        ...storage,
       },
       dispatchers: { claude: unused, codex: unused, cursor: unused, antigravity: unused },
       binaryLocator: { resolve: (host) => Promise.resolve(`/bin/${host}`) },
@@ -380,10 +506,11 @@ export class World {
           checkSetup: () => Promise.resolve(READY),
           noteUri: (path) => `file://${VAULT}/${path}`,
           readNote: () => Promise.resolve(''),
-          noticeText: () => '',
+          noticeText: (notice) => (typeof notice === 'string' ? notice : ''),
           ...options,
           createClient: (client) => {
-            const process = new AgentProcess(this, options.host, client)
+            const process = new AgentProcess(this, options.host, client, options.cwd)
+            process.startingMode = startingModeOf(options)
             this.processes.push(process)
             return process as unknown as AcpClient
           },
@@ -400,7 +527,7 @@ export class World {
         getShellPath: () => '/bin/zsh',
         probeShellForeground: this.broker.probe,
       },
-      sessionHistory: new AgentSessionHistory(this.disk(), new Map(HOSTS.map((host) => [host, this.sourceOf(host)])), new SessionArchiveStore(storage)),
+      sessionHistory: new AgentSessionHistory(this.disk(), new Map(this.hosts.map((host) => [host, this.sourceOf(host)])), new SessionArchiveStore(storage)),
       sessionState: new AiRunSessionStateStore(storage),
       chatThreads: new ChatThreadStore(storage),
       chatOriginProvider: {
@@ -411,38 +538,64 @@ export class World {
         },
         getBotInstructions: async () => {
           await this.wait('instructions')
-          return 'You are a coach.'
+          return this.instructions
         },
       },
     }
-    return new AiTaskManager(deps)
+    const manager = new AiTaskManager(deps)
+    const start = manager.startAgentSession.bind(manager)
+    // A delayed switch used to wait for the other pane's instructions.
+    // With an independent chat, hold its launch instead.
+    manager.startAgentSession = async (options) => {
+      if (options.bot && this.holding === 'new:codex' && !await this.wait('start')) throw new Error('No agent')
+      return start(options)
+    }
+    const resume = manager.resumeAgentSession.bind(manager)
+    manager.resumeAgentSession = async (options) => {
+      if (!(await this.wait('start'))) throw new Error('No agent')
+      return resume(options)
+    }
+    return manager
   }
 
   private disk(): SessionFileSystem {
+    const meta = (path: string) => {
+      const id = /^\/home\/person\/\.cursor\/acp-sessions\/([^/]+)\/meta\.json$/u.exec(path)?.[1]
+      const session = id && this.sessions.get(id)
+      return session && session.host === 'cursor' ? JSON.stringify({ schemaVersion: 1, cwd: session.cwd }) : ''
+    }
     return {
       homeDirectory: () => '/home/person',
       listEntries: () => Promise.resolve([]),
       stat: async (path) => {
+        if (path.endsWith('/meta.json')) {
+          const size = meta(path).length
+          return size ? { size, mtimeMs: 1, isDirectory: false } : null
+        }
         const isFile = path.endsWith('.jsonl')
         // Asked of a file only right before its chat is opened.
         if (isFile && !(await this.wait('file'))) return null
-        return { size: 1, mtimeMs: 1, isDirectory: !isFile }
+        const { said = [] } = this.sessions.get(path.slice('/sessions/'.length, -'.jsonl'.length)) ?? {}
+        return { size: said.length + 1, mtimeMs: 1, isDirectory: !isFile }
       },
-      readRange: () => Promise.resolve(''),
+      readRange: (path, offset, length) => Promise.resolve(meta(path).slice(offset, offset + length)),
     }
   }
 
   private sourceOf(host: AiTaskHost): AgentSessionSource {
+    if (host === 'cursor') return cursorSessions
     const pathOf = (id: string): string => `/sessions/${id}.jsonl`
     return {
-      listFiles: () =>
-        Promise.resolve(
-          Array.from(this.sessions.values())
-            .filter((session) => session.host === host && session.said.length > 0)
-            .map(({ id, said, at }) => ({ host, id, path: pathOf(id), size: said.length, mtimeMs: at })),
-        ),
+      listFiles: async () => {
+        // Late only when it is read again as a chat is found gone.
+        if (this.holding === 'disk:no') await this.wait('list')
+        return Array.from(this.sessions.values())
+          .filter((session) => session.host === host && session.said.length > 0)
+          .map(({ id, said, at }) => ({ host, id, path: pathOf(id), size: said.length, mtimeMs: at }))
+      },
       lastMessageAt: (_fs, file) => Promise.resolve(file.mtimeMs),
-      summarize: (_fs, { id, path }) => Promise.resolve({ host, id, path, cwd: VAULT, title: this.sessions.get(id)?.said[0]?.text ?? id }),
+      summarize: (_fs, { id, path }) => Promise.resolve({ host, id, path, cwd: this.sessions.get(id)?.cwd ?? VAULT, title: this.sessions.get(id)?.said[0]?.text ?? id }),
+      conversationUpdates: (_fs, { id }) => Promise.resolve(this.canRead ? updatesOf(this.sessions.get(id)) : null),
       resumeArgs: () => [],
     }
   }

@@ -15,15 +15,19 @@ import { taskProjectFields } from './taskProject'
  */
 export async function confirmAndDeleteProject(
   app: App,
-  pathManager: Pick<PathManagerLike, 'getTaskFolderPath' | 'getProjectFolderPath'>,
+  pathManager: Pick<PathManagerLike, 'getTaskFolderPath' | 'getProjectFolderPath' | 'resolveGroupFolderPath'>,
   file: TFile,
   name: string,
 ): Promise<boolean> {
+  const taskFolder = pathManager.resolveGroupFolderPath
+    ? await pathManager.resolveGroupFolderPath('task')
+    : pathManager.getTaskFolderPath()
+  if (taskFolder === null) return false
   // Use the same destination as comment sync, including legacy literal names.
   const linked = (task: TFile, metadata?: Record<string, unknown>) =>
     taskProjectFields({ app, plugin: { pathManager } }, task.path, metadata).projectPath === file.path
   const tasks: TFile[] = []
-  for (const task of listFilesInFolder(app, pathManager.getTaskFolderPath(), { markdownOnly: true })) {
+  for (const task of listFilesInFolder(app, taskFolder, { markdownOnly: true })) {
     const metadata = app.metadataCache.getFileCache(task)?.frontmatter ?? await readTaskFrontmatter(app, task)
     if (linked(task, metadata)) tasks.push(task)
   }

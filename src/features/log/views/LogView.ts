@@ -231,9 +231,12 @@ export class LogView {
       cls: 'heatmap-loading',
       text: loadingText,
     })
+    const year = this.currentYear
     try {
-      this.heatmapData = await this.loadYearlyData(this.currentYear)
+      const data = await this.loadYearlyData(year)
       loading.remove()
+      if (year !== this.currentYear) return
+      this.heatmapData = data
       this.renderHeatmap()
       if (showSuccessNotice) {
         new Notice(
@@ -245,6 +248,7 @@ export class LogView {
     } catch (error) {
       console.error('Failed to reload heatmap', error)
       loading.remove()
+      if (year !== this.currentYear) return
       new Notice(
         this.tv('notices.reloadFailure', "Failed to load data for {year}", {
           year: this.currentYear,
@@ -276,6 +280,9 @@ export class LogView {
 
     const gridSection = layout.createDiv( { cls: 'heatmap-grid-section' });
     const grid = this.createHeatmapGrid(this.heatmapData.year);
+    if (grid.querySelectorAll('.heatmap-cell').length > MAX_WEEKS * DAYS_PER_WEEK) {
+      heatmapContainer.style.setProperty('--heatmap-total-weeks', String(MAX_WEEKS + 1));
+    }
     gridSection.appendChild(grid);
 
     // Legend outside of scroll area, centered
@@ -368,7 +375,7 @@ export class LogView {
     let weekIndex = 0;
     let lastMonthIndex = -1;
 
-    for (let index = 0; index < MAX_WEEKS * DAYS_PER_WEEK; index++) {
+    for (let index = 0; index < MAX_WEEKS * DAYS_PER_WEEK || index % DAYS_PER_WEEK !== 0 || currentDate.getFullYear() === year; index++) {
       const dateString = this.formatDate(currentDate);
       const inYear = currentDate.getFullYear() === year;
 

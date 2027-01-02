@@ -516,7 +516,7 @@ describe('recipe UI helpers', () => {
     document.querySelector<HTMLButtonElement>('.recipe-select-save-button')?.click()
     await new Promise((resolve) => setTimeout(resolve, 0))
 
-    expect(assignRecipeToTask).toHaveBeenCalledWith('TaskChute/Task/Workout.md', 'TaskChute/Recipes/Bath.md')
+    expect(assignRecipeToTask).toHaveBeenCalledWith(modal['options'].instance, 'TaskChute/Recipes/Bath.md')
     expect(onAssigned).toHaveBeenCalledTimes(1)
     expect(document.querySelector('.recipe-modal-content')).toBeNull()
   })
@@ -559,7 +559,7 @@ describe('recipe UI helpers', () => {
       document.querySelector<HTMLButtonElement>('.recipe-select-save-button')?.click()
       await new Promise((resolve) => setTimeout(resolve, 0))
 
-      expect(assignRecipeToTask).toHaveBeenCalledWith('TaskChute/Task/Workout.md', 'TaskChute/Recipes/Bath.md')
+      expect(assignRecipeToTask).toHaveBeenCalledWith(modal['options'].instance, 'TaskChute/Recipes/Bath.md')
       expect(onAssigned).toHaveBeenCalledTimes(1)
       expect(Notice).not.toHaveBeenCalledWith('レシピの設定に失敗しました')
       expect(document.querySelector('.recipe-modal-content')).toBeNull()
@@ -597,7 +597,7 @@ describe('recipe UI helpers', () => {
     document.querySelector<HTMLButtonElement>('.recipe-select-clear-button')?.click()
     await new Promise((resolve) => setTimeout(resolve, 0))
 
-    expect(unassignRecipeFromTask).toHaveBeenCalledWith('TaskChute/Task/Workout.md')
+    expect(unassignRecipeFromTask).toHaveBeenCalledWith(modal['options'].instance)
     expect(onAssigned).toHaveBeenCalledTimes(1)
     expect(document.querySelector('.recipe-modal-content')).toBeNull()
   })
@@ -736,7 +736,7 @@ describe('recipe UI helpers', () => {
       qualityChecks: [],
       constraints: [],
     })
-    expect(assignRecipeToTask).toHaveBeenCalledWith('TaskChute/Task/Workout.md', 'TaskChute/Recipes/ジム基本.md')
+    expect(assignRecipeToTask).toHaveBeenCalledWith(modal['options'].instance, 'TaskChute/Recipes/ジム基本.md')
     expect(onAssigned).toHaveBeenCalledTimes(1)
     expect(document.querySelector('.recipe-modal-content')).toBeNull()
   })
@@ -1505,7 +1505,13 @@ describe('recipe UI helpers', () => {
       const modal = new RecipeManagerModal(plugin.app as never, plugin as never, {
         initialRecipePath: 'TaskChute/Recipes/A.md',
         onRecipesChanged,
-        ...(fromTask ? { unassignFromTask: { taskPath: taskFile.path, onUnassigned } } : {}),
+        ...(fromTask ? { unassignFromTask: {
+          instance: {
+            task: { file: taskFile, path: taskFile.path, name: taskFile.basename, frontmatter: taskFrontmatter },
+            instanceId: 'workout', state: 'idle' as const, slotKey: 'none',
+          },
+          onUnassigned,
+        } } : {}),
       })
       const buttonTexts = () =>
         Array.from(document.querySelectorAll<HTMLButtonElement>('.modal-button-container button')).map((b) => b.textContent)

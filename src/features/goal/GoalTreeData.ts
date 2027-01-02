@@ -7,6 +7,7 @@ import { resolveTaskProjectFile } from '@/features/project/instructions/ProjectI
 import { RoutineService } from '@/features/routine/services/RoutineService'
 import { readAiTaskConfig } from '@/features/ai-task/services/AiTaskFrontmatterReader'
 import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
+import { peekTaskFolder } from '@/services/folderNames'
 import { readWikilinkPath } from '@/utils/wikilink'
 import { projectName } from '@/features/project/projectName'
 import { GOAL_TREE_ORDER_KEY, PARENT_TASK_KEY, readOrder } from './GoalConfig'
@@ -29,7 +30,7 @@ export interface GoalTreeInputs {
  */
 export function readGoalTreeInputs(
   app: DataApp,
-  pathManager: Pick<PathManagerLike, 'getTaskFolderPath' | 'getProjectFolderPath'>,
+  pathManager: Pick<PathManagerLike, 'getTaskFolderPath' | 'getProjectFolderPath' | 'peekGroupFolderPath'>,
   goalFolder: string,
   today: Date,
   /** The project title prefix ("Project - "), left off the names shown. */
@@ -58,7 +59,8 @@ export function readGoalTreeInputs(
 
   const todayKey = formatDate(today)
   const tasks: TreeTaskInput[] = []
-  for (const file of listFilesInFolder(app, pathManager.getTaskFolderPath(), { markdownOnly: true })) {
+  const taskFolder = peekTaskFolder(pathManager)
+  for (const file of taskFolder ? listFilesInFolder(app, taskFolder, { markdownOnly: true }) : []) {
     const frontmatter = app.metadataCache.getFileCache(file)?.frontmatter
     const resolved = resolveTaskGoal(app, file.path, frontmatter, goalFolder)
     if (resolved) tasks.push(readTreeTask(app, file, todayKey, resolved))
@@ -96,7 +98,7 @@ function readTreeTask(
  */
 export function readProjectTasks(
   app: Pick<App, 'vault' | 'metadataCache'>,
-  pathManager: Pick<PathManagerLike, 'getTaskFolderPath'>,
+  pathManager: Pick<PathManagerLike, 'getTaskFolderPath' | 'peekGroupFolderPath'>,
   projectPath: string,
   today: Date,
 ): TreeTaskNode[] {
@@ -193,11 +195,13 @@ function isDisabledRoutineShownOn(frontmatter: Record<string, unknown>, key: str
  */
 export function listProjectTaskFiles(
   app: Pick<App, 'vault' | 'metadataCache'>,
-  pathManager: Pick<PathManagerLike, 'getTaskFolderPath'>,
+  pathManager: Pick<PathManagerLike, 'getTaskFolderPath' | 'peekGroupFolderPath'>,
   projectPath: string,
 ): TFile[] {
+  const taskFolder = peekTaskFolder(pathManager)
+  if (!taskFolder) return []
   const files: TFile[] = []
-  for (const file of listFilesInFolder(app, pathManager.getTaskFolderPath(), { markdownOnly: true })) {
+  for (const file of listFilesInFolder(app, taskFolder, { markdownOnly: true })) {
     const frontmatter = app.metadataCache.getFileCache(file)?.frontmatter
     if (resolveTaskProjectFile(app, file.path, frontmatter)?.path === projectPath) files.push(file)
   }

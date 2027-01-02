@@ -1,4 +1,5 @@
 import { ReviewService } from '@/features/review/services/ReviewService'
+import { isAmbiguousFolderError } from '@/services/folderNames'
 import type { WorkspaceLeaf, TFile } from 'obsidian'
 import type { TaskChutePluginLike } from '@/types'
 
@@ -31,7 +32,13 @@ export default class NavigationReviewController {
 
   async showReviewSection(): Promise<void> {
     const service = new ReviewService(this.host.plugin)
-    const file = await service.ensureReviewFile(this.getDateKey())
+    let file: TFile
+    try {
+      file = await service.ensureReviewFile(this.getDateKey())
+    } catch (error) {
+      if (isAmbiguousFolderError(error)) return
+      throw error
+    }
     await service.openInSplit(file, this.host.leaf)
     this.host.navigationState.selectedSection = 'review'
   }

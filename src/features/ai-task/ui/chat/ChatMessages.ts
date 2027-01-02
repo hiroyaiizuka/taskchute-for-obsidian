@@ -1,37 +1,18 @@
 import { Component, Keymap, MarkdownRenderer, Platform, type App } from 'obsidian'
-import type { PlanEntry, ToolCallContent, ToolKind } from '@agentclientprotocol/sdk'
+import type { PlanEntry } from '@agentclientprotocol/sdk'
 import { t } from '@/i18n'
 import { createIconSpan } from '@/ui/icons'
-import type { ChatConversation } from '@/features/ai-task/chat/ChatConversation'
-import type { ChatAttachment, ChatItem, ChatToolStatus } from '@/features/ai-task/chat/ChatTranscript'
+import type { ChatConversation, ChatDraft } from '@/features/ai-task/chat/ChatConversation'
+import type { ChatAttachment, ChatItem } from '@/features/ai-task/chat/ChatTranscript'
 import { productsByTurn } from '@/features/ai-task/chat/chatProducts'
 import { replyBlocksOf, splitReply, type ReplyBlock } from '@/features/ai-task/chat/replyBlocks'
 import { chatAgentName, permissionText, toolTitle } from '@/features/ai-task/chat/chatWording'
 import { copyButton, iconButton, textButton, workingDots } from './chatDom'
-import { lineDiff } from './lineDiff'
+import { withoutPlans, workGroups, type Work } from '@/features/ai-task/chat/workGroups'
+import { arrange, image, readingPosition, WorkReading, toolContent, WorkRows } from './WorkRows'
 import { removeMarks, safeMarkdown } from './safeMarkdown'
 import { productKind, productRow } from './productRow'
 import { vaultPathOf, vaultPathOfLink } from './vaultLink'
-
-const TOOL_ICONS: Record<ToolKind, string> = {
-  read: 'file-text',
-  edit: 'pencil',
-  delete: 'trash-2',
-  move: 'folder-input',
-  search: 'search',
-  execute: 'square-chevron-right',
-  think: 'brain',
-  fetch: 'globe',
-  switch_mode: 'toggle-right',
-  other: 'wrench',
-}
-
-const STATUS_ICONS: Record<ChatToolStatus, string> = {
-  pending: 'circle-dashed',
-  in_progress: 'loader',
-  completed: 'check',
-  failed: 'x',
-}
 
 const PLAN_ICONS: Record<PlanEntry['status'], string> = {
   pending: 'circle',
@@ -77,6 +58,12 @@ interface Drawn {
   owner?: Component
 }
 
+export function drawChatGreeting(parent: HTMLElement, name: string, question: string): void {
+  const greeting = parent.createDiv({ cls: 'ai-chat__start-greeting' })
+  greeting.createDiv({ cls: 'ai-chat__start-name', text: name })
+  greeting.createDiv({ cls: 'ai-chat__start-question', text: question })
+}
+
 /** What was said, drawn again only where it changed. */
 export class ChatMessages extends Component {
   readonly el: HTMLElement
@@ -89,6 +76,9 @@ export class ChatMessages extends Component {
   /** What was made in a reply, by the item it is below. */
   private readonly products = new Map<number, { el: HTMLElement; drawn: string }>()
   private readonly unfolded = new Set<number>()
+  private readonly work: WorkRows
+  activeWork = false
+  private readonly reading: WorkReading
   private atEnd = true
   private willFollow = false
 
@@ -100,37 +90,67 @@ export class ChatMessages extends Component {
     private readonly drawBlock?: (el: HTMLElement, block: ReplyBlock, blockId: string) => void,
     /** Puts a command in a terminal, for the person to run; undefined where there is no terminal. */
     private toTerminal?: (command: string) => void,
+    private readonly threadPermission?: (card: HTMLElement, item: Extract<ChatItem, { kind: 'permission' }>) => void,
   ) {
     super()
     this.el = parent.createDiv({ cls: 'ai-chat__messages' })
+    this.reading = new WorkReading(this.el)
+    this.work = new WorkRows(this.reading)
     this.startEl = this.el.createDiv({ cls: 'ai-chat__start' })
     this.itemsEl = this.el.createDiv({ cls: 'ai-chat__items', attr: { role: 'log', 'aria-live': 'off' } })
     this.endEl = this.el.createDiv({ cls: 'ai-chat__end' })
-    this.el.addEventListener('scroll', () => {
-      const { scrollTop, scrollHeight, clientHeight } = this.el
-      this.atEnd = scrollHeight - scrollTop - clientHeight < END_DISTANCE
-    })
+    this.el.addEventListener('scroll', () => this.updateAtEnd())
     // Before Obsidian's own handling, which would look for the full path in the vault.
     this.el.addEventListener('click', (event) => this.openLink(event), { capture: true })
   }
 
-  render(): void {
-    const { items } = this.conversation
-    const ids = new Set(items.map(({ id }) => id))
+  private updateAtEnd(): void {
+    const { scrollTop, scrollHeight, clientHeight } = this.el
+    this.atEnd = scrollHeight - scrollTop - clientHeight < END_DISTANCE
+  }
+
+  render(waiting = false): void {
+    const { phase } = this.conversation
+    const source = this.threadPermission ? withoutPlans(this.conversation.items) : this.conversation.items
+    const { items, rows, lastReplies, active } = workGroups(source, phase.kind === 'working', waiting)
+    this.reading.newQuestion(items, waiting)
+    const restore = readingPosition(this.el, this.atEnd && !this.reading.paused())
+    this.activeWork = active
+    const groups = this.work.render(rows.filter((row): row is Work => row.kind === 'work'))
+    const ids = new Set(rows.flatMap(row => row.kind === 'work' ? [] : [row.id]))
     for (const [id, { el, owner }] of this.drawn) {
       if (ids.has(id)) continue
       if (owner) this.removeChild(owner)
       el.remove()
       this.drawn.delete(id)
     }
-    for (const item of items) this.draw(item)
-    this.drawProducts()
+    this.drawProducts(items)
+    const order: HTMLElement[] = []
+    for (const row of rows) {
+      if (row.kind === 'work') order.push(groups.get(row)!)
+      else {
+        this.draw(row)
+        const drawn = this.drawn.get(row.id)!
+        if (row.kind === 'reply') {
+          const actions = drawn.el.querySelector('.ai-chat__item-actions')
+          if (!lastReplies.has(row.id)) actions?.remove()
+          else if (!actions) copyButton(drawn.el.createDiv({ cls: 'ai-chat__item-actions' }),
+            () => drawn.item.kind === 'reply' ? this.split(drawn.item.text).text : '')
+        }
+        order.push(drawn.el)
+      }
+      const after = row.kind === 'work' ? row.items[row.items.length - 1].id : row.id
+      const products = this.products.get(after)
+      if (products) order.push(products.el)
+    }
+    arrange(this.itemsEl, order)
+    restore?.()
     this.follow()
   }
 
   /** Shows the end, unless the user is reading further up. */
   follow(): void {
-    if (this.atEnd) this.el.scrollTop = this.el.scrollHeight
+    if (this.atEnd && !this.reading.paused()) this.el.scrollTop = this.el.scrollHeight
   }
 
   /** Once for all the replies drawn together, as each follow() lays the chat out again; still before the user can scroll. */
@@ -144,13 +164,21 @@ export class ChatMessages extends Component {
   }
 
   showEnd(): void {
+    this.reading.resume()
     this.atEnd = true
     this.follow()
   }
 
+  /** A message on its way to an agent that is being started, looking as it will among the items. */
+  drawSent(parent: HTMLElement, { text, attachments }: ChatDraft): void {
+    const el = parent.createDiv({ cls: 'ai-chat__item', attr: { 'data-kind': 'user' } })
+    this.unfolded.delete(-1)
+    this.fillUser(el, { id: -1, kind: 'user', text, attachments })
+  }
+
   /** Below each reply what was made in it, once the reply is over. */
-  private drawProducts(): void {
-    const { items, phase } = this.conversation
+  private drawProducts(items: readonly ChatItem[]): void {
+    const { phase } = this.conversation
     const turns = productsByTurn(items, (path) => vaultPathOf(path, this.vaultFolder, !Platform.isLinux))
     const lastId = items[items.length - 1]?.id
     const shown = phase.kind === 'working' ? turns.filter(({ after }) => after !== lastId) : turns
@@ -163,14 +191,13 @@ export class ChatMessages extends Component {
     for (const { after, products } of shown) {
       const drawn = JSON.stringify(products)
       const known = this.products.get(after)
-      if (known?.drawn === drawn && known.el.previousElementSibling === this.drawn.get(after)?.el) continue
+      if (known?.drawn === drawn) continue
       known?.el.remove()
       const el = createDiv({ cls: 'ai-chat__products' })
       for (const product of products) {
         const again = product.times > 1 ? t('aiChat.product.again', 'Updated, version {count}', { count: product.times }) : ''
         productRow(el, this.app, product, [productKind(product), again].filter(Boolean).join(' · '))
       }
-      this.drawn.get(after)?.el.after(el)
       this.products.set(after, { el, drawn })
     }
   }
@@ -207,21 +234,10 @@ export class ChatMessages extends Component {
       case 'reply':
         drawn.owner = this.addChild(new Component())
         el.createDiv({ cls: 'ai-chat__reply markdown-rendered' })
-        copyButton(el.createDiv({ cls: 'ai-chat__item-actions' }), () => (drawn.item.kind === 'reply' ? this.split(drawn.item.text).text : ''))
         this.renderReply(drawn, item.text)
         break
       case 'image':
         image(el, item)
-        break
-      case 'thought':
-        this.fold(el, item.id, 'ai-chat__thought', (summary) => {
-          createIconSpan(summary, 'brain')
-          summary.createSpan({ text: t('aiChat.thinking', 'Thinking') })
-          createIconSpan(summary, 'chevron-right', 'ai-chat__fold-mark')
-        }, (body) => body.createDiv({ cls: 'ai-chat__plain', text: item.text }))
-        break
-      case 'tool':
-        this.fillTool(el, item)
         break
       case 'plan':
         fillPlan(el, item.entries)
@@ -249,6 +265,7 @@ export class ChatMessages extends Component {
       this.unfolded.add(item.id)
       text.removeClass('is-clamped')
       more.remove()
+      this.updateAtEnd()
     }, 'ai-chat__show-all')
   }
 
@@ -273,7 +290,9 @@ export class ChatMessages extends Component {
         copyButton(pre, () => pre.querySelector('code')?.textContent ?? '')
         this.terminalButton(pre)
       }
+      const restore = readingPosition(this.el, this.atEnd && !this.reading.paused())
       body.replaceChildren(...Array.from(next.childNodes))
+      restore?.()
       this.followSoon()
     })
   }
@@ -309,52 +328,9 @@ export class ChatMessages extends Component {
     }
   }
 
-  private fillTool(el: HTMLElement, item: Extract<ChatItem, { kind: 'tool' }>): void {
-    const { content, input } = item
-    const inputText = content.length > 0 || input === undefined || input === null ? '' : typeof input === 'string' ? input : JSON.stringify(input, null, 2)
-    const hasBody = content.length > 0 || (inputText !== '' && inputText !== '{}')
-    this.fold(
-      el,
-      item.id,
-      'ai-chat__tool',
-      (summary) => {
-        createIconSpan(summary, TOOL_ICONS[item.toolKind] ?? 'wrench')
-        summary.createSpan({ cls: 'ai-chat__tool-title', text: toolTitle(item.title), attr: { title: item.title } })
-        createIconSpan(summary, STATUS_ICONS[item.status], `ai-chat__tool-status is-${item.status}`)
-      },
-      hasBody
-        ? (body) => {
-            if (content.length > 0) toolContent(body, content)
-            else body.createEl('pre', { text: inputText })
-          }
-        : undefined,
-    )
-  }
-
-  /** A row that opens; it stays open when the item is drawn again. */
-  private fold(
-    parent: HTMLElement,
-    id: number,
-    cls: string,
-    fillSummary: (summary: HTMLElement) => void,
-    fillBody?: (body: HTMLElement) => void,
-  ): void {
-    if (!fillBody) {
-      fillSummary(parent.createDiv({ cls: `${cls} ai-chat__fold-summary` }))
-      return
-    }
-    const details = parent.createEl('details', { cls })
-    details.open = this.unfolded.has(id)
-    fillSummary(details.createEl('summary', { cls: 'ai-chat__fold-summary' }))
-    fillBody(details.createDiv({ cls: 'ai-chat__fold-body' }))
-    details.addEventListener('toggle', () => {
-      if (details.open) this.unfolded.add(id)
-      else this.unfolded.delete(id)
-    })
-  }
-
   private fillPermission(el: HTMLElement, item: Extract<ChatItem, { kind: 'permission' }>): void {
     const card = el.createDiv({ cls: 'ai-chat__card ai-chat__permission' })
+    if (this.threadPermission && item.answer === undefined) return this.threadPermission(card, item)
     const title = card.createDiv({ cls: 'ai-chat__card-title' })
     createIconSpan(title, 'shield')
     title.createSpan({ text: t('aiChat.permission.title', 'Allow this?') })
@@ -405,26 +381,6 @@ export function attachmentPreview(el: HTMLElement, attachment: ChatAttachment): 
   el.createSpan({ cls: 'ai-chat__attachment-name', text: attachment.name, attr: { title: attachment.path } })
 }
 
-function image(parent: HTMLElement, { mimeType, data }: { mimeType: string; data: string }): void {
-  parent.createEl('img', { cls: 'ai-chat__image', attr: { src: `data:${mimeType};base64,${data}`, alt: '' } })
-}
-
-function toolContent(parent: HTMLElement, content: readonly ToolCallContent[]): void {
-  for (const part of content) {
-    if (part.type === 'diff') {
-      parent.createDiv({ cls: 'ai-chat__diff-path', text: part.path })
-      const pre = parent.createEl('pre', { cls: 'ai-chat__diff' })
-      for (const { kind, text } of lineDiff(part.oldText ?? '', part.newText)) {
-        pre.createDiv({ cls: `is-${kind}`, text: text || ' ' })
-      }
-    } else if (part.type === 'content' && part.content.type === 'text') {
-      parent.createEl('pre', { text: part.content.text })
-    } else if (part.type === 'content' && part.content.type === 'image') {
-      image(parent, part.content)
-    }
-  }
-}
-
 function fillPlan(el: HTMLElement, entries: readonly PlanEntry[]): void {
   const plan = el.createDiv({ cls: 'ai-chat__plan' })
   for (const { status, content } of entries) {
@@ -434,16 +390,16 @@ function fillPlan(el: HTMLElement, entries: readonly PlanEntry[]): void {
   }
 }
 
-/** "Claude is working", under what was said. */
+/** Before the first step arrives. */
 export function workingRow(parent: HTMLElement, conversation: ChatConversation): void {
   const row = parent.createDiv({ cls: 'ai-chat__working', attr: { role: 'status' } })
   workingDots(row)
   const agent = chatAgentName(conversation.host)
   row.createSpan({
     text:
-      conversation.phase.kind === 'opening'
-        ? t('aiChat.opening', 'Starting {agent}', { agent })
-        : t('aiChat.working', '{agent} is working', { agent }),
+      conversation.phase.kind === 'working'
+        ? t('aiChat.work.thinking')
+        : t('aiChat.opening', 'Starting {agent}', { agent }),
   })
 }
 

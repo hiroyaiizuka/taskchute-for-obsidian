@@ -26,10 +26,12 @@ Preconditions: each spec makes its own task for today.
 - **Finish one of several copies.** Duplicate a task twice and finish one copy. Run `npm run test:e2e -- specs/today/finish-copy-keeps-original.spec.ts`. Every row keeps its state after the list opens again and after Obsidian reloads.
 - **Keep the project while running.** Partly by code: the spec submits the add-task dialog without pressing `Save`. Start a task of a project, add another task, comment and stop. Run `npm run test:e2e -- specs/running-project.spec.ts`. The project stays on the row and in the log, and the comment lands in that project's note.
 - **Change it from another screen.** Partly by code: the spec calls the change that other screens make. Run `npm run test:e2e -- specs/today/run-task-from-another-screen.spec.ts`. The open list shows running, idle and done as the timer changes, and the log has the given times.
-- **Not covered yet: correct the times on a row.** No spec opens the time popup of today's list. The dialog of the project screen is a different one.
+- **Check an idle row with a scheduled start.** Run `npm run test:e2e -- specs/today/align-task-rows.spec.ts`. With estimates on or off, the clock stays blank until you hover over the row. Click `--:--`, enter a start time and cancel. AI tasks follow the same display rule, covered by the row unit tests.
+- **Not covered yet: correct the times on a row.** The idle-row check cancels the edit. It does not save a correction to a running or finished task.
 
 ## Gotchas
 
 - The row changes before the log is written. Poll the log file instead of reading it once.
-- The button of a finished row (☑️) starts a new copy of the task. It does not go on with the old run.
+- A note without a `taskId` gets one when its timer starts, so the note changes a moment after ▶️.
+- The button of a finished row (☑️) starts a new copy of the task. It does not go on with the old run. On an AI task it can refuse, see [AI tasks](./ai-tasks.md).
 - `running-project.spec.ts` uses Japanese screens and an older vault whose log folder is `TaskChute/Log`.

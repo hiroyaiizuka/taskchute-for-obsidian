@@ -63,7 +63,7 @@ function board(current: string, cached?: Record<string, unknown>) {
   Object.assign(view, { app: plugin.app, plugin, runningTasksService: service, taskInstances: [], stopInstance })
   const appendCommentDelta = jest.fn()
   const completion = new TaskCompletionController({
-    app: plugin.app, plugin, appendCommentDelta, getCurrentDate: () => new Date(2025, 8, 24),
+    app: plugin.app, plugin, appendCommentDelta, loggedEntry: async () => null, getCurrentDate: () => new Date(2025, 8, 24),
     calculateCrossDayDuration: () => 120000, tv: (_key, fallback) => fallback,
     getInstanceDisplayTitle: () => 'Draft', renderTaskList: jest.fn(),
   })
@@ -155,7 +155,7 @@ test.each([
   ['missing path', today.replace(project, '[[Gone/Atlas]]').replace('tags:', 'taskId: tc-task-original\ntags:')],
   ['missing legacy path', today.replace(`project: "${project}"`, 'taskId: tc-task-original\nproject_path: Gone/Atlas.md\nproject: "[[Atlas]]"')],
 ])('%s cannot transfer comments or a persisted timer to a different project', async (_case, text) => {
-  const { context, taskPath, load, view, notes, record, timers, stopInstance, completion, appendCommentDelta } =
+  const { context, taskPath, load, restore, view, notes, record, timers, stopInstance, completion, appendCommentDelta } =
     board(today.replace('tags:', 'taskId: tc-task-original\nproject_path: Archive/Atlas.md\ntags:'))
   await load()
   const inst = context.taskInstances[0]
@@ -183,8 +183,14 @@ test.each([
   expect(notes.get(target.path)).toBe('# Atlas')
   expect(notes.get(other.path)).toBe('# Atlas')
   view.taskInstances = []
+  const saved = notes.get(timers.path)
   await view.stopTaskTimersForRequest(taskPath)
-  const stopped = stopInstance.mock.calls[0][0]
+  if (_case.startsWith('replace')) {
+    // The request is for the note there now. The timer goes on as the task it was started for.
+    expect(stopInstance).not.toHaveBeenCalled()
+    expect(notes.get(timers.path)).toBe(saved)
+  }
+  const stopped = stopInstance.mock.calls[0]?.[0] ?? (await restore())[0]
   expect(stopped.task.taskId).toBe('tc-task-original')
   expect(stopped.task.projectPath).toBeUndefined()
 })
@@ -337,14 +343,17 @@ test('a completed base instance stays unique while its task is still being index
 })
 
 test.each(['replacement', undefined])('a completed execution keeps its id after the path is reused (%s)', async (id) => {
-  const { load, context, notes, taskPath, snapshot, completion, appendCommentDelta } =
+  const { load, restore, context, notes, timers, taskPath, snapshot, completion, appendCommentDelta } =
     board(id ? today.replace('tags:', `taskId: ${id}\ntags:`) : today, { tags: ['task'], taskId: id, project })
   const instanceId = `${taskPath}_${dateString}_base`
   notes.set(snapshot.path, JSON.stringify({ taskExecutions: { [dateString]: [{
     taskPath, taskTitle: 'Draft', instanceId, taskId: 'original',
     startTime: '09:00:00', stopTime: '09:05:00', project_path: other.path, project: '[[Atlas]]',
   }] } }))
+  notes.set(timers.path, '[]')
   await load()
+  // The list gives rows their final ids when it restores the timers.
+  await restore(context.taskInstances)
   const completed = context.taskInstances.find(i => i.instanceId === instanceId)!
   expect(completed.state).toBe('done')
   await completion['saveTaskComment'](completed, { comment: 'Private', focus: 3, energy: 3 })
@@ -356,7 +365,10 @@ test.each(['replacement', undefined])('a completed execution keeps its id after 
   expect(payload).toMatchObject({ taskId: 'original', instanceId, executionComment: 'Private' })
   expect(payload).not.toHaveProperty('project_path')
   expect(payload).not.toHaveProperty('project')
-  expect(context.taskInstances.filter(i => i.instanceId === instanceId)).toHaveLength(1)
+  expect(context.taskInstances.filter(i => i.instanceId === instanceId)).toEqual([completed])
+  // Another task under the name is still to do, under an id of its own.
+  expect(context.taskInstances.filter(i => i !== completed).map(i => [i.instanceId, i.state, i.task.taskId]))
+    .toEqual(id ? [[`${instanceId}2`, 'idle', id]] : [])
 })
 
 test('a failed read preserves the last recorded project without writing a stale note', async () => {

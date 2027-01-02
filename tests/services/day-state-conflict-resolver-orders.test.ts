@@ -175,6 +175,24 @@ describe('mergeDuplicatedInstances', () => {
     expect(result.conflictCount).toBe(1)
   })
 
+  it.each(['local', 'remote'])('takes each setting from where it was changed last, whichever side is %s', (side) => {
+    const a = { instanceId: 'a', originalPath: 'TASKS/1.md', slotKey: 'none', scheduledTime: '09:00', reminderTime: null, changedAt: { slotKey: 1, scheduledTime: 5 } }
+    const b = { instanceId: 'a', originalPath: 'TASKS/1.md', slotKey: '8:00-12:00', scheduledTime: '10:00', reminderTime: '08:55', changedAt: { slotKey: 2, scheduledTime: 4, reminderTime: 3 } }
+    const { merged } = side === 'local'
+      ? mergeDuplicatedInstances([a], [b], emptyDeletedInfo)
+      : mergeDuplicatedInstances([b], [a], emptyDeletedInfo)
+    expect(merged).toEqual([{
+      ...a, slotKey: '8:00-12:00', scheduledTime: '09:00', reminderTime: '08:55',
+      changedAt: { slotKey: 2, scheduledTime: 5, reminderTime: 3 },
+    }])
+  })
+
+  it('keeps the local settings when neither side says when they were changed', () => {
+    const local = { instanceId: 'a', originalPath: 'TASKS/1.md', slotKey: '8:00-12:00' }
+    const { merged } = mergeDuplicatedInstances([local], [{ ...local, slotKey: '12:00-16:00' }], emptyDeletedInfo)
+    expect(merged).toEqual([local])
+  })
+
   it('suppresses instances with deleted instanceId', () => {
     const result = mergeDuplicatedInstances(
       [{ instanceId: 'a', originalPath: 'TASKS/1.md' }],

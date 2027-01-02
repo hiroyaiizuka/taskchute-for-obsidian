@@ -2,12 +2,15 @@
 import { ACTIONS, nameOf, type ActionName, type Step } from './chatTabsActions'
 import { run, type Broken } from './chatTabsRules'
 
-/** How often an action is drawn; 1 when it is not named. */
+/** How often an action is drawn; 1 when it is not named, never when it is 0. */
 const OFTEN: Partial<Record<ActionName, number>> = {
   write: 6,
   'tab:0': 5,
   'tab:1': 5,
   send: 5,
+  now: 4,
+  'now:twice': 3,
+  'now:edit': 3,
   disk: 5,
   'row:a': 4,
   term: 4,
@@ -32,9 +35,10 @@ const OFTEN: Partial<Record<ActionName, number>> = {
   'pane:other': 4,
   past: 3,
   'past:first': 4,
+  resume: 0,
 }
 /** Those the disk, or a timer that is saved, may answer late. */
-const LATE: ReadonlySet<ActionName> = new Set(['row:a', 'row:b', 'new:course', 'send', 'yes', 'tab:0', 'tab:1', 'tab:2'])
+const LATE: ReadonlySet<ActionName> = new Set(['row:a', 'row:b', 'new:course', 'send', 'now', 'now:twice', 'now:edit', 'yes', 'tab:0', 'tab:1', 'tab:2'])
 
 const names = Object.keys(ACTIONS) as ActionName[]
 const drawn = names.flatMap((name) => Array.from({ length: OFTEN[name] ?? 1 }, () => name))
