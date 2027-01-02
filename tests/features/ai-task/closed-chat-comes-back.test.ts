@@ -4244,3 +4244,113 @@ describe('what was closed before its AI was there is sent from the list', () => 
     expect({ sent: sent(), copies: copies().length }).toEqual({ sent: ['Keep'], copies: 0 })
   })
 })
+
+describe('words kept of a chat in which a permission was chosen are sent in that one', () => {
+  const KINDS = ['a past chat of a project', 'a past chat of a task', 'a new chat of a task']
+  /** What the AI got since the chat was closed, each with the permission it was in. */
+  let got: string[] = []
+  const closed = async (kind: string, what: 'message' | 'draft', again: boolean, refuses: boolean) => {
+    got = []
+    w.prepare = (process) => {
+      process.startingMode ??= 'auto'
+      const tell = process.sayMode.bind(process)
+      process.sayMode = () => tell(true)
+    }
+    await start(kind)
+    await say('sent')
+    if (what === 'message') await say('Keep')
+    else {
+      await answer()
+      await type('Keep')
+    }
+    const chat = w.manager!.getConversation(live()!.id)!
+    await chat.setOption('mode', 'default')
+    await w.pass(500)
+    await close()
+    if (again) await restart()
+    w.prepare = (process) => {
+      process.startingMode = refuses ? 'bypassPermissions' : 'auto'
+      if (refuses) process.setConfigOption = () => Promise.reject(new AcpRequestError(-32603, 'refused'))
+      const prompt = process.prompt.bind(process)
+      process.prompt = (blocks, done) => {
+        const [first] = blocks
+        got.push(`${first.type === 'text' ? first.text : ''} in ${String(process.configOptions.find(({ category }) => category === 'mode')?.currentValue)}`)
+        return prompt(blocks, done)
+      }
+    }
+    await openRow()
+  }
+  const goOn = async (name: 'Resume conversation' | 'Continue') => {
+    await press(button(name), name)
+    await w.pass(1000)
+    if (!button('Send draft') && !waiting().length) await openRow()
+  }
+  /** Presses what sends it, and gives what the screen says of it. */
+  const send = async () => {
+    jest.mocked(Notice).mockClear()
+    const row = all('.ai-chat__queued').find((each) => each.textContent?.includes('Keep'))
+    if (!row && !button('Send draft')) await openRow()
+    await press(row ? button('Send now', row) : button('Send draft'), 'what sends it')
+    if (w.confirm) await press(button('Send text only', w.confirm), 'the confirmation')
+    await w.pass(1000)
+    return [...all('.ai-chat__notice').map((each) => each.textContent), ...jest.mocked(Notice).mock.calls.map(([text]) => (typeof text === 'string' ? text : ''))]
+      .filter((text) => text?.startsWith('Not sent yet'))
+  }
+  const why = (what: 'message' | 'draft') => [expect.stringMatching(
+    new RegExp(`^Not sent yet: permissions started as bypassPermissions, not (Manual|default)\\. To go on like this, press "${what === 'draft' ? 'Send draft' : 'Send now'}"\\.$`))]
+
+  test.each(KINDS.flatMap((kind) => (['message', 'draft'] as const).flatMap((what) => [false, true].map((again) => [kind, what, again] as const))))(
+    '%s, a %s (Obsidian started again=%s): in Manual, at once', async (kind, what, again) => {
+      await closed(kind, what, again, false)
+      await goOn('Resume conversation')
+      expect(got).toEqual([])
+      expect(await send()).toEqual([])
+      expect(got).toEqual(['Keep in default'])
+      await answer()
+      expect({ got, copy: waiting().filter((row) => row.includes('Keep')) }).toEqual({ got: ['Keep in default'], copy: [] })
+    })
+
+  test.each(KINDS.flatMap((kind) => (['message', 'draft'] as const).flatMap((what) => [false, true].map((again) => [kind, what, again] as const))))(
+    '%s, a %s (Obsidian started again=%s): the AI refuses Manual, so only once the person was told', async (kind, what, again) => {
+      await closed(kind, what, again, true)
+      await goOn('Resume conversation')
+      expect({ said: await send(), got }).toEqual({ said: why(what), got: [] })
+      expect({ said: await send(), got }).toEqual({ said: [], got: ['Keep in bypassPermissions'] })
+      await answer()
+      expect(got).toEqual(['Keep in bypassPermissions'])
+    })
+
+  test.each(['a new chat', ...KINDS].flatMap((kind) => (['message', 'draft'] as const).map((what) => [kind, what] as const)))(
+    '%s, a %s: after Continue was held inside the chat, the copy says why before it sends', async (kind, what) => {
+      await closed(kind, what, false, true)
+      await goOn('Continue')
+      expect(got).toEqual([])
+      expect({ said: await send(), got }).toEqual({ said: why(what), got: [] })
+      expect({ said: await send(), got }).toEqual({ said: [], got: ['Keep in bypassPermissions'] })
+      await answer()
+      expect(got).toEqual(['Keep in bypassPermissions'])
+    })
+
+  test.each(KINDS)('%s: a draft that was held is sent once by the same button, however often that is pressed', async (kind) => {
+    await closed(kind, 'draft', false, true)
+    await goOn('Resume conversation')
+    const same = button('Send draft')!
+    expect({ said: await send(), got }).toEqual({ said: why('draft'), got: [] })
+    expect(button('Send draft')).toBe(same)
+    same.click()
+    same.click()
+    await w.pass(1000)
+    same.click()
+    await answer()
+    expect(got).toEqual(['Keep in bypassPermissions'])
+  })
+
+  test.each(['a new chat', ...KINDS])('%s: Continue goes out in Manual, and what was kept after it', async (kind) => {
+    await closed(kind, 'message', false, false)
+    await goOn('Continue')
+    expect(got).toEqual(['Continue in default'])
+    await answer()
+    expect(await send()).toEqual([])
+    expect(got).toEqual(['Continue in default', 'Keep in default'])
+  })
+})

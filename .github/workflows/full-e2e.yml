@@ -6,26 +6,22 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: verify-320-kept
+  group: verify-320-full
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: 434e9ee6f710d6dab58e42c325906aa4cf6b9804
+  PRODUCT_SHA: fa9dee22ac4ae31e14cfbbbf5cce5512d89f5432
 jobs:
   full:
-    name: probe-${{ matrix.name }}
+    name: shots-${{ matrix.side }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { name: kept-1, times: 40 }
-          - { name: kept-2, times: 40 }
-          - { name: kept-3, times: 40 }
+        side: [after]
     env:
-      SIDE: after
-      PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ github.workspace }}/proof/results.json
+      SIDE: ${{ matrix.side }}
       BEFORE_SHA: 0000000000000000000000000000000000000000
       TZ: Asia/Tokyo
     steps:
@@ -60,10 +56,8 @@ jobs:
           true
           mkdir -p proof
           [[ "$SIDE" == after ]] || export TC_BEFORE=1
-          sed -i -e 's#`${TASK_FOLDER}/#`TaskChute/Task/#' -e 's#TASK_FOLDER, ##' tests/e2e/specs/upgrade/zz-probe-kept.spec.ts
-          grep -n "TaskChute/Task/" tests/e2e/specs/upgrade/zz-probe-kept.spec.ts
           code=0
-          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- specs/upgrade/zz-probe-kept.spec.ts --repeat-each=${{ matrix.times }} --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
+          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e --  $([[ "$SIDE" == after ]] && echo specs/bots/send-after-reopening.spec.ts specs/bots/talk-with-a-bot.spec.ts specs/bots/add-chat-tabs.spec.ts) --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
           find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
             d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
           done || true
@@ -71,7 +65,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: probe-${{ matrix.name }}
+          name: shots-${{ matrix.side }}
           path: proof/
           retention-days: 14
           if-no-files-found: error
