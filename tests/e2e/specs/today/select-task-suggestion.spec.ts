@@ -2,6 +2,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, TASK_FOLDER } from "../../helpers/aiTask"
+import { turnOnMobileLayout } from "../../helpers/reloadWindow"
 
 type TaskChute = { viewController: { activateView(): Promise<void> } }
 
@@ -37,7 +38,7 @@ test.describe("Choose a past task while typing a new name", () => {
         document.body?.classList.contains("is-mobile") === mobile && window.app?.workspace?.layoutReady &&
         !!(window.app.plugins?.plugins[id] as TaskChute | undefined)?.viewController, { id: PLUGIN_ID, mobile })
       await ready(false)
-      await page.evaluate(() => (window.app as E2EObsidianApp & { emulateMobile(on: boolean): void }).emulateMobile(true))
+      await turnOnMobileLayout(page)
       await ready(true)
       // The command returns early. On tablets the leaf takes focus when activation finishes.
       await page.evaluate(async id => {

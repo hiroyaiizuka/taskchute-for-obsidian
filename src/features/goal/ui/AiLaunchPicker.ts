@@ -120,7 +120,7 @@ function shieldDialog(anchor: HTMLElement, win: Window): () => void {
  */
 export function pickAiLaunch(
   anchor: HTMLElement, plugin: PickerPlugin, target: Target, brainstormOnly = false,
-  options: { current?: () => boolean } = {},
+  options: { current?: () => boolean; effort?: AiEffort | null } = {},
 ): Promise<AiLaunchChoice | null> {
   const doc = anchor.ownerDocument
   active.get(doc)?.cancel()
@@ -139,21 +139,30 @@ export function pickAiLaunch(
   const win = doc.defaultView!
 
   return new Promise(resolve => {
-    const menu = plainMenu(new Menu())
+    /** While an effort is being chosen: only its own list closes, the AIs stay open for the start itself. */
+    let choosingEffort = false
+    // A row of Obsidian 1.16 closes every menu above its own by `hide()`; before, its click did on the way to the window.
+    const heldOpen = (list: Menu): Menu => {
+      const hide = list.hide.bind(list)
+      list.hide = () => choosingEffort ? list : hide()
+      return list
+    }
+    const menu = heldOpen(plainMenu(new Menu()))
     openListsOnEnter(menu)
     const unshield = shieldDialog(anchor, win)
     let closed = false
     let clickedElsewhere = false
     /** For this start only; null leaves each AI on its own default. */
-    let effort: AiEffort | null = null
+    let effort: AiEffort | null = options.effort ?? null
     const detected = new Set<AiTaskHost>()
     const missing = new Set<AiTaskHost>()
     const updates: (() => void)[] = []
     const update = () => updates.forEach(run => run())
 
-    const finish = (choice: AiLaunchChoice | null) => {
+    const finish = (choice: AiLaunchChoice | null | (() => Promise<AiLaunchChoice | null>)) => {
       if (closed) return
       closed = true
+      choosingEffort = false
       active.delete(doc)
       stopWatching()
       observer.disconnect()
@@ -161,7 +170,7 @@ export function pickAiLaunch(
       menu.hide()
       unshield()
       anchor.setAttribute('aria-expanded', 'false')
-      resolve(choice)
+      resolve(typeof choice === 'function' ? choice() : choice)
       // Deliver the choice against the original button before replacing it.
       const redraw = picker.redraw
       if (!redraw) return
@@ -230,8 +239,9 @@ export function pickAiLaunch(
         for (const level of choices) {
           efforts.addItem((item) => {
             item.setTitle(nameOf(level)).onClick((event) => {
-              // Only this list closes; the AIs stay open for the start itself.
               event.stopPropagation()
+              choosingEffort = true
+              win.setTimeout(() => { choosingEffort = false })
               effort = level
               update()
             })
@@ -250,13 +260,13 @@ export function pickAiLaunch(
     else {
       menu.addItem((item) => {
         item.setTitle(t('goals.aiPicker.advance', 'Advance')).setIcon('play')
-        const list = submenuOf(item)
+        const list = heldOpen(submenuOf(item))
         openListsOnEnter(list)
         addAis(list, 'advance')
       })
       menu.addItem((item) => {
         item.setTitle(t('goals.aiPicker.brainstorm', 'Brainstorm')).setIcon('message-circle')
-        const list = submenuOf(item)
+        const list = heldOpen(submenuOf(item))
         openListsOnEnter(list)
         addAis(list, 'brainstorm')
       })
@@ -280,7 +290,8 @@ export function pickAiLaunch(
     }
     active.set(doc, picker)
     win.addEventListener('mousedown', noteClick, true)
-    menu.onHide(() => finish(null))
+    // Closed by the choice of an effort all the same, it opens again with that effort rather than end in silence.
+    menu.onHide(() => finish(choosingEffort ? () => pickAiLaunch(anchor, plugin, target, brainstormOnly, { ...options, effort }) : null))
     anchor.setAttribute('aria-expanded', 'true')
     // The menu takes no focus itself, so Escape comes back to the button.
     anchor.focus({ preventScroll: true })

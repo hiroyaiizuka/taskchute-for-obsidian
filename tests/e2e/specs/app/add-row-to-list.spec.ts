@@ -1,6 +1,7 @@
 import type { Locator, Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, TASK_FOLDER, openTaskChute, taskRow, todayKey } from "../../helpers/aiTask"
+import { turnOnMobileLayout } from "../../helpers/reloadWindow"
 import { createNotes } from "../../helpers/vault"
 
 // LEV-677: the button that adds one more item is drawn as the next row of the
@@ -297,9 +298,7 @@ test.describe("Add one more item to a list", () => {
   test("nothing runs off the side on a phone, and the × keeps a finger's size", async ({ obsidian }) => {
     const { page } = obsidian
     await page.setViewportSize({ width: 390, height: 844 })
-    await page.evaluate(() => {
-      ;(window.app as unknown as { emulateMobile(on: boolean): void }).emulateMobile(true)
-    })
+    await turnOnMobileLayout(page)
     await expect(page.locator("body")).toHaveClass(/is-phone/)
     await page.waitForFunction(
       (id) =>

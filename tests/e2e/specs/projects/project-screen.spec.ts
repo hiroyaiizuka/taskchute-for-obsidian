@@ -3,6 +3,7 @@ import path from "node:path"
 import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, TASK_FOLDER, openTaskChute, readRunningTaskPaths, rowState, taskRow, todayKey } from "../../helpers/aiTask"
+import { turnOnMobileLayout } from "../../helpers/reloadWindow"
 
 // A project's screen (LEV-424): opened from its card, with its tasks in four
 // columns. Moving a card starts, stops or undoes the task, as today's list does.
@@ -450,9 +451,7 @@ test("on a phone a card moves by its grip, held with a finger", async ({ obsidia
   const cdp = await page.context().newCDPSession(page)
   await cdp.send("Emulation.setDeviceMetricsOverride", { mobile: true, width: 412, height: 916, deviceScaleFactor: 1 })
   await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 })
-  await page.evaluate(() => {
-    ;(window.app as unknown as { emulateMobile(on: boolean): void }).emulateMobile(true)
-  })
+  await turnOnMobileLayout(page)
   await expect(page.locator("body")).toHaveClass(/is-phone/)
   await page.waitForFunction((id) => window.app.workspace.layoutReady && !!window.app.plugins.plugins[id], PLUGIN_ID)
   await openScreen(page)
