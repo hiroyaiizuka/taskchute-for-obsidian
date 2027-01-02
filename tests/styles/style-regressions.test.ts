@@ -1186,12 +1186,27 @@ test('narrow Bot screens fit the stacked list and main pane in the viewport and 
   const mobileMain = readRule(narrow, ':is(.is-mobile, .is-phone, .is-tablet) .bot-view__main {')
   expect(mobileMain).toMatch(/flex-basis:\s*336px;/)
 
-  // The input gives way before the messages, the send button never does, and a menu ends at the top of the main part.
+  // What is under the messages gives way in one order: the draft, the attachments and the waiting messages first, then
+  // the messages, then the rest. The row with the send button and a line never do.
+  const shrink = (selector: string) => Number(/flex(?:-shrink:|: 1) (\d+)/.exec(readRule(narrow, selector))?.[1])
   expect(readRule(narrow, '.bot-view .ai-chat__body {')).toMatch(/container:\s*bot-chat \/ size;/)
-  expect(readRule(narrow, '.bot-view .ai-chat__messages {')).toMatch(/flex:\s*1 1 0;/)
-  const shrinking = readRule(narrow, '.bot-view .ai-chat__composer {')
-  expect(shrinking).toMatch(/flex-shrink:\s*1;/)
-  expect(shrinking).toMatch(/min-height:\s*0;/)
+  const messages = shrink('.bot-view .ai-chat__messages {')
+  expect(shrink('.bot-view .ai-chat__bottom:not(:only-child) {')).toBeGreaterThan(messages)
+  expect(readRule(narrow, '.bot-view .ai-chat__bottom:not(:only-child) {')).toMatch(
+    /min-height:\s*min\([^;]*var\(--ai-chat-composer-fixed, 52px\) \+ var\(--ai-chat-line\) \+ var\(--ai-chat-bottom-rest, 0px\)\s*\);/,
+  )
+  expect(messages).toBeGreaterThan(1)
+  expect(shrink('.bot-view .ai-chat__body .ai-chat__composer {')).toBeGreaterThan(messages)
+  expect(shrink('.bot-view .ai-chat__bottom > .ai-chat__queue:not(:empty) {')).toBeGreaterThan(messages)
+  expect(readRule(narrow, '.bot-view .ai-chat__body .ai-chat__composer {')).toMatch(
+    /min-height:\s*calc\(var\(--ai-chat-composer-fixed, 52px\) \+ var\(--ai-chat-line\)\);/,
+  )
+  expect(shrink('.bot-view .ai-chat__composer > * {')).toBe(0)
+  expect(readRule(narrow, '.bot-view .ai-chat__composer > textarea.ai-chat__input {')).toMatch(/min-height:\s*var\(--ai-chat-line\);/)
+  const attached = readRule(narrow, '.bot-view .ai-chat__composer > .ai-chat__attachments {')
+  expect(attached).toMatch(/flex-shrink:\s*1;/)
+  expect(attached).toMatch(/overflow-y:\s*auto;/)
+  // A menu ends at the top of the main part.
   expect(readRule(narrow, '.bot-view .ai-chat__slash:not(.is-hidden).has-slash-list {')).toMatch(/var\(--ai-chat-menu-room, 320px\)/)
 
   const shortHeight = readRuleAfter(narrow, '.bot-view .ai-chat__messages {', '@media (max-height: 480px)')
