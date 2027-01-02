@@ -162,6 +162,27 @@ export function planTreeMove(
   })
 }
 
+/**
+ * {@link planTreeMove} for a row let go on the tree as it was `drawn`, by the
+ * notes as they are `now`. Null where a row went elsewhere, or is gone, since
+ * it was drawn: the row would land where it was not shown to, or the other
+ * change would be undone.
+ */
+export function planDrop(
+  drawn: readonly GoalTreeNode[],
+  now: readonly GoalTreeNode[],
+  sourceId: string,
+  targetId: string,
+  position: GoalDropPosition,
+): TreeMovePlan | null {
+  const before = indexTree(drawn)
+  const after = indexTree(now)
+  const stayed = (id: string) => before.get(id)?.container === after.get(id)?.container
+  // Dropped inside a row, it goes wherever that one went.
+  if (!stayed(sourceId) || (position !== 'inside' && !stayed(targetId))) return null
+  return planTreeMove(now, sourceId, targetId, position)
+}
+
 type TaskEntry = Extract<IndexEntry, { kind: 'task' }>
 type TaskPlan = Extract<TreeMovePlan, { kind: 'task' }>
 
@@ -200,7 +221,13 @@ function subtaskPaths(task: TreeTaskNode): string[] {
 }
 
 type IndexEntry =
-  | { kind: 'goal'; path: string; node: GoalTreeNode }
+  | {
+      kind: 'goal'
+      path: string
+      node: GoalTreeNode
+      /** The goal it sits under, or null at the top level. */
+      container: string | null
+    }
   | {
       kind: 'project'
       path: string
@@ -243,8 +270,8 @@ function indexTree(roots: readonly GoalTreeNode[]): Map<string, IndexEntry> {
       addTasks(task.subtasks, taskTreeId(task.path), task.path)
     }
   }
-  const visit = (node: GoalTreeNode): void => {
-    index.set(node.goal.path, { kind: 'goal', path: node.goal.path, node })
+  const visit = (node: GoalTreeNode, container: string | null): void => {
+    index.set(node.goal.path, { kind: 'goal', path: node.goal.path, node, container })
     const projects = node.projects.map((project) => project.path)
     for (const project of node.projects) {
       index.set(projectTreeId(project.path), {
@@ -257,9 +284,9 @@ function indexTree(roots: readonly GoalTreeNode[]): Map<string, IndexEntry> {
       addTasks(project.tasks, projectTreeId(project.path), null)
     }
     addTasks(node.tasks, node.goal.path, null)
-    node.children.forEach(visit)
+    node.children.forEach((child) => visit(child, node.goal.path))
   }
-  roots.forEach(visit)
+  roots.forEach((root) => visit(root, null))
   // A subtask's home is where buildGoalTree would put it without a parent:
   // its project when that sits under its goal, or else its goal.
   for (const entry of index.values()) {

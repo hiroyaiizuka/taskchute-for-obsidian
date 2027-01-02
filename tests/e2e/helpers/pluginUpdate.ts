@@ -32,10 +32,6 @@ export async function releasedMainJs(version: string): Promise<string> {
 }
 
 const watched = new WeakSet<Page>()
-const crashCodes = new WeakMap<Page, number>()
-
-/** The exit code of the window of this page, once it has crashed in installAndReload or later. */
-export const crashCode = (page: Page): number | undefined => crashCodes.get(page)
 
 /**
  * Says in the output of the run when the window crashes: on Linux it now and then
@@ -46,10 +42,7 @@ async function noteCrash(page: Page): Promise<void> {
   watched.add(page)
   try {
     const cdp = await page.context().browser()!.newBrowserCDPSession()
-    cdp.on("Target.targetCrashed", ({ errorCode }) => {
-      crashCodes.set(page, errorCode)
-      console.log(`page crashed, exit code ${errorCode}`)
-    })
+    cdp.on("Target.targetCrashed", ({ errorCode }) => console.log(`page crashed, exit code ${errorCode}`))
     await cdp.send("Target.setDiscoverTargets", { discover: true })
   } catch {
     page.on("crash", () => console.log("page crashed, exit code unknown"))

@@ -6,11 +6,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: verify-320-rel0
+  group: verify-320-tab3
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: b44fbf941082ce748b341412c75e02cce0db984a
+  PRODUCT_SHA: 621bcb048367bc59cf80b6ff05aef299220d6423
 jobs:
   full:
     name: probe-${{ matrix.name }}
@@ -20,15 +20,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: linux, os: ubuntu-24.04, pick: 'records and chats', times: 2 }
-          - { name: mac, os: macos-15, pick: 'records and chats', times: 2 }
-          - { name: windows, os: windows-2025, pick: 'records and chats', times: 2 }
+          - { name: linux, os: ubuntu-24.04, side: after }
+          - { name: linux-before, os: ubuntu-24.04, side: before }
+          - { name: mac, os: macos-15, side: after }
+          - { name: windows, os: windows-2025, side: after }
     env:
-      SIDE: after
-      PICK: ${{ matrix.pick }}
-      TIMES: ${{ matrix.times }}
+      SIDE: ${{ matrix.side }}
       PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ github.workspace }}/proof/results.json
-      BEFORE_SHA: 0000000000000000000000000000000000000000
+      BEFORE_SHA: 7079bfd72f3a7e154e2082c46ad8114849979d99
       TZ: Asia/Tokyo
     steps:
       - uses: actions/checkout@v7
@@ -67,7 +66,7 @@ jobs:
           node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
           fi
           npm ci --no-fund --no-audit --ignore-scripts
-          [[ "$SIDE" == after ]] || git checkout "$BEFORE_SHA" -- src styles.css tests package.json package-lock.json
+          [[ "$SIDE" == after ]] || git checkout "$BEFORE_SHA" -- src styles.css
           grep -rn "AI_TASK_MANAGER_API_VERSION = " src/features/ai-task/services/AiTaskManagerApi.ts
           npm run build
           export TASKCHUTE_E2E_SKIP_BUILD=1
@@ -77,7 +76,7 @@ jobs:
           [[ "$SIDE" == after ]] || export TC_BEFORE=1
           code=0
           show=(env); [[ "$RUNNER_OS" != Linux ]] || show=(xvfb-run -a -s "-screen 0 1800x1100x24")
-          "${show[@]}" npm run test:e2e -- specs/upgrade/reload-after-update.spec.ts -g "$PICK" --repeat-each="$TIMES" --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
+          "${show[@]}" npm run test:e2e -- specs/app/keep-tab-in-front.spec.ts specs/goals/edit-goal.spec.ts specs/tree/browse-goal-tree.spec.ts --repeat-each=2 --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
           find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
             d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
           done || true
