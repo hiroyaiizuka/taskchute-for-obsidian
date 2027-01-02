@@ -1,20 +1,9 @@
 import UIKit
 import WebKit
 
-/// Its value is made when a test reads it.
-private final class PageLogView: UIView {
-    var read: () -> String = { "{}" }
-    override var accessibilityValue: String? {
-        get { read() }
-        set {}
-    }
-}
-
-final class ViewController: UIViewController, WKScriptMessageHandler {
+final class ViewController: UIViewController, WKNavigationDelegate, WKScriptMessageHandler {
     private var webView: WKWebView!
     private let telemetryView = UIView()
-    private let pageLogView = PageLogView()
-    private lazy var pageLog = PageLog { [weak self] in self?.setLayout() }
     private let candidateOverlayBar = UIView()
     private var candidateOverlayBottomConstraint: NSLayoutConstraint?
     private var candidateOverlayHeightConstraint: NSLayoutConstraint?
@@ -45,11 +34,10 @@ final class ViewController: UIViewController, WKScriptMessageHandler {
 
         let config = WKWebViewConfiguration()
         config.userContentController.add(self, name: "tcMetrics")
-        config.userContentController.add(pageLog, name: PageLog.messageName)
 
         webView = WKWebView(frame: view.bounds, configuration: config)
         webView.translatesAutoresizingMaskIntoConstraints = false
-        pageLog.watch(webView)
+        webView.navigationDelegate = self
         webView.isOpaque = false
         webView.backgroundColor = view.backgroundColor
 
@@ -106,13 +94,6 @@ final class ViewController: UIViewController, WKScriptMessageHandler {
         telemetryView.accessibilityValue = "{}"
         view.addSubview(telemetryView)
 
-        pageLogView.frame = telemetryView.frame
-        pageLogView.isUserInteractionEnabled = false
-        pageLogView.isAccessibilityElement = true
-        pageLogView.accessibilityIdentifier = "tc-page-log"
-        pageLogView.read = { [weak self] in self?.pageLog.json() ?? "{}" }
-        view.addSubview(pageLogView)
-
         registerKeyboardNotifications()
         loadHarness()
     }
@@ -130,17 +111,14 @@ final class ViewController: UIViewController, WKScriptMessageHandler {
         ) else {
             fatalError("Missing WebAssets/index.html in app bundle")
         }
-        pageLog.add("page asked for")
         webView.loadFileURL(indexURL, allowingReadAccessTo: indexURL.deletingLastPathComponent())
     }
 
-    private func setLayout() {
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         let escapedLayout = layoutClass == "tablet" ? "tablet" : "phone"
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
             self?.view.layoutIfNeeded()
-            self?.webView.evaluateJavaScript("window.__tcSimSetLayout('\(escapedLayout)');") { _, error in
-                self?.pageLog.add(error == nil ? "layout set" : "layout not set", error)
-            }
+            self?.webView.evaluateJavaScript("window.__tcSimSetLayout('\(escapedLayout)');", completionHandler: nil)
         }
     }
 
@@ -150,7 +128,6 @@ final class ViewController: UIViewController, WKScriptMessageHandler {
     ) {
         if message.name == "tcMetrics", let dict = message.body as? [String: Any] {
             lastJsMetrics = dict
-            pageLog.received(dict)
             publishTelemetry()
         }
     }

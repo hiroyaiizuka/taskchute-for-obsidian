@@ -32,10 +32,6 @@ export async function releasedMainJs(version: string): Promise<string> {
 }
 
 const watched = new WeakSet<Page>()
-const crashCodes = new WeakMap<Page, number>()
-
-/** The exit code of the window of this page, once it has crashed in installAndReload or later. */
-export const crashCode = (page: Page): number | undefined => crashCodes.get(page)
 
 /**
  * Says in the output of the run when the window crashes: on Linux it now and then
@@ -46,10 +42,7 @@ async function noteCrash(page: Page): Promise<void> {
   watched.add(page)
   try {
     const cdp = await page.context().browser()!.newBrowserCDPSession()
-    cdp.on("Target.targetCrashed", ({ errorCode }) => {
-      crashCodes.set(page, errorCode)
-      console.log(`page crashed, exit code ${errorCode}`)
-    })
+    cdp.on("Target.targetCrashed", ({ errorCode }) => console.log(`page crashed, exit code ${errorCode}`))
     await cdp.send("Target.setDiscoverTargets", { discover: true })
   } catch {
     page.on("crash", () => console.log("page crashed, exit code unknown"))
@@ -68,7 +61,5 @@ export async function installAndReload(page: Page, vaultDir: string, mainJs: str
     await plugins.disablePlugin(id)
     await plugins.enablePlugin(id)
   }, PLUGIN_ID)
-  // An update that reloads the window does so about now. In the new window `app` is not there at
-  // first, and a wait that throws for it shows as an error of the page, as if Obsidian had thrown it.
-  await page.waitForFunction((id) => Boolean(window.app?.plugins?.plugins?.[id]), PLUGIN_ID)
+  await page.waitForFunction((id) => Boolean(window.app.plugins.plugins[id]), PLUGIN_ID)
 }

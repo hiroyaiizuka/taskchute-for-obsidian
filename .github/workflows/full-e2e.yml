@@ -6,11 +6,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: verify-320-rel5m
+  group: verify-320-p1162
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: fcc8bbecf9d35b8788a4ad9e84059fd1fa3fea40
+  PRODUCT_SHA: 92c3d81566cacb92a105a25f58b7ee39e46bd27d
 jobs:
   full:
     name: probe-${{ matrix.name }}
@@ -20,18 +20,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: mac-chat19-1, os: macos-15, pick: '3.2.0-beta.19, with a chat:', times: 20 }
-          - { name: mac-chat19-2, os: macos-15, pick: '3.2.0-beta.19, with a chat:', times: 20 }
-          - { name: mac-terminals, os: macos-15, pick: '3.1.15, with terminals:', times: 20 }
-          - { name: mac-idle, os: macos-15, pick: '3.1.15, with AI idle:', times: 20 }
+          - { name: windows-1162, os: windows-2025, side: after, ver: '' }
+          - { name: linux-1162, os: ubuntu-24.04, side: after, ver: 1.16.2 }
+          - { name: linux-1137, os: ubuntu-24.04, side: after, ver: 1.13.7 }
     env:
-      SIDE: after
-      PICK: ${{ matrix.pick }}
-      TIMES: ${{ matrix.times }}
-      TASKCHUTE_E2E_MEASURE_RELOAD: '1'
+      SIDE: ${{ matrix.side }}
       PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ github.workspace }}/proof/results.json
-      BEFORE_SHA: 0000000000000000000000000000000000000000
-      TZ: Asia/Tokyo
+      VER: ${{ matrix.ver }}
+      BEFORE_SHA: 7079bfd72f3a7e154e2082c46ad8114849979d99
+      TZ: UTC
     steps:
       - uses: actions/checkout@v7
         with:
@@ -69,7 +66,7 @@ jobs:
           node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
           fi
           npm ci --no-fund --no-audit --ignore-scripts
-          [[ "$SIDE" == after ]] || git checkout "$BEFORE_SHA" -- src styles.css tests package.json package-lock.json
+          [[ "$SIDE" == after ]] || git checkout "$BEFORE_SHA" -- src styles.css
           grep -rn "AI_TASK_MANAGER_API_VERSION = " src/features/ai-task/services/AiTaskManagerApi.ts
           npm run build
           export TASKCHUTE_E2E_SKIP_BUILD=1
@@ -78,8 +75,9 @@ jobs:
           mkdir -p proof
           [[ "$SIDE" == after ]] || export TC_BEFORE=1
           code=0
+          [[ -z "$VER" ]] || export TASKCHUTE_E2E_OBSIDIAN_VERSION="$VER"
           show=(env); [[ "$RUNNER_OS" != Linux ]] || show=(xvfb-run -a -s "-screen 0 1800x1100x24")
-          "${show[@]}" npm run test:e2e -- specs/upgrade/reload-after-update.spec.ts -g "$PICK" --repeat-each="$TIMES" --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
+          "${show[@]}" npm run test:e2e -- specs/settings/zz-1162-picker-probe.spec.ts --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
           find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
             d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
           done || true
