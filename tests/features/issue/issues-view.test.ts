@@ -152,6 +152,23 @@ describe('adding under an issue', () => {
     })
   })
 
+  test('Escape closes the row, but not the one that ends a conversion', async () => {
+    await open()
+    await screen.choose(...START)
+    const input = screen.addInput!
+    screen.type(input, '長い題の前半')
+    input.dispatchEvent(new CompositionEvent('compositionstart'))
+    await screen.press(input, 'Escape', { isComposing: true })
+    expect(screen.addInput?.value).toBe('長い題の前半')
+    // iPhone and iPad: the conversion ends first, and its Escape comes as a plain one.
+    input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }))
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await screen.settle()
+    expect(screen.addInput?.value).toBe('長い題の前半')
+    await screen.press(screen.addInput!, 'Escape')
+    expect(screen.addInput).toBeNull()
+  })
+
   test('what was made stays in sight though the filter would hide it', async () => {
     await open(seedVault(), { issueTreeFilter: { statuses: ['won'], link: 'all', hideAnswered: false, showValues: false } })
     await screen.choose(WHY_NOT_WANTED, '💡 仮説を足す', '.goal-tree__add-child')

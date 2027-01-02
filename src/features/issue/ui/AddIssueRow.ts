@@ -3,7 +3,7 @@ import { setIcon } from 'obsidian'
 import { t } from '@/i18n'
 import type { IssueType } from '../IssueConfig'
 import type { SeenIssue } from '../IssueRefs'
-import { onEnter } from './enterKey'
+import { onEnter, onEscape } from './enterKey'
 import { TYPE_EMOJI } from './issueLabels'
 
 /** What is being added: kept by the screen, so that it outlives the row when the list is drawn again. */
@@ -58,9 +58,7 @@ export function renderAddRow(list: HTMLElement, item: HTMLElement | null, adding
     handlers.add(title)
   }
   onEnter(input, submit)
-  input.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && !event.isComposing) handlers.cancel()
-  })
+  onEscape(input, () => handlers.cancel())
   const button = row.createEl('button', { attr: { type: 'button' }, text: t('issues.add.submit', 'Add') })
   button.addEventListener('click', () => {
     submit()
