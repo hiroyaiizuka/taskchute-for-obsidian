@@ -1,8 +1,22 @@
 import fs from "node:fs"
 import path from "node:path"
 import type { Page } from "@playwright/test"
+import { AI_TASK_MANAGER_API_VERSION } from "@/features/ai-task/services/AiTaskManagerApi"
 import { cacheRoot } from "../obsidian/paths"
 import { PLUGIN_ID } from "./aiTask"
+
+/**
+ * Released betas with AI chats that people update from, and the number their
+ * AiTaskManager has. The window reloads only for one whose number is below this
+ * build's: a beta of the same number has nothing to let go of, and is not listed.
+ */
+export const RELEASES_WITH_CHATS = [
+  { version: "3.2.0-beta.18", manager: 13 },
+  { version: "3.2.0-beta.19", manager: 14 },
+] as const
+
+/** The number of this build's AiTaskManager. */
+export const THIS_MANAGER = AI_TASK_MANAGER_API_VERSION
 
 /** The main.js users of a release have installed, downloaded once and cached. */
 export async function releasedMainJs(version: string): Promise<string> {
