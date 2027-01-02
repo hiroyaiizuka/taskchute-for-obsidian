@@ -432,7 +432,7 @@ test('a returned message from a blank chat can only enter an ordinary new chat',
   const p = await open()
   const original = p.shown
   await add(p)
-  p.view['drafts'].set('', { text: 'For the new chat', attachments: [] }, 'claude')
+  p.view['drafts'].set('', { text: 'For the new chat', attachments: [] })
   p.tabs[0].button!.click()
   await pass()
   expect(p.shown).toBe(original)

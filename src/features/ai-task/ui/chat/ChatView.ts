@@ -11,9 +11,7 @@ import { bound } from '@/features/ai-task/chat/ChatLearner'
 import type { PastRecord } from '@/features/ai-task/chat/PastChats'
 import { chatName } from '@/features/ai-task/chat/chatName'
 import type { ChatItem } from '@/features/ai-task/chat/ChatTranscript'
-import { botDrafts, isHalfWritten, noDrafts, type BotDrafts } from '@/features/bot/BotDrafts'
 import { BotHomeChat } from '@/features/bot/BotHomeChat'
-import type { BotWordChat } from '@/features/bot/botWord'
 import { NEW_CHAT, OpenChatTabs, type BlankChat } from '@/features/ai-task/chat/openChatTabs'
 import { onUnstarted, takeUnstarted } from '@/features/ai-task/chat/wordsLeftInBotChats'
 import { CurrentChatScreen } from '@/features/ai-task/chat/chatScreen'
@@ -302,7 +300,7 @@ const MIN_CHAT_WIDTH = 320
 const DRAW_EVERY_MS = 60
 const LIVE = new Set<AiRunRecord['status']>(['starting', 'running', 'stopping'])
 /** See ChatView.closed. By what all panes of the kind share: in the middle, the drafts of its Bot. */
-const closedTabs = new WeakMap<App | BotDrafts, Set<PaneChat>>()
+const closedTabs = new WeakMap<App | Map<string, ChatDraft>, Set<PaneChat>>()
 /** A fresh sidebar run can outlive its tab, even when there was no draft to keep. */
 const unsentChoices = new WeakMap<ChatConversation, BlankChat>()
 /** A resumed chat can display the first message before its agent has received it. */
@@ -344,12 +342,14 @@ function shareLaunch(manager: AiTaskManager, tab: PaneChat, host: AiTaskHost, se
   connecting.set(manager, pending.set(key, launch))
   return launch
 }
+/** By the Bot's id: another Bot can be looked at in between. */
+const draftsOf = new Map<string, Map<string, ChatDraft>>()
 /** The chat that was last left for a fresh one, in any pane. Only it is still announced. */
-const lastRestarted = new WeakMap<BotDrafts, string>()
+const lastRestarted = new WeakMap<Map<string, ChatDraft>, string>()
 /** How long the files of an AI may take until it is too late to announce it. */
 const HISTORY_WAIT_MS = 5_000
 /** The last Home launch can end before the manager has a thread for it. */
-const homeLaunch = new WeakMap<BotDrafts, { id: string; host: AiTaskHost; picked: boolean }>()
+const homeLaunch = new WeakMap<Map<string, ChatDraft>, { id: string; host: AiTaskHost; picked: boolean }>()
 
 /** What one pane cannot do must not keep the others from changing over. */
 function attempt(step: () => void): void {
@@ -370,6 +370,13 @@ function combineBotDrafts(drafts: readonly (ChatDraft | undefined)[]): ChatDraft
     return true
   })
   return joinDrafts(unique)
+}
+
+function joinInputs(first?: ChatDraft, second?: ChatDraft): ChatDraft | undefined {
+  if (!first || !second) return first ?? second
+  if (first.text === second.text && first.hadImages === second.hadImages &&
+      JSON.stringify(first.attachments) === JSON.stringify(second.attachments)) return first
+  return joinDrafts([first, second])
 }
 
 /**
@@ -439,12 +446,8 @@ export class ChatView extends ItemView {
   private readonly home?: BotHomeChat
   private get homeDefault(): AiTaskHost | undefined { return this.home?.defaultHost }
   private readonly openTabs: OpenChatTabs | null
-  /** What is half written to this Bot. In the other chats it stays with the tab. */
-  private readonly drafts: BotDrafts
-  /** The input on screen, in `drafts`. */
-  private writing?: string
-  /** The chat on screen makes way for another one, and its input goes along. */
-  private keepsInput = false
+  /** What was written in the tabs that are not on screen. */
+  private readonly drafts: Map<string, ChatDraft>
 
   constructor(
     leaf: WorkspaceLeaf,
@@ -454,7 +457,9 @@ export class ChatView extends ItemView {
   ) {
     super(leaf)
     this.openTabs = onlyBot ? new OpenChatTabs(host.app, onlyBot.id) : null
-    this.drafts = onlyBot ? botDrafts(host.app, onlyBot) : noDrafts()
+    const owner = onlyBot && JSON.stringify([onlyBot.id, onlyBot.createdAt])
+    this.drafts = (owner && draftsOf.get(owner)) || new Map<string, ChatDraft>()
+    if (owner) draftsOf.set(owner, this.drafts)
     this.currentScreen = new CurrentChatScreen(host.app)
     if (onlyBot) {
       this.home = this.botViews()[0]?.home ?? new BotHomeChat(host.app, onlyBot, this.newHomeId(), this.defaultBotHost())
@@ -683,12 +688,7 @@ export class ChatView extends ItemView {
     // What waits in the tabs beside the one on screen as well.
     const chats = [...this.paneTabs, ...this.closed].map((tab) => (tab.kind === 'chat' ? tab.conversation : undefined))
     for (const chat of new Set([this.conversation, ...chats])) if (chat) this.manager?.keepStopped?.(chat)
-    const left = this.openTabs?.active
     this.leaveChat()
-    // Another pane may have the chat on screen, where the text would be seen only when it is opened again.
-    if (left !== undefined) {
-      this.botViews().find((view) => view.openTabs?.active === left && !view.terminal && view.screen && !isWritten(view.screen.composer.draft))?.takeLeftDraft()
-    }
     this.forgetTabs()
     this.closeViewed()
     this.list?.destroy()
@@ -1705,10 +1705,8 @@ export class ChatView extends ItemView {
     }
     this.missingChats.add(id)
     this.openTabs?.close(id)
-    if (this.drafts.has(id)) {
-      this.drafts.move(id, { id: NEW_CHAT })
-      notifyNotSent({ title: t('aiChat.newChat', 'New chat') })
-    }
+    this.giveBack({ kind: 'chat', id, host: resolveDefaultAiHost(this.host.settings()), title: t('aiChat.newChat', 'New chat') }, this.drafts.get(id))
+    this.drafts.delete(id)
     this.openTab(this.openTabs?.active ?? NEW_CHAT)
   }
 
@@ -1748,8 +1746,14 @@ export class ChatView extends ItemView {
     if (tabs.ids.includes(NEW_CHAT)) {
       tabs.replace(NEW_CHAT, `new:${this.defaultBotHost()}:${window.crypto.randomUUID()}`)
     }
-    this.moveReturnedDraft(id, host)
+    this.moveReturnedDraft(id)
     this.showBotInput(id, host, selection)
+  }
+
+  private takeInput(id: string): ChatDraft | undefined {
+    const draft = this.drafts.get(id)
+    this.drafts.delete(id)
+    return draft
   }
 
   /** Starting a run keeps this composer. Changing AI replaces it along with the other panes. */
@@ -1766,15 +1770,14 @@ export class ChatView extends ItemView {
       const picked = !!blank.selection || (launch?.id === before && launch.picked)
       homeLaunch.set(this.drafts, { id: after, host: blank.host, picked })
     }
-    this.drafts.move(before, { id: after, host: blank?.host })
+    const parked = this.takeInput(before)
     const views = wasHome ? this.botViews() : [this]
-    const left = new Set<ChatView>()
+    const inputs = new Map<ChatView, ChatDraft | undefined>()
     for (const view of views) {
       if (view !== this || blank) {
         if (view.openTabs?.active === before && !view.terminal) {
-          view.keepsInput = true
           view.leaveChat()
-          left.add(view)
+          inputs.set(view, this.takeInput(before))
         }
         view.paneTabs = view.paneTabs.filter(tab => tab.id !== before)
       }
@@ -1785,15 +1788,16 @@ export class ChatView extends ItemView {
       if (run && LIVE.has(run.status)) this.manager?.stopRun(run.id)
       else if (run) this.manager?.releaseRun?.(run.id)
     }
-    for (const view of left) {
+    for (const [view, draft] of inputs) {
       if (view === this) continue
       view.isFollowing = true
       view.openTab(after)
       view.isFollowing = false
-      view.inputMoved()
+      if (draft) view.screen?.composer.restore(draft)
     }
+    const here = joinInputs(parked, inputs.get(this))
+    if (here) this.drafts.set(after, here)
     if (blank) this.showBotInput(after, blank.host, blank.selection)
-    this.inputMoved()
     for (const view of views) view.renderBotTabs()
   }
 
@@ -1806,15 +1810,13 @@ export class ChatView extends ItemView {
       const shown = views.filter((view) => view.openTabs?.active === runId && !view.terminal)
       // The pane that opens now has drawn nothing yet.
       for (const view of shown) if (view.tabs) view.leaveChat()
-      const written = combineBotDrafts([words, this.drafts.get(runId)])
+      const written = joinInputs(words, this.takeInput(runId))
       for (const view of views) {
         view.paneTabs = view.paneTabs.filter((tab) => tab.kind !== 'chat' || tab.runId !== runId)
         view.openTabs?.close(runId)
       }
       // Who closed it was asked about what they wrote.
-      const isWanted = !views.some((view) => view.closedRun === runId)
-      this.drafts.gather(runId, { id: home.id, host: this.drafts.hostOf(runId) ?? this.defaultBotHost() }, isWanted ? written : undefined)
-      views.find((view) => view.openTabs?.active === home.id && !view.terminal && view.screen)?.takeLeftDraft()
+      if (written && !views.some((view) => view.closedRun === runId)) this.writeAtHome(home.id, written)
       for (const view of shown) {
         if (view.tabs) view.openTab(home.id)
         else view.openTabs?.show(home.id)
@@ -1823,9 +1825,18 @@ export class ChatView extends ItemView {
     }
   }
 
+  private writeAtHome(id: string, words: ChatDraft): void {
+    const composer = this.botViews().find((view) => view.openTabs?.active === id && !view.terminal && view.screen)?.screen?.composer
+    if (!composer) this.drafts.set(id, joinInputs(this.drafts.get(id), words)!)
+    else composer.replaceDraft(joinInputs(isWritten(composer.draft) ? composer.draft : undefined, words)!)
+  }
+
   /** Only an explicit new chat may take a message from a session the AI never kept. */
-  private moveReturnedDraft(id: string, host: AiTaskHost): void {
-    this.drafts.move(NEW_CHAT, { id, host }, host)
+  private moveReturnedDraft(id: string): void {
+    const draft = this.drafts.get(NEW_CHAT)
+    if (!draft) return
+    this.drafts.set(id, joinDrafts([draft, this.drafts.get(id)]) ?? draft)
+    this.drafts.delete(NEW_CHAT)
   }
 
   private unconfirmedPictures(record?: AiRunRecord) {
@@ -1970,7 +1981,7 @@ export class ChatView extends ItemView {
           view.openTabs?.close(id)
           if (wasShown) view.openTab(view.openTabs.active)
         }
-        if (elsewhere && !id.startsWith('new:')) this.drafts.set(id, elsewhere, this.defaultBotHost())
+        if (elsewhere && !id.startsWith('new:')) this.drafts.set(id, elsewhere)
         else this.drafts.delete(id)
         if (record) await this.endRun(record.id)
       }
@@ -2010,9 +2021,6 @@ export class ChatView extends ItemView {
       for (const { composer, draft } of inputs) attempt(() => composer.replaceDraft(draft))
       return false
     }
-    // In one write, and before the panes leave: what was in their boxes is not theirs any more.
-    this.drafts.gather(id, { id: next, host: this.defaultBotHost() }, carried)
-    for (const pane of panes) pane.endInput()
     for (const pane of panes) attempt(() => pane.leaveChat())
     for (const view of views) {
       for (const tab of view.paneTabs) {
@@ -2020,6 +2028,9 @@ export class ChatView extends ItemView {
       }
       view.paneTabs = view.paneTabs.filter(tab => tab.kind !== 'chat' || tab.id !== id || !tab.local)
     }
+    this.drafts.delete(id)
+    if (carried) this.drafts.set(next, carried)
+    else this.drafts.delete(next)
     // The first pane to open the new Home takes the text. Under a terminal it opens when that closes.
     for (const pane of panes) {
       if (pane.terminal) continue
@@ -2208,38 +2219,17 @@ export class ChatView extends ItemView {
     return true
   }
 
-  /** What is being written stays with its tab, unless the input goes along: called while that is the active one. */
+  /** What is being written stays with its tab: called while that is the active one. */
   private keepDraft(draft: ChatDraft | undefined): void {
-    if (this.writing === undefined || !this.screen) return
-    this.drafts.type(this.writing, this.writtenChat(), draft ?? { text: '', attachments: [] })
-    if (!this.keepsInput) this.endInput()
-  }
-
-  private writtenChat(): BotWordChat {
-    return { id: this.openTabs?.active ?? NEW_CHAT, host: this.chatTab?.host ?? this.defaultBotHost(), sessionId: this.conversation?.sessionId }
-  }
-
-  private endInput(): void {
-    if (this.writing !== undefined) this.drafts.leave(this.writing)
-    this.writing = undefined
-  }
-
-  /** When the other chat did not open, its text waits there. */
-  private inputMoved(): void {
-    this.keepsInput = false
-    if (!this.screen) this.endInput()
-  }
-
-  /** What was left in the chat on screen comes into the input, behind what is there. The person stays where they are. */
-  private takeLeftDraft(): void {
-    const draft = this.writing === undefined ? undefined : this.drafts.show(this.writing, this.writtenChat())
-    if (draft) this.screen?.composer.replaceDraft(draft)
+    const id = this.openTabs?.active
+    if (id === undefined || !this.screen || !isWritten(draft)) return
+    this.drafts.set(id, joinInputs(this.drafts.get(id), draft)!)
   }
 
   private bringDraftBack(): void {
+    const id = this.openTabs?.active ?? NEW_CHAT
     this.unreadableHome = undefined
-    this.writing ??= this.drafts.enter()
-    const draft = this.drafts.show(this.writing, this.writtenChat())
+    const draft = this.takeInput(id)
     if (!draft || !this.screen) return
     this.screen.composer.restore(draft)
     if (!this.isFollowing) this.screen.composer.focus()
@@ -2500,17 +2490,13 @@ export class ChatView extends ItemView {
       const selection = pick?.settings ?? (!same ? chatModelDefaults(settings, wanted, manager.getModelCatalog?.()) : undefined)
       if (selection) manager.getConversation(runId)?.setWantedSettings(selection, false)
       const occupied = !this.onlyBot && !!pick && !!this.chatTabOf(runId)?.draft
-      if (this.onlyBot && !pick && !from) this.moveReturnedDraft(runId, wanted)
+      if (this.onlyBot && !pick && !from) this.moveReturnedDraft(runId)
       this.openRun(runId)
       // It may have ended meanwhile: what was written stays where it is.
       if (this.shown?.kind !== 'run' || this.shown.runId !== runId) return false
       if (occupied) return true
-      const isMoved = !!this.onlyBot && leaves && shownId !== undefined
-      if (isMoved) {
-        this.drafts.move(shownId, this.writtenChat())
-        this.takeLeftDraft()
-      }
-      const written = isMoved ? undefined : leaves ? left?.draft : draft
+      if (leaves && shownId !== undefined) this.drafts.delete(shownId)
+      const written = leaves ? left?.draft : draft
       if (leaves && left) {
         left.draft = undefined
         this.saveDraft(left)
@@ -2562,7 +2548,7 @@ export class ChatView extends ItemView {
           if (panes.some((pane) => pane.paneTabs.some((tab) => tab.kind === 'chat' && tab.local?.starting && tab.host === host &&
             tab.origin?.project === origin?.project && tab.origin?.bot === origin?.bot))) continue
           const tab = this.chatTabOf(id)
-          if ((starting && tab === this.chatTab) || tab?.draft || !empty.has(id) || isShownElsewhere(id, this) || isHalfWritten(this.host.app, id)) continue
+          if ((starting && tab === this.chatTab) || tab?.draft || !empty.has(id) || isShownElsewhere(id, this) || isHalfWritten(id)) continue
           manager.stopRun(id)
           this.openTabs?.close(id)
           if (tab) this.dropTab(tab)
@@ -4197,7 +4183,7 @@ export class ChatView extends ItemView {
     if (returned && !keepQueue && this.chatTab?.record?.status === 'stopped') this.chatTab.returnedFrom = this.chatTab.record
     const draft = joinDrafts([returned, this.screen?.composer.draft])
     this.keepDraft(draft)
-    if (this.chatTab && !this.keepsInput && draft && (draft.text.trim() !== '' || draft.attachments.length > 0)) this.chatTab.draft = draft
+    if (this.chatTab && draft && (draft.text.trim() !== '' || draft.attachments.length > 0)) this.chatTab.draft = draft
     // The whole pane may be closing, and nothing looks at its tabs after this. A copy may have it, or the record of its run.
     if (this.chatTab && returned && unsentId !== undefined && !this.hasCopyOf(unsentId)) this.saveDraft(this.chatTab, draft)
     if (this.chatTab && isGone && this.conversation?.isBlank) this.chatTab.sessionId = undefined
@@ -4594,7 +4580,6 @@ export class ChatView extends ItemView {
         if (!this.chatTab || !this.screen) return
         const draft = this.screen.composer.draft
         if (!isWritten(draft)) this.chatTab.returnedFrom = undefined
-        if (this.writing !== undefined) this.drafts.type(this.writing, this.writtenChat(), draft)
         this.saveDraft(this.chatTab, draft)
       },
       onSend: (draft) => {
@@ -4612,9 +4597,10 @@ export class ChatView extends ItemView {
         if (this.onlyBot && (newTab || this.chatTab?.local || home)) {
           const keep = newTab || conversation.undelivered || this.chatTab?.local?.submitted.length ||
             conversation.phase.kind === 'working' || this.chatTab?.resuming
-          this.keepsInput = !!home && !!keep
+          const moving = home && keep ? this.screen?.composer.draft : undefined
+          if (moving) this.screen?.composer.replaceDraft({ text: '', attachments: [] })
           this.addBotInput(host, settings, keep ? undefined : this.chatTab ?? undefined)
-          this.inputMoved()
+          if (moving) this.screen?.composer.restore(moving)
           return
         }
         this.openNew({
@@ -5141,13 +5127,11 @@ export class ChatView extends ItemView {
     // One that nothing was sent in is only known by its run.
     const run = tab.sessionId === undefined ? undefined : this.manager?.getRun(tab.runId ?? '')
     const id = this.openTabs ? (tab.local || tab.id === this.home?.id ? tab.id : this.chatIdOf(run, tab)) : undefined
-    if (tab === this.chatTab) {
-      this.screen?.composer.restore(draft)
-      this.drafts.flush()
-    } else {
+    if (tab === this.chatTab) this.screen?.composer.restore(draft)
+    else {
       // A tab that was not shown yet may have a text on the device.
       tab.draft = joinDrafts([draft, id === undefined ? tab.draft : this.drafts.get(id), this.savedDraftOf(tab)])
-      if (id !== undefined && tab.draft) this.drafts.set(id, tab.draft, tab.host)
+      if (id !== undefined && tab.draft) this.drafts.set(id, tab.draft)
       this.saveDraft(tab)
     }
     if (this.selectedTab() === tab.id) {
@@ -5375,6 +5359,11 @@ export class ChatView extends ItemView {
 
 function isShownElsewhere(runId: string, here: ChatView): boolean {
   return [...openViews].some((view) => view !== here && view.isShowing(runId))
+}
+
+/** To a Bot, in a chat that may be on no screen now. */
+function isHalfWritten(runId: string): boolean {
+  return [...draftsOf.values()].some((drafts) => drafts.has(runId))
 }
 
 function stateOf(record: AiRunRecord, conversation: ChatConversation): ActiveChat['state'] {

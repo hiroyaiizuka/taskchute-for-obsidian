@@ -41,6 +41,33 @@ async function setup(goals: BotHomeHost['goals'] = () => []) {
 
 afterEach(() => document.body.empty())
 
+test('the column of a bot is closed and opened by two buttons, and the count is before the icon', async () => {
+  const { app, store } = await setup()
+  const [bot] = store.bots
+  const service = { store, runner: { host: 'elsewhere', waitingTasks: () => [], waitingCount: () => 12 } }
+  const view = new BotView({ app } as never, { app, settings: {} } as never, service as never, jest.fn())
+  const main = document.body.createDiv()
+  const saved = new Map<string, unknown>()
+  Object.assign(app, { loadLocalStorage: (key: string) => saved.get(key), saveLocalStorage: (key: string, data: unknown) => saved.set(key, data) })
+  Object.assign(view, { app, mainEl: main, sideEl: main.createDiv(), chat: {} })
+  view['drawSideButton'](main)
+  view['buildSide'](bot)
+  view['showSide']()
+  const open = main.querySelector<HTMLElement>('.bot-view__open-side')!
+  const close = main.querySelector<HTMLElement>('.bot-view__side-top > .bot-view__close-side')!
+  expect(open.firstElementChild?.className).toContain('bot-badge')
+  expect([close, open].map((el) => el.getAttribute('aria-label'))).toEqual(['Close the right column', 'Open the right column'])
+
+  close.click()
+  expect(main.classList.contains('is-side-open')).toBe(false)
+  expect(document.activeElement).toBe(open)
+  expect(open.textContent).toBe('12')
+  expect([...saved]).toEqual([['taskchute-plus.bot-side-closed.v1', true]])
+  open.click()
+  expect(main.classList.contains('is-side-open')).toBe(true)
+  expect(document.activeElement).toBe(close)
+})
+
 test('only the Home list has section spacing across cards, redraws, tabs and bots', async () => {
   const { app, store } = await setup()
   const [first] = store.bots

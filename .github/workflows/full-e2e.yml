@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: 657c122221839b86481e4ea9e260ea694531038f
+  PRODUCT_SHA: 5671ac3fbd2c2bf5a06c3d37293b3cd69ea5f3d8
 jobs:
   full:
     name: shots-${{ matrix.side }}
@@ -19,10 +19,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        side: [after]
+        side: [before, after]
     env:
       SIDE: ${{ matrix.side }}
-      BEFORE_SHA: 0000000000000000000000000000000000000000
+      BEFORE_SHA: 470d4766826289c3f903c8665ae35bbaf5d3e18a
       TZ: Asia/Tokyo
     steps:
       - uses: actions/checkout@v7
@@ -53,11 +53,170 @@ jobs:
           npm run build
           export TASKCHUTE_E2E_SKIP_BUILD=1
           sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
+          cat > tests/e2e/specs/bots/shots-fb1.spec.ts <<'SPEC'
+          // 司令塔の左右の欄の撮影。コミットしない。
+          //   npm run test:e2e -- specs/bots/shots-fb1.spec.ts
+          // 画像と、測った位置の layout.json は e2e-results/output/ の下。AI は模擬。
+          // 前の版（470d4766）でも最後まで動く：無い部品の所は飛ばし、良し悪しは確かめずに撮るだけ。
+          import fs from "node:fs"
+          import type { Page, TestInfo } from "@playwright/test"
+          import { expect, test } from "../../fixtures"
+          import { PLUGIN_ID, enableAiTasks } from "../../helpers/aiTask"
+          import { PROJECT, botView, makeBot } from "../../helpers/bots"
+          import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
+          import { createNotes } from "../../helpers/vault"
+
+          test.use({ isolatedHome: true, language: "ja" })
+
+          async function bothThemes(page: Page, testInfo: TestInfo, name: string): Promise<void> {
+            for (const color of ["dark", "light"] as const) {
+              await page.evaluate((wanted) => {
+                ;(window.app as unknown as { changeTheme: (theme: string) => void }).changeTheme(wanted === "dark" ? "obsidian" : "moonstone")
+              }, color)
+              await expect(page.locator("body")).toHaveClass(new RegExp(`theme-${color}`))
+              await page.screenshot({ path: testInfo.outputPath(`${name}-${color}.png`), animations: "disabled" })
+            }
+          }
+
+          /** Bot を1つ作って止め、左右のサイドバーを閉じる。 */
+          async function openCenter(page: Page, home: string): Promise<void> {
+            const answer = "よくある質問に、受講開始日と動画の視聴期限を載せましょう。続けて、申し込みの流れと案内メールの文面を確かめます。"
+            await enableAiTasks(page, writeFakeAgent(home, { readable: true, turns: [[reply(answer)]] }).cli)
+            await makeBot(page)
+            await page.evaluate(async (id) => {
+              const plugin = window.app.plugins.plugins[id] as { bots: { runner: { stopHere(): Promise<void> } } }
+              await plugin.bots.runner.stopHere()
+              const workspace = window.app.workspace as unknown as Record<"leftSplit" | "rightSplit", { collapse(): void }>
+              workspace.leftSplit.collapse()
+              workspace.rightSplit.collapse()
+            }, PLUGIN_ID)
+          }
+
+          /** 見えている部品の位置。前後の画像と並べて見る。 */
+          const layout = (page: Page) => page.evaluate(() => {
+            const of = (selector: string) => {
+              const el = Array.from(document.querySelectorAll(`.bot-view ${selector}`)).find((one) => one.getClientRects().length > 0)
+              if (!el) return null
+              const { x, y, width, height } = el.getBoundingClientRect()
+              return { x, y, width, height }
+            }
+            return {
+              main: of(".bot-view__main"), side: of(".bot-view__main .bot-view__side"), search: of(".bot-view__search"),
+              closeList: of(".bot-view__close-list svg"), openList: of(".bot-view__open-list svg"),
+              closeSide: of(".bot-view__close-side svg"),
+              openSide: of(".bot-view__open-side svg") ?? of(".ai-chat__tabs-end svg") ?? of(".bot-view__threads-toggle"),
+            }
+          })
+
+          async function setList(page: Page, open: boolean): Promise<void> {
+            const list = botView(page).locator(".bot-view__list")
+            if (await list.isVisible() !== open) await botView(page).locator(open ? ".bot-view__open-list" : ".bot-view__close-list").click()
+            await expect(list).toBeVisible({ visible: open })
+          }
+
+          /** 右の欄を開く・閉じる。前の版で閉じるボタンが無い時は false。 */
+          async function setSide(page: Page, open: boolean): Promise<boolean> {
+            const view = botView(page)
+            const side = view.locator(".bot-view__main .bot-view__side")
+            if (await side.isVisible() === open) return true
+            // 前の版では、Bot は会話の段の端の1つのボタンで開け閉めし、プロジェクトは「スレッド」で開く。
+            const ways = open
+              ? [".bot-view__open-side", ".ai-chat__tabs-end > button", ".bot-view__threads-toggle"]
+              : [".bot-view__close-side", ".ai-chat__tabs-end > button"]
+            for (const way of ways) {
+              const button = view.locator(`.bot-view__main ${way}:visible`)
+              if (await button.count() === 0) continue
+              await button.first().click()
+              await expect(side).toBeVisible({ visible: open })
+              return true
+            }
+            return false
+          }
+
+          /** 幅600と1200で、左右の開・閉の4通りを撮る。終わると幅1200で、左右とも開いている。 */
+          async function shoot(page: Page, testInfo: TestInfo, name: string, measured: Record<string, unknown>): Promise<void> {
+            for (const width of [600, 1200]) {
+              await page.setViewportSize({ width, height: 800 })
+              // 横に並ぶ幅かどうかが画面に伝わるのを待つ。
+              await expect(botView(page).locator(".bot-view__main")).toHaveClass(width === 1200 ? /is-wide/ : /^((?!is-wide).)*$/)
+              for (const list of [true, false]) {
+                await setList(page, list)
+                for (const side of [true, false]) {
+                  if (!await setSide(page, side)) continue
+                  const label = `${name}-${width}-left-${list ? "open" : "closed"}-right-${side ? "open" : "closed"}`
+                  await page.mouse.move(width / 2, 790)
+                  await bothThemes(page, testInfo, label)
+                  measured[label] = await layout(page)
+                }
+              }
+              await setList(page, true)
+              if (width === 1200) await setSide(page, true)
+            }
+          }
+
+          test("a Bot with its columns open and closed", async ({ obsidian: { page }, home }, testInfo) => {
+            test.setTimeout(240_000)
+            await openCenter(page, home!)
+            const view = botView(page)
+            const measured: Record<string, unknown> = {}
+            try {
+              await view.locator(".bot-view__row[data-bot] .bot-view__open").first().click()
+              await expect(view.locator(".bot-view__main.is-bot .ai-chat__tabs")).toBeVisible()
+              await shoot(page, testInfo, "1-bot-none", measured)
+              const bot = await page.evaluate((id) => {
+                const { bots } = window.app.plugins.plugins[id] as { bots: { store: { bots: { id: string }[] } } }
+                return bots.store.bots[0].id
+              }, PLUGIN_ID)
+              await createNotes(page, Object.fromEntries(Array.from({ length: 12 }, (_, index) => {
+                const id = `c-waiting${index + 1}`
+                return [`TaskChute/AI/Items/${id}.md`, [
+                  "---", "schemaVersion: 1", `itemId: ${id}`, "kind: card", "status: needs_you", 'createdAt: "2026-12-22T00:00:00.000Z"',
+                  `bot: ${bot}`, `dedupeKey: "check:${id}"`, `question: 確認 ${index + 1} を今週進めますか？`,
+                  "options:", "  - 今週", "  - 来週", "answer:", "answeredAt:", "answeredVia:", "---", "公開が近いためです。", "",
+                ].join("\n")]
+              })))
+              await expect(view.locator(".bot-view__row[data-bot] .bot-badge").first()).toHaveText("12")
+              await shoot(page, testInfo, "1-bot-12", measured)
+            } finally {
+              fs.writeFileSync(testInfo.outputPath("layout.json"), JSON.stringify(measured, null, 2))
+            }
+          })
+
+          test("a project with its columns open and closed", async ({ obsidian: { page }, home }, testInfo) => {
+            test.setTimeout(240_000)
+            await openCenter(page, home!)
+            const view = botView(page)
+            const measured: Record<string, unknown> = {}
+            try {
+              await view.locator(`.bot-view__row[data-project="${PROJECT}"] .bot-view__open`).click()
+              await expect(view.locator(".project-conversation textarea.ai-chat__input")).toBeEditable()
+              await page.evaluate(async ({ id, project }) => {
+                const { aiTaskManager } = window.app.plugins.plugins[id] as {
+                  aiTaskManager: { startAgentSession(options: Record<string, string>): Promise<unknown> }
+                }
+                const cwd = (window.app.vault.adapter as unknown as { getBasePath(): string }).getBasePath()
+                await aiTaskManager.startAgentSession({ project, host: "claude", name: "公開前の確認", cwd, prompt: "まず何を確認すればいい？" })
+              }, { id: PLUGIN_ID, project: PROJECT })
+              const resting = view.locator(".tc-threads__list .tc-threads__resting")
+              const open = resting.locator(".tc-threads__open")
+              await expect(open).toHaveCount(1)
+              await shoot(page, testInfo, "2-project-list", measured)
+              await expect(async () => {
+                if (!await open.isVisible()) await resting.locator("summary").click({ timeout: 1_000 })
+                await open.click({ timeout: 1_000 })
+              }).toPass({ timeout: 10_000 })
+              await expect(view.locator(".tc-threads__detail .ai-chat__reply")).toBeVisible()
+              await shoot(page, testInfo, "2-project-thread", measured)
+            } finally {
+              fs.writeFileSync(testInfo.outputPath("layout.json"), JSON.stringify(measured, null, 2))
+            }
+          })
+          SPEC
           true
           mkdir -p proof
           [[ "$SIDE" == after ]] || export TC_BEFORE=1
           code=0
-          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e --  $([[ "$SIDE" == after ]] && echo tests/e2e/specs/bots/keep-half-written-messages.spec.ts tests/e2e/specs/bots/keep-unsent-rows-single.spec.ts tests/e2e/specs/bots/talk-with-a-bot.spec.ts tests/e2e/specs/bots/add-chat-tabs.spec.ts) --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
+          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- tests/e2e/specs/bots/shots-fb1.spec.ts $([[ "$SIDE" == after ]] && echo ) --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
           find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
             d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
           done || true
