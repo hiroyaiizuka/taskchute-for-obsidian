@@ -49,7 +49,7 @@ type Harness = Awaited<ReturnType<typeof createHarness>>
 async function begin(aiPermission: 'manual' | 'auto') {
   const harness = await createHarness()
   const { world, store, runner, bot } = harness
-  world.bot = { ...world.bot, id: bot.id, room: bot.room }
+  world.bot = { ...world.bot, id: bot.id, room: bot.room, createdAt: bot.createdAt }
   const job = await store.addJob(bot, { ...TASK, aiPermission })
   void runner.run(store.bot(bot.id)!, job)
   await world.pass(200)

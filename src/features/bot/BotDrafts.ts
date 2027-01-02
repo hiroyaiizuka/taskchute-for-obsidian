@@ -13,6 +13,19 @@ const TRY_AGAIN_AFTER_MS = [2_000, 10_000, 60_000]
 
 interface Typed { chat: BotWordChat; draft: ChatDraft; timer: number }
 
+/** Each of them once. */
+export function combineBotDrafts(drafts: readonly (ChatDraft | undefined)[]): ChatDraft | undefined {
+  const seen = new Set<string>()
+  const unique = drafts.filter((draft): draft is ChatDraft => {
+    if (!draft || !(draft.text.trim() || draft.attachments.length)) return false
+    const key = JSON.stringify([draft.text, !!draft.hadImages, draft.attachments])
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+  return joinDrafts(unique)
+}
+
 /** An input does not know that it lacks pictures. */
 const isSame = (saved: ChatDraft, now: ChatDraft): boolean => saved.text === now.text && (!now.hadImages || !!saved.hadImages) &&
   saved.attachments.length === now.attachments.length && saved.attachments.every((each, i) => each === now.attachments[i])
@@ -193,6 +206,14 @@ export class BotDrafts {
     if (!written.length && !draft) return
     this.words.gather(written, this.at(to), draft, this.bot)
     this.settle()
+  }
+
+  /** A chat never started, and is gone. All that the person wrote in it is half written in another one now. */
+  bring(from: string, to: string, isWanted = true): void {
+    const words = this.own().filter(({ chat, state }) => chat.id === from && (state.kind === 'draft' || state.kind === 'waiting'))
+    if (!words.length) return
+    const all = combineBotDrafts([...this.waiting(from).map(({ draft }) => draft), this.get(from)])
+    this.gather(from, { id: to, host: words[0].chat.host }, isWanted ? all : undefined, true)
   }
 
   /** The plugin goes away. A later one has its own. */

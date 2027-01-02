@@ -54,6 +54,7 @@ import type {
 } from '../types'
 import { botWords, botWordsWaiting } from '@/features/bot/BotDrafts'
 import { botChatWords } from '@/features/bot/botChatWords'
+import { bringHome } from '@/features/bot/unstartedBotChat'
 import type { BotWord } from '@/features/bot/botWord'
 import { waitForIndexed } from '@/features/goal/GoalLinks'
 import { TaskIdManager, extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
@@ -2062,11 +2063,12 @@ export class AiTaskManager {
   }
 
   /** Ends the chat of a schedule whose agent was given nothing. Nothing leads to it any more; what the user wrote there was taken out before. */
-  dropUnstarted(runId: string): void {
+  dropUnstarted(runId: string, bot?: { id: string; createdAt?: string }): void {
     const run = this.runs.get(runId)
     const thread = run && this.deps.chatThreads?.find(run.record.host, run.chat?.sessionId)
     this.stopRun(runId)
     if (thread?.id === runId) this.deps.chatThreads?.forget(thread)
+    if (run && bot && run.record.host !== 'shell') bringHome(this.deps.app as App, bot, runId, run.record.host)
   }
 
   /** A history send can start a timed run, or continue on its own after ■ released the run. */

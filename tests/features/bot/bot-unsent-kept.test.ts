@@ -156,6 +156,37 @@ describe.each(Object.keys(ON_THE_WAY))('sent while the AI is on the way: %s', (w
   })
 })
 
+describe.each(Object.keys(ON_THE_WAY).filter((way) => !ON_THE_WAY[way].one))('sent before the AI was there, and chosen after Obsidian was opened again: %s', (way) => {
+  const { step, go } = ON_THE_WAY[way]
+  test.each(LEAVES.flatMap((how) => ['FIRST', 'SECOND'].map((chosen) => [how, chosen] as const)))('%s, Send now beside %s: its AI gets that one once, and the other one stays', async (how, chosen) => {
+    let pane = await open()
+    await go(pane)
+    if (sent().length) pane = await restart('quit')
+    const before = sent()
+    const release = hold(step)
+    for (const text of ['FIRST', 'SECOND']) await send(pane, text)
+    pane = await restart(how)
+    release()
+    jest.restoreAllMocks()
+    await world.pass(1000)
+    expect(rows(pane)).toEqual(['Not sent: FIRST', 'Not sent: SECOND'])
+    const row = Array.from(pane.el.querySelectorAll('.ai-chat__queued')).find((each) => each.textContent?.includes(chosen))
+    button(row ?? undefined, 'Send now')!.click()
+    await world.pass(2000)
+    expect(sent()).toEqual([...before, chosen])
+    world.processes.at(-1)!.reply()
+    await world.pass(5000)
+    expect(sent()).toEqual([...before, chosen])
+    expect(unsent(pane)).toEqual([chosen === 'FIRST' ? 'SECOND' : 'FIRST'])
+    expect(said(pane).filter((text) => text === chosen)).toHaveLength(1)
+    // That is so as well the next time.
+    pane = await restart(how)
+    await world.pass(2000)
+    expect(unsent(pane)).toEqual([chosen === 'FIRST' ? 'SECOND' : 'FIRST'])
+    expect(sent()).toEqual([...before, chosen])
+  })
+})
+
 describe('what waits in a chat stays after the person connected again, without sending it', () => {
   /** Two wait behind WORK, which Obsidian cut off or the person stopped before. Obsidian is open again. */
   async function cutOff(by: string): Promise<Pane> {

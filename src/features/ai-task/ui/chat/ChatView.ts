@@ -12,11 +12,11 @@ import type { PastRecord } from '@/features/ai-task/chat/PastChats'
 import { chatName } from '@/features/ai-task/chat/chatName'
 import type { ChatItem } from '@/features/ai-task/chat/ChatTranscript'
 import { botChatWords } from '@/features/bot/botChatWords'
-import { botDrafts, botWords, botWordsWaiting, isHalfWritten, noDrafts, takeWordsBefore, type BotDrafts } from '@/features/bot/BotDrafts'
+import { botDrafts, botWords, botWordsWaiting, combineBotDrafts, isHalfWritten, noDrafts, takeWordsBefore, type BotDrafts } from '@/features/bot/BotDrafts'
 import { BotHomeChat } from '@/features/bot/BotHomeChat'
+import { onUnstarted } from '@/features/bot/unstartedBotChat'
 import type { BotWordChat } from '@/features/bot/botWord'
 import { NEW_CHAT, OpenChatTabs, type BlankChat } from '@/features/ai-task/chat/openChatTabs'
-import { onUnstarted, takeUnstarted } from '@/features/ai-task/chat/wordsLeftInBotChats'
 import { CurrentChatScreen } from '@/features/ai-task/chat/chatScreen'
 import { moveOrigin, threadKey, type ChatOrigin, type ChatThread } from '@/features/ai-task/chat/ChatThreadStore'
 import type { SharedChat, SharedChatStore } from '@/features/ai-task/chat/SharedChatStore'
@@ -397,18 +397,6 @@ function attempt(step: () => void): void {
   }
 }
 
-function combineBotDrafts(drafts: readonly (ChatDraft | undefined)[]): ChatDraft | undefined {
-  const seen = new Set<string>()
-  const unique = drafts.filter((draft): draft is ChatDraft => {
-    if (!draft || !isWritten(draft)) return false
-    const key = JSON.stringify([draft.text, !!draft.hadImages, draft.attachments])
-    if (seen.has(key)) return false
-    seen.add(key)
-    return true
-  })
-  return joinDrafts(unique)
-}
-
 /**
  * The chats with the AIs, in the right sidebar: the list, and one chat. As a
  * part of the Bots' screen it is the chats with one Bot, as tabs instead.
@@ -566,8 +554,7 @@ export class ChatView extends ItemView {
     })
     if (unwatchBots) this.register(unwatchBots)
     if (this.onlyBot !== undefined) {
-      this.takeUnstarted()
-      this.register(onUnstarted(() => this.takeUnstarted()))
+      this.register(onUnstarted((botId, runId) => this.takeUnstarted(botId, runId)))
       this.contentEl.addClass('is-only-chat')
       this.tabs = new ChatTabs(this.contentEl, {
         tabs: () => this.chatTabs(),
@@ -1971,29 +1958,22 @@ export class ChatView extends ItemView {
   }
 
   /** The chat of a schedule that did not start leaves no tab. What the user wrote in it waits in the home chat, in one pane. */
-  private takeUnstarted(): void {
-    const { home, onlyBot } = this
-    if (!home || !onlyBot || !openViews.has(this)) return
-    for (const { runId, words } of takeUnstarted(onlyBot.id)) {
-      const views = this.botViews()
-      const shown = views.filter((view) => view.openTabs?.active === runId && !view.terminal)
-      // The pane that opens now has drawn nothing yet.
-      for (const view of shown) if (view.tabs) view.leaveChat()
-      const written = combineBotDrafts([words, ...this.drafts.waiting(runId).map(({ draft }) => draft), this.drafts.get(runId)])
-      for (const view of views) {
-        view.paneTabs = view.paneTabs.filter((tab) => tab.kind !== 'chat' || tab.runId !== runId)
-        view.openTabs?.close(runId)
-      }
-      // Who closed it was asked about what they wrote.
-      const isWanted = !views.some((view) => view.closedRun === runId)
-      this.drafts.gather(runId, { id: home.id, host: this.drafts.hostOf(runId) ?? this.defaultBotHost() }, isWanted ? written : undefined, true)
-      views.find((view) => view.openTabs?.active === home.id && !view.terminal && view.screen)?.takeLeftDraft()
-      for (const view of shown) {
-        if (view.tabs) view.openTab(home.id)
-        else view.openTabs?.show(home.id)
-      }
-      this.renderBotTabs()
+  private takeUnstarted(botId: string, runId: string): boolean {
+    const { home } = this
+    if (!home || this.onlyBot?.id !== botId || !openViews.has(this)) return false
+    const views = this.botViews()
+    const shown = views.filter((view) => view.openTabs?.active === runId && !view.terminal)
+    for (const view of shown) view.leaveChat()
+    for (const view of views) {
+      view.paneTabs = view.paneTabs.filter((tab) => tab.kind !== 'chat' || tab.runId !== runId)
+      view.openTabs?.close(runId)
     }
+    // Who closed it was asked about what they wrote.
+    this.drafts.bring(runId, home.id, !views.some((view) => view.closedRun === runId))
+    views.find((view) => view.openTabs?.active === home.id && !view.terminal && view.screen)?.takeLeftDraft()
+    for (const view of shown) view.openTab(home.id)
+    this.renderBotTabs()
+    return true
   }
 
   /** Only an explicit new chat may take a message from a session the AI never kept. */
