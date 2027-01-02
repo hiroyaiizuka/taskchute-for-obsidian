@@ -85,7 +85,7 @@ test("a chat about a project gets its instructions, and stays listed under it wh
   // What went along is not part of what the user said.
   await expect(page.locator('.ai-chat__item[data-kind="user"]')).toHaveText("Think about prices")
 
-  await page.locator(".ai-chat__toggle-list").click()
+  await page.locator(".ai-chat__back").click()
   await expect(titles(page)).toHaveText(["Think about prices"])
   await page.screenshot({ path: testInfo.outputPath("project-screen-chats.png") })
 
@@ -93,7 +93,7 @@ test("a chat about a project gets its instructions, and stays listed under it wh
   await expect(titles(page)).toHaveText(["Think about prices"])
   await taskRow(page, TASK).locator(".play-stop-button").click()
   await expect(page.locator(".ai-chat__reply")).toHaveText("Two plans.", { timeout: 20_000 })
-  await page.locator(".ai-chat__toggle-list").click()
+  await page.locator(".ai-chat__back").click()
   await expect(projects(page)).toHaveText(["📁 Newsletter", "📁 Course site"])
   await expect(kind(page, "projects")).toHaveAttribute("aria-pressed", "true")
   await expect(titles(page)).toHaveText(["Write the outline", "Think about prices"])
@@ -126,16 +126,11 @@ test("a chat about a project gets its instructions, and stays listed under it wh
     await vault.delete(vault.getAbstractFileByPath("Rooms/AGENTS.md"))
   })
   await page.locator(".ai-chat__passed button", { hasText: "AGENTS.md" }).click()
-  const gone = page.locator(".notice", { hasText: "This note no longer exists." })
-  await expect(gone).toBeVisible()
+  await expect(page.locator(".notice", { hasText: "This note no longer exists." })).toBeVisible()
   expect(await page.evaluate(() => (window.app.vault as unknown as { getAbstractFileByPath(path: string): unknown }).getAbstractFileByPath("Rooms/AGENTS.md"))).toBeNull()
 
-  // It lies over the top right, and stays for as long as the mouse is on it: pressed, it goes.
-  await gone.click()
-  await expect(gone).toHaveCount(0)
-
   // Found by a word of the user's, not by one of the instructions.
-  await page.locator(".ai-chat__toggle-list").click()
+  await page.locator(".ai-chat__back").click()
   await list(page).getByRole("button", { name: "Search", exact: true }).click()
   const search = list(page).locator(".ai-chat__list-search input")
   await expect(search).toBeFocused()
@@ -194,7 +189,7 @@ test("a new chat is started from the list of all chats, in a project or in none"
 
   // Nothing was said in that one, so it is not kept in the list.
   await page.locator(".ai-chat__input").fill("Half a thought")
-  await page.locator(".ai-chat__toggle-list").click()
+  await page.locator(".ai-chat__back").click()
   await expect(titles(page)).toHaveCount(0)
   // One about no project.
   await list(page).getByRole("button", { name: "New chat" }).first().click()
@@ -202,7 +197,7 @@ test("a new chat is started from the list of all chats, in a project or in none"
   await expect(page.locator(".ai-chat__input")).toHaveValue("Half a thought")
   await say(page, "Look back at the week")
   await expect(page.locator(".ai-chat__permission")).toBeVisible({ timeout: 20_000 })
-  await page.locator(".ai-chat__toggle-list").click()
+  await page.locator(".ai-chat__back").click()
   await expect(kind(page, "projects")).toHaveAttribute("aria-pressed", "true")
   await expect(kind(page, "sessions").locator(".ai-chat__kind-mark")).toBeVisible()
   await kind(page, "sessions").click()

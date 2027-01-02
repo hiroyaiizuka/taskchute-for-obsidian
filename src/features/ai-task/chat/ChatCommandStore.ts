@@ -4,7 +4,7 @@ import type { AiTaskHost } from '../types'
 
 export type ChatConnectionState =
   | { kind: 'disconnected'; reason: 'aiOff' | 'startsTask' | 'noSession' }
-  | { kind: 'disconnected' | 'failed'; connect: () => void; isOfTask?: boolean }
+  | { kind: 'disconnected' | 'failed'; connect: () => void }
   | { kind: 'connecting' | 'signIn' | 'connected' }
 
 export type ChatCommandList =
