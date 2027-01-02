@@ -36,6 +36,7 @@ import { ChatQuota } from './ChatQuota'
 import { AcpSetupModal } from '../setup/AcpSetupModal'
 import { FoldedProjects } from './foldedProjects'
 import { interruptedCard, setupCard, signInCard, unreadCard, type ChatCardHost } from './ChatCards'
+import { getAcpAgent } from '@/features/ai-task/acp/acpAgents'
 import type { ChatChoice, NextMode } from '@/features/ai-task/chat/chatLaunchSettings'
 import { ChosenModes } from '@/features/ai-task/chat/ChosenModes'
 import { promiseMode, startingMode } from './chatModeText'
@@ -331,6 +332,16 @@ const learning = new WeakMap<ChatConversation, Promise<void>>()
 /** What was written under the permission of `shown` is not handed to `chat` in another. */
 function holdForMode(chat: ChatConversation, { nextMode: shown }: ChatConversation): void {
   if (shown?.value && shown.value !== chat.modeNow?.value) chat.promisedMode ??= shown
+}
+
+/** A task starts again in the permission of its note. What was kept of its chat was written in `mode`, and is not handed over in another. */
+async function goOnIn(chat: ChatConversation, mode: NextMode): Promise<void> {
+  // Full access is left to the task, which has the consent for it.
+  if (mode.value === getAcpAgent(chat.host).modes?.['skip-permissions']) return
+  const { phase, modeNow } = chat
+  const option = chat.options.find(({ category }) => category === 'mode')
+  if (!option || (phase.kind !== 'idle' && phase.kind !== 'working')) chat.goOnIn(mode)
+  else if (modeNow?.value !== mode.value) await chat.setOption(option.id, mode.value, 'handoff')
 }
 interface Launch {
   result: Promise<AiRunRecord | undefined>
@@ -3310,6 +3321,7 @@ export class ChatView extends ItemView {
     try {
       if (!current()) return
       const prior = await this.copyTarget(tab, item)
+      const mode = prior && await manager.nextModeOf?.(prior)
       if (!prior || !current() || this.liveRun(tab.host, sessionId)) {
         if (this.returning !== pending && this.currentDraftTab() === tab && tab.recovery !== item) new Notice(t('aiChat.unsent.resumeFailed', 'Could not resume this conversation. No message was sent.'))
         return
@@ -3318,10 +3330,12 @@ export class ChatView extends ItemView {
         title: thread.name, cwd: prior.cwd, item: prior }
       // Starting the same session is separate from handing over any draft.
       const task = taskPath ? await this.host.resumeTask(chat) : undefined
-      const started = task === undefined && (!taskPath || thread.checkedCard) && current() ? await this.resumeAlone(chat, taskPath ? undefined : await manager.nextModeOf?.(prior)) : task
+      const started = task === undefined && (!taskPath || thread.checkedCard) && current() ? await this.resumeAlone(chat, mode) : task
       if (started && manager === this.host.manager() && this.liveRun(tab.host, sessionId)?.id === started) {
+        const target = manager.getConversation(started)
+        if (task && target && mode) await goOnIn(target, mode)
         // A task may be on screen itself by now. What waits stays in the copy, to be chosen.
-        if (ask) manager.getConversation(started)?.send({ text: ask, attachments: [] })
+        if (ask) target?.send({ text: ask, attachments: [] })
         if (current()) this.showCopy(tab, true)
       }
     } catch (error) {
@@ -3553,6 +3567,7 @@ export class ChatView extends ItemView {
       if (!text.trim() || text !== item.draft) return
       this.cancelResend = stop
       send.disabled = true
+      let isHeld = false
       try {
         const confirm = item.draftHadAttachments !== false
         if (confirm && !await showConfirmModal(this.host.app, {
@@ -3561,8 +3576,12 @@ export class ChatView extends ItemView {
           confirmText: t('aiChat.unsent.textOnly', 'Send text only'), cancelText: t('aiChat.cancel', 'Cancel'),
         })) return
         if (!valid() || !await this.copyTarget(tab, item) || !valid()) return
-        const reason = chat.holdKept()
-        if (reason) return void new Notice(reason)
+        const reason = chat.holdCopy()
+        if (reason) {
+          isHeld = true
+          // The button to press is another one here.
+          return void new Notice(reason.replace(t('aiChat.sendNow', 'Send now'), t('aiChat.unsent.sendDraft', 'Send draft')))
+        }
         input.readOnly = true
         this.handing = tab
         const handed = await edit.send(text, confirm).finally(() => { if (this.handing === tab) this.handing = undefined })
@@ -3573,7 +3592,13 @@ export class ChatView extends ItemView {
           this.list?.render()
           new Notice(retained ? t('aiChat.unsent.draftKept', 'Draft kept. Select it again to retry.') : t('aiChat.unsent.checkCopy', 'Check the saved copy before trying again.'))
         }
-      } finally { stop() }
+      } finally {
+        // The person was told why it waits, and presses it again to go on.
+        if (isHeld && valid()) {
+          this.cancelResend = undefined
+          send.disabled = false
+        } else stop()
+      }
     }
     this.cancelCopyEdit = cancel
     input.readOnly = false
@@ -3698,7 +3723,7 @@ export class ChatView extends ItemView {
       }
       const live = item.owner.sessionId && this.liveRun(tab.host, item.owner.sessionId)
       const target = live ? this.manager?.getConversation(live.id) : undefined
-      const reason = target?.holdKept()
+      const reason = target?.holdCopy()
       this.heldFirst = reason ? { runId: item.owner.runId, reason, started: target?.modeNow ?? { value: '', name: '' } } : undefined
       if (reason) return this.showCopy(tab, false, true)
       used = true

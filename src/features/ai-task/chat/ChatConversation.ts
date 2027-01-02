@@ -330,6 +330,8 @@ export class ChatConversation {
   /** Something was handed over on this connection, or is about to be written with its permission in sight. */
   private modeChecked = false
   private heldNotice?: number
+  /** What `heldNotice` said, until the screen of a kept copy beside this chat said it too. */
+  private saidHere?: { reason: string; mode?: string; modeSelection: number }
   /** Answers of the questions that are open, by the item that shows them. */
   private readonly questions = new Map<number, (outcome: RequestPermissionOutcome) => void>()
   /** The history is on screen already while a conversation is opened again. */
@@ -736,6 +738,15 @@ export class ChatConversation {
     return reason
   }
 
+  /** `holdKept` for the screen of a copy: what was said inside this chat was not seen there. */
+  holdCopy(): string | undefined {
+    const said = this.saidHere
+    const isSame = said?.mode === this.modeNow?.value && said?.modeSelection === this.modeSelection
+    const reason = this.holdKept() ?? (isSame ? said?.reason : undefined)
+    this.saidHere = undefined
+    return reason
+  }
+
   /** `heldReason` for whoever says it itself: the person who then sends it goes on in the permission the agent is in. */
   holdOnce(): string | undefined {
     const { heldReason } = this
@@ -747,6 +758,7 @@ export class ChatConversation {
   }
 
   private sayHeld(reason: string): void {
+    this.saidHere = { reason, mode: this.modeNow?.value, modeSelection: this.modeSelection }
     this.transcript.remove(this.heldNotice)
     this.heldNotice = this.transcript.add({ kind: 'notice', tone: 'info', text: reason })
   }
