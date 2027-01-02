@@ -51,17 +51,9 @@ const pickInMenu = (world: World, opener: HTMLElement | undefined, title: string
   return done
 }
 
-/** What was on screen of a narrow pane when its button led to the list. */
-const before = new WeakMap<Pane, string>()
-
-const toList = (pane: Pane, done: Done): Done | null => {
-  before.set(pane, pane.shown)
-  return press(pane.find('.ai-chat__toggle-list'), done)
-}
-
 const openRow = (selector: string, wanted: (row: HTMLElement) => Wanted): Act => (world, pane) => {
   if (pane.isMiddle) return null
-  if (world.isNarrow && pane.shown !== 'list') toList(pane, nothing)
+  if (world.isNarrow && pane.shown !== 'list') pane.find('.ai-chat__back')?.click()
   const rows = Array.from(pane.el.querySelectorAll<HTMLElement>(selector))
   const row = rows.find(each => !each.closest('.ai-chat__list .is-hidden')) ?? rows.find(visitChatRow)
   if (!row) return world.isNarrow ? { wanted: { tab: 'list' } } : null
@@ -116,19 +108,7 @@ const closeTab = (at: number): Act => (_world, pane) => {
 
 export const ACTIONS = {
   // The list.
-  list: (world, pane) => {
-    if (pane.isMiddle) return null
-    // In a wide pane, and over the list itself, only the command "Open AI chats" leads to it.
-    if (!world.isNarrow || pane.shown === 'list') return (pane.view.showList(), { wanted: { tab: 'list' } })
-    return toList(pane, { wanted: { tab: 'list' } })
-  },
-  /** From the list of a narrow pane to what was there before it. */
-  back: (world, pane) => {
-    const button = pane.find<HTMLButtonElement>('.ai-chat__toggle-list')
-    if (!world.isNarrow || pane.isMiddle || pane.shown !== 'list' || button?.disabled) return null
-    const tab = before.get(pane)
-    return press(button, { wanted: tab === undefined ? null : { tab } })
-  },
+  list: (_world, pane) => press(pane.find('.ai-chat__back'), { wanted: { tab: 'list' } }),
   'row:a': openRow('[data-session="past-a"]', () => ({ tab: 'claude:past-a' })),
   'row:b': openRow('[data-session="past-b"]', () => ({ tab: 'claude:past-b' })),
   'row:bot': openRow('[data-session="past-bot"]', () => ({ tab: 'claude:past-bot' })),

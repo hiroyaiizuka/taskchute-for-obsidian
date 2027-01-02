@@ -4,19 +4,21 @@ import { peekLogFolder } from "@/services/folderNames"
 import { goalName } from "@/features/goal/GoalConfig"
 import { startGoalSession } from "@/features/goal/goalSession"
 import { registerGoalCommands } from "@/features/goal/registerGoalCommands"
+import { registerIssueCommands } from "@/features/issue/registerIssueCommands"
 import { registerProjectInstructionsSync } from "@/features/project/instructions/registerProjectInstructionsSync"
 import { registerProjectInstructionsCommand } from "@/features/project/instructions/registerProjectInstructionsCommand"
 import { registerProjectInstructionsMigration } from "@/features/project/instructions/migrateProjectInstructions"
 import { Notice } from 'obsidian'
 import { TaskChuteView } from "../features/core/views/TaskChuteView"
 import { TaskChuteSettingTab } from "../settings"
-import { VIEW_TYPE_TASKCHUTE, VIEW_TYPE_PROJECT_BOARD, VIEW_TYPE_GOAL_TREE, VIEW_TYPE_GOALS, VIEW_TYPE_PROJECT, VIEW_TYPE_AI_CHAT, VIEW_TYPE_BOT, type TaskChutePlugin } from "../types"
+import { VIEW_TYPE_TASKCHUTE, VIEW_TYPE_PROJECT_BOARD, VIEW_TYPE_GOAL_TREE, VIEW_TYPE_GOALS, VIEW_TYPE_ISSUES, VIEW_TYPE_PROJECT, VIEW_TYPE_AI_CHAT, VIEW_TYPE_BOT, type TaskChutePlugin } from "../types"
 import { BotService } from "@/features/bot/BotService"
 import { projectConversation } from "@/features/coordinator/projectConversation"
 import { moveConversation } from "@/features/coordinator/projectLinks"
 import { BotView } from "@/features/bot/ui/BotView"
 import { GoalTreeView } from "@/features/goal/ui/GoalTreeView"
 import { GoalsView } from "@/features/goal/ui/GoalsView"
+import { IssuesView } from "@/features/issue/ui/IssuesView"
 import { closeChatRun } from "@/features/goal/closeChatRun"
 import { resumeChatTask } from "@/features/goal/resumeSessionTask"
 import { openCreateProject } from "@/features/project/createProjectFromDialog"
@@ -278,6 +280,11 @@ export async function bootstrapPlugin(
     (leaf) => new GoalsView(leaf, plugin),
   )
 
+  plugin.registerView(
+    VIEW_TYPE_ISSUES,
+    (leaf) => new IssuesView(leaf, plugin),
+  )
+
   const chatHost: ChatViewHost = {
     app: plugin.app,
     recordsFolder: () => peekLogFolder(plugin.pathManager) ?? '',
@@ -374,6 +381,7 @@ export async function bootstrapPlugin(
   registerProjectInstructionsCommand(plugin)
   registerProjectInstructionsMigration(plugin)
   registerGoalCommands(plugin)
+  registerIssueCommands(plugin)
 
   // Initialize reminder system (always enabled)
   let reminderManager: ReminderSystemManager | undefined

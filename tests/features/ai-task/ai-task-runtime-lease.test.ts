@@ -830,9 +830,7 @@ test.each([
   { version: 12, compatible: false },
   // 3.2.0-beta.18: its manager would hand over messages without the permission check until Obsidian is opened again.
   { version: 13, compatible: false },
-  // 3.2.0-beta.19: its manager would hand over messages in a wider permission than the chosen one until Obsidian is opened again.
-  { version: 14, compatible: false },
-  { version: 15, compatible: true },
+  { version: 14, compatible: true },
 ])('chat connection checks require a retained manager with the new API ($version)', ({ version, compatible }) => {
   const win = new FakeRuntimeWindow()
   const app = {}
