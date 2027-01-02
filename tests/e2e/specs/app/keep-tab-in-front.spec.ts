@@ -247,9 +247,12 @@ for (const screen of SCREENS) {
       if (isPhone) {
         await page.setViewportSize({ width: 400, height: 844 })
         await page.evaluate(() => (window.app as unknown as { emulateMobile(on: boolean): void }).emulateMobile(true))
-        await page.waitForFunction(() => document.body.classList.contains("is-mobile"))
+        // That loads the window again: the plugin has its settings before Obsidian has the side panes prepare() closes.
         await page.waitForFunction(
-          (id) => !!(window.app?.plugins?.plugins[id] as { settings?: unknown } | undefined)?.settings,
+          (id) =>
+            document.body?.classList.contains("is-mobile") &&
+            window.app?.workspace?.layoutReady &&
+            !!(window.app.plugins?.plugins?.[id] as { settings?: unknown } | undefined)?.settings,
           PLUGIN_ID,
         )
       }
