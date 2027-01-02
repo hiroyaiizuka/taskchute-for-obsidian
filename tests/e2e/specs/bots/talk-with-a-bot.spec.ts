@@ -304,7 +304,7 @@ test("the chat and what waits are side by side, and where it is narrow the rest 
   await expect.poll(() => inside(chat(page), pickers.locator("button"))).toBe(true)
 
   // The column is closed for the chat, and says that something waits.
-  await chat(page).getByRole("button", { name: "Close the right column" }).click()
+  await side.getByRole("button", { name: "Close the right column" }).click()
   await expect(side).toBeHidden()
   const open = chat(page).getByRole("button", { name: "Open the right column" })
   await expect(open).toHaveText("1")
@@ -327,7 +327,7 @@ test("the chat and what waits are side by side, and where it is narrow the rest 
   await expect.poll(() => inside(chat(page), pickers.locator("button"))).toBe(true)
   await open.click()
   await expect.poll(() => inside(side, botView(page).locator(".tc-bot-item-card button"))).toBe(true)
-  await side.getByRole("button", { name: "Close", exact: true }).click()
+  await side.getByRole("button", { name: "Close the right column" }).click()
   await expect(side).toBeHidden()
   await expect(chat(page).locator("textarea")).toBeVisible()
 })

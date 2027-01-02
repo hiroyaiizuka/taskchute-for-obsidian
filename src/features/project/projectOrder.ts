@@ -226,6 +226,11 @@ class ProjectOrder {
     return !this.startupPending && !this.held.has(path) && this.paths.includes(path) && !!this.app.vault.getFileByPath(path)
   }
 
+  /** Another note took this path, so what was settled for the path is not about it. */
+  isReplaced(path: string): boolean {
+    return this.replaced.has(path)
+  }
+
   pinnable(path: string, file: TFile): boolean {
     return !this.held.has(path) && !this.replaced.has(path) && this.app.vault.getFileByPath(path) === file
   }

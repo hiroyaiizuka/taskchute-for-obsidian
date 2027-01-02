@@ -12965,32 +12965,42 @@ body.is-mobile .ai-chat__list {
 .ai-chat__kinds {
   display: flex;
   flex: none;
+  flex-wrap: wrap;
+  gap: 2px;
   margin: var(--size-4-2) var(--size-4-2) 0;
   padding: 2px;
   border-radius: var(--radius-m);
   background-color: var(--background-modifier-hover);
-  flex-wrap: wrap;
-  gap: 2px;
 }
 
 .ai-chat__kinds > button {
+  position: relative;
   flex: 1 0 auto;
   padding: 0 3px;
   border-radius: var(--radius-s);
   font-size: 12px;
-  gap: var(--size-2-2);
   height: var(--ai-chat-touch-height, 26px);
   background-color: transparent;
   box-shadow: none;
   color: var(--text-muted);
 }
 
+.ai-chat__kind-icon {
+  display: none;
+}
+
+/* Over the corner of the button, which stays as wide as it is without one. */
 .ai-chat__kind-mark:not(:empty) {
+  position: absolute;
+  top: -6px;
+  inset-inline-end: 0;
   padding-inline: 3px;
   border-radius: var(--radius-s);
   background: var(--background-modifier-border);
   color: var(--text-normal);
+  font-size: 10px;
   font-weight: var(--font-semibold);
+  line-height: 12px;
 }
 
 .ai-chat__kinds > button:hover {
@@ -13002,6 +13012,40 @@ body.is-mobile .ai-chat__list {
   box-shadow: var(--shadow-s);
   color: var(--text-normal);
   font-weight: var(--font-semibold);
+}
+
+/* One under another, lined up with "New chat" above. From here up all four fit in one row in either language (254px). */
+@container (max-width: 260px) {
+  .ai-chat__kinds {
+    flex-direction: column;
+    flex-wrap: nowrap;
+    padding: 0;
+    background-color: transparent;
+  }
+
+  .ai-chat__kinds > button {
+    flex: none;
+    justify-content: flex-start;
+    gap: var(--size-4-2);
+    padding: 0 var(--size-4-2);
+  }
+
+  .ai-chat__kinds > button[aria-pressed="true"] {
+    background-color: var(--background-modifier-hover);
+    box-shadow: none;
+  }
+
+  .ai-chat__kind-icon {
+    display: inline-flex;
+    order: -1;
+  }
+
+  .ai-chat__kind-mark:not(:empty) {
+    position: static;
+    margin-inline-start: auto;
+    font-size: inherit;
+    line-height: inherit;
+  }
 }
 
 .ai-chat__list-search {
@@ -13245,10 +13289,6 @@ body:not(.is-mobile) .ai-chat__row > .ai-chat__row-self {
   .ai-chat__elsewhere-tag::before {
     content: "↗";
     font-size: 11px;
-  }
-
-  .ai-chat__kinds.has-sessions > button {
-    flex-basis: 48%;
   }
 }
 
@@ -13496,10 +13536,9 @@ body:not(.is-mobile) .ai-chat > :is(.ai-chat__tabs, .ai-chat__pane-tabs) {
   height: max(28px, calc(var(--font-text-size) * 1.5 + 4px));
 }
 
-body:not(.is-mobile) .bot-view__main.is-bot.is-wide .bot-view__side-top {
+body:not(.is-mobile) .bot-view__main.is-bot .bot-view__side-top {
   align-items: stretch;
   height: max(28px, calc(var(--font-text-size) * 1.5 + 4px));
-  margin-top: -8px;
 }
 
 body:not(.is-mobile) .ai-chat button:is(.ai-chat__open-tab-button, .ai-chat__tab-one) {
@@ -14832,8 +14871,8 @@ body:not(.is-mobile) .ai-chat__composer {
 .bot-view__top {
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 12px;
+  gap: 8px;
+  padding: 6px 12px 12px;
 }
 
 .bot-view__search {
@@ -14872,6 +14911,38 @@ body:not(.is-mobile) .bot-view__search input {
 :where(body:not(.is-mobile)) .bot-view__heading {
   margin-top: 12px;
   font-size: 11px;
+}
+
+/* The whole heading is the button. */
+.bot-view__heading > button.bot-view__hidden-projects {
+  flex: 1 1 auto;
+  justify-content: space-between;
+  gap: 4px;
+  min-width: 0;
+  height: auto;
+  min-height: 24px;
+  margin-inline: -4px;
+  padding: 0 4px;
+  background: transparent;
+  box-shadow: none;
+  color: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+  text-align: start;
+  white-space: normal;
+  cursor: pointer;
+}
+
+.is-mobile .bot-view__heading > button.bot-view__hidden-projects {
+  min-height: var(--input-height);
+}
+
+.bot-view__heading > button.bot-view__hidden-projects:hover {
+  color: var(--text-normal);
+}
+
+.bot-view__heading > button.bot-view__hidden-projects:focus-visible {
+  box-shadow: var(--tc-focus-ring);
 }
 
 .bot-view__heading:first-child {
@@ -15181,9 +15252,47 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   display: none;
 }
 
-.bot-view__open-list {
+/* What closes a column and what opens it are in the same corner. The icon is as far from the edge in both, and the
+   count is on its inner side. */
+.bot-view button:is(.bot-view__close-list, .bot-view__open-list, .bot-view__close-side, .bot-view__open-side) {
+  --taskchute-icon-size: 16px;
+
   display: flex;
+  flex: none;
   gap: 4px;
+  width: auto;
+  height: 24px;
+  padding: 0 6px;
+}
+
+.is-mobile .bot-view button:is(.bot-view__close-list, .bot-view__open-list, .bot-view__close-side, .bot-view__open-side) {
+  height: 44px;
+  padding-inline: 14px;
+}
+
+.is-mobile .bot-view .ai-chat__tabs button:is(.bot-view__open-list, .bot-view__open-side) {
+  height: 37px;
+}
+
+.bot-view .bot-view__main.is-side-open button.bot-view__open-side {
+  display: none;
+}
+
+/* Out of the margins of what is under it, into the corner. */
+.bot-view__main > .bot-view__bar {
+  margin: -14px 0 0 -16px;
+}
+
+.ai-chat__tabs > .bot-view__bar {
+  margin-inline-start: 4px;
+}
+
+.ai-chat__tabs-end {
+  margin-inline-end: 4px;
+}
+
+.project-conversation__header > .bot-view__open-side {
+  margin-inline: auto -4px;
 }
 
 .bot-view__none {
@@ -15253,7 +15362,7 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
 .tc-threads__slot > .workspace-leaf-content > .view-header,
 .bot-view__columns > .bot-view__shade,
 .bot-view__main:is(.is-bot, .has-threads):not(.is-side-open) > .bot-view__columns > .bot-view__side,
-.bot-view__main.is-bot:not(.is-wide.is-side-open) > .bot-view__columns > .taskchute-resize-handle {
+.bot-view__main:is(.is-bot, .has-threads):not(.is-wide.is-side-open) > .bot-view__columns > .taskchute-resize-handle {
   display: none;
 }
 
@@ -15316,9 +15425,8 @@ body:not(.is-mobile) .bot-view__tabs > button.bot-view__tab {
 
 .bot-view__main.is-bot .bot-view__side {
   flex: 0 0 min(var(--bot-side-width), calc(100% - 280px));
-  overflow-y: auto;
+  gap: 0;
   min-width: 0;
-  padding: 8px 0 14px;
   border-inline-start: 1px solid var(--background-modifier-border);
   background: var(--background-primary);
 }
@@ -15336,10 +15444,15 @@ body:not(.is-mobile) .bot-view__tabs > button.bot-view__tab {
   flex: none;
   align-items: center;
   gap: 8px;
-  height: 40px;
+  min-height: 40px;
   border-bottom: 1px solid var(--background-modifier-border);
   color: var(--text-muted);
   font-size: var(--font-ui-small);
+}
+
+.project-conversation__header > .bot-view__bar {
+  flex: none;
+  margin-inline-start: -4px;
 }
 
 .project-conversation__header > span {
@@ -15416,30 +15529,20 @@ body:not(.is-mobile) .bot-view__tabs > button.bot-view__tab {
 }
 
 .bot-view__main.has-threads .bot-view__side {
-  flex: 0 0 min(350px, 48%);
+  flex: 0 0 min(var(--bot-threads-width), calc(100% - 320px));
   min-width: 0;
   border-inline-start: 1px solid var(--background-modifier-border);
   background: var(--background-primary);
 }
 
-.bot-view__main.has-threads:not(.is-wide) > .bot-view__bar {
-  display: flex;
-  align-items: center;
-  padding: 8px 16px 0;
-}
-
-.bot-view__threads-toggle {
-  margin-inline-start: auto;
-}
-
-.bot-view__main.is-wide .bot-view__threads-toggle {
-  display: none;
-}
-
 .bot-view__main.has-threads .bot-view__close-side {
   position: absolute;
-  inset-block-start: 6px;
+  inset-block-start: 8px;
   inset-inline-end: 12px;
+}
+
+.is-mobile .bot-view__main.has-threads .bot-view__close-side {
+  inset-block-start: 0;
 }
 
 /* No room beside the chat: a drawer over it. */
@@ -15460,7 +15563,7 @@ body:not(.is-mobile) .bot-view__tabs > button.bot-view__tab {
   background: var(--background-modifier-cover);
 }
 
-.bot-view__main:not(:is(.is-bot, .has-threads):not(.is-wide)) .bot-view__close-side {
+.bot-view .bot-view__main:not(.is-bot, .has-threads) button.bot-view__close-side {
   display: none;
 }
 
@@ -15511,13 +15614,6 @@ body.is-mobile .bot-view__main .ai-chat__tab-row > button.bot-view__restart {
   min-width: 44px;
 }
 
-.ai-chat__tabs .bot-view__bar > button.ai-chat__icon-button,
-.ai-chat__tabs-end > button.ai-chat__icon-button {
-  gap: 4px;
-  width: auto;
-  padding-inline: 6px;
-}
-
 .bot-view__content {
   display: flex;
   flex: 1 1 auto;
@@ -15533,6 +15629,26 @@ body.is-mobile .bot-view__main .ai-chat__tab-row > button.bot-view__restart {
 
 .bot-view__main.is-bot .bot-view__side-top {
   padding-inline: 12px;
+}
+
+.bot-view__side-top > .bot-view__close-side {
+  align-self: center;
+}
+
+/* Under the tabs, which stay. */
+.bot-view__main.is-bot .bot-view__content {
+  flex-basis: 0;
+  overflow-y: auto;
+  min-height: 0;
+  padding-block: 20px 28px;
+}
+
+.bot-view__main.is-bot .bot-view__content.is-home.has-sections {
+  padding-block: 12px 14px;
+}
+
+.bot-view__main.is-bot .bot-view__content > * {
+  flex-shrink: 0;
 }
 
 .bot-view__main:not(.is-bot) .bot-view__content {
@@ -16631,7 +16747,7 @@ body:not(.is-mobile) .tc-bot-item-row:is(.is-needs_you, .is-in_progress) > .tc-b
   .bot-view__list {
     flex: 0 9999 auto;
     min-height: 27px;
-    max-height: 40%;
+    max-height: min(176px, 40%);
     overflow-y: auto;
     border-inline-end: none;
     border-bottom: 1px solid var(--background-modifier-border);
@@ -16650,6 +16766,10 @@ body:not(.is-mobile) .tc-bot-item-row:is(.is-needs_you, .is-in_progress) > .tc-b
     flex: 1 1 275px;
     min-height: 0;
     padding: 16px;
+  }
+
+  .bot-view__main > .bot-view__bar {
+    margin: -10px 0 0 -4px;
   }
 
   :is(.is-mobile, .is-phone, .is-tablet) .bot-view__main {
@@ -17294,12 +17414,12 @@ body:not(.is-mobile, .is-phone, .is-tablet) :is(.ai-chat__bottom:not(:only-child
   align-items: center;
   gap: 6px;
   min-height: 40px;
-  padding-inline: 6px 10px;
+  padding-inline: 6px 46px;
   border-bottom: 1px solid var(--background-modifier-border);
 }
 
-.bot-view__main:not(.is-wide) .tc-threads__bar {
-  padding-inline-end: 46px;
+.is-mobile .tc-threads__bar {
+  padding-inline-end: 60px;
 }
 
 .tc-threads__bar > button.tc-threads__back,

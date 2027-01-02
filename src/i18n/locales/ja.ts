@@ -1092,6 +1092,11 @@ export const ja = {
       openMemory: "記憶を開く",
       pin: "ピン留め",
       unpin: "ピン留めを外す",
+      hide: "一覧から外す",
+      unhide: "一覧に戻す",
+      hideTitle: "「{name}」を一覧から外しますか？",
+      hideAbout: "ノートとタスクはそのまま残ります。",
+      hideConfirm: "外す",
     },
     rulesMemory: {
       rulesTitle: "ルール",
@@ -2285,6 +2290,7 @@ export const ja = {
     archive: "アーカイブ",
     archived: "アーカイブ済み",
     archivedNotice: "「{name}」をアーカイブしました",
+    hiddenProjects: "一覧から外したプロジェクト {count}件",
     change: {
       new: "追加",
       applied: "この内容にしました",
