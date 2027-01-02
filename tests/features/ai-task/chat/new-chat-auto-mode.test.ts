@@ -4131,9 +4131,9 @@ describe.each(['sidebar', 'project', 'bot'])('a new %s chat before it connects',
     expect(peers[0].prompts).toEqual([expect.objectContaining({ mode: value })])
   })
 
-  test.each(['cursor', 'antigravity'] as const)('names no permission for %s, which tells it only once connected', async (host) => {
+  test.each(['cursor', 'antigravity'] as const)('shows that %s asks, which has no other permission', async (host) => {
     const { view } = await openNew(host)
-    expect(pickerLabels(view)).toContain('Permissions: Not connected')
+    expect(pickerLabels(view)).toContain('Manual (fixed)')
   })
 })
 
@@ -4290,7 +4290,7 @@ describe.each(['sidebar', 'project', 'bot'])('a message written in a new %s chat
   test.each([
     ['turns into another mode', { ignoreMode: true }, 'Manual', 'default'],
     ['is not offered', { noAuto: true }, 'Manual (fixed)', 'default'],
-    ['is not reported', { newWithoutMode: true }, 'Permissions: Not connected', undefined],
+    ['is not reported', { newWithoutMode: true }, 'Permissions: Unknown', undefined],
   ] as const)('stops once, not in the next chat, when Auto %s', async (_, config, label, mode) => {
     const { view, peers } = await openNew(config)
     await write(view, 'First')
@@ -4353,7 +4353,7 @@ describe.each(['sidebar', 'project', 'bot'])('a message written in a new %s chat
 
   test.each([
     ['auto', 'Auto', 'Auto'],
-    ['bypassPermissions', 'Bypass permissions', 'Permissions: Not connected'],
+    ['bypassPermissions', 'Bypass permissions', 'Permissions: Unknown'],
   ])('stops in %s once an agent says it that did not say any before', async (mode, label, nextLabel) => {
     const { view, peers } = await openNew({ newWithoutMode: true })
     const { peerConfig } = harnesses[harnesses.length - 1]
@@ -4361,7 +4361,7 @@ describe.each(['sidebar', 'project', 'bot'])('a message written in a new %s chat
     await settle(100)
     Object.assign(peerConfig, { newWithoutMode: false, ignoreMode: true, startsIn: mode })
     await again(view)
-    expect(pickerLabels(view)).toContain('Permissions: Not connected')
+    expect(pickerLabels(view)).toContain('Permissions: Unknown')
     await write(view, 'Second')
     await settle(100)
     expect(peers[1].prompts).toEqual([])

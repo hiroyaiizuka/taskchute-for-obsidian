@@ -13,6 +13,8 @@ import { Device, flush } from '@tests/features/ai-task/aiRunTurnsHarness'
 import { AcpAuthRequiredError, AcpExitError } from '@/features/ai-task/acp/AcpClient'
 import { AcpRequestError } from '@/features/ai-task/acp/AcpConnection'
 import { fakeConversation, FakeAcpClient, startingModeOf } from '@tests/features/ai-task/chat/fakeAcpClient'
+import { AgentSessionHistory } from '@/features/ai-task/sessions/AgentSessionHistory'
+import { SessionArchiveStore } from '@/features/ai-task/sessions/SessionArchiveStore'
 import { ChatThreadStore, type ChatThread } from '@/features/ai-task/chat/ChatThreadStore'
 import type { ChatItem } from '@/features/ai-task/chat/ChatTranscript'
 import { BotView } from '@/features/bot/ui/BotView'
@@ -1819,7 +1821,29 @@ test.each(['Continue the previous conversation', 'Start a new conversation'])('a
   await next.view.onClose()
 })
 
-async function throughManager(host: 'claude' | 'codex', instructions?: () => Promise<string>) {
+/** What the agent's own file ends in; only its agent can tell what was said. */
+interface PastPermission { mode?: string | Error; version: number; at?: number }
+
+function historyEndingIn(host: 'claude' | 'codex', record: PastPermission): AgentSessionHistory {
+  const file = { host, id: 'session-1', path: '/session-1.jsonl', mtimeMs: 1 }
+  const fs = {
+    homeDirectory: () => '/home/me', listEntries: async () => [], readRange: async () => '',
+    stat: async (path: string) => ({ size: record.version, mtimeMs: 1, isDirectory: !path.endsWith('.jsonl') }),
+  }
+  return new AgentSessionHistory(fs, new Map([[host, {
+    listFiles: async () => [{ ...file, size: record.version }],
+    lastMessageAt: async () => 1,
+    summarize: async () => ({ ...file, cwd: '/vault', title: 'start' }),
+    lastMode: async () => {
+      if (record.mode instanceof Error) throw record.mode
+      return { mode: record.mode, at: record.at ?? 1 }
+    },
+    conversationUpdates: async () => null,
+    resumeArgs: () => [],
+  }]]), new SessionArchiveStore({}))
+}
+
+async function throughManager(host: 'claude' | 'codex', instructions?: () => Promise<string>, record?: PastPermission) {
   const { view, mount, plugin, app, renameFileInVault } = await center(host)
   await view.onClose()
   const device = new Device()
@@ -1827,7 +1851,7 @@ async function throughManager(host: 'claude' | 'codex', instructions?: () => Pro
   device.app = plugin.app
   Object.assign(app, device.storage())
   Object.assign(app.vault.adapter, { getBasePath: () => '/vault' })
-  device.more = () => ({ chatThreads: new ChatThreadStore(device.storage()) })
+  device.more = () => ({ chatThreads: new ChatThreadStore(device.storage()), ...(record && { sessionHistory: historyEndingIn(host, record) }) })
   async function launch(setUp?: (client: FakeAcpClient, index: number) => void, checkSetup?: NonNullable<Parameters<typeof fakeConversation>[0]>['checkSetup']) {
     const win = device.openWindow()
     win.deps.chat!.createConversation = options => fakeConversation({
@@ -1852,7 +1876,7 @@ async function throughManager(host: 'claude' | 'codex', instructions?: () => Pro
 }
 
 test.each(['claude', 'codex'] as const)('%s project screen delivers through the manager, then reopens after reload', async host => {
-  const { launch } = await throughManager(host)
+  const { launch } = await throughManager(host, undefined, { mode: host === 'claude' ? 'auto' : 'agent', version: 1 })
   const first = await launch()
   first.write('start')
   await flush()
@@ -1884,6 +1908,227 @@ test.each(['claude', 'codex'] as const)('%s project screen delivers through the 
   expect(next.root.querySelector('.ai-chat__end .ai-chat__item')).toBeNull()
   await next.view.onClose()
   next.manager.dispose()
+})
+
+describe.each([
+  { host: 'claude', asks: 'default', wide: 'auto', all: 'bypassPermissions' },
+  { host: 'codex', asks: 'workspace-write', wide: 'agent', all: 'agent-full-access' },
+] as const)('a past project chat of $host', ({ host, asks, wide, all }) => {
+  const names = host === 'claude' ? { default: 'Manual', auto: 'Auto', bypassPermissions: 'Bypass permissions' }
+    : { 'workspace-write': 'Workspace access', agent: 'Auto review', 'agent-full-access': 'Full access' }
+  const nameOf = (mode: string) => names[mode as keyof typeof names] as string
+
+  async function past(mode: string | Error | undefined, setUp?: (client: FakeAcpClient) => void) {
+    const record: PastPermission = { mode, version: 1 }
+    const { device, launch } = await throughManager(host, undefined, record)
+    const first = await launch()
+    first.submit('start')
+    await flush()
+    first.agents[0].say('response')
+    first.agents[0].finish()
+    await flush()
+    await first.view.onClose()
+    first.manager.prepareForRendererReload()
+    const told: [unknown, string][] = []
+    const open = async () => {
+      const next = await launch(client => {
+        client.configOptions = [{ id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: wide,
+          options: Object.entries(names).map(([value, name]) => ({ value, name })) }]
+        const prompt = client.prompt.bind(client)
+        client.prompt = (...args) => {
+          const result = prompt(...args)
+          told.push([client.configOptions[0].currentValue, client.lastPrompt])
+          return result
+        }
+        setUp?.(client)
+      })
+      await flush()
+      expect(next.agents).toHaveLength(0)
+      return {
+        ...next, record, told, device,
+        trigger: () => next.root.querySelector<HTMLElement>('.ai-chat-mode__trigger')!,
+        waiting: () => Array.from(next.root.querySelectorAll('.ai-chat__end .ai-chat__queued-text'), el => el.textContent),
+        alert: () => next.root.querySelector('[role=alert]')?.textContent,
+        async say(text: string) {
+          next.submit(text)
+          await flush()
+        },
+        async reopen() {
+          await next.view.onClose()
+          next.manager.prepareForRendererReload()
+          return open()
+        },
+        async end() {
+          await next.view.onClose()
+          next.manager.dispose()
+        },
+      }
+    }
+    return open()
+  }
+
+  test.each([['asks', asks], ['all', all]])('shows the permission it was in and goes on in it: %s', async (_name, mode) => {
+    const { trigger, told, say, waiting, end } = await past(mode)
+    expect(trigger().textContent).toBe(nameOf(mode))
+    expect(trigger().matches('.is-danger')).toBe(mode === all)
+    await say('next')
+    expect(told).toEqual([[mode, 'next']])
+    expect(waiting()).toEqual([])
+    await end()
+  })
+
+  test.each(['refused', 'unchanged'])('hands nothing over when that permission cannot be taken over: %s', async how => {
+    const { trigger, told, say, waiting, alert, click, agents, end } = await past(asks, client => {
+      client.setConfigOption = async () => { if (how === 'refused') throw new AcpRequestError(-32602, 'Not allowed') }
+    })
+    await say('first')
+    expect(told).toEqual([])
+    expect(waiting()).toEqual(['first'])
+    expect(trigger().textContent).toBe(nameOf(wide))
+    expect(alert()).toContain(`permissions started as ${nameOf(wide)}, not ${nameOf(asks)}`)
+    click('Send now')
+    await flush()
+    expect(told).toEqual([[wide, 'first']])
+    agents[0].finish()
+    await flush()
+    await say('second')
+    expect(told).toEqual([[wide, 'first'], [wide, 'second']])
+    await end()
+  })
+
+  test.each(['not written down', 'not readable'])('says and asks for its narrow permission when the last one is %s', async why => {
+    const { trigger, root, told, say, waiting, end } = await past(why === 'not readable' ? new Error('EACCES') : undefined)
+    expect(trigger().textContent).toBe(nameOf(asks))
+    expect(root.textContent).not.toContain('Not connected')
+    await say('first')
+    expect(told).toEqual([[asks, 'first']])
+    expect(waiting()).toEqual([])
+    expect(trigger().textContent).toBe(nameOf(asks))
+    await end()
+  })
+
+  test.each(['refused', 'unchanged'])('hands nothing over when the last one is not known and the narrow one is %s', async how => {
+    const { trigger, told, say, waiting, alert, end } = await past(undefined, client => {
+      client.setConfigOption = async () => { if (how === 'refused') throw new AcpRequestError(-32602, 'Not allowed') }
+    })
+    await say('first')
+    expect(told).toEqual([])
+    expect(waiting()).toEqual(['first'])
+    expect(trigger().textContent).toBe(nameOf(wide))
+    expect(alert()).toContain(`permissions started as ${nameOf(wide)}, not ${nameOf(asks)}`)
+    await end()
+  })
+
+  test('a permission changed in another window is not passed by', async () => {
+    const { record, trigger, told, say, waiting, end } = await past(asks)
+    Object.assign(record, { mode: wide, version: 2 })
+    expect(trigger().textContent).toBe(nameOf(asks))
+    await say('first')
+    expect(told).toEqual([])
+    expect(waiting()).toEqual(['first'])
+    expect(trigger().textContent).toBe(nameOf(wide))
+    await end()
+  })
+
+  const choose = async (trigger: HTMLElement, mode: string) => {
+    trigger.click()
+    Array.from(document.querySelectorAll<HTMLButtonElement>('.ai-chat-mode__row')).find(row => row.querySelector('span > span')?.textContent === nameOf(mode))!.click()
+    await flush()
+  }
+
+  test.each([[asks, wide], [wide, asks]])('a permission chosen before connecting starts nothing and is what the row goes out in: %s to %s', async (was, chosen) => {
+    const { trigger, told, say, waiting, agents, end } = await past(was)
+    await choose(trigger(), chosen)
+    expect(trigger().textContent).toBe(nameOf(chosen))
+    expect(agents).toHaveLength(0)
+    await say('next')
+    expect(told).toEqual([[chosen, 'next']])
+    expect(waiting()).toEqual([])
+    await end()
+  })
+
+  test.each(['connected', 'not connected'])('the permission chosen last is the one it goes on in once it is opened again: %s', async when => {
+    const first = await past(wide)
+    if (when === 'connected') {
+      first.trigger().click()
+      document.querySelector<HTMLButtonElement>('.ai-chat-mode__actions .mod-cta')!.click()
+      await flush()
+      expect(first.agents).toHaveLength(1)
+      expect(first.trigger().textContent).toBe(nameOf(wide))
+    }
+    await choose(first.trigger(), asks)
+    const { trigger, told, say, waiting, end } = await first.reopen()
+    expect(trigger().textContent).toBe(nameOf(asks))
+    await say('two')
+    expect(told).toEqual([[asks, 'two']])
+    expect(waiting()).toEqual([])
+    await end()
+  })
+
+  test('a row that waits since its chat started in a wider permission than chosen is not handed over once it is opened again', async () => {
+    const first = await past(wide, client => { client.setConfigOption = async () => { throw new AcpRequestError(-32602, 'Not allowed') } })
+    await choose(first.trigger(), asks)
+    await first.say('one')
+    expect(first.waiting()).toEqual(['one'])
+    const { trigger, told, waiting, alert, click, end } = await first.reopen()
+    expect(trigger().textContent).toBe(nameOf(asks))
+    click('Send now')
+    await flush()
+    expect(told).toEqual([])
+    expect(waiting()).toEqual(['one'])
+    expect(trigger().textContent).toBe(nameOf(wide))
+    expect(alert()).toContain(`permissions started as ${nameOf(wide)}, not ${nameOf(asks)}`)
+    await end()
+  })
+
+  test('full access is chosen before connecting only once it was confirmed', async () => {
+    const { trigger, told, say, agents, end } = await past(asks)
+    await choose(trigger(), all)
+    expect(trigger().textContent).toBe(nameOf(asks))
+    document.querySelector<HTMLButtonElement>('.ai-chat-mode__actions .mod-warning')!.click()
+    await flush()
+    expect(trigger().textContent).toBe(nameOf(all))
+    expect(trigger().matches('.is-danger')).toBe(true)
+    expect(agents).toHaveLength(0)
+    await say('next')
+    expect(told).toEqual([[all, 'next']])
+    await end()
+  })
+
+  test('a new one starts in the permission chosen for it', async () => {
+    const { launch } = await throughManager(host)
+    const { root, submit, agents, view, manager } = await launch(client => {
+      client.configOptions = [{ id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: wide,
+        options: Object.entries(names).map(([value, name]) => ({ value, name })) }]
+    })
+    const trigger = () => root.querySelector<HTMLElement>('.ai-chat-mode__trigger')!
+    await choose(trigger(), asks)
+    expect(trigger().textContent).toBe(nameOf(asks))
+    expect(agents).toHaveLength(0)
+    submit('start')
+    await flush()
+    expect(agents[0].lastPrompt).toBe('start')
+    expect(agents[0].configOptions[0].currentValue).toBe(asks)
+    expect(trigger().textContent).toBe(nameOf(asks))
+    await view.onClose()
+    manager.dispose()
+  })
+
+  test.each([true, false])('connecting sends nothing and does not widen it (possible=%s)', async possible => {
+    const { trigger, told, say, waiting, agents, end } = await past(asks, client => {
+      if (!possible) client.setConfigOption = async () => { throw new AcpRequestError(-32602, 'Not allowed') }
+    })
+    trigger().click()
+    document.querySelector<HTMLButtonElement>('.ai-chat-mode__actions .mod-cta')!.click()
+    await flush()
+    expect(agents).toHaveLength(1)
+    expect(told).toEqual([])
+    expect(trigger().textContent).toBe(nameOf(possible ? asks : wide))
+    await say('first')
+    expect(told).toEqual(possible ? [[asks, 'first']] : [])
+    expect(waiting()).toEqual(possible ? [] : ['first'])
+    await end()
+  })
 })
 
 test.each(['stop', 'close', 'disable', 'reload'] as const)('real manager and project screen keep one local copy after %s', async how => {

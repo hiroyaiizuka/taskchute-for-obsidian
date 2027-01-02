@@ -11,6 +11,14 @@ export const READY: AcpSetupItem[] = [
   { id: 'signIn', state: { kind: 'ok' } },
 ]
 
+/** The permissions Claude Code and Codex offer. */
+const OFFERED = [['default', 'auto', 'acceptEdits', 'plan', 'bypassPermissions'], ['read-only', 'workspace-write', 'agent', 'agent-full-access']]
+
+/** What an agent answers as it opens a past chat again that goes on in Auto. */
+export const IN_AUTO = {
+  configOptions: [{ id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'auto', options: [{ value: 'auto', name: 'Auto' }] }],
+}
+
 /** An agent that answers when the test says so. */
 export class FakeAcpClient {
   readonly prompts: ContentBlock[][] = []
@@ -59,10 +67,11 @@ export class FakeAcpClient {
     return 'session-1'
   }
 
-  private sayMode(): void {
+  /** For a chat it opens again it offers the others, too. */
+  sayMode(isPast = false): void {
     const { startingMode: mode } = this
     if (mode && !this.configOptions.some(({ category }) => category === 'mode')) {
-      this.configOptions = [...this.configOptions, { id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: mode, options: [{ value: mode, name: mode }] }]
+      this.configOptions = [...this.configOptions, { id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: mode, options: [...new Set([mode, ...(isPast && OFFERED.find((all) => all.includes(mode)) || [])])].map((value) => ({ value, name: value })) }]
     }
     this.events.onConfig?.(this.configOptions)
   }
@@ -70,7 +79,7 @@ export class FakeAcpClient {
   async resumeSession(id: string): Promise<{ replayed: boolean }> {
     if (this.failSession) throw this.failSession
     this.sessions.push(id)
-    this.sayMode()
+    this.sayMode(true)
     if (this.replayed) this.history.forEach((update) => this.events.onUpdate(update))
     return { replayed: this.replayed }
   }

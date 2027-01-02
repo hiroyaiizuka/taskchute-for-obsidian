@@ -52,10 +52,10 @@ async function opened(option = claude) {
   return { chat, client, set }
 }
 
-test('a disconnected history shows no inferred mode and reply-only has no control', () => {
+test('a disconnected history says its permission is looked up and reply-only has no control', () => {
   const past = localChat('codex', undefined, 'past')
-  picker.update(past, { kind: 'disconnected' })
-  expect(root.textContent).toBe('Permissions: Not connected')
+  picker.update(past, modeState(past, { kind: 'disconnected', connect: jest.fn() }))
+  expect(root.textContent).toBe('Permissions: Checking…')
   picker.update(fakeConversation({ isReplyOnly: true }).chat, { kind: 'hidden' })
   expect(root.querySelector('button')).toBeNull()
 })
@@ -336,26 +336,27 @@ test('the queued slash confirmation cannot open on a different chat', async () =
   expect(second.set).not.toHaveBeenCalled()
 })
 
-test.each([['claude', 'Auto'], ['codex', 'Auto review']] as const)('a new %s chat names its permission and still connects only when asked', (host, name) => {
+test.each([['claude', 'Auto'], ['codex', 'Auto review']] as const)('a new %s chat names its permission, offers others and still connects only when asked', (host, name) => {
   const chat = localChat(host)
   const connect = jest.fn()
   picker.update(chat, modeState(chat, { kind: 'disconnected', connect }))
   expect(trigger().textContent).toBe(name)
   trigger().click()
   expect(dialog().textContent).toContain('No message will be sent.')
-  expect(rows()).toHaveLength(0)
+  expect(rows()).toHaveLength(3)
+  expect(rows().filter(row => row.getAttribute('aria-pressed') === 'true')).toHaveLength(1)
   expect(connect).not.toHaveBeenCalled()
   action('Connect to check').click()
   expect(connect).toHaveBeenCalledTimes(1)
 })
 
-test.each(['claude', 'codex'] as const)('a past %s chat, a failed one and an AI that is off name no permission', host => {
+test.each(['claude', 'codex'] as const)('a past %s chat before its record is read, a failed one and an AI that is off name no permission', host => {
   const connect = jest.fn()
   const label = (...args: Parameters<typeof modeState>) => {
     picker.update(args[0], modeState(...args))
     return trigger().textContent
   }
-  expect(label(localChat(host, undefined, 'past'), { kind: 'disconnected', connect })).toBe('Permissions: Not connected')
+  expect(label(localChat(host, undefined, 'past'), { kind: 'disconnected', connect })).toBe('Permissions: Checking…')
   expect(label(localChat(host), { kind: 'failed', connect })).toBe('Permissions: Connection failed')
   expect(label(localChat(host), { kind: 'disconnected', reason: 'aiOff' })).toBe('Permissions: Not connected')
 })

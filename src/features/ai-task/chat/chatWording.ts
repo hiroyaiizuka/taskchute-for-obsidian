@@ -1,8 +1,10 @@
 import type { PermissionOption } from '@agentclientprotocol/sdk'
 import { getCurrentLocale, t } from '@/i18n'
+import { getAcpAgent } from '../acp/acpAgents'
 import { getAiAgent } from '../agents'
 import type { AiTaskHost } from '../types'
 import type { ChatNotice } from './ChatConversation'
+import type { ChatChoice } from './chatLaunchSettings'
 
 /** An agent as the one spoken to: "Claude", not "Claude Code". */
 export function chatAgentName(host: AiTaskHost): string {
@@ -31,14 +33,46 @@ export function chatNoticeText(host: AiTaskHost, notice: ChatNotice): string {
   return t(`aiChat.notice.${notice}`, notice, { agent })
 }
 
+/** What the agents call their permissions, which they only tell once connected. */
+const MODE_NAMES: Readonly<Partial<Record<AiTaskHost, Readonly<Record<string, string>>>>> = {
+  claude: { default: 'Manual', auto: 'Auto', acceptEdits: 'Accept edits', plan: 'Plan', bypassPermissions: 'Bypass permissions' },
+  codex: { 'read-only': 'Read-only', 'workspace-write': 'Workspace access', agent: 'Auto review', 'agent-full-access': 'Full access' },
+}
+
+/** A permission by its agent's own name for it; undefined when that is none TaskChute knows. */
+export function modeNamed(host: AiTaskHost, value: string | undefined): ChatChoice | undefined {
+  const names = MODE_NAMES[host]
+  const name = names && value && Object.hasOwn(names, value) ? names[value] : undefined
+  return value && name ? { value, name: agentText(name) } : undefined
+}
+
+/** What a chat can be put in before its agent tells its own choices, `current` among them. Full access is the last one. */
+export function modesToStartIn(host: AiTaskHost, current: ChatChoice): ChatChoice[] {
+  const { modes } = getAcpAgent(host)
+  if (!modes) return []
+  const choices = [modes.manual, modes.auto, modes['skip-permissions']].flatMap((value) => modeNamed(host, value) ?? [])
+  if (current.value && !choices.some(({ value }) => value === current.value)) choices.splice(-1, 0, current)
+  return choices
+}
+
+/** The permission a past chat goes on in when its record does not say one. What a Bot does is set up beforehand; anything else asks. */
+export function modeWithoutRecord(host: AiTaskHost, isOfBot: boolean): ChatChoice {
+  const { modes } = getAcpAgent(host)
+  return modeNamed(host, modes?.[isOfBot ? 'auto' : 'manual']) ??
+    // One that has no other.
+    { value: 'manual', name: t('aiChat.permissions.fixed', '{name} (fixed)', { name: agentText('Manual') }) }
+}
+
 /**
  * Why a message waits that was written while `shown` was on screen, empty when the permission was not known there.
- * Without `actual` the agent did not say which one it is in.
+ * Without `actual` the agent did not say which one it is in. `isRefused`: the person asked for `shown` and the agent did not do it.
  */
-export function heldForPermission(shown: string, actual?: string): string {
+export function heldForPermission(shown: string, actual?: string, isRefused = false): string {
   const isJa = getCurrentLocale() === 'ja'
   let why = isJa ? `権限が「${shown}」になったか確かめられないため` : `it could not be confirmed that permissions are ${shown}`
-  if (actual) {
+  if (actual && isRefused) {
+    why = isJa ? `権限を「${shown}」に変えられず「${actual}」のままのため` : `permissions are still ${actual}, not ${shown}`
+  } else if (actual) {
     why = isJa
       ? `権限が${shown && `「${shown}」ではなく`}「${actual}」で始まったため`
       : `permissions started as ${actual}${shown && `, not ${shown}`}`
