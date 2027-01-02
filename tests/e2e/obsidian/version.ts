@@ -18,7 +18,3 @@ export async function obsidianAppVersion(page: Page): Promise<[number, number]> 
 /** Bases has the kanban view from Obsidian 1.14. */
 export const hasBasesKanban = ([major, minor]: [number, number]): boolean =>
   major > 1 || (major === 1 && minor >= 14)
-
-/** From Obsidian 1.16 a folder of the settings is chosen from a list; before, it is typed. */
-export const choosesFolders = ([major, minor]: [number, number]): boolean =>
-  major > 1 || (major === 1 && minor >= 16)

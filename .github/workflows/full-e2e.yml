@@ -6,11 +6,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: verify-320-r1162
+  group: verify-320-p1162
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: 29c0f494eacd56c2f14a3a9516aaf8619e6fad44
+  PRODUCT_SHA: 8cacaef8e48849d615afe39a4ae638d84bc51bf7
 jobs:
   full:
     name: probe-${{ matrix.name }}
@@ -23,7 +23,6 @@ jobs:
           - { name: windows-1162, os: windows-2025, side: after, ver: '' }
           - { name: linux-1162, os: ubuntu-24.04, side: after, ver: 1.16.2 }
           - { name: linux-1137, os: ubuntu-24.04, side: after, ver: 1.13.7 }
-          - { name: linux-1151, os: ubuntu-24.04, side: after, ver: 1.15.1 }
     env:
       SIDE: ${{ matrix.side }}
       PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ github.workspace }}/proof/results.json
@@ -78,7 +77,7 @@ jobs:
           code=0
           [[ -z "$VER" ]] || export TASKCHUTE_E2E_OBSIDIAN_VERSION="$VER"
           show=(env); [[ "$RUNNER_OS" != Linux ]] || show=(xvfb-run -a -s "-screen 0 1800x1100x24")
-          "${show[@]}" npm run test:e2e -- specs/bots/talk-with-a-bot.spec.ts:247 specs/settings/turn-on-goals.spec.ts --repeat-each=60 --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
+          "${show[@]}" npm run test:e2e -- specs/app/reload-while-saving.spec.ts --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
           find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
             d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
           done || true
