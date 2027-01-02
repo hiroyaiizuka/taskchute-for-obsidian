@@ -300,10 +300,10 @@ const MIN_CHAT_WIDTH = 320
 /** Agents send many small pieces: the screen follows them at this pace. */
 const DRAW_EVERY_MS = 60
 
-/** Differs whenever the composer has another permission to show. None to hurry for while it is not connected. */
+/** Differs whenever the composer has another permission to show. Before it is connected only what the person chose hurries. */
 function shownPermission({ phase, permissionChange, modeNow, nextMode }: ChatConversation): string | undefined {
   const isConnected = phase.kind === 'idle' || phase.kind === 'working'
-  if (!isConnected && phase.kind !== 'signIn' && !permissionChange) return undefined
+  if (!isConnected && phase.kind !== 'signIn' && !permissionChange && !nextMode?.isPicked) return undefined
   return JSON.stringify([isConnected || phase, permissionChange, modeNow, nextMode])
 }
 const LIVE = new Set<AiRunRecord['status']>(['starting', 'running', 'stopping'])
@@ -4085,7 +4085,12 @@ export class ChatView extends ItemView {
       // A live pick can finish before the next scheduled draw.
       if (tab.blank) this.rememberChoice(tab, conversation)
       const now = shownPermission(conversation)
-      if (permission !== now) {
+      if (conversation.isTellingRefusal && this.conversation === conversation && this.contentEl.hasClass('is-chat') && this.contentEl.isShown()) {
+        // That it was refused is on screen, with the permission it stayed in, before anything can be sent.
+        permission = now
+        this.draw()
+        conversation.sawRefusal()
+      } else if (permission !== now) {
         permission = now
         // Nothing may be sent under the name of another one while the draw waits for its time.
         if (now && this.conversation === conversation) this.screen?.composer.setOptions(this.composerOptions(conversation))
@@ -4474,7 +4479,7 @@ export class ChatView extends ItemView {
       const live = this.liveRun(host, sessionId, cwd)
       const launch = !live && shareLaunch(manager, tab, host, sessionId, cwd, async () => {
         await this.learnMode(previous)
-        const started = await manager.resumeAgentSession({ host, sessionId, cwd, name, mode: taskPath ? undefined : previous.nextMode })
+        const started = await manager.resumeAgentSession({ host, sessionId, cwd, name, ...(taskPath ? { before: previous.nextMode } : { mode: previous.nextMode }) })
         // A sender may be the only pane left when the shared connection resolves.
         rememberTask(started, manager.getConversation(started.id))
         return started

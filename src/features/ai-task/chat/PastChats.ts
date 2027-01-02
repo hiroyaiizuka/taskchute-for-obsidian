@@ -9,7 +9,7 @@ import type { AgentSessionSummary, LastMode } from '../sessions/AgentSessionType
 import { GAP } from '../sessions/conversationRecords'
 import type { ChatConversation, ChatConversationDeps } from './ChatConversation'
 import type { ChosenModes } from './ChosenModes'
-import type { NextMode } from './chatLaunchSettings'
+import type { ChatChoice, NextMode } from './chatLaunchSettings'
 import { modeNamed, modeWithoutRecord } from './chatWording'
 import { threadKey } from './ChatThreadStore'
 import { pastItems, type ChatItem } from './ChatTranscript'
@@ -55,21 +55,20 @@ export class PastChats {
     return { ...this.itemsOf(session, record), mode: this.nextMode(session, record.version, record.last ?? (record.isThere ? undefined : {})) }
   }
 
-  /** The permission alone, for a chat that is on screen without its record. One that has none has no `path`. */
-  async modeOf(session: Pick<PastSession, 'host' | 'id'> | PastSession): Promise<NextMode> {
-    if (!('path' in session)) return this.nextMode(session, '', undefined)
+  /** The permission alone, for a chat that is on screen without its record. One that has none has no `path`. `unless`: where nothing is known there. */
+  async modeOf(session: Pick<PastSession, 'host' | 'id'> | PastSession, unless?: ChatChoice): Promise<NextMode> {
+    if (!('path' in session)) return this.nextMode(session, '', undefined, unless)
     const history = this.history()
     const version = await history?.recordVersion(session).catch(() => null)
-    return this.nextMode(session, version ?? '', version ? await history?.modeOf(session).catch(() => ({})) : {})
+    return this.nextMode(session, version ?? '', version ? await history?.modeOf(session).catch(() => ({})) : {}, unless)
   }
 
   modeWithoutRecord(session: Pick<PastSession, 'host' | 'id'>): NextMode {
     return modeWithoutRecord(session.host, this.isOfBot(session))
   }
 
-  private nextMode(session: Pick<PastSession, 'host' | 'id'> | PastSession, version: string, last: LastMode | undefined): NextMode {
+  private nextMode(session: Pick<PastSession, 'host' | 'id'> | PastSession, version: string, last: LastMode | undefined, first: ChatChoice = this.modeWithoutRecord(session)): NextMode {
     const { host, id } = session
-    const first = this.modeWithoutRecord(session)
     const modeAfter = (said: LastMode | undefined) =>
       modeNamed(host, this.chosen ? this.chosen.modeAfter(host, id, said, first.value) : said?.mode)
     const mode = modeAfter(last) ?? first

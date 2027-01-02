@@ -116,14 +116,18 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     return { chatId, subjectId, host, role: 'coordinator', path: project, sessionId: thread?.sessionId ?? null,
       history: historyOf(source?.items ?? past) }
   }
-  async function pastOf(session: string | undefined, ai = host): Promise<Partial<PastRecord>> {
+  async function sessionOf(session: string | undefined, ai = host) {
     const source = manager?.getSessionHistory()
-    if (!source || !session) return {}
+    if (!source || !session) return undefined
     const { folder, history } = source
+    await history.refresh()
+    const { items } = await history.page({ folder, only: new Set([threadKey(ai, session)]), limit: 1, archived: false })
+    return items[0]?.host === ai && items[0].id === session ? items[0] : undefined
+  }
+  async function pastOf(session: string | undefined, ai = host): Promise<Partial<PastRecord>> {
     try {
-      await history.refresh()
-      const { items } = await history.page({ folder, only: new Set([threadKey(ai, session)]), limit: 1, archived: false })
-      return (items[0]?.host === ai && items[0].id === session && await manager?.readPastChat(items[0])) || {}
+      const item = await sessionOf(session, ai)
+      return (item && await manager?.readPastChat(item)) || {}
     } catch { return {} }
   }
   let mode: NextMode | undefined
@@ -188,8 +192,9 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     const isUnknown = () => back.phase.kind === 'ended' && !back.nextMode && typeof back.goOnIn === 'function'
     const { sessionId } = back
     if (!sessionId || !manager?.nextModeOf || !isUnknown()) return
-    learn(pastOf(sessionId).then(async found => {
-      const known = found.mode ?? await manager.nextModeOf?.({ host, id: sessionId })
+    // Not with the whole record, which can take long: what is sent waits for this.
+    learn(sessionOf(sessionId).catch(() => undefined).then(async item => {
+      const known = await manager.nextModeOf?.(item ?? { host, id: sessionId })
       if (known && isUnknown()) back.goOnIn(known)
     }))
   }
@@ -865,15 +870,14 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     if (latest.status === 'elsewhere') { images.clear(); notes.clear() }
     show(latest, unsaved)
     if (switched && !active?.items.length && saved.sessionId && resolve(chatId)) {
-      learn(pastOf(saved.sessionId).then(found => {
+      void pastOf(saved.sessionId).then(found => {
         if (link?.id !== chatId) return
         past = found.items ?? []
         mode = found.mode
-        if (mode && !chat) local.goOnIn(mode)
         draw()
-        learnMode()
-      }))
-    } else if (switched) learnMode()
+      })
+    }
+    if (switched) learnMode()
     if (switched || active !== chat) {
       off?.()
       chat = active
