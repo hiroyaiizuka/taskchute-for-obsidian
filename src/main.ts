@@ -22,6 +22,7 @@ import {
   retirePreviousReleaseAiTaskRuntime,
 } from "./features/ai-task/registerProcessCleanup"
 import { finishObsidianConfigSaves, waitUntilStarted } from "./features/ai-task/finishObsidianConfigSaves"
+import { probeBeforeSaves } from "./features/ai-task/reloadProbe864"
 import { createAiTaskAmbientScheduler } from "./features/ai-task/AiTaskAmbientRuntime"
 import type { AiTaskAmbientScheduler } from "./features/ai-task/services/AiTaskAmbientScheduler"
 import {
@@ -149,6 +150,8 @@ export default class TaskChutePlusPlugin extends Plugin {
     const root = window as { __taskchutePlusLatestStartV1__?: TaskChutePlusPlugin }
     await waitUntilStarted(this.app, wait.signal)
     if (wait.signal.aborted) return
+    const probe = await probeBeforeSaves(this.app)
+    if (wait.signal.aborted) return
     const ready = await finishObsidianConfigSaves(this.app, this.manifest.id, wait)
     // Switched off during the wait: leave the old runtime to its own timer. Loaded again: to that start.
     if (this.aiTaskLifecycleGeneration !== generation || root.__taskchutePlusLatestStartV1__ !== this) return
@@ -166,8 +169,9 @@ export default class TaskChutePlusPlugin extends Plugin {
       return
     }
     this.reloadDeferred = false
-    if (retry && !previousReleaseAiTaskRuntimeRemains(this.app)) reloadRendererOnce(this.app)
+    if ((retry || probe.letGo) && !previousReleaseAiTaskRuntimeRemains(this.app)) reloadRendererOnce(this.app)
     retirePreviousReleaseAiTaskRuntime(this.app)
+    probe.report()
   }
 
   /**
