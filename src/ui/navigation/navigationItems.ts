@@ -1,6 +1,5 @@
 import { VIEW_EMOJI } from '@/ui/viewIcons'
 import { isGoalFeatureEnabled } from '@/features/goal/GoalConfig'
-import { isIssueFeatureEnabled } from '@/features/issue/IssueConfig'
 import type { TaskChuteSettings } from '@/types'
 import type { ScopedKey } from '@/i18n'
 import type { NavigationSection } from './NavigationSectionController'
@@ -20,7 +19,7 @@ type Label = (key: ScopedKey<'taskChuteView'>, fallback: string) => string
  * other screens' ☰. The Bots and the tree are reached from the top right (screenButtons).
  */
 export function navigationItems(
-  settings: Pick<TaskChuteSettings, 'goalFeatureEnabled' | 'issueFeatureEnabled' | 'recipeFeatureEnabled'>,
+  settings: Pick<TaskChuteSettings, 'goalFeatureEnabled' | 'recipeFeatureEnabled'>,
   label: Label,
 ): NavigationItem[] {
   return [
@@ -31,9 +30,6 @@ export function navigationItems(
     // LEV-426: Goals, then Projects, then Recipes.
     ...(isGoalFeatureEnabled(settings)
       ? [{ key: 'goals' as const, label: label('navigation.goals', 'Goals'), icon: VIEW_EMOJI.goals }]
-      : []),
-    ...(isIssueFeatureEnabled(settings)
-      ? [{ key: 'issues' as const, label: label('navigation.issues', 'Issues'), icon: VIEW_EMOJI.issues }]
       : []),
     { key: 'projects', label: label('navigation.projects', 'Projects'), icon: VIEW_EMOJI.projects },
     ...(settings.recipeFeatureEnabled === true

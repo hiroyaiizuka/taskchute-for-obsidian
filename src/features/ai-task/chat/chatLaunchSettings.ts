@@ -47,6 +47,16 @@ export interface ChatChoice {
   description?: string | null
 }
 
+/** The permission a past chat goes on in. */
+export interface NextMode extends ChatChoice {
+  /** Looks at its record again before the message goes: another window can have changed it since. */
+  recheck?(): Promise<ChatChoice | undefined>
+  /** Asked for while the chat ran, and refused: it is still in a wider one. */
+  isRefused?: true
+  /** The person chose it while nothing was connected, for this chat alone. */
+  isPicked?: true
+}
+
 /** The choices of a setting, without the headings some agents group them under. */
 export function choicesOf(option: SessionConfigOption): ChatChoice[] {
   if (option.type !== 'select') return []

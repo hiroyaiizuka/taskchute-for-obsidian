@@ -59,6 +59,14 @@ export interface AgentSessionSummary {
   lastText?: string
 }
 
+/** What a session's file says of the permission of its last message. */
+export interface LastMode {
+  /** By the agent's own name for it; not there when the file does not say it for certain. */
+  mode?: string
+  /** When that message was sent. */
+  at?: number
+}
+
 /** How one agent's sessions are found, read, and resumed. */
 export interface AgentSessionSource {
   listFiles(fs: SessionFileSystem): Promise<AgentSessionFile[]>
@@ -88,6 +96,11 @@ export interface AgentSessionSource {
    * file cannot be read, or does not say where the conversation is.
    */
   conversationUpdates?(fs: SessionFileSystem, file: AgentSessionFile, cwd: string): Promise<SessionUpdate[] | null>
+  /**
+   * The permission the session was last talked in; undefined when its file
+   * has no message of the person.
+   */
+  lastMode?(fs: SessionFileSystem, file: AgentSessionFile): Promise<LastMode | undefined>
   /** A file beside the session's own that changes what the agent says of the session. */
   besidePath?(path: string): string
   /** The CLI arguments that resume the session in a terminal. */
