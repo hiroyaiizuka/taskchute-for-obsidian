@@ -24,6 +24,8 @@ export function folderKindLabel(kind: FolderKind): string {
       return t('paths.projectFolder', 'Project folder')
     case 'goal':
       return t('settings.goals.folderName', 'Goal files location')
+    case 'issue':
+      return t('paths.issueFolder', 'Issue folder')
   }
 }
 

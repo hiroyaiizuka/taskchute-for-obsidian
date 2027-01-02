@@ -304,7 +304,7 @@ test("the chat and what waits are side by side, and where it is narrow the rest 
   await expect.poll(() => inside(chat(page), pickers.locator("button"))).toBe(true)
 
   // The column is closed for the chat, and says that something waits.
-  await side.getByRole("button", { name: "Close the right column" }).click()
+  await chat(page).getByRole("button", { name: "Close the right column" }).click()
   await expect(side).toBeHidden()
   const open = chat(page).getByRole("button", { name: "Open the right column" })
   await expect(open).toHaveText("1")
@@ -327,7 +327,7 @@ test("the chat and what waits are side by side, and where it is narrow the rest 
   await expect.poll(() => inside(chat(page), pickers.locator("button"))).toBe(true)
   await open.click()
   await expect.poll(() => inside(side, botView(page).locator(".tc-bot-item-card button"))).toBe(true)
-  await side.getByRole("button", { name: "Close the right column" }).click()
+  await side.getByRole("button", { name: "Close", exact: true }).click()
   await expect(side).toBeHidden()
   await expect(chat(page).locator("textarea")).toBeVisible()
 })
@@ -425,7 +425,7 @@ test("no agent starts before the user wants to talk, and the chats on the right 
   })
   const right = page.locator(".mod-right-split .ai-chat")
   const middle = botView(page).locator(".ai-chat")
-  await right.getByRole("button", { name: "Show the list" }).click()
+  await right.getByRole("button", { name: "Back to the list" }).click()
   await right.locator(".ai-chat__list-nav").getByRole("button", { name: "New chat" }).click()
   await right.locator("textarea").fill("Not sent yet")
 
@@ -471,7 +471,7 @@ test("what is half written to a Bot is still there after a new chat on the right
     await workspace.revealLeaf(leaf)
   })
   const right = page.locator(".mod-right-split .ai-chat")
-  await right.getByRole("button", { name: "Show the list" }).click()
+  await right.getByRole("button", { name: "Back to the list" }).click()
   await right.locator(".ai-chat__list-nav").getByRole("button", { name: "New chat" }).click()
   await expect(right.locator("textarea")).toHaveValue("")
 

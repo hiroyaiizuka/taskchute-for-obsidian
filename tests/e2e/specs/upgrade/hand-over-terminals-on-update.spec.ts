@@ -7,7 +7,7 @@ import path from "node:path"
 import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, createLinkedPair, enableAiTasks, openTaskChute, writeFakeClaude, skipOnWindows } from "../../helpers/aiTask"
-import { installAndReload, releasedMainJs } from "../../helpers/pluginUpdate"
+import { cacheRoot } from "../../obsidian/paths"
 
 // LEV-391: updating from a release whose broker cannot prove itself.
 //
@@ -53,6 +53,19 @@ declare global {
   }
 }
 
+/** The main.js users of OLD_RELEASE have installed, downloaded once and cached. */
+async function releasedMainJs(version: string): Promise<string> {
+  const file = path.join(cacheRoot(), "releases", version, "main.js")
+  if (fs.existsSync(file)) return file
+  const url = `https://github.com/hiroyaiizuka/taskchute-for-obsidian/releases/download/${version}/main.js`
+  const response = await fetch(url)
+  if (!response.ok) throw new Error(`Could not download ${url}: ${response.status}`)
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  fs.writeFileSync(`${file}.part`, Buffer.from(await response.arrayBuffer()))
+  fs.renameSync(`${file}.part`, file)
+  return file
+}
+
 /** AI tasks, in terminals where the release still has them. */
 async function enableTerminals(page: Page, claudePath: string): Promise<void> {
   await page.evaluate((id) => {
@@ -60,6 +73,20 @@ async function enableTerminals(page: Page, claudePath: string): Promise<void> {
     plugin.settings.aiTaskRunMode = "terminal"
   }, PLUGIN_ID)
   await enableAiTasks(page, claudePath)
+}
+
+/** Replace the installed main.js and load the plugin again, as an update does. */
+async function installAndReload(page: Page, vaultDir: string, mainJs: string): Promise<void> {
+  fs.copyFileSync(mainJs, path.join(vaultDir, ".obsidian", "plugins", PLUGIN_ID, "main.js"))
+  await page.evaluate(async (id) => {
+    const plugins = window.app.plugins as unknown as {
+      disablePlugin(id: string): Promise<void>
+      enablePlugin(id: string): Promise<void>
+    }
+    await plugins.disablePlugin(id)
+    await plugins.enablePlugin(id)
+  }, PLUGIN_ID)
+  await page.waitForFunction((id) => Boolean(window.app.plugins.plugins[id]), PLUGIN_ID)
 }
 
 function descriptorPath(vault: string): string {

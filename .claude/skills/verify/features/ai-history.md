@@ -14,7 +14,7 @@ A person finds every chat with an AI in one list, those going on and the past on
 
 - Everywhere: on a computer, with Pro active and `Enable AI tasks` on in the settings.
 - Run the command `Open AI chats`. The list opens in the right sidebar on `All`. Without AI there is only the notice `Turn on AI tasks to chat with an AI.`
-- The tab `AI chats` then stays in the right sidebar. After a restart it opens on [the chat that was open last](./ai-chat.md). In a narrow pane, press `Show the list` in an open chat. In a wide one the list is on the right of the chat, or behind `Open the list` if you closed it.
+- The tab `AI chats` then stays in the right sidebar. After a restart it opens on [the chat that was open last](./ai-chat.md). In a narrow pane, press `Back to the list` in an open chat. In a wide one the list is on the right of the chat, or behind `Open the list` if you closed it.
 - Press `Talk` at the top of the [project screen](./project-screen.md). It opens a new chat of that project.
 - Over the list: `New chat`, `Search`, `Archive` and two tabs. The first has the name of the screen beside the list, such as `Today's tasks` or `📁 <project>`, and the second is `All`. There are no tabs without a TaskChute screen, or beside a Bot in the `Command center`.
 - Under the first tab, `New chat` starts one in the project of that screen, if it shows one.

@@ -8,6 +8,7 @@ import { addIcon } from 'obsidian'
 export const VIEW_EMOJI = {
   today: '🏠',
   goals: '🎯',
+  issues: '❓',
   tree: '🌳',
   projects: '📁',
   bots: '🧭',
