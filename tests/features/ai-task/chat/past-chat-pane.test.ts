@@ -12,7 +12,7 @@ import type { ChatView } from '@/features/ai-task/ui/chat/ChatView'
 import type { AiRunSessionStateStore } from '@/features/ai-task/services/AiRunSessionStateStore'
 import type { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
 import { jsonl, memorySessionFs } from '@tests/features/ai-task/sessions/memorySessionFs'
-import { Device } from '../aiRunTurnsHarness'
+import { Device, shareBotWords } from '../aiRunTurnsHarness'
 import { ChatPane, list, settle } from './chatPane'
 import { fakeConversation, startingModeOf, type FakeAcpClient } from './fakeAcpClient'
 
@@ -51,6 +51,7 @@ class RealPane extends ChatPane {
   /** What was waited for may come when the AI is stopped already. */
   onceStopped = (): Promise<void> => Promise.resolve()
   private readonly device = new Device()
+  private isWithBot = false
 
   constructor() {
     super()
@@ -60,6 +61,7 @@ class RealPane extends ChatPane {
 
   private openWindow(): AiTaskManager {
     const { deps, manager } = this.device.openWindow()
+    if (this.isWithBot) shareBotWords(this.app, deps)
     const sources = new Map([['claude', claudeSessions], ['cursor', cursorSessions]] as const)
     deps.sessionHistory = new AgentSessionHistory(this.files.fs, sources, new SessionArchiveStore({}))
     deps.chatThreads = new ChatThreadStore(this.device.storage())
@@ -79,6 +81,7 @@ class RealPane extends ChatPane {
   async meetBot(...names: Name[]): Promise<void> {
     const threads = names.map((name) => ({ id: name, host: chats[name].host, sessionId: chats[name].id, name, bot: BOT, startedAt: 1, passed: [{ kind: 'memory', path: `Bots/${name}.md` }] }))
     this.device.stored.set(CHAT_THREADS_STORAGE_KEY, { version: 1, threads })
+    this.isWithBot = true
     await this.turnOff()
     await this.turnOn()
   }
@@ -157,6 +160,11 @@ class RealPane extends ChatPane {
   get afterStop(): string[] {
     const queued = Array.from(this.view.contentEl.querySelectorAll('.ai-chat__queued-text'), (el) => el.textContent ?? '')
     return [...this.talk, ...this.input.value.split('\n'), ...queued]
+  }
+
+  /** The messages its AI was given and said nothing of, each in a row of its own. */
+  get unconfirmed(): string[] {
+    return Array.from(this.view.contentEl.querySelectorAll('.ai-chat__queued.has-warning .ai-chat__queued-text'), (el) => el.textContent ?? '')
   }
 
   /** "Send now" beside a message that waits. */
@@ -796,12 +804,13 @@ describe('a past chat that only its agent can read', () => {
       await settle(500)
       await load()
       await settle(500)
-      expect(queued(right)).toEqual(['two'])
+      expect(queued(right)).toEqual(['one', 'two'])
       expect(queued(pane.view)).toEqual([])
+      expect(Array.from(right.contentEl.querySelectorAll('.ai-chat__queued.has-warning .ai-chat__queued-text'), (el) => el.textContent)).toEqual(['one'])
       right.contentEl.querySelector<HTMLElement>('.ai-chat__queue [aria-label="Edit"]')?.click()
       await settle(500)
       expect(right.contentEl.querySelector<HTMLTextAreaElement>('.ai-chat__input')?.value).toBe('two')
-      expect(queued(right)).toEqual([])
+      expect(queued(right)).toEqual(['one'])
       expect(pane.input.value).toBe('')
       expect(pane.given).toEqual(['one'])
       expect(pane.agents.length).toBe(starts)
@@ -1120,6 +1129,7 @@ describe('a new chat is stopped before its AI got a message, so that it cannot b
 })
 
 test('what was sent to a Bot is in a new chat with the same Bot', async () => {
+  await pane.meetBot()
   pane.waits.hold('up')
   pane.view.openNew({ bot: 'Bots/Rei' })
   await settle(100)
@@ -1407,18 +1417,43 @@ describe('the chats with a Bot, in the middle', () => {
     const held = () => [right, middle].flatMap((view) =>
       Array.from(view.contentEl.querySelectorAll('.ai-chat__queued-text'), (el) => el.textContent),
     )
-    expect(held()).toEqual(['two'])
+    expect(held()).toEqual(['one', 'two'])
+    expect([right, middle].flatMap((view) => at(view).unconfirmed)).toEqual(['one'])
     await at(right).openPast('B')
     await tab('B')
     const openRight = () => at(right).openPast('A')
     const openMiddle = () => tab('A')
     for (const open of first === 'right' ? [openRight, openMiddle] : [openMiddle, openRight]) await open()
     await settle(500)
-    expect(held()).toEqual(['two'])
+    expect(held()).toEqual(['one', 'two'])
+    expect([right, middle].flatMap((view) => at(view).unconfirmed)).toEqual(['one'])
     expect(at(right).input.value).toBe('')
     expect(at(middle).input.value).toBe('half')
     expect(pane.agents.length).toBe(1)
     expect(pane.given).toEqual(['one'])
+  })
+
+  test.each(['right', 'middle'])('what a stopped run left is in the pane that had the chat first, the %s, and in the other once that one is closed', async (which) => {
+    await begin('B', 'A')
+    const openRight = () => at(right).openPast('A')
+    const openMiddle = () => tab('A')
+    for (const open of which === 'right' ? [openRight, openMiddle] : [openMiddle, openRight]) await open()
+    const [first, second] = which === 'right' ? [right, middle] : [middle, right]
+    at(first)
+    for (const text of [...sent, 'three']) await pane.send(text)
+    await settle(500)
+    await pane.stop('A')
+    const held = (view: ChatView) => [
+      ...Array.from(view.contentEl.querySelectorAll('.ai-chat__queued-text'), (el) => el.textContent),
+      view.contentEl.querySelector<HTMLTextAreaElement>('.ai-chat__input')?.value,
+    ]
+    expect([held(first), held(second)]).toEqual([['one', 'two', 'three', ''], ['']])
+    await first.onClose()
+    await settle(500)
+    expect(held(second)).toEqual(['one', 'two', 'three', ''])
+    expect(at(second).unconfirmed).toEqual(['one'])
+    expect(pane.given).toEqual(['one'])
+    expect(pane.agents.length).toBe(1)
   })
 
   const loads = { 'its AI got the first': 'A', 'its AI got none': 'Closed' } as const
@@ -1458,8 +1493,10 @@ describe('the chats with a Bot, in the middle', () => {
     const stopped = end.startsWith('stopped')
     const inMiddle = (stopped ? pane.afterStop : found()).filter((text) => kept.includes(text))
     if (stopped) {
-      expect(pane.input.value).toBe(given.length ? '' : 'one')
-      expect(middle.contentEl.querySelector('.ai-chat__queued-text')?.textContent).toBe('two')
+      // One alone is back in the input, two are rows of their own.
+      expect(pane.input.value).toBe(kept.length === 1 ? kept[0] : '')
+      expect(pane.unconfirmed).toEqual(given)
+      expect(Array.from(middle.contentEl.querySelectorAll('.ai-chat__queued-text'), (el) => el.textContent)).toEqual(sent.filter((text) => text !== pane.input.value))
     }
     at(right)
     expect(pane.tabs).toEqual(['New chat'])
@@ -1532,7 +1569,8 @@ describe('the chats with a Bot, in the middle', () => {
         await tab('B', 'close')
         expect(notices()).toEqual([notSent])
         await openInMiddle('B')
-        expect([found(), pane.input.value, pane.given]).toEqual([['two'], 'two', ['one']])
+        expect([found(), pane.input.value, pane.given]).toEqual([['one', 'two'], 'two', ['one']])
+        expect(pane.unconfirmed).toEqual(['one'])
         expect(at(right).tabs).toEqual(isRightOpen ? ['New chat'] : [])
       },
     )
@@ -1745,15 +1783,12 @@ describe('the chats with a Bot, in the middle', () => {
       }
       expect(pane.given).toEqual(['one'])
       const both = [['A on the right', isRight], ['A in the middle', isMiddle]] as const
-      const onScreen = both.filter(([, where]) => where === 'on it')
       const closedIn = both.filter((_, index) => way === ways[index])
-      const withTab = both.filter(([, where]) => hasIt(where))
-      // On the right, a tab for it is there again.
-      const others = both.filter(([, where]) => where === 'without its tab').slice(0, 1)
-      const [allowed] = [onScreen, closedIn, withTab, others].filter(({ length }) => length > 0)
+      // Where it is on screen still, or else where it is opened again first: on the right.
+      const onScreen = both.filter(([, where], index) => where === 'on it' && way !== ways[index])
+      const [[allowed]] = [...onScreen, both[0]]
       expect(places).toHaveLength(1)
-      if (isRight === 'restored') expect(places).toEqual(['A on the right'])
-      else expect(allowed.map(([place]) => place)).toContain(places[0])
+      expect(places).toEqual([isRight === 'restored' ? 'A on the right' : allowed])
       if (closedIn.length > 0) expect(said).toBe(1)
     })
   })

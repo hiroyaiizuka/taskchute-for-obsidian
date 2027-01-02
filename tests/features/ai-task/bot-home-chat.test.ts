@@ -374,22 +374,18 @@ test.each(['row', 'tab', 'restart'] as const)('%s checks the other pane’s own 
   world.canRead = false
   if (at === 'restart') world['storage'].set(homeKey, [{ botId: world.bot.id, createdAt: world.bot.createdAt, id: 'bot-run' }])
   else world.reopenBotThread()
-  const a = await open()
+  world.leaveInBotThread({ id: 'later', text: 'Only on B' }, { id: 'later too', text: 'As well' }, { id: 'unknown', text: 'Unconfirmed on B', isUnknown: true })
   const b = await open()
+  const a = await open()
   const local = b.view['conversation']!
   expect(local).not.toBe(a.view['conversation'])
-  local.showEvents([], undefined, false, [
-    { id: 'later', attempt: 1, intent: 'stopped', evidence: 'notDelivered', text: 'Only on B' },
-    { id: 'unknown', attempt: 1, intent: 'stopped', evidence: 'unknown', text: 'Unconfirmed on B' },
-  ])
-  await pass()
-  expect(a.view['conversation']?.queue).toHaveLength(0)
-  expect(local.queue).toHaveLength(2)
+  expect(queued(a)).toHaveLength(0)
+  expect(local.queue).toHaveLength(3)
   const before = [snapshot(a), snapshot(b)]
   if (at === 'restart') restart(a).click()
   else closeAt(a, at)
   await pass()
-  expect(world.confirm?.textContent).toContain('You have 2 unsent messages.')
+  expect(world.confirm?.textContent).toContain('You have 3 unsent messages.')
   expect(world.confirm?.textContent).toMatch(/duplicate/i)
   await answer('Cancel')
   expect([snapshot(a), snapshot(b)]).toEqual(before)
@@ -432,7 +428,7 @@ test('a returned message from a blank chat can only enter an ordinary new chat',
   const p = await open()
   const original = p.shown
   await add(p)
-  p.view['drafts'].set('', { text: 'For the new chat', attachments: [] })
+  p.view['drafts'].set('', { text: 'For the new chat', attachments: [] }, 'claude')
   p.tabs[0].button!.click()
   await pass()
   expect(p.shown).toBe(original)
@@ -503,24 +499,27 @@ test('history stays current in both panes while the other pane opens and closes 
 test('the other pane’s hidden tab can hold the only queue for a past chat', async () => {
   world.canRead = false
   world.reopenBotThread()
-  const a = await open()
+  world.leaveInBotThread({ id: 'later', text: 'Only on B' }, { id: 'later too', text: 'As well' })
   const b = await open()
+  const a = await open()
   const local = b.view['conversation']!
-  local.showEvents([], undefined, false, [
-    { id: 'later', attempt: 1, intent: 'stopped', evidence: 'notDelivered', text: 'Only on B' },
-  ])
-  await pass()
+  expect(queued(b)).toEqual(['Only on B', 'As well'])
   b.tabs[0].button!.click()
   await pass()
-  expect(local.queue).toHaveLength(1)
+  expect(local.queue).toHaveLength(2)
+  expect([queued(a), queued(b)]).toEqual([['Only on B', 'As well'], []])
   closeAt(a, 'tab')
   await pass()
-  expect(world.confirm?.textContent).toContain('You have 1 unsent message.')
+  expect(world.confirm?.textContent).toContain('You have 2 unsent messages.')
   await answer('Cancel')
   b.tabs[1].button!.click()
   await pass()
-  expect(local.queue.map(q => q.text)).toEqual(['Only on B'])
-  expect(Array.from(b.el.querySelectorAll('.ai-chat__queued-text'), row => row.textContent)).toEqual(['Only on B'])
+  expect(local.queue.map(q => q.text)).toEqual(['Only on B', 'As well'])
+  // The pane that had them first meanwhile still has them, and this one once that is gone.
+  expect([queued(a), queued(b)]).toEqual([['Only on B', 'As well'], []])
+  a.tabs[0].button!.click()
+  await pass()
+  expect([queued(a), queued(b)]).toEqual([[], ['Only on B', 'As well']])
   expect(sent()).toEqual([])
 })
 

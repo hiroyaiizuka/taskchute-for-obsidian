@@ -713,11 +713,12 @@ test.each(['opening', 'replying', 'bot', 'disabled', 'stopped', 'another tab'])(
   for (const text of words) {
     expect(draft.text.split(text)).toHaveLength(2)
     expect(next.view['conversation']?.queue.some(row => row.text === text)).toBe(false)
-    expect([...world['storage'].values()].some(value => JSON.stringify(value)?.includes(text))).toBe(when !== 'bot')
+    expect([...world['storage'].values()].filter(value => JSON.stringify(value)?.includes(text))).toHaveLength(1)
   }
   if (when === 'bot') {
-    await reloadBotModule()
-    expect(world.pane!.input!.value).not.toContain('Waiting words')
+    expectHalfWritten(await reloadBotModule(), draft.text)
+    // The picture is not kept on this device, the note is.
+    expect(world.pane!.view['screen']!.composer.draft.attachments).toEqual([note])
     expect(world.processes.slice(start).flatMap(agent => [...agent.prompts, ...agent.steered])).toEqual([])
   }
 })
@@ -1472,6 +1473,22 @@ async function returnedBotMessage() {
 
 const storedBotDraft = () => world['storage'].get('taskchute-plus.ai-chat-drafts.v1')
 
+/** What is half written to the Bot is in the input, and nowhere else on screen or on this device. Empty: it is gone everywhere. */
+function expectHalfWritten(pane: Pane, text: string) {
+  expect(pane.input!.value).toBe(text)
+  const saved = world['storage'].get('taskchute-plus.bot-words.v1') as { words: { text: string; state: { kind: string } }[] } | undefined
+  // One that its AI was given and said nothing of is there as well, in a row of its own.
+  expect((saved?.words ?? []).filter(word => word.state.kind === 'draft').map(word => word.text)).toEqual(text ? [text] : [])
+  if (!text) return
+  expect(Array.from(pane.el.querySelectorAll('.ai-chat__queued-text'), el => el.textContent)).not.toContain(text)
+  // In the chat it is only as often as it was sent before.
+  expect(Array.from(pane.el.querySelectorAll('.ai-chat__user-text'), el => el.textContent).filter(said => said === text))
+    .toHaveLength(world.processes.flatMap(agent => agent.messages).filter(message => message === text).length)
+  const { runs = [] } = (world['storage'].get('taskchute-plus.ai-run-session-state.v1') ?? {}) as { runs?: { record: object }[] }
+  expect(runs.flatMap(({ record }) => ['waiting', 'undelivered', 'copies'].map(kind => JSON.stringify((record as Record<string, unknown>)[kind]) ?? '')).join()).not.toContain(text)
+  expect(JSON.stringify(world['storage'].get('taskchute-plus.ai-chat-recovery.v1') ?? '')).not.toContain(text)
+}
+
 test.each(['send', 'erase', 'failure'])('a returned Bot draft is not sent automatically (%s)', async action => {
   const next = await returnedBotMessage()
   expect(storedBotDraft()).toBeUndefined()
@@ -1490,9 +1507,19 @@ test.each(['send', 'erase', 'failure'])('a returned Bot draft is not sent automa
   }
   await pass()
   const again = await reloadBotModule()
-  expect(again.input!.value).toBe('')
+  expectHalfWritten(again, action === 'failure' ? 'Waiting question\n/' : '')
   expect(storedBotDraft()).toBeUndefined()
   expect(world.processes.flatMap(a => a.messages)).toEqual(action === 'send' ? ['First question', 'Waiting question\n/'] : ['First question'])
+  if (action !== 'failure') return
+  // It goes out when the person sends it, once.
+  again.input!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+  enterCommand(again)
+  await pass()
+  world.processes.at(-1)!.reply()
+  await pass()
+  expect(world.processes.flatMap(a => a.messages)).toEqual(['First question', 'Waiting question\n/'])
+  expectHalfWritten(await reloadBotModule(), '')
+  expect(world.processes.flatMap(a => a.messages)).toEqual(['First question', 'Waiting question\n/'])
 })
 
 test('a returned Bot draft cannot appear under another Bot, creation date or chat', async () => {
@@ -1573,6 +1600,10 @@ const returnedText = 'Waiting question'
 const botRows = (pane: Pane) => Array.from(pane.el.querySelectorAll('.ai-chat__queued-text, .ai-chat__user-text'))
   .filter(row => row.textContent === returnedText)
 
+/** The rows above the input: what its AI was given and said nothing of, and what was never given. */
+const rowsAbove = (pane: Pane, isUnconfirmed: boolean) =>
+  Array.from(pane.el.querySelectorAll(`.ai-chat__queued${isUnconfirmed ? '.has-warning' : ':not(.has-warning)'} .ai-chat__queued-text`), el => el.textContent)
+
 test.each(['pane', 'reload', 'crash', 'queue'])('a submitted Bot draft appears only once after %s', async action => {
   const pane = await returnedBotMessage()
   writeCommand(pane, returnedText)
@@ -1598,8 +1629,10 @@ test.each(['pane', 'reload', 'crash', 'queue'])('a submitted Bot draft appears o
   } else await reloadBotModule()
   const next = world.pane!
   expect(botRows(next)).toHaveLength(1)
-  if (action !== 'pane') expect(next.find('.ai-chat__items')!.textContent).toContain(
-    returnedText + (action === 'queue' ? 'Not sent' : 'Delivery unconfirmed'))
+  if (action !== 'pane') {
+    expect(rowsAbove(next, true)).toEqual(['First question', action === 'queue' ? 'Another' : returnedText])
+    expect(rowsAbove(next, false)).toEqual(action === 'queue' ? [returnedText] : [])
+  }
   expect(next.input!.value).toBe('')
   if (action === 'pane') {
     agent.reply()
@@ -1729,8 +1762,12 @@ test.each(['direct', 'automatic', 'Send now', 'stop preparing', 'Edit then send'
       await pass()
     }
     expect(world.processes.flatMap(a => a.messages).filter(text => text === returnedText)).toHaveLength(unsent ? 0 : 1)
-    expect(next.input!.value).toBe('')
-    expect(next.view['conversation']!.queue).toHaveLength(0)
+    expectHalfWritten(next, unsent ? returnedText : '')
+    // Nothing waits to go. What its AI had said nothing of when it ended is told so.
+    expect(rowsAbove(next, false)).toEqual([])
+    const isAnswered = !queued || route === 'automatic' || route === 'Edit then send'
+    expect(rowsAbove(next, true)).toEqual(isAnswered ? ['First question'] : ['First question', 'Other'])
+    expect(next.view['conversation']!.queue).toHaveLength(isAnswered ? 1 : 2)
     expect(storedBotDraft()).toBeUndefined()
   })
 
@@ -1886,11 +1923,11 @@ test.each(['sent', 'before reply', 'before handoff', 'crash', 'failure', 'erase'
     const next = await reloadBotModule()
     expect(world.processes.flatMap(agent => agent.messages)).toEqual(sent ? ['First question', 'WAITS'] : ['First question'])
     const queue = next.view['conversation']!.queue.map(row => row.text)
-    expect(queue).toEqual(World.leave === 'killed' ? ['First question', 'WAITS'] : [])
-    if (action === 'before reply') {
-      expect(next.find('.ai-chat__items')!.textContent).toContain('WAITSDelivery unconfirmed')
-    }
-    expect(next.input!.value).toBe('')
+    const isAnswered = sent && action !== 'before reply'
+    expect(queue).toEqual(isAnswered ? ['First question'] : ['First question', 'WAITS'])
+    expect(rowsAbove(next, true)).toEqual(action === 'before reply' ? ['First question', 'WAITS'] : ['First question'])
+    expect(rowsAbove(next, false)).toEqual(isAnswered || action === 'before reply' ? [] : ['WAITS'])
+    expectHalfWritten(next, action.startsWith('erase') ? '' : 'SECOND')
     expect(storedBotDraft()).toBeUndefined()
   } finally {
     World.leave = previous
@@ -1997,6 +2034,15 @@ test.each(botCases)('Bot delivery $stage $op edit=$edit', async ({ stage, op, ed
     await reopen()
     const messages = (selector: string) => Array.from(pane.el.querySelectorAll(selector), el => el.textContent ?? '')
     const expected = copies([pane.input?.value ?? '', ...messages('.ai-chat__queued-text, .ai-chat__user-text')])
+    // Given, and nothing was heard of it: a row says so until the person decides.
+    const isUnconfirmed = stage === 'handed' && op !== 'pane'
+    expect(rowsAbove(pane, true).filter(text => text === 'WAITS')).toHaveLength(isUnconfirmed ? 1 : 0)
+    // Read back from its AI, the chat has it as well. That the text is the same does not prove which one it is.
+    const isInHistory = isUnconfirmed && (op === 'close' || op === 'stop')
+    if (isInHistory) {
+      expect(copies(messages('.ai-chat__user-text'))[0]).toBe(1)
+      expected[0]--
+    }
     expect(expected[0]).toBeLessThanOrEqual(1)
     expect(expected[1]).toBeLessThanOrEqual(edit ? 1 : 0)
     expect(copies(received())).toEqual([stage === 'handed' ? 1 : 0, 0])
@@ -2029,8 +2075,10 @@ test.each(botCases)('Bot delivery $stage $op edit=$edit', async ({ stage, op, ed
     await pass()
     expect(copies(received())).toEqual(expected)
     expect(copies(device())).toEqual([0, 0])
-    expect(copies([pane.input?.value ?? '', ...messages('.ai-chat__queued-text')])).toEqual([0, 0])
-    expect(copies(messages('.ai-chat__user-text'))).toEqual(expected)
+    expect(copies([pane.input?.value ?? '', ...messages('.ai-chat__queued-text')])).toEqual([isUnconfirmed ? 1 : 0, 0])
+    // Sending the other one is what reads the chat back from its AI.
+    const isRead = !isUnconfirmed || isInHistory || edit
+    expect(copies(messages('.ai-chat__user-text'))).toEqual(isRead ? expected : [0, 0])
   } finally {
     World.leave = previous
   }
@@ -2094,7 +2142,13 @@ test.each(otherBotCases)('Bot stopped from another pane $stage $exit second=$sec
   await pass()
   const messages = (selector: string) => Array.from(pane.el.querySelectorAll(selector), el => el.textContent ?? '')
   const visible = () => [pane.input?.value ?? '', ...messages('.ai-chat__queued-text, .ai-chat__user-text')]
-  expect(counts(visible())).toEqual([1, second ? 1 : 0])
+  const unconfirmed = () => counts(rowsAbove(pane, true).map(text => text ?? ''))
+  if (stage === 'handed') {
+    // Its AI's own history has it, and the row says that nothing was heard of it.
+    expect(unconfirmed()).toEqual([1, 0])
+    expect(counts(messages('.ai-chat__user-text'))).toEqual([1, 0])
+  }
+  expect(counts(visible())).toEqual([stage === 'handed' ? 2 : 1, second ? 1 : 0])
   expect(storedBotDraft()).toBeUndefined()
   world.closePane()
   const previous = World.leave
@@ -2114,7 +2168,8 @@ test.each(otherBotCases)('Bot stopped from another pane $stage $exit second=$sec
     }
     expect(sent()).toEqual(expected)
     const shown = counts(visible())
-    expect(shown[0]).toBeLessThanOrEqual(1)
+    expect(unconfirmed()).toEqual([stage === 'handed' ? 1 : 0, 0])
+    expect(shown[0] - unconfirmed()[0]).toBeLessThanOrEqual(1)
     expect(shown[1]).toBeLessThanOrEqual(second ? 1 : 0)
     if (stage === 'handed') {
       expect(counts(messages('.ai-chat__user-text'))).toEqual([1, 0])
@@ -2143,7 +2198,7 @@ test.each(['', 'Later', 'WAITS'])('a Bot receipt does not resend "%s"', async la
   world.processes.at(-1)!.reply()
   await pass()
   const next = await reloadBotModule()
-  expect(next.input!.value).toBe('')
+  expectHalfWritten(next, later)
   expect(world.processes.flatMap(agent => agent.messages)).toEqual(['First question', 'WAITS'])
 })
 
@@ -2163,14 +2218,16 @@ test.each([false, true])('a stopped Bot keeps the delivery warning when the pane
   world.manager!.stopRun(pane.view['chatTab']!.runId!)
   await pass()
   const warning = (p: Pane) => Array.from(p.el.querySelectorAll('.ai-chat__queued.has-warning'), el => el.textContent)
-  expect(warning(pane)).toEqual([expect.stringContaining('WAITS')])
+  // None of the three was answered.
+  const given = ['First question', 'Busy', 'WAITS'].map(text => expect.stringContaining(text) as string)
+  expect(warning(pane)).toEqual(given)
   world.closePane()
   world.openPane(true)
   await pass()
   const next = world.pane!
   if (next.shown !== id) next.view.openBotChat(id)
   await pass()
-  expect(warning(next)).toEqual([expect.stringContaining('WAITS')])
+  expect(warning(next)).toEqual(given)
   expect(next.find('.ai-chat__queued-label')?.textContent).toBe('Delivery unconfirmed')
   expect(warning(next)[0]).toMatch(/duplicate/i)
   expect(next.input!.value).not.toContain('WAITS')
@@ -2179,14 +2236,9 @@ test.each([false, true])('a stopped Bot keeps the delivery warning when the pane
 
 test.each([0, 2000, 'already connected'] as const)('both Bot panes send once after checking, gap %s', async gap => {
   world.reopenBotThread()
+  world.leaveInBotThread({ id: 'held', text: 'WAITS' })
   const panes = await twoPastPanes(true)
-  for (const [i, pane] of panes.entries()) {
-    pane.view['conversation']!.showEvents([], undefined, false, [
-      { id: 'held' + i, attempt: 1, intent: 'stopped', evidence: 'queued', text: i ? 'SECOND' : 'WAITS' },
-    ])
-    await pass()
-    await botQueueAction(pane, 'Edit')
-  }
+  expect(panes.map(p => p.input?.value)).toEqual(['WAITS', ''])
   let ready!: () => void
   jest.spyOn(FakeAcpClient.prototype, 'start').mockImplementationOnce(function (this: FakeAcpClient) {
     return new Promise<void>(resolve => { ready = () => { this.isRunning = true; resolve() } })
@@ -2328,7 +2380,7 @@ test.each(['opening', 'preparing'].flatMap(stage => ['request', 'list'].map(stop
     const fresh = await reloadBotModule()
     fresh.view.openBotChat(id)
     await pass()
-    expect(fresh.input?.value).toBe('')
+    expectHalfWritten(fresh, 'WAITS')
     expect(world.processes.flatMap(agent => agent.messages)).toEqual(['First question'])
   },
 )
@@ -2381,7 +2433,9 @@ test.each(['opening', 'preparing', 'queued', 'handed'].flatMap(stage =>
     const next = await reloadBotModule()
     next.view.openBotChat(id)
     await pass()
-    expect(next.input!.value).toBe('')
+    // One alone is back in the input, two are rows of their own.
+    expect(next.input!.value).toBe(stage === 'handed' ? 'SECOND' : '')
+    expect(rowsAbove(next, false)).toEqual(stage === 'handed' ? [] : ['WAITS', 'SECOND'])
     expect(world.processes.flatMap(agent => agent.messages).filter(t => /WAITS|SECOND/.test(t))).toEqual(stage === 'handed' ? ['WAITS'] : [])
   } finally {
     World.leave = previous
@@ -2463,7 +2517,7 @@ test('a hidden Bot tab does not send a waiting message when its run stops before
     const next = await reloadBotModule()
     next.view.openBotChat(id)
     await pass()
-    expect(next.input!.value).toBe('')
+    expect(next.input!.value).toBe('SECOND')
     expect(Array.from(next.el.querySelectorAll('.ai-chat__queued-text, .ai-chat__user-text'), el => el.textContent)).not.toContain('SECOND')
     expect(world.processes.flatMap(agent => agent.messages)).toEqual(['First question', 'WAITS'])
   } finally {
@@ -2491,13 +2545,10 @@ test.each(['note', 'selection', 'caret'])('a stopped Bot leaves the writing posi
 
 test.each(['Remove', 'Resend', 'Reconnect'])('a restored Bot warning follows the selected action %s', async action => {
   world.reopenBotThread()
+  world.leaveInBotThread({ id: 'held', text: 'WAITS', isUnknown: true })
   world.openPane(true)
   const next = world.pane!
   next.view.openBotChat('bot-run')
-  await pass()
-  next.view['conversation']!.showEvents([], undefined, false, [
-    { id: 'held', attempt: 1, intent: 'stopped', evidence: 'unknown', text: 'WAITS' },
-  ])
   await pass()
   expect(next.find('.ai-chat__queued-label')?.textContent).toBe('Delivery unconfirmed')
   const delivered = () => world.processes.flatMap(p => p.messages).filter(text => text === 'WAITS')
