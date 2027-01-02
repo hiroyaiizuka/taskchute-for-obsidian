@@ -17,6 +17,7 @@ import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
 import { readJsonFile } from "../../helpers/readJsonFile"
 import { createNotes } from "../../helpers/vault"
 import { startFromAiMenu } from "../../helpers/aiLaunchMenu"
+import { reloadWindow } from "../../helpers/reloadWindow"
 
 // LEV-607: a conversation with AI started from a goal or a project is a task
 // of the day. It runs until the person stops it, and leaves a run log with its
@@ -119,7 +120,7 @@ async function openAgain(page: Page, cli: string): Promise<void> {
     save()
     await save.run()
   })
-  await page.reload()
+  await reloadWindow(page)
   await page.waitForFunction(() => window.app?.workspace?.layoutReady === true, undefined, { timeout: 60_000 })
   await page.waitForFunction((id) => !!window.app.plugins.plugins[id], PLUGIN_ID, { timeout: 60_000 })
   await applySettings(page, cli)

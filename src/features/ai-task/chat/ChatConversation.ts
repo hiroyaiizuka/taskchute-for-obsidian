@@ -83,39 +83,6 @@ export interface ChatDraft {
   attachments: readonly ChatAttachment[]
   /** They were not saved. */
   hadImages?: boolean
-  /** Its number on this device, which keeps it until its AI has it. */
-  word?: string
-}
-
-type WordNow = 'queued' | 'waiting' | 'unconfirmed'
-
-/** What a person wrote, kept on this device from before its AI gets it until it is known to have it. */
-export interface WrittenWords {
-  /** It is in this chat now. `isTask`: a schedule asks it. Returns its number. */
-  take(draft: ChatDraft, isTask: boolean): string
-  /** When false it is not sent. `isAgain`: the person was told that it may arrive twice. */
-  prepare(id: string, isAgain: boolean): boolean
-  /** Called right before its AI is given it, and only when true. */
-  hand(id: string): boolean
-  /** Its AI is at work on it, or is not after all. */
-  answered(id: string, isAnswered: boolean): void
-  /** `queued` goes out in its turn, `waiting` when the person says so. */
-  settle(id: string, now: WordNow | 'received' | 'removed'): void
-  /** Nobody sent it, wrote on it or removed it from another place. */
-  waits(id: string): boolean
-  /** The chat is over: nothing goes out by itself any more. */
-  leave(): void
-}
-
-/** One that waits for the person, as this device has it. */
-export interface WaitingWord {
-  id: string
-  attempt: number
-  /** It may have arrived. */
-  isUnknown: boolean
-  /** A schedule asked it. */
-  isTask: boolean
-  draft: ChatDraft
 }
 
 export interface QueuedDraft extends ChatDraft {
@@ -150,7 +117,7 @@ type Delivery = Readonly<{
   evidence: 'queued' | 'notDelivered' | 'authRefused' | 'unknown' | 'received'
   intent: 'active' | 'stopped' | 'closed' | 'cancelled'
 }>
-type Entry = { draft: Tracked; view: Delivery; choice?: symbol; origin?: ChatConversation; source?: 'user'; isWord?: boolean; isTask?: boolean }
+type Entry = { draft: Tracked; view: Delivery; choice?: symbol; origin?: ChatConversation; source?: 'user' }
 type RestoredRow = {
   source?: 'user'
   id: string
@@ -244,8 +211,6 @@ export interface ChatConversationDeps {
   onEvent?(event: AiStreamEvent): void
   /** What waits is another now, or is just about to be handed over: it is kept before anything else happens. */
   onWaiting?(): boolean | void
-  /** Of a chat with a Bot. */
-  words?: WrittenWords
   /** Bind the thread at handoff. Only a receipt for this attempt can use it. */
   onUserPrompt?(): ((sentAt: number) => void) | undefined
   coordinatorCurrent?(step?: 'handoff' | 'refused'): boolean
@@ -269,13 +234,6 @@ const NOT_FOUND = /^resource not found\b/iu
 const IDLE_UPDATES: ReadonlySet<SessionUpdate['sessionUpdate']> = new Set([
   'user_message_chunk', 'available_commands_update', 'current_mode_update', 'config_option_update', 'session_info_update', 'usage_update', 'notice',
 ])
-/** What only an AI that has the message does. What is said may be a word of its program instead. */
-const WORK_UPDATES: ReadonlySet<SessionUpdate['sessionUpdate']> = new Set(['agent_thought_chunk', 'tool_call', 'tool_call_update', 'plan'])
-/** In a few words a program says that it could not ask its AI. An answer with one of them in it is taken for that as well. */
-const MAYBE_NOTICE = /error|fail|limit|quota|credit|billing|usage|overload|unavailable|timed? ?out|connect|network|offline|log(?:ged)?[ -]?in|sign(?:ed)?[ -]?in|auth|api key|token|try again|retry|abort|cancel|interrupt|too long|not (?:found|supported|available)/iu
-const NOTICE_LENGTH = 1000
-/** Less than this may go on as anything. */
-const ANSWER_LENGTH = 20
 // claude-agent-acp 0.119.0. Full access still requires the separate confirmation.
 const PLAN_APPROVALS = new Map([
   ['exit-plan-auto', 'auto'],
@@ -297,10 +255,6 @@ export class ChatConversation {
   /** Those that a line of the chat says. */
   private readonly said = new Set<symbol>()
   private readonly lines = new Map<symbol, number>()
-  /** Those that `deps.words` keeps which its AI was given: only they are in the log. */
-  private readonly logged = new Set<symbol>()
-  /** What `deps.words` was told last of each that waits here. */
-  private readonly toldWords = new Map<symbol, WordNow>()
   /** Those not handed over because of the permission the agent was in. */
   private readonly heldBack = new Set<symbol>()
   /** The permission that was named on screen as a message was written, until it is kept or why it is not was said. Two panes can name two. */
@@ -349,20 +303,10 @@ export class ChatConversation {
     /** What its agent did with it before a sign-in that ran out: anything but words, and its words. */
     hasActed?: true
     reply?: string
-    /** What its agent said and did since it was given the message, without what it still had to say of an earlier one. */
-    said?: string
-    isWorking?: true
-    /** The one before was broken off: what comes now may be of that one. */
-    isAfterStop?: boolean
-    /** As this device was told. */
-    isAnswered?: boolean
     injected: QueuedDraft[]; stopped?: true; failed?: true; isHeld?: true; noContinuation?: true
     received?: () => void
     userReceipt?: (attempt: Delivery) => void
   } = { injected: [] }
-  /** Of what its agent said and did, in this turn and before it. */
-  private readonly turnIds = new Set<string>()
-  private earlierIds: ReadonlySet<string> = new Set()
   private commands_: readonly AvailableCommand[] | null = null
   private commandSession?: string
   private options_: readonly SessionConfigOption[] = []
@@ -497,10 +441,10 @@ export class ChatConversation {
     const attachments = Object.freeze(input.attachments.map(a => Object.freeze({ ...a })))
     const draft = { text: input.text, attachments, [messageKey]: message }
     const view: Delivery = Object.freeze({
-      id: input.word ?? window.crypto.randomUUID(), message, attempt: 1, text: input.text, images: attachments.filter(a => a.kind === 'image').length,
+      id: window.crypto.randomUUID(), message, attempt: 1, text: input.text, images: attachments.filter(a => a.kind === 'image').length,
       handed: false, evidence: 'queued', intent: 'active',
     })
-    this.messages.set(message, { draft, view, source, isWord: input.word !== undefined, isTask: source !== 'user' })
+    this.messages.set(message, { draft, view, source })
     return draft
   }
 
@@ -515,10 +459,7 @@ export class ChatConversation {
     const before = entry.view
     entry.view = Object.freeze({ ...before, ...change })
     entry.choice = undefined
-    if (change.evidence === 'received') {
-      this.release(entry.view.message)
-      if (entry.isWord) this.deps.words?.settle(before.id, 'received')
-    } else if (change.evidence === 'authRefused' && entry.isWord) this.deps.words?.settle(before.id, 'queued')
+    if (change.evidence === 'received') this.release(entry.view.message)
     if (draft !== this.given || change.evidence !== 'received' || entry.view.intent !== 'active') return
     const userReceipt = this.turn.userReceipt
     delete this.turn.userReceipt
@@ -1135,46 +1076,6 @@ export class ChatConversation {
     this.changed()
   }
 
-  /**
-   * What waits in it on this device and is on its way nowhere. Without an agent that is all of its queue: another chat may
-   * have taken one of them meanwhile. With one, what it does not know of yet is added, and what it holds may be gone.
-   */
-  showWaiting(waiting: readonly WaitingWord[]): void {
-    const isLive = this.generation > 0 && !this.ended
-    const entries = new Map(Array.from(this.messages.values(), (entry) => [entry.view.id, entry]))
-    const rows = waiting.filter(({ id }) => !isLive || !this.hasWord(id)).map(({ id, attempt, isUnknown, isTask, draft: words }): PendingDraft & Tracked => {
-      const there = this.queue_.find((queued) => this.wordOf(queued) === id)
-      const warning = isUnknown ? { deliveryWarning: deliveryWarning() } : {}
-      if (there && !there.deliveryWarning === !isUnknown) {
-        if (isUnknown) this.findLine(there)
-        return there
-      }
-      const draft = entries.get(id)?.draft ?? this.accept({ ...words, word: id })
-      if (!entries.has(id)) this.record(draft, { attempt, evidence: isUnknown ? 'unknown' : 'notDelivered', handed: isUnknown, intent: 'stopped' })
-      const entry = this.entry(draft)
-      if (entry) entry.isTask = isTask
-      if (isUnknown) this.findLine(draft)
-      const { [messageKey]: message } = draft
-      if (this.unsent && this.wordOf(this.unsent) === id) this.unsent = null
-      return { ...draft, hadImages: words.hadImages, id: this.nextDraftId++, isHeld: true, stopped: true, isLeft: true, ...warning, ...(message && this.lines.has(message) ? { shown: true as const } : {}) }
-    })
-    const isGone = (draft: PendingDraft): boolean => {
-      const word = this.wordOf(draft)
-      if (word === undefined) return !isLive
-      return isLive ? !this.handing.has(draft.id) && this.deps.words?.waits(word) === false : !waiting.some(({ id }) => id === word)
-    }
-    const gone = this.queue_.filter(isGone)
-    const all = isLive ? [...rows, ...this.queue_.filter((draft) => !gone.includes(draft))] : rows
-    // In the order they were written. Those that go out by themselves keep their places.
-    const placeOf = (draft: PendingDraft): number => waiting.findIndex(({ id }) => id === this.wordOf(draft))
-    const inOrder = all.filter((draft) => placeOf(draft) >= 0).sort((a, b) => placeOf(a) - placeOf(b))
-    const queue = all.map((draft) => (placeOf(draft) >= 0 ? inOrder.shift() ?? draft : draft))
-    if (queue.length === this.queue_.length && queue.every((draft, at) => draft === this.queue_[at])) return
-    for (const draft of gone) if (this.wordOf(draft) !== undefined) this.letGo(draft)
-    this.queue_ = queue
-    this.changed()
-  }
-
   /** What its AI kept of it, around what only is known here. Too late once it went on, or says something else. */
   showRecord(items: readonly ChatItem[]): void {
     const { kept } = this
@@ -1218,10 +1119,7 @@ export class ChatConversation {
     if (this.deps.coordinatorCurrent) return
     if (this.ended || (draft.text.trim().length === 0 && draft.attachments.length === 0)) return
     const message = Symbol()
-    const word = this.deps.words?.take(draft, source !== 'user')
-    const row = word === undefined ? undefined : this.queue_.find((queued) => this.wordOf(queued) === word)
-    if (row) this.letGo(row)
-    draft = this.accept(word === undefined ? draft : { ...draft, word }, message, source)
+    draft = this.accept(draft, message, source)
     if (under && getAcpAgent(this.host).modes && !this.deps.isReplyOnly) this.writtenUnder.set(message, under)
     this.deps.onUsed?.()
     if (this.recoveryModel === null || (this.modeUnconfirmed && !this.awaitingRestriction())) {
@@ -1385,35 +1283,13 @@ export class ChatConversation {
   /** Takes a message back that has not been sent, and is not being handed over. */
   unqueue(id: number): QueuedDraft | undefined {
     const draft = this.queue.find((queued) => queued.id === id)
-    const word = draft && this.wordOf(draft)
-    if (draft) this.letGo(draft)
-    if (word !== undefined) this.deps.words?.settle(word, 'removed')
+    const entry = draft && this.entry(draft)
+    // Taken away, the task's own request is still not asked by itself.
+    if (entry && !this.isTaskPrompt(entry.view.message)) this.messages.delete(entry.view.message)
+    this.queue_ = this.queue_.filter((queued) => queued !== draft)
+    this.release(entry?.view.message)
     this.changed()
     return draft
-  }
-
-  /** Its number on this device. */
-  wordOf(draft: ChatDraft): string | undefined {
-    const entry = this.entry(draft)
-    if (!entry) return draft.word
-    return entry.isWord ? entry.view.id : undefined
-  }
-
-  private hasWord(id: string): boolean {
-    return this.queue_.some((draft) => this.wordOf(draft) === id) || [...this.messages.values()].some(({ view }) => view.id === id)
-  }
-
-  /** It is not in this chat any more. */
-  private letGo(draft: PendingDraft): void {
-    const entry = this.entry(draft)
-    this.queue_ = this.queue_.filter((queued) => queued !== draft)
-    if (!entry) return
-    const { message, evidence } = entry.view
-    // Nobody was told it. Of another chat its line says that it is not sent.
-    if (entry.isWord && evidence !== 'unknown') this.transcript.remove(this.lines.get(message))
-    // Taken away, the task's own request is still not asked by itself.
-    if (!this.isTaskPrompt(message)) this.messages.delete(message)
-    this.release(message)
   }
 
   /** Takes a message back wherever it waits, also while it is prepared; no longer once the agent may have it. Its line stays. */
@@ -1421,7 +1297,6 @@ export class ChatConversation {
     const view = this.messages.get(message)?.view
     if (!view || (view.handed && view.evidence !== 'authRefused')) return
     const isIt = (draft: Tracked | null | undefined): boolean => draft?.[messageKey] === message
-    if (this.messages.get(message)?.isWord) this.deps.words?.settle(view.id, 'removed')
     this.messages.delete(message)
     this.queue_ = this.queue_.filter((queued) => !isIt(queued))
     this.release(message)
@@ -1547,8 +1422,6 @@ export class ChatConversation {
 
   /** It is given once. */
   takeUndelivered(keepQueue = false): ChatDraft | undefined {
-    // They wait on this device. In a box as well they would be there twice.
-    if (this.deps.words) return undefined
     const undelivered = keepQueue ? this.unreceived : joinDrafts([this.unreceived, ...this.queue_.filter(draft => !draft.deliveryWarning && !this.isOwnRequest(draft))])
     const entry = keepQueue && this.unsent && this.unreceived ? this.entry(this.unsent) : undefined
     // It is in the box from now on. The copy of the chat has only what is still here.
@@ -1593,11 +1466,6 @@ export class ChatConversation {
       this.taskPrompt = from.taskPrompt
       this.messages.set(from.taskPrompt, from.messages.get(from.taskPrompt)!)
     }
-    // Here already, or dealt with from another place.
-    from.queue_ = from.queue_.filter((draft) => {
-      const word = from.wordOf(draft)
-      return word === undefined || (!this.hasWord(word) && this.deps.words?.waits(word) !== false)
-    })
     if (from.queue_.length === 0) return
     // One that its AI never named has no other owner.
     const isUnnamed = from.sessionId === undefined && from.host === this.host
@@ -1609,7 +1477,7 @@ export class ChatConversation {
         from.messages.delete(entry.view.message)
         this.messages.set(entry.view.message, {
           draft: entry.draft, view: Object.freeze({ ...entry.view }), origin: isUnnamed ? undefined : entry.origin ?? from,
-          source: sameSession ? entry.source : undefined, isWord: entry.isWord, isTask: entry.isTask,
+          source: sameSession ? entry.source : undefined,
         })
       }
     }
@@ -1617,7 +1485,7 @@ export class ChatConversation {
     const request = from.queue_.find((draft) => this.isOwnRequest(draft))
     if (request) this.show(request)
     const taken = from.queue_.map((draft) => ({
-      ...draft, id: this.nextDraftId++, isHeld: true, copyId: from.entry(draft)?.view.id ?? draft.copyId, word: from.wordOf(draft),
+      ...draft, id: this.nextDraftId++, isHeld: true, copyId: from.entry(draft)?.view.id ?? draft.copyId,
       shown: draft === request || (sameSession ? draft.shown : undefined), transferred: sameSession && draft !== request ? draft.shown : undefined,
     }))
     this.queue_ = [...taken, ...this.queue_]
@@ -1671,7 +1539,6 @@ export class ChatConversation {
       return
     }
     this.deps.onUsed?.()
-    if (!this.mayGo(draft)) return this.holdQueue()
     const turn = this.turn
     if (this.isOwnRequest(draft)) this.record(draft, { intent: 'active' })
     // The turn may end meanwhile, and is not to send it too.
@@ -1686,10 +1553,6 @@ export class ChatConversation {
         this.handing.delete(id)
         this.changed()
         return
-      }
-      if (!this.isKeptAsGiven(draft)) {
-        this.handing.delete(id)
-        return this.holdQueue()
       }
       this.handing.set(id, 'pending')
       this.record(draft, {
@@ -2194,7 +2057,6 @@ export class ChatConversation {
     this.leaveClient()
     this.transcript.failOpenTools(true)
     this.holdQueue(true)
-    this.deps.words?.leave()
     // An agent does not keep a conversation in which nothing was said.
     if (this.isBlank) this.sessionId_ = undefined
     this.setPhase({ kind: 'ended' })
@@ -2723,15 +2585,6 @@ export class ChatConversation {
       else this.messages.set(view.message, retry.restored)
       this.record(draft, { attempt: view.attempt + 1, handed: false, evidence: 'queued', intent: 'active' })
     }
-    if (!this.mayGo(draft, retry?.uncertain)) {
-      if (this.unsent === draft) this.deferShown(draft, true)
-      else {
-        this.queue_ = [{ ...draft, id: this.nextDraftId++, isHeld: true, ...(retry?.uncertain ? { deliveryWarning: deliveryWarning() } : {}) }, ...this.queue_]
-        if (retry?.uncertain) this.record(draft, { evidence: 'unknown', handed: true, intent: 'stopped' })
-      }
-      this.setPhase({ kind: 'idle' })
-      return this.holdQueue()
-    }
     const prior = this.entry(draft)?.view
     if (prior?.evidence === 'authRefused' && prior.intent === 'active') {
       this.record(draft, { attempt: prior.attempt + 1, handed: false, evidence: 'queued' })
@@ -2744,9 +2597,7 @@ export class ChatConversation {
     this.transcript.endText()
     this.transcript.endPlan()
     this.replyText = ''
-    this.turn = { injected: [], isAfterStop: !!this.turn.stopped || !!this.turn.failed }
-    this.earlierIds = new Set([...this.earlierIds, ...this.turnIds])
-    this.turnIds.clear()
+    this.turn = { injected: [] }
     // Showing a message can synchronously submit another one. Reserve this turn first.
     this.phase_ = { kind: 'working' }
     if (!retry?.restored) {
@@ -2792,13 +2643,6 @@ export class ChatConversation {
         if (this.unsent === draft) this.deferShown(draft, this.modeUnconfirmed || !!this.turn.isHeld)
         this.setPhase({ kind: 'idle' })
         return
-      }
-      // After all that can still hold it: it would be said to be given.
-      if (!this.isKeptAsGiven(draft)) {
-        if (retry?.uncertain) this.signInHold = { draft, delivery: true }
-        this.deferShown(draft, true)
-        this.setPhase({ kind: 'idle' })
-        return this.holdQueue()
       }
       this.unseenRefusal = undefined
       this.modeChecked = true
@@ -2914,13 +2758,6 @@ export class ChatConversation {
     return !!hasActed || (reply.trim() !== '' && !(isSignInNotice(reply) && ONLY_NOTICE.test(reply.trim())))
   }
 
-  /** Its AI has the message of this turn. Where that is not certain it is not so: a message that is lost is worse than one that is asked about. */
-  private get isAnswering(): boolean {
-    const { isAfterStop, isWorking, said = '' } = this.turn
-    const { length } = said.trim()
-    return !isAfterStop && (!!isWorking || (length >= ANSWER_LENGTH && (length > NOTICE_LENGTH || !MAYBE_NOTICE.test(said))))
-  }
-
   /** Nobody is signed in any more, and the message may have arrived. */
   private holdUnconfirmed(draft: ChatDraft): void {
     this.signInHold = { draft, delivery: true }
@@ -2990,7 +2827,6 @@ export class ChatConversation {
       else this.turn.hasActed = true
     }
     if (this.phase_.kind === 'working' && client.currentSessionId !== undefined && client.currentSessionId !== this.sessionId) return
-    this.noteAnswer(update)
     if (update.sessionUpdate === 'config_option_update' && this.manualRefusal && this.manualRefusal !== 'checking') {
       const mode = update.configOptions.find((item) => item.category === 'mode')
       this.manualRefusal = mode?.currentValue === 'plan' ? mode : 'refused'
@@ -3033,23 +2869,6 @@ export class ChatConversation {
     if (text.trim().length > 0) this.deps.onEvent?.({ kind: 'assistant-text', text })
   }
 
-  private noteAnswer(update: SessionUpdate): void {
-    const id = 'toolCallId' in update ? update.toolCallId : 'messageId' in update ? update.messageId : undefined
-    if (id) this.turnIds.add(id)
-    if (this.phase_.kind !== 'working' || !this.given || (id && this.earlierIds.has(id))) return
-    if (WORK_UPDATES.has(update.sessionUpdate)) this.turn.isWorking = true
-    else if (update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text') this.turn.said = (this.turn.said ?? '') + update.content.text
-    this.tellAnswered()
-  }
-
-  /** To this device, of the message of this turn. */
-  private tellAnswered(): void {
-    const entry = this.phase_.kind === 'working' && this.given ? this.entry(this.given) : undefined
-    if (!entry?.isWord || entry.view.evidence === 'received' || this.turn.isAnswered === this.isAnswering) return
-    this.turn.isAnswered = this.isAnswering
-    this.deps.words?.answered(entry.view.id, this.isAnswering)
-  }
-
   private async ask(
     client: AcpClient,
     request: RequestPermissionRequest,
@@ -3057,8 +2876,6 @@ export class ChatConversation {
   ): Promise<RequestPermissionOutcome> {
     if (this.client !== client) return { outcome: 'cancelled' }
     this.turn.hasActed = true
-    if (!this.earlierIds.has(request.toolCall.toolCallId)) this.turn.isWorking = true
-    this.tellAnswered()
     this.finishReply()
     const { toolCall, options } = request
     const known = this.items.find((item) => item.kind === 'tool' && item.callId === toolCall.toolCallId)
@@ -3106,7 +2923,6 @@ export class ChatConversation {
   private interruptDelivery(): void {
     this.holdInjected()
     if (!this.unsent || this.unsent !== this.given) return
-    if (this.entry(this.unsent)?.isWord && this.isAnswering) this.record(this.unsent, { evidence: 'received' })
     if (this.entry(this.unsent)?.view.evidence === 'received') this.unsent = null
     else {
       this.signInHold = { draft: this.unsent, delivery: true }
@@ -3205,30 +3021,12 @@ export class ChatConversation {
 
   /** The lines of what the permission held back. It is listed as not sent, and drawn among what was said it would look as if it was. */
   get unsentLines(): ReadonlySet<number> {
-    return new Set(this.queue.flatMap((draft) => {
-      const entry = this.entry(draft)
-      const line = entry && this.lines.get(entry.view.message)
-      if (!entry || line === undefined) return []
-      // What a schedule asked is what the chat is about. The list has no pictures or files, but for a chat with a Bot.
-      return (entry.isWord && !(draft.deliveryWarning && entry.isTask)) || (this.heldBack.has(entry.view.message) && draft.isHeld && !draft.deliveryWarning && !draft.attachments.length) ? [line] : []
+    return new Set(this.queue.flatMap((draft: PendingDraft & Tracked) => {
+      const { [messageKey]: message }: Tracked = draft
+      const line = message && this.heldBack.has(message) ? this.lines.get(message) : undefined
+      // The list has no pictures or files.
+      return line === undefined || !draft.isHeld || draft.deliveryWarning || draft.attachments.length ? [] : [line]
     }))
-  }
-
-  /** Made ready for its AI, by nobody else. */
-  private mayGo(draft: ChatDraft, isAgain = false): boolean {
-    const entry = this.entry(draft)
-    if (!entry?.isWord) return true
-    this.toldWords.delete(entry.view.message)
-    return this.deps.words?.prepare(entry.view.id, isAgain) !== false
-  }
-
-  /** Nothing may come between this and its AI getting it. */
-  private isKeptAsGiven(draft: ChatDraft): boolean {
-    const entry = this.entry(draft)
-    if (!entry?.isWord) return true
-    if (this.deps.words?.hand(entry.view.id) === false) return false
-    this.logWord(draft)
-    return true
   }
 
   /** It got there, may have, or is taken back: that it was not sent is said no more once this holds for all of them. */
@@ -3241,21 +3039,14 @@ export class ChatConversation {
 
   private showQueued(draft: QueuedDraft): void {
     if (!draft.shown) this.show(draft)
-    else if (draft.transferred && !this.entry(draft)?.isWord) this.deps.onEvent?.({ kind: 'user-text', text: draft.text })
-  }
-
-  private logWord(draft: ChatDraft): void {
-    const message = this.entry(draft)?.view.message
-    if (!message || this.logged.has(message)) return
-    this.logged.add(message)
-    this.deps.onEvent?.({ kind: 'user-text', text: draft.text })
+    else if (draft.transferred) this.deps.onEvent?.({ kind: 'user-text', text: draft.text })
   }
 
   private show(draft: ChatDraft): void {
     const entry = this.entry(draft)
     if (entry) this.said.add(entry.view.message)
     this.place(draft)
-    if (!entry?.isWord) this.deps.onEvent?.({ kind: 'user-text', text: draft.text, ...(this.isOwnRequest(draft) ? { request: true } : {}) })
+    this.deps.onEvent?.({ kind: 'user-text', text: draft.text, ...(this.isOwnRequest(draft) ? { request: true } : {}) })
     this.changed()
   }
 
@@ -3278,20 +3069,7 @@ export class ChatConversation {
     this.changed()
   }
 
-  /** This device says of each that waits what is said of it here. */
-  private settleWords(): void {
-    const { words } = this.deps
-    for (const draft of words ? this.queue_ : []) {
-      const entry = this.entry(draft)
-      const now = draft.deliveryWarning ? 'unconfirmed' : draft.isHeld ? 'waiting' : 'queued'
-      if (!entry?.isWord || this.handing.has(draft.id) || this.toldWords.get(entry.view.message) === now) continue
-      this.toldWords.set(entry.view.message, now)
-      words?.settle(entry.view.id, now)
-    }
-  }
-
   private changed(): void {
-    this.settleWords()
     for (const listener of [...this.listeners]) listener()
   }
 }

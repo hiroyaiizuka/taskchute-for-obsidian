@@ -6,11 +6,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: verify-320-k3154
+  group: verify-320-lateprobe
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: bea1f8829a0cac7f9c43d1833d5fef5b54954a0e
+  PRODUCT_SHA: 3610885ab77f072e9b8e81681f65c954088f18c3
 jobs:
   full:
     name: probe-${{ matrix.name }}
@@ -20,9 +20,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: windows-1162, os: windows-2025, side: after, ver: '' }
-          - { name: linux-1162, os: ubuntu-24.04, side: after, ver: 1.16.2 }
-          - { name: linux-1137, os: ubuntu-24.04, side: after, ver: 1.13.7 }
+          - { name: linux1162a, os: ubuntu-24.04, side: after, ver: 1.16.2 }
+          - { name: linux1162b, os: ubuntu-24.04, side: after, ver: 1.16.2 }
+          - { name: linux1162c, os: ubuntu-24.04, side: after, ver: 1.16.2 }
+          - { name: linux1137, os: ubuntu-24.04, side: after, ver: 1.13.7 }
     env:
       SIDE: ${{ matrix.side }}
       PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ github.workspace }}/proof/results.json
@@ -77,7 +78,7 @@ jobs:
           code=0
           [[ -z "$VER" ]] || export TASKCHUTE_E2E_OBSIDIAN_VERSION="$VER"
           show=(env); [[ "$RUNNER_OS" != Linux ]] || show=(xvfb-run -a -s "-screen 0 1800x1100x24")
-          "${show[@]}" npm run test:e2e -- specs/bots/keep-unsent-rows-single.spec.ts specs/bots/keep-half-written-messages.spec.ts specs/bots/send-after-reopening.spec.ts specs/bots/talk-with-a-bot.spec.ts specs/bots/start-ai-work-at-its-time.spec.ts specs/ai-pane/keep-waiting-messages.spec.ts specs/upgrade/update-from-chat-release.spec.ts --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
+          "${show[@]}" npm run test:e2e -- specs/ai-pane/zz-late-start-probe.spec.ts --repeat-each=60 --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
           find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
             d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
           done || true

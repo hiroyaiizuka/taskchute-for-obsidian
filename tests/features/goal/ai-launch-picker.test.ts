@@ -14,7 +14,7 @@ import { GoalsView } from '@/features/goal/ui/GoalsView'
 import { pickedTaskConfig } from '@/features/ai-task/config/aiLaunchChoice'
 import { Notice, Platform, TFile, TFolder, type WorkspaceLeaf } from 'obsidian'
 import { pickAiLaunch } from '@/features/goal/ui/AiLaunchPicker'
-import { aiRow, effortRows, pickEffort } from '@tests/support/obsidianMenu'
+import { aiRow, effortRows, FakeMenu, pickEffort } from '@tests/support/obsidianMenu'
 import { AiModelCatalog } from '@/features/ai-task/models/AiModelCatalog'
 
 jest.mock('obsidian', () => ({
@@ -92,6 +92,51 @@ test('one menu: Advance and Brainstorm list the AIs, the default ticked, a missi
   aiRow('antigravity').click()
   await expect(reopened).resolves.toEqual({
     host: 'antigravity', modelId: 'gemini-4-neon', effort: 'high', mode: 'brainstorm',
+  })
+})
+
+describe('where a row closes every menu itself', () => {
+  const nextTask = () => new Promise(resolve => setTimeout(resolve))
+  const low = { host: 'antigravity', modelId: 'gemini-4-neon', effort: 'low', mode: 'brainstorm' }
+  afterEach(() => { FakeMenu.rowsCloseAll = false })
+
+  test('choosing an effort leaves the AIs open, and the start takes it', async () => {
+    FakeMenu.rowsCloseAll = 'by hide()'
+    const result = open()
+    await tick()
+    const shown = menu()
+    pickEffort('Automatic')
+    pickEffort('Low')
+    expect(menu()).toBe(shown)
+    expect(effortShown()).toBe('EffortLow')
+    await nextTask()
+    aiRow('antigravity', 'brainstorm').click()
+    await expect(result).resolves.toEqual(low)
+    expect(menu()).toBeNull()
+  })
+
+  test('after an effort, Escape still closes the menu and starts nothing', async () => {
+    FakeMenu.rowsCloseAll = 'by hide()'
+    const result = open()
+    await tick()
+    pickEffort('Low')
+    await nextTask()
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await expect(result).resolves.toBeNull()
+    expect(menu()).toBeNull()
+  })
+
+  test('a menu that cannot be kept open opens again with the effort', async () => {
+    FakeMenu.rowsCloseAll = 'another way'
+    const result = open()
+    await tick()
+    pickEffort('Low')
+    await tick()
+    expect(document.querySelectorAll('body > .menu')).toHaveLength(1)
+    expect(effortShown()).toBe('EffortLow')
+    aiRow('antigravity', 'brainstorm').click()
+    await expect(result).resolves.toEqual(low)
+    expect(menu()).toBeNull()
   })
 })
 

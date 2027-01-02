@@ -29,6 +29,20 @@ export async function showLeaf(
   }
 }
 
+/**
+ * Opens a view in `leaf`, in place of what it holds, and shows the tab at once.
+ *
+ * With `active: true` Obsidian brings the tab to the front again when its view
+ * has loaded, over whatever the user has gone to by then (LEV-757). So it is
+ * shown here, with no wait in between, and left alone after that.
+ */
+export async function openInLeaf(workspace: ShowLeafWorkspace, leaf: WorkspaceLeaf, type: string): Promise<void> {
+  const opening = leaf.setViewState({ type, active: false })
+  const revealing = workspace.revealLeaf?.(leaf)
+  workspace.setActiveLeaf?.(leaf, { focus: true })
+  await Promise.all([opening, revealing])
+}
+
 /** The workspace calls revealView needs. */
 export interface RevealViewWorkspace extends ShowLeafWorkspace {
   getLeavesOfType: (viewType: string) => WorkspaceLeaf[]
@@ -37,11 +51,8 @@ export interface RevealViewWorkspace extends ShowLeafWorkspace {
 
 /** Shows the first leaf of `viewType`, opening one in a new tab when there is none. */
 export async function revealView(workspace: RevealViewWorkspace, viewType: string): Promise<WorkspaceLeaf> {
-  let leaf = workspace.getLeavesOfType(viewType)[0]
-  if (!leaf) {
-    leaf = workspace.getLeaf('tab')
-    await leaf.setViewState({ type: viewType, active: true })
-  }
-  await showLeaf(workspace, leaf)
+  const open = workspace.getLeavesOfType(viewType)[0]
+  const leaf = open ?? workspace.getLeaf('tab')
+  await (open ? showLeaf(workspace, leaf) : openInLeaf(workspace, leaf, viewType))
   return leaf
 }

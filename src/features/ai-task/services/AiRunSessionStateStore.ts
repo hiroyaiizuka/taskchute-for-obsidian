@@ -95,7 +95,7 @@ export interface AiRunSessionTimer {
 declare function require(moduleId: string): unknown
 
 /** Chromium puts what was saved on the disk only seconds later, and up to a minute when it was saved often. */
-export function putOnDisk(): void {
+function putOnDisk(): void {
   try {
     const { remote } = require('electron') as { remote?: { getCurrentWebContents?(): { session?: { flushStorageData?(): void } } } }
     remote?.getCurrentWebContents?.().session?.flushStorageData?.()

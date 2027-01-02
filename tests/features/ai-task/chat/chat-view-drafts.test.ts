@@ -703,13 +703,13 @@ describe('an empty chat with a Bot is stopped by a new one on the right', () => 
   })
 })
 
-test('a chat with a Bot that was closed with × or sent to holds nothing back, and what was written in it is in the next one', async () => {
+test('a chat with a Bot that was closed with × or sent to holds nothing back', async () => {
   const bot = await openBot(newBot())
   bot.write('half')
   await bot.press(CLOSE_TAB)
   expect(live()).toEqual([])
   await bot.press(TALK)
-  expect(bot.input?.value).toBe('half')
+  expect(bot.input?.value).toBe('')
   await bot.send('How are things?')
   // An empty one after it.
   await bot.press(PLUS)

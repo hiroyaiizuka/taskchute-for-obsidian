@@ -17,9 +17,8 @@ import { ChatView, type ChatViewHost } from '@/features/ai-task/ui/chat/ChatView
 import { BotRunner } from '@/features/bot/BotRunner'
 import type { BotPlugin } from '@/features/bot/BotService'
 import { BotStore } from '@/features/bot/BotStore'
-import { BOT_WORDS_STORAGE_KEY } from '@/features/bot/BotWords'
 import { defaultAiLaunch } from '@/features/goal/defaultAiLaunch'
-import { Device, shareBotWords, taskFile } from '@tests/features/ai-task/aiRunTurnsHarness'
+import { Device, taskFile } from '@tests/features/ai-task/aiRunTurnsHarness'
 import { memorySessionFs } from '@tests/features/ai-task/sessions/memorySessionFs'
 import { BotVault } from '@tests/features/bot/botVault'
 import { setObsidianLanguage } from '@tests/utils/locale'
@@ -397,7 +396,6 @@ function createRealAcpHarness(peerConfig: AcpPeerOptions = {}) {
     loadLocalStorage: (key: string) => stored.get(key) ?? null,
     saveLocalStorage: (key: string, value: unknown) => void stored.set(key, value),
   } as unknown as App
-  shareBotWords(app, window.deps)
 
   const views: ChatView[] = []
   const openView = async (options: { defaultHost?: AiTaskHost; bot?: { id: string; room: string; host?: AiTaskHost | null } } = {}) => {
@@ -4685,35 +4683,6 @@ test.each(['refuse', 'ignore'] as const)('the home chat of a Bot says once why a
   await settle(100)
   expect(peer.prompts).toHaveLength(1)
   expect(noticeTexts(chat())).toEqual([])
-})
-
-test.each(['refuse', 'ignore'] as const)('a message to a Bot that waits as Auto cannot be used is never said to be given to its AI (%s)', async (how) => {
-  const { openView, peers } = setup({ replyText: 'Done.', ...(how === 'refuse' ? { firstConfig: 'refuse' } : { ignoreMode: true }) })
-  const view = await openView({ defaultHost: 'claude', bot: { id: 'coach', room: 'Bots/Coach', host: 'claude' } })
-  await settle(100)
-  const states: string[] = []
-  const { app } = view['host']
-  const save = app.saveLocalStorage.bind(app)
-  jest.spyOn(app, 'saveLocalStorage').mockImplementation((key, value) => {
-    if (key === BOT_WORDS_STORAGE_KEY) for (const { state } of (value as { words: { state: { kind: string } }[] } | null)?.words ?? []) states.push(state.kind)
-    save(key, value)
-  })
-  const input = view.contentEl.querySelector<HTMLTextAreaElement>('.ai-chat__input')!
-  input.value = 'First'
-  input.dispatchEvent(new Event('input'))
-  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
-  await settle(100)
-  const [peer] = peers
-  if (how === 'refuse') peer.releaseRejection()
-  await drawPickers(view)
-  expect(peer.prompts).toEqual([])
-  expect(states).toContain('preparing')
-  expect(states).not.toContain('handed')
-  expect(states.at(-1)).toBe('waiting')
-  view.contentEl.querySelector<HTMLButtonElement>('.ai-chat__queue-send button')!.click()
-  await settle(100)
-  expect(peer.prompts).toHaveLength(1)
-  expect(states).toContain('handed')
 })
 
 describe.each(['right sidebar + menu', 'project + chat', 'bot + chat', 'home'])('Enter right after the permission on screen changed (%s)', (surface) => {
