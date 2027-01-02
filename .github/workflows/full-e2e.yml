@@ -6,23 +6,24 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: verify-320-tabs
+  group: verify-320-hides
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: 8c052680ca4657724931938df7fdbfd09c61a667
+  PRODUCT_SHA: 3a2681b53788d7e2f64d91792b58cbbe0ff07376
 jobs:
   full:
-    name: shots-${{ matrix.side }}
+    name: shots-${{ matrix.side }}-${{ matrix.part }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        side: [before, after]
+        side: [beta19, now, fixed]
+        part: [1, 2]
     env:
       SIDE: ${{ matrix.side }}
-      BEFORE_SHA: cb54aa5b8f7d4384cd512d622f6a62396b205494
+      BEFORE_SHA: 470d4766826289c3f903c8665ae35bbaf5d3e18a
       TZ: Asia/Tokyo
     steps:
       - uses: actions/checkout@v7
@@ -49,23 +50,57 @@ jobs:
           unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
           node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
           npm ci --no-fund --no-audit --ignore-scripts
-          [[ "$SIDE" == after ]] || git checkout "$BEFORE_SHA" -- src styles.css tests package.json package-lock.json
+          [[ "$SIDE" != beta19 ]] || git checkout "$BEFORE_SHA" -- src styles.css tests package.json package-lock.json
+          [[ "$SIDE" != fixed ]] || git checkout 8c052680ca4657724931938df7fdbfd09c61a667 -- src/utils/showLeaf.ts src/app/taskchute/TaskChuteViewController.ts
           npm run build
           export TASKCHUTE_E2E_SKIP_BUILD=1
           sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
-          true
+          cat > tests/e2e/specs/app/who-hides-projects.spec.ts <<'SPEC'
+          // 測るだけの試験。コミットしない。プロジェクトの画面を開いた後、どのタブが前に残るかを見る。
+          import { test } from "../../fixtures"
+          import { PLUGIN_ID, activateProLicense, openTaskChute } from "../../helpers/aiTask"
+
+          test.use({ seedVault: { "Projects/Site.md": "---\nstatus: todo\n---\n" } })
+
+          for (let round = 0; round < 60; round++) {
+            test(`round ${round}`, async ({ obsidian: { page } }) => {
+              await activateProLicense(page)
+              await page.evaluate((id) => {
+                const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
+                plugin.settings.projectsFolder = "Projects"
+                const log: string[] = []
+                ;(window as unknown as { tabLog: string[] }).tabLog = log
+                const start = performance.now()
+                window.app.workspace.on("active-leaf-change", (leaf) => {
+                  log.push(`${Math.round(performance.now() - start)}:${leaf?.view.getViewType() ?? "none"}`)
+                })
+              }, PLUGIN_ID)
+              await openTaskChute(page)
+              const view = page.locator(".taskchute-view-root")
+              await view.locator(".drawer-toggle").click()
+              await view.locator('.navigation-nav-item[data-section="projects"]').click()
+              const card = page.locator(".project-board-card", { hasText: "Site" })
+              await card.waitFor({ state: "attached", timeout: 20_000 })
+              await page.waitForTimeout(1_500)
+              const shown = await card.isVisible()
+              const log = await page.evaluate(() => (window as unknown as { tabLog: string[] }).tabLog.join(" "))
+              console.log(`[front] ${shown ? "projects" : "HIDDEN"} | ${log}`)
+            })
+          }
+          SPEC
           mkdir -p proof
           [[ "$SIDE" == after ]] || export TC_BEFORE=1
           code=0
-          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- specs/app/keep-tab-in-front.spec.ts $([[ "$SIDE" == after ]] && echo specs/app/load-plugin.spec.ts specs/app/return-from-ribbon.spec.ts specs/issues/ specs/tree/browse-goal-tree.spec.ts specs/bots/talk-with-a-bot.spec.ts) --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
+          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- specs/app/who-hides-projects.spec.ts --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
           find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
             d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
           done || true
+          grep -F "[front]" proof/run.txt | cut -d"|" -f1 | sort | uniq -c
           exit "$code"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: shots-${{ matrix.side }}
+          name: shots-${{ matrix.side }}-${{ matrix.part }}
           path: proof/
           retention-days: 14
           if-no-files-found: error

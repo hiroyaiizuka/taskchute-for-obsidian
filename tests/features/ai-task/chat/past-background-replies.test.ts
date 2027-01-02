@@ -36,7 +36,7 @@ const repliesIn = (items: readonly ChatItem[]) => workGroups(items, false).rows.
 /** What is read of the file, as a project chat shows it, and the same once it is on screen. */
 async function opened(...lines: Line[]): Promise<{ read: string[]; shown: string[]; items: readonly ChatItem[] }> {
   const record = { version: '1', updates: updatesOf(...lines) }
-  const past = new PastChats(() => ({ recordOf: () => Promise.resolve(record), recordVersion: () => Promise.resolve('1') }))
+  const past = new PastChats(() => ({ recordOf: () => Promise.resolve(record), recordVersion: () => Promise.resolve('1'), modeOf: () => Promise.resolve(undefined) }))
   const found = await past.read({ host: 'claude', id: 'x', path: '/x.jsonl', cwd: CWD })
   const read = repliesIn(found?.items ?? [])
   const chat = new ChatConversation({ host: 'claude', sessionId: 'x', createClient: (options: unknown) => new FakeAcpClient(options as never) } as never)
