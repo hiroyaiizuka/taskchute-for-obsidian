@@ -214,13 +214,6 @@ export function createPlugin(vault: NoteVault): TaskChutePluginLike {
 
 /** The view, open on today, listening as it does once shown. */
 export async function openView(vault: NoteVault, plugin = createPlugin(vault)): Promise<TaskChuteView> {
-  const view = mountView(vault, plugin)
-  await view.reloadTasksAndRestore({ runBoundaryCheck: true, clearDayStateCache: 'all' })
-  return view
-}
-
-/** The view before its list is read. */
-export function mountView(vault: NoteVault, plugin = createPlugin(vault)): TaskChuteView {
   const leaf = { containerEl: document.createElement('div') } as unknown as WorkspaceLeaf
   const view = new TaskChuteView(leaf, plugin)
   // The mocked ItemView's registerDomEvent drops listeners; without it the rows get real ones.
@@ -234,6 +227,7 @@ export function mountView(vault: NoteVault, plugin = createPlugin(vault)): TaskC
   const now = new Date()
   view.currentDate = new Date(now.getFullYear(), now.getMonth(), now.getDate())
   ;(view as unknown as { setupEventListeners(): void }).setupEventListeners()
+  await view.reloadTasksAndRestore({ runBoundaryCheck: true, clearDayStateCache: 'all' })
   return view
 }
 

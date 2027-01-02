@@ -3,7 +3,6 @@ import { t } from '../i18n';
 import { DayComment, DayState, DeletedInstance, HiddenRoutine, DayStateServiceAPI, RecipeProgressEntry } from '../types';
 import { generateCommentId, mergeDayComments, visibleComments } from './dayState/comments';
 import { renamePathsInDayState } from './dayState/pathRename';
-import { rebaseDayState } from './dayState/rebaseDayState';
 import { ChangedElsewhereError } from '../utils/changedElsewhere';
 import { DayStateUnreadableError } from './dayState/DayStateUnreadableError';
 import { AmbiguousFolderError, isAmbiguousFolderError } from './folderNames';
@@ -28,8 +27,6 @@ export interface UnsavedComment {
 
 type CommentWrite = { folder: string; original?: DayComment };
 type CommentListener = (folder: string, key: string, comments: DayComment[]) => void;
-/** What a day may lack, to be taken from a day that is replaced in place. */
-const NO_EXTRAS: Partial<DayState> = { slotOverridesMeta: undefined, ordersMeta: undefined, recipeProgress: undefined, comments: undefined };
 /** A save that does not end must not keep the list from being read. */
 const CHOSEN_SAVE_WAIT_MS = 3_000;
 const commentListeners = new WeakMap<DayStateServiceAPI, Set<CommentListener>>();
@@ -42,8 +39,6 @@ export class DayStateStoreService {
   private currentKey: string | null = null;
   private currentState: DayState | null = null;
   private cacheGeneration = 0;
-  /** Each day in the cache as the file had it when it was last read or written: the rest was changed here since. */
-  private readonly bases = new WeakMap<DayState, DayState>();
 
   /** Reference-counted write barrier depth. persist/persistAsync are suppressed while > 0. */
   private barrierDepth = 0;
@@ -53,8 +48,6 @@ export class DayStateStoreService {
   private pendingWriteDateKeys = new Set<string>();
   /** Snapshots captured at persist-time during barrier to survive later cache clear/reload. */
   private pendingWriteSnapshots = new Map<string, DayState>();
-  /** The day each snapshot is of, and its base then. */
-  private readonly pendingDays = new Map<string, { day: DayState; base: DayState }>();
   /** The log folder each cached day was read from, and each day waiting for the barrier. */
   private readonly readFrom = new Map<string, string | null>();
   private readonly pendingFrom = new Map<string, string | null>();
@@ -68,8 +61,6 @@ export class DayStateStoreService {
   private movedToldAt = 0;
   /** From a choice of the log folder to the end of the read it starts. */
   private folderJustChosen = false;
-  /** The last save asked for of each day, until it ends: a day read from the file meanwhile lacks it. */
-  private readonly underWay = new Map<string, { day: DayState; folder: string | null }>();
 
   constructor(private readonly options: DayStateStoreServiceOptions) {
     this.cache = options.cache ?? new Map<string, DayState>();
@@ -158,51 +149,11 @@ export class DayStateStoreService {
     if (generation !== this.cacheGeneration) {
       return this.ensure(key, makeCurrent);
     }
-    const inCache = this.cache.get(key);
-    const base = this.cloneState(this.normalizeState(loaded));
-    const liveState = this.withUnread(key, inCache ?? this.withPending(key, from, this.normalizeState(loaded)));
-    if (!inCache) this.bases.set(liveState, base);
+    const normalized = this.normalizeState(loaded);
+    const liveState = this.withUnread(key, this.cache.get(key) ?? normalized);
     if (!cached) this.readFrom.set(key, from);
     this.cache.set(key, liveState);
     return makeCurrent ? this.setCurrent(key, liveState) : liveState;
-  }
-
-  /** The stored day with what was changed in it before and is not saved yet. */
-  private withPending(key: string, folder: string | null, stored: DayState): DayState {
-    const snapshot = this.pendingWriteSnapshots.get(key);
-    const pending = this.pendingDays.get(key);
-    const saving = this.underWay.get(key);
-    const day = snapshot && pending && (this.pendingFrom.get(key) ?? folder) === folder
-      ? rebaseDayState(stored, pending.base, this.cloneState(snapshot))
-      : stored;
-    return saving?.folder === folder ? rebaseDayState(day, this.baseOf(saving.day), this.cloneState(saving.day)) : day;
-  }
-
-  /** Keeps the day as it is now for the end of the barrier. */
-  private holdPending(key: string, day: DayState): void {
-    this.pendingWriteMonthKeys.add(key.slice(0, 7));
-    this.pendingWriteDateKeys.add(key);
-    this.pendingWriteSnapshots.set(key, this.cloneState(day));
-    this.pendingDays.set(key, { day, base: this.baseOf(day) });
-  }
-
-  private baseOf(day: DayState): DayState {
-    return this.bases.get(day) ?? this.createEmptyState();
-  }
-
-  /**
-   * The file now has `stored`, written from `written`, which was `sent` then.
-   * The day in the cache stays the same object, as whoever changes it may hold
-   * it, and keeps what was changed in it meanwhile.
-   */
-  private takeStored(key: string, stored: DayState, written: DayState | undefined, sent: DayState): void {
-    const day = this.cache.get(key);
-    if (!day) return;
-    const base = day === written ? sent : this.baseOf(day);
-    const isAsSent = JSON.stringify(this.normalizeState(day)) === JSON.stringify(this.normalizeState(base));
-    const next = isAsSent ? this.cloneState(stored) : rebaseDayState(stored, base, day);
-    Object.assign(day, NO_EXTRAS, next);
-    this.bases.set(day, this.cloneState(stored));
   }
 
   /** The stored day with what was added to it before it was read, as the object already handed out for the day. */
@@ -286,7 +237,6 @@ export class DayStateStoreService {
     }
     this.readFrom.set(dateKey, this.logFolder());
     this.cache.set(dateKey, normalized);
-    this.bases.set(normalized, this.cloneState(normalized));
     if (this.currentKey === dateKey) this.currentState = normalized;
     return normalized;
   }
@@ -380,7 +330,8 @@ export class DayStateStoreService {
     if (this.cache.get(key) === day) return this.persistChange(key, comment);
     // The choice made the list forget the day, with this change in it.
     day.comments = mergeDayComments(this.pendingWriteSnapshots.get(key)?.comments, day.comments).merged;
-    this.holdPending(key, day);
+    this.pendingWriteDateKeys.add(key);
+    this.pendingWriteSnapshots.set(key, this.cloneState(day));
     this.pendingFrom.set(key, from);
     if (this.barrierDepth === 0) await this.flushPendingWrites();
     else if (comment) this.putOff.add(comment);
@@ -407,21 +358,15 @@ export class DayStateStoreService {
       // ensure may have reloaded the day while this comment waited for its first read.
       if (comment) requestedState.comments = mergeDayComments(requestedState.comments, [comment]).merged;
       if (comment) this.putOff.add(comment);
-      this.holdPending(key, requestedState);
+      const monthKey = key.substring(0, 7); // "2026-02-19" → "2026-02"
+      this.pendingWriteMonthKeys.add(monthKey);
+      this.pendingWriteDateKeys.add(key);
+      this.pendingWriteSnapshots.set(key, this.cloneState(requestedState));
       return;
     }
 
-    const saving = { day: requestedState, folder: this.logFolder() };
-    this.underWay.set(key, saving);
-    try {
-      await this.saveChange(key, requestedState, comment);
-    } finally {
-      if (this.underWay.get(key) === saving) this.underWay.delete(key);
-    }
-  }
-
-  private saveChange(key: string, requestedState: DayState, comment?: DayComment): Promise<void> {
-    return this.enqueueMonthOperation(key.slice(0, 7), async (folder) => {
+    const monthKey = key.substring(0, 7);
+    await this.enqueueMonthOperation(monthKey, async (folder) => {
       const service = this.options.dayStateService;
       const date = this.options.parseDateString(key);
       if (comment && service.updateDay) {
@@ -432,11 +377,8 @@ export class DayStateStoreService {
         return;
       }
       const state = this.cache.get(key) ?? requestedState;
-      const sent = this.cloneState(state);
       await service.saveDay(date, state);
       this.clearPendingForDateKey(key);
-      if (this.cache.get(key) === state) this.bases.set(state, sent);
-      else if (this.folderOf(key) === folder) this.takeStored(key, sent, state, sent);
     });
   }
 
@@ -448,7 +390,7 @@ export class DayStateStoreService {
       return;
     }
 
-    for (const state of [...this.cache.values(), ...this.unread.values(), ...this.pendingWriteSnapshots.values()]) {
+    for (const state of [...this.cache.values(), ...this.unread.values()]) {
       if (!state) continue;
       renamePathsInDayState(state, normalizedOld, normalizedNew, ...when);
     }
@@ -814,7 +756,6 @@ export class DayStateStoreService {
     this.endHeldSaves(dateKey, true);
     this.pendingWriteDateKeys.delete(dateKey);
     this.pendingWriteSnapshots.delete(dateKey);
-    this.pendingDays.delete(dateKey);
     this.pendingFrom.delete(dateKey);
 
     const monthKey = dateKey.substring(0, 7);
@@ -862,18 +803,17 @@ export class DayStateStoreService {
     return JSON.parse(JSON.stringify(state)) as DayState;
   }
 
-  private async syncCacheFromService(sent: Map<string, DayState>, written: Map<string, DayState | undefined>): Promise<void> {
-    for (const [dateKey, state] of sent) {
+  private async syncCacheFromService(dateKeys: string[]): Promise<void> {
+    for (const dateKey of dateKeys) {
       try {
         const loaded = await this.options.dayStateService.loadDay(
           this.options.parseDateString(dateKey),
         );
-        const stored = this.cloneState(this.normalizeState(loaded));
+        const syncedState = this.cloneState(this.normalizeState(loaded));
         this.readFrom.set(dateKey, this.logFolder());
-        if (!this.cache.has(dateKey)) this.cache.set(dateKey, this.createEmptyState());
-        this.takeStored(dateKey, stored, written.get(dateKey), state);
+        this.cache.set(dateKey, syncedState);
         if (this.currentKey === dateKey) {
-          this.currentState = this.cache.get(dateKey) ?? null;
+          this.currentState = syncedState;
         }
       } catch (error) {
         // Avoid retaining stale local cache when post-merge sync fails.
@@ -895,30 +835,20 @@ export class DayStateStoreService {
   }
 
   /**
-   * End a write barrier. Before the outermost one ends, flush all pending writes using mergeAndSaveMonth
-   * to avoid overwriting external sync changes. It stays up until all is written, as in `saveHeld`.
+   * End a write barrier. When depth reaches 0, flush all pending writes using mergeAndSaveMonth
+   * to avoid overwriting external sync changes.
    */
   async endWriteBarrier(): Promise<void> {
     if (this.barrierDepth <= 0) {
       this.barrierDepth = 0;
       return;
     }
-    try {
-      if (this.barrierDepth > 1) return; // Still nested — don't flush yet
-      this.folderJustChosen = false;
-      do await this.flushPendingWrites();
-      while (this.pendingWriteDateKeys.size > 0);
-    } finally {
-      this.barrierDepth--;
+    this.barrierDepth--;
+    if (this.barrierDepth > 0) {
+      return; // Still nested — don't flush yet
     }
-  }
-
-  /**
-   * Saves what waits for the end of the barrier, which stays up: whoever makes a
-   * change meanwhile does not wait for the file, and the next save takes it.
-   */
-  saveHeld(): Promise<void> {
-    return this.flushPendingWrites();
+    this.folderJustChosen = false;
+    await this.flushPendingWrites();
   }
 
   /** Returns true if a write barrier is currently active. */
@@ -956,7 +886,6 @@ export class DayStateStoreService {
 
     const succeededDateKeys = new Set<string>();
     const failedDateKeys = new Set<string>();
-    const snapshots = new Map<string, DayState | undefined>();
 
     const svc = this.options.dayStateService;
     for (const monthKey of monthKeys) {
@@ -965,8 +894,6 @@ export class DayStateStoreService {
 
       await this.enqueueMonthOperation(monthKey, async (folder) => {
         const localDayStates = new Map<string, DayState>();
-        const days = new Map<string, DayState | undefined>();
-        for (const dateKey of monthDateKeys) snapshots.set(dateKey, this.pendingWriteSnapshots.get(dateKey));
         for (const dateKey of monthDateKeys) {
           const from = this.pendingFrom.get(dateKey) ?? this.readFrom.get(dateKey);
           if (typeof from === 'string' && from !== folder) {
@@ -976,7 +903,6 @@ export class DayStateStoreService {
           const state = this.pendingWriteSnapshots.get(dateKey) ?? this.cache.get(dateKey);
           if (state) {
             localDayStates.set(dateKey, this.cloneState(state));
-            days.set(dateKey, this.pendingDays.get(dateKey)?.day);
           } else {
             failedDateKeys.add(dateKey);
           }
@@ -987,7 +913,7 @@ export class DayStateStoreService {
         if (typeof svc.mergeAndSaveMonth === 'function') {
           try {
             await svc.mergeAndSaveMonth(monthKey, localDayStates);
-            await this.syncCacheFromService(localDayStates, days);
+            await this.syncCacheFromService(Array.from(localDayStates.keys()));
             for (const dateKey of localDayStates.keys()) {
               // Another log folder may have been chosen since the write: what was read back is then not what was written.
               const written = this.folderOf(dateKey) === folder ? this.cache.get(dateKey) : localDayStates.get(dateKey);
@@ -1030,19 +956,15 @@ export class DayStateStoreService {
       });
     }
 
-    // What was held since the save began waits for the next one.
-    const isHeldAnew = (dateKey: string) => this.pendingWriteSnapshots.get(dateKey) !== snapshots.get(dateKey);
-    const endedDateKeys = [...succeededDateKeys, ...failedDateKeys].filter((dateKey) => !isHeldAnew(dateKey));
-    for (const dateKey of endedDateKeys) {
+    for (const dateKey of succeededDateKeys) {
       if (!failedDateKeys.has(dateKey)) {
         this.pendingWriteDateKeys.delete(dateKey);
         this.pendingWriteSnapshots.delete(dateKey);
-        this.pendingDays.delete(dateKey);
         this.pendingFrom.delete(dateKey);
         this.pendingComments.delete(dateKey);
       }
     }
-    for (const dateKey of endedDateKeys) this.endHeldSaves(dateKey, true);
+    for (const dateKey of [...succeededDateKeys, ...failedDateKeys]) this.endHeldSaves(dateKey, true);
     this.pendingWriteMonthKeys.clear();
     for (const dateKey of this.pendingWriteDateKeys) {
       this.pendingWriteMonthKeys.add(dateKey.substring(0, 7));

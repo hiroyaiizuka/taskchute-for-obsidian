@@ -6,11 +6,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: verify-320-p1162
+  group: verify-320-latenew
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: ee026c8572fa402cb393f82c62ba01693a912f58
+  PRODUCT_SHA: d97e2f73b8d560c86354e77df601b7ab0ab1cef2
 jobs:
   full:
     name: probe-${{ matrix.name }}
@@ -20,8 +20,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: windows-1162, os: windows-2025, side: after, ver: '' }
-          - { name: linux-1162, os: ubuntu-24.04, side: after, ver: 1.16.2 }
+          - { name: linux-1162a, os: ubuntu-24.04, side: after, ver: 1.16.2 }
+          - { name: linux-1162b, os: ubuntu-24.04, side: after, ver: 1.16.2 }
           - { name: linux-1137, os: ubuntu-24.04, side: after, ver: 1.13.7 }
     env:
       SIDE: ${{ matrix.side }}
@@ -77,7 +77,7 @@ jobs:
           code=0
           [[ -z "$VER" ]] || export TASKCHUTE_E2E_OBSIDIAN_VERSION="$VER"
           show=(env); [[ "$RUNNER_OS" != Linux ]] || show=(xvfb-run -a -s "-screen 0 1800x1100x24")
-          "${show[@]}" npm run test:e2e -- specs/today specs/app --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
+          "${show[@]}" npm run test:e2e -- specs/ai-pane/start-at-scheduled-time.spec.ts:31 specs/ai-pane/leave-nothing-after-background-start.spec.ts:142 --repeat-each=30 --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
           find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
             d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
           done || true

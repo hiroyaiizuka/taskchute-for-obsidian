@@ -633,48 +633,6 @@ test.each(['done', 'running'] as const)(
     const reload = view.reloadTasksAndRestore()
     await flush()
     expect(view.taskInstances.some(row => row.task.path === path)).toBe(true)
-    expect(view.taskInstances.some(row => row.instanceId === idleCopy.instanceId)).toBe(true)
-    const pressed = new Date().toISOString()
-    const start = view.startInstance(idleCopy)
-    await flush()
-    release()
-    await Promise.all([reload, start])
-    expect(notices()).toEqual(['Started Write'])
-    expect(actions).toHaveBeenCalledTimes(1)
-    expect(app.timers().find(timer => timer.instanceId === idleCopy.instanceId)?.startTime).toBe(pressed)
-    expect(view.taskInstances.find(row => row.instanceId === idleCopy.instanceId)?.state).toBe('running')
-    expect(view.taskInstances.find(row => row.instanceId !== idleCopy.instanceId && row.task.path === path)?.state)
-      .toBe(siblingState)
-  },
-)
-
-test.each(['done', 'running'] as const)(
-  'pressing an idle duplicate whose own note is still being read starts it while its original row is %s', async siblingState => {
-    const copy = await app.duplicate(path)
-    await app.play(path)
-    if (siblingState === 'done') {
-      app.wait(2)
-      await app.stop(path)
-    }
-    await view.reloadTasksAndRestore()
-    jest.mocked(Notice).mockClear()
-    actions.mockClear()
-    const idleCopy = view.taskInstances.find(row => row.instanceId === copy.instanceId)!
-    const { vault } = app.vault.app
-    const read = vault.read.bind(vault)
-    let release!: () => void
-    const gate = new Promise<void>(resolve => { release = resolve })
-    let held = false
-    jest.spyOn(vault, 'read').mockImplementation(async file => {
-      if (!held && file.path === path) {
-        held = true
-        await gate
-      }
-      return read(file)
-    })
-    const reload = view.reloadTasksAndRestore()
-    await flush()
-    expect(held).toBe(true)
     expect(view.taskInstances.some(row => row.instanceId === idleCopy.instanceId)).toBe(false)
     const pressed = new Date().toISOString()
     const start = view.startInstance(idleCopy)

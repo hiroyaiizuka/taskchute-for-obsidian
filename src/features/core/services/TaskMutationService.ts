@@ -93,8 +93,6 @@ export interface TaskMutationHost {
     taskPath?: string,
   ) => Promise<void>
   getSectionConfig: () => SectionConfigService
-  /** Whether the list may lack a row of this note; see DayListReading. */
-  mayMissRow?: (path: string) => boolean
 }
 
 export default class TaskMutationService {
@@ -470,7 +468,9 @@ export default class TaskMutationService {
       if (note) requireTaskNote(this.host.app, inst.task, await readRowNote(this.host.app, note), inst)
       const displayTitle = this.host.getInstanceDisplayTitle(inst)
       const taskId = inst.task.taskId
-      const hadSiblingWithSamePath = this.mayHaveSibling(inst)
+      const hadSiblingWithSamePath = this.host.taskInstances.some(
+        (candidate) => candidate !== inst && candidate.task?.path === inst.task.path,
+      )
       removedIndex = this.host.taskInstances.indexOf(inst)
       if (removedIndex > -1) {
         this.host.taskInstances.splice(removedIndex, 1)
@@ -759,14 +759,8 @@ export default class TaskMutationService {
       !inst.task.isRoutine &&
       inst.task.file instanceof TFile &&
       !this.isDuplicatedTask(inst) &&
-      !this.mayHaveSibling(inst)
+      !this.host.taskInstances.some((row) => row !== inst && row.task?.path === inst.task.path)
     )
-  }
-
-  /** Whether the note has another row today, or may have one that could not be read. */
-  private mayHaveSibling(inst: TaskInstance): boolean {
-    return this.host.taskInstances.some((row) => row !== inst && row.task?.path === inst.task.path) ||
-      this.host.mayMissRow?.(inst.task.path) === true
   }
 
   async syncDuplicateSlotWithScheduledTime(
