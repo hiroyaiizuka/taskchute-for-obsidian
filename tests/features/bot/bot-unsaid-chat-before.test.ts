@@ -79,22 +79,12 @@ function asBefore(): void {
   for (const tabs of Object.values(all)) delete tabs.blanks
   storage().delete(FOUND)
 }
-/** What the panes of a Bot keep in memory goes with the window. */
-function reload(): void {
-  const held = world.panes.flatMap(({ view }) => [view['drafts'], view['closed']])
-  const openWindow = world['newApp'].bind(world)
-  jest.spyOn(world as unknown as { newApp(): unknown }, 'newApp').mockImplementationOnce(() => {
-    for (const each of held) each.clear()
-    return openWindow()
-  })
-  world.reload()
-}
 async function restart(how: Leave, change: () => void = asBefore): Promise<Pane> {
   World.leave = how
   const close = world.closePane.bind(world)
   // Between the two windows: the old one has saved what it does, the new one has read nothing.
   jest.spyOn(world, 'closePane').mockImplementationOnce(() => { close(); change() })
-  reload()
+  world.reload()
   await world.pass(1000)
   return world.pane!
 }

@@ -99,20 +99,10 @@ async function toTab(pane: Pane, id: string): Promise<void> {
   pane.tabs.find((tab) => tab.id === id)!.button!.click()
   await world.pass(500)
 }
-/** What the panes of a Bot keep in memory goes with the window. */
-function reload(): void {
-  const held = world.panes.flatMap(({ view }) => [view['drafts'], view['closed']])
-  const openWindow = world['newApp'].bind(world)
-  jest.spyOn(world as unknown as { newApp(): unknown }, 'newApp').mockImplementationOnce(() => {
-    for (const each of held) each.clear()
-    return openWindow()
-  })
-  world.reload()
-}
 /** Obsidian is there again. Of what was in memory nothing is left. */
 async function restart(how: Leave, pass = 1000): Promise<Pane> {
   World.leave = how
-  reload()
+  world.reload()
   await world.pass(pass)
   return world.pane!
 }
