@@ -1,12 +1,15 @@
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { SessionUpdate } from '@agentclientprotocol/sdk'
 import { productsByTurn } from '@/features/ai-task/chat/chatProducts'
 import { ChatTranscript, pastItems } from '@/features/ai-task/chat/ChatTranscript'
+import { NodeProcessGateway } from '@/features/ai-task/services/NodeProcessGateway'
 import { AgentSessionHistory } from '@/features/ai-task/sessions/AgentSessionHistory'
 import type { AgentSessionSource } from '@/features/ai-task/sessions/AgentSessionTypes'
 import { claudeSessions } from '@/features/ai-task/sessions/claudeSessions'
 import { createCodexSessions } from '@/features/ai-task/sessions/codexSessions'
+import { GAP } from '@/features/ai-task/sessions/conversationRecords'
 import { cursorSessions } from '@/features/ai-task/sessions/cursorSessions'
 import { SessionArchiveStore } from '@/features/ai-task/sessions/SessionArchiveStore'
 import type { AiTaskHost } from '@/features/ai-task/types'
@@ -169,36 +172,45 @@ describe('what was made in a chat is known from its file as from its agent', () 
   })
 })
 
-describe('a file with something the reader does not know is left to the agent', () => {
+describe('a file with something the reader does not know', () => {
   it('is read without that', async () => {
     expect((await open('claude', jsonl(...talk)).record())?.updates).toHaveLength(2)
     expect((await open('codex', jsonl(meta(), item({ type: 'ContextCompaction' }))).record())?.updates).toHaveLength(1)
   })
 
-  it.each<[string, unknown[]]>([
-    ['a new kind of line', [...talk, { type: 'brand-new' }]],
-    ['a new kind of system line', [...talk, { type: 'system', subtype: 'brand_new', uuid: 'c', parentUuid: 'b' }]],
-    ['a new kind of attachment', [...talk, { type: 'attachment', attachment: { type: 'brand_new' }, uuid: 'c', parentUuid: 'b' }]],
-    ['a new kind of block', [...talk, user('c', 'b', [{ type: 'brand_new' }])]],
-    ['a new kind of block in a reply', [question, reply('b', 'a', { type: 'brand_new' })]],
-    ['a line whose parent is missing', [...talk, user('c', 'nowhere', 'もう一度')]],
-    ['a message newer than the branch that is shown', [
-      ...talk, user('c', 'b', 'もう一度'), { type: 'system', subtype: 'turn_duration', uuid: 'd', parentUuid: 'b' },
-    ]],
+  const said = (sessionUpdate: string, text: string) => ({ sessionUpdate, content: { type: 'text', text } })
+  const asked = said('user_message_chunk', '品書きを直して')
+  const answered = said('agent_message_chunk', '直しました。')
+
+  it.each<[string, unknown[], unknown[]]>([
+    ['a new kind of line', [...talk, { type: 'brand-new' }], [asked, answered]],
+    ['a new kind of system line', [...talk, { type: 'system', subtype: 'brand_new', uuid: 'c', parentUuid: 'b' }], [asked, answered]],
+    ['a new kind of attachment', [...talk, { type: 'attachment', attachment: { type: 'brand_new' }, uuid: 'c', parentUuid: 'b' }], [asked, answered]],
+    ['a new kind of block', [...talk, user('c', 'b', [{ type: 'brand_new' }])], [asked, answered, GAP]],
+    ['a new kind of block in a reply', [question, reply('b', 'a', { type: 'brand_new' })], [asked, GAP]],
     ['a task made in words it does not know', [
       question,
       reply('b', 'a', { type: 'tool_use', id: 't', name: 'TaskCreate', input: {} }),
       user('c', 'b', [{ type: 'tool_result', tool_use_id: 't', content: 'ok' }]),
+    ], [asked, GAP]],
+  ])('Claude Code: %s is read around', async (_name, lines, updates) => {
+    expect((await open('claude', jsonl(...lines)).record())?.updates).toEqual(updates)
+  })
+
+  it('Claude Code: a last line that is not whole is read up to there', async () => {
+    expect((await open('claude', `${jsonl(...talk)}{"type":"user","uu`).record())?.updates).toEqual([asked, answered])
+  })
+
+  it.each<[string, unknown[]]>([
+    ['a line whose parent is missing', [...talk, user('c', 'nowhere', 'もう一度')]],
+    ['a message newer than the branch that is shown', [
+      ...talk, user('c', 'b', 'もう一度'), { type: 'system', subtype: 'turn_duration', uuid: 'd', parentUuid: 'b' },
     ]],
-  ])('Claude Code: %s', async (_name, lines) => {
+  ])('Claude Code: %s is left to the agent', async (_name, lines) => {
     expect(await open('claude', jsonl(...lines)).record()).toMatchObject({ updates: null })
   })
 
-  it('Claude Code: a line that is not whole', async () => {
-    expect(await open('claude', `${jsonl(...talk)}{"type":"user","uu`).record()).toMatchObject({ updates: null })
-  })
-
-  it('Claude Code: a session that was rewound', async () => {
+  it('Claude Code: a session that was rewound is left to the agent', async () => {
     const rewind = { [PATHS.claude.replace('.jsonl', '/rewind.json')]: { content: '{}' } }
     expect(await open('claude', jsonl(...talk), rewind).record()).toMatchObject({ updates: null })
   })
@@ -206,15 +218,90 @@ describe('a file with something the reader does not know is left to the agent', 
   it.each<[string, unknown[]]>([
     ['the history before the paginated one', [meta({ history_mode: undefined })]],
     ['a session that began in another', [meta({ forked_from_id: ID })]],
-    ['a new kind of line', [meta(), { type: 'brand_new', payload: {} }]],
-    ['a new kind of event', [meta(), { type: 'event_msg', payload: { type: 'brand_new' } }]],
     ['a new kind of item', [meta(), item({ type: 'CollabAgentToolCall' })]],
     ['a new kind of change', [meta(), item({ type: 'FileChange', status: 'completed', changes: { '/a.md': { type: 'brand_new', content: '' } } })]],
     ['a web page that was opened', [meta(), item({ type: 'WebSearch', query: 'x', action: { type: 'open_page', url: 'https://example.com' } })]],
     ['commands given to a shell it does not know', [meta(), command(['powershell.exe', '-Command', 'ls; ls'], [])]],
     ['commands given to a shell in another form', [meta(), command(['/bin/bash', '-lc', 'ls; ls', 'more'], [])]],
-    ['the same item twice', [meta(), item({ type: 'ContextCompaction' }), item({ type: 'ContextCompaction' })]],
-  ])('Codex: %s', async (_name, lines) => {
+  ])('Codex: %s, with nothing else to show, is left to the agent', async (_name, lines) => {
     expect(await open('codex', jsonl(...lines)).record()).toMatchObject({ updates: null })
   })
+
+  it.each<[string, unknown]>([
+    ['a new kind of line', { type: 'brand_new', payload: {} }],
+    ['a new kind of event', { type: 'event_msg', payload: { type: 'brand_new' } }],
+    ['the same item twice', item({ type: 'ContextCompaction' })],
+  ])('Codex: %s is read around', async (_name, line) => {
+    expect((await open('codex', jsonl(meta(), item({ type: 'ContextCompaction' }), line)).record())?.updates).toHaveLength(1)
+  })
+})
+
+describe('what is certain of the file of a session', () => {
+  const failing = (code: string) => () => Promise.reject(Object.assign(new Error(code), { code }))
+  const readable = jsonl(user('a', null, '質問'))
+
+  it.each<[string, Recorded, string]>([
+    ['it was read', 'claude', readable],
+    ['its form is not known', 'claude', jsonl(user('c', 'nowhere', '質問'), user('d', 'elsewhere', '質問'))],
+    ['it is a Codex session of a new kind', 'codex', jsonl(meta(), item({ type: 'CollabAgentToolCall' }))],
+  ])('it is there when %s', async (_why, host, content) => {
+    expect(await open(host, content).record()).toMatchObject({ isThere: true })
+  })
+
+  it.each<[string, Recorded, string]>([
+    ['Codex kept it in the older form', 'codex', jsonl(meta({ history_mode: undefined }))],
+    ['it began in another session', 'codex', jsonl(meta({ forked_from_id: ID }))],
+    ['it is not known how its agent keeps it', 'cursor', '{}'],
+  ])('nothing is when %s', async (_why, host, content) => {
+    const record = await open(host, content).record()
+    expect(record).toMatchObject({ updates: null })
+    expect(record).not.toHaveProperty('isThere')
+  })
+
+  // The same codes on Windows, where a file that another program holds is EBUSY or EPERM.
+  it.each(['EACCES', 'EPERM', 'EBUSY', 'EIO'])('nothing is when it cannot be opened (%s), whether it can be seen or not', async (code) => {
+    const seen = open('claude', readable)
+    seen.fs.readRange = failing(code)
+    const record = await seen.record()
+    expect(record).toMatchObject({ updates: null })
+    expect(record).not.toHaveProperty('isThere')
+    seen.fs.stat = () => Promise.resolve(null)
+    await expect(seen.record()).rejects.toThrow()
+  })
+
+  it('it is gone when it is not there to be opened, also when it was a moment ago', async () => {
+    const seen = open('claude', readable)
+    seen.fs.readRange = failing('ENOENT')
+    expect(await seen.record()).toBeNull()
+    seen.fs.stat = () => Promise.resolve(null)
+    expect(await seen.record()).toBeNull()
+  })
+
+  it('nothing is when its agent keeps it somewhere else than known, though nothing is seen there', async () => {
+    const seen = open('cursor', '{}')
+    seen.fs.stat = () => Promise.resolve(null)
+    seen.fs.readRange = failing('ENOENT')
+    await expect(seen.record()).rejects.toThrow()
+  })
+
+  it('the same of files on the disk', async () => {
+    const folder = mkdtempSync(join(tmpdir(), 'tc-record-'))
+    const path = join(folder, `${ID}.jsonl`)
+    const gateway = new NodeProcessGateway()
+    const { history, fs } = open('claude', readable)
+    fs.stat = (target) => gateway.statPath(target)
+    fs.readRange = (...range) => gateway.readFileRange(...range)
+    const record = () => history.recordOf({ host: 'claude', id: ID, path, cwd: CWD })
+    expect(await record()).toBeNull()
+    writeFileSync(path, readable)
+    expect(await record()).toMatchObject({ isThere: true })
+    rmSync(folder, { recursive: true })
+    expect(await record()).toBeNull()
+  })
+})
+
+it('leaves a Codex session to its agent when a turn of it was taken back, however much of it can be read', async () => {
+  const back = { type: 'event_msg', payload: { type: 'thread_rolled_back', num_turns: 1 } }
+  const record = await open('codex', jsonl(meta(), item({ type: 'ContextCompaction' }), back)).record()
+  expect(record).toMatchObject({ updates: null, isThere: true })
 })
