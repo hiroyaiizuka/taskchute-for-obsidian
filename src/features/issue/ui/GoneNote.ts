@@ -28,20 +28,34 @@ export function renderGoneNote(parent: HTMLElement, drafts: Drafts, handlers: Go
     }),
   })
   renderDraftTexts(root, drafts)
-  const discard = root.createEl('button', {
+  renderDiscard(root, handlers.discard)
+}
+
+/** The note is there, but this screen has no card of it, as while issues are off. */
+export function renderUnsavedNote(parent: HTMLElement, name: string, drafts: Drafts, handlers: Required<GoneNoteHandlers>): void {
+  const root = parent.createDiv({ cls: 'issue-card' })
+  renderCardTop(root, handlers.close)
+  renderUnsavedTexts(root, name, drafts, handlers.discard)
+}
+
+/** The note is there, and nothing on its card takes these texts. */
+export function renderUnsavedTexts(root: HTMLElement, name: string, drafts: Drafts, discard: () => void): void {
+  root.createDiv({ cls: 'issue-card__message', text: unsavedText(name) })
+  renderDraftTexts(root, drafts)
+  renderDiscard(root, discard)
+}
+
+function renderDiscard(root: HTMLElement, discard: () => void): void {
+  const button = root.createEl('button', {
     cls: 'issue-gone__discard',
     attr: { type: 'button' },
     text: t('issues.gone.discard', 'Discard this text'),
   })
-  discard.addEventListener('click', () => handlers.discard())
-}
-
-/** The note is there, but this screen has no card of it, as while issues are off. */
-export function renderUnsavedNote(parent: HTMLElement, name: string, drafts: Drafts, close: () => void): void {
-  const root = parent.createDiv({ cls: 'issue-card' })
-  renderCardTop(root, close)
-  root.createDiv({ cls: 'issue-card__message', text: unsavedText(name) })
-  renderDraftTexts(root, drafts)
+  button.addEventListener('click', () => {
+    // A tap on an iPhone can leave the cursor in the text, and the card waits for that.
+    button.focus()
+    discard()
+  })
 }
 
 /** A line in the list for a note with a text that is not on the screen. */

@@ -16,7 +16,7 @@ import { readIssueFilter, type IssueScreenFilter } from '../IssueScreenFilter'
 import { filterIssueTree } from '../IssueTreeFilter'
 import { ancestors, type IssueNode } from '../IssueTreeModel'
 import { renderAddRow, type AddingIssue } from './AddIssueRow'
-import { markGone, renderDraftTexts, renderGoneNote, renderUnsavedLine, renderUnsavedNote } from './GoneNote'
+import { markGone, renderDraftTexts, renderGoneNote, renderUnsavedLine, renderUnsavedNote, renderUnsavedTexts } from './GoneNote'
 import { IssueActions } from './IssueActions'
 import { renderIssueCard, renderUnreadCard } from './IssueCard'
 import { IssueCardEditor } from './IssueCardEditor'
@@ -218,7 +218,8 @@ export class IssuesView extends ItemView {
   /** The list leads to the text from then on. */
   private readonly sayFailed = (error: unknown): void => {
     sayRefused(error)
-    this.drawList()
+    // Not at once: the row that is being pressed would be gone before the click.
+    this.redrawLater()
   }
 
   private get drafts(): IssueDrafts {
@@ -517,7 +518,13 @@ export class IssuesView extends ItemView {
       this.useEditor(null)
       cardEl.empty()
       this.drawGone(cardEl)
-      renderUnsavedNote(cardEl, issueTitle(file.basename), this.drafts.of(file), () => this.select(null))
+      renderUnsavedNote(cardEl, issueTitle(file.basename), this.drafts.of(file), {
+        close: () => this.select(null),
+        discard: () => {
+          this.drafts.clear(file)
+          this.select(null)
+        },
+      })
       return
     }
     const card = await this.readCard(shown.repository, file)
@@ -565,9 +572,20 @@ export class IssuesView extends ItemView {
         openNote: () => shown.actions.openNote(node.issue.path),
         menu: () => shown.actions.menu(node, true),
       },
+      afterFields: (root) => this.drawLeftTexts(root, file),
     })
     cardEl.scrollTop = isSame ? scrollTop : 0
     if (status) cardEl.querySelector<HTMLElement>(`[data-status="${status}"]`)?.focus({ preventScroll: true })
+  }
+
+  /** What was typed into a field the card does not have in this state, as an idea has no result. */
+  private drawLeftTexts(root: HTMLElement, file: TFile): void {
+    const left = [...this.drafts.of(file)].filter(([field]) => !root.querySelector(`[data-field="${field}"]`))
+    if (left.length === 0) return
+    renderUnsavedTexts(root, issueTitle(file.basename), new Map(left), () => {
+      for (const [field] of left) this.drafts.delete(file, field)
+      void this.drawCard()
+    })
   }
 
   /** What was typed into notes that are not there any more: above every card, until it is thrown away. */

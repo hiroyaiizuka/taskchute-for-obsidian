@@ -30,6 +30,8 @@ export interface IssueCardInput {
   /** Null for a card that is only read. */
   editing: (CardEditing & { setStatus: (status: QuestionStatus | HypothesisStatus) => void }) | null
   handlers: IssueCardHandlers
+  /** Adds to the fields, once they are there. */
+  afterFields?: (root: HTMLElement) => void
 }
 
 export function renderIssueCard(parent: HTMLElement, input: IssueCardInput): HTMLElement {
@@ -87,6 +89,7 @@ export function renderIssueCard(parent: HTMLElement, input: IssueCardInput): HTM
       )
     }
   }
+  input.afterFields?.(root)
   renderLinks(root, input)
   renderChildren(root, node, handlers)
   return root

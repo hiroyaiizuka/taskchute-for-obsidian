@@ -303,3 +303,91 @@ describe('a note that is not found again', () => {
     expect([card(), gone(), isShowingCard()]).toEqual([null, null, false])
   })
 })
+
+describe('a text that was refused, and has no field any more', () => {
+  const copyButtons = () => document.querySelectorAll('.issue-card .issue-gone__copy').length
+  const lines = () => document.querySelectorAll('.issues-view__unsaved').length
+  const inAnyCard = (text: string) => Array.from(document.querySelectorAll<HTMLTextAreaElement>('.issue-card [data-field]')).filter(({ value }) => value === text).length
+
+  const ELSEWHERE: Record<string, (text: string) => string> = {
+    result: (text) => text.replace('status: testing', 'status: testing\nresult: 外の文'),
+    learning: (text) => `${text}## 学び\n\n外の文\n`,
+  }
+
+  async function refuse(field: string): Promise<IssueVault> {
+    const vault = await open()
+    await screen.show(HYPOTHESIS)
+    screen.type(screen.field(field), TYPED)
+    vault.write(HYPOTHESIS, ELSEWHERE[field](vault.text(HYPOTHESIS)))
+    screen.field(field).blur()
+    await screen.settle()
+    expect(notices()).toHaveLength(1)
+    return vault
+  }
+  const setStatus = async (status: string) => {
+    document.querySelector<HTMLElement>(`[data-status="${status}"]`)?.click()
+    await screen.settle()
+  }
+
+  test.each(Object.keys(ELSEWHERE))('%s of a hypothesis that is an idea again: it is on the card to copy, until it is thrown away', async (field) => {
+    const vault = await refuse(field)
+    await setStatus('idea')
+    expect([inAnyCard(TYPED), copyButtons()]).toEqual([1, 1])
+    await screen.pick(OTHER)
+    expect([inAnyCard(TYPED), lines()]).toEqual([0, 1])
+    await screen.click('開く')
+    expect([inAnyCard(TYPED), copyButtons(), lines()]).toEqual([1, 1, 0])
+
+    const before = vault.snapshot()
+    await screen.click('この文を消す')
+    expect([inAnyCard(TYPED), copyButtons(), card()?.dataset.issuePath]).toEqual([0, 0, HYPOTHESIS])
+    await screen.pick(OTHER)
+    expect([lines(), vault.snapshot()]).toEqual([0, before])
+  })
+
+  test('back in a state that has the field it is in there, and not twice', async () => {
+    await refuse('learning')
+    await setStatus('idea')
+    await setStatus('testing')
+    expect([inCard('learning'), inAnyCard(TYPED), copyButtons()]).toEqual([TYPED, 1, 0])
+  })
+
+  test('only the text without a field is thrown away', async () => {
+    const vault = await refuse('learning')
+    await setStatus('idea')
+    vault.write(HYPOTHESIS, `${vault.text(HYPOTHESIS)}## やる事\n\n外の文\n`)
+    screen.type(screen.field('plan'), '別の文')
+    screen.field('plan').blur()
+    await screen.settle()
+    await screen.click('この文を消す')
+    expect([inAnyCard(TYPED), inCard('plan')]).toEqual([0, '別の文'])
+  })
+
+  test('of a note that was moved out of the folder: it is thrown away there, and the list tells of it no more', async () => {
+    const vault = await refuse('learning')
+    await vault.app.fileManager.renameFile(vault.file(HYPOTHESIS), 'Archive/Hypothesis - 別の所.md')
+    await screen.settle()
+    await screen.click('一覧')
+    await screen.click('開く')
+    expect(inAnyCard(TYPED)).toBe(1)
+    const before = vault.snapshot()
+    await screen.click('この文を消す')
+    expect([inAnyCard(TYPED), lines(), isShowingCard(), vault.snapshot()]).toEqual([0, 0, false, before])
+  })
+})
+
+test('a row that is pressed stays where it is while the text that was left is refused', async () => {
+  const vault = await open()
+  await screen.pick(REVIEW)
+  screen.type(screen.field('background'), TYPED)
+  vault.write(QUESTION, `${vault.text(QUESTION)}## 背景\n\n外の文\n`)
+  const row = screen.row(OTHER)
+  // The press takes the cursor away, and the click comes when the button is let go.
+  screen.field('background').blur()
+  await jest.advanceTimersByTimeAsync(100)
+  expect([notices().length, row.isConnected]).toEqual([1, true])
+  row.click()
+  await screen.settle()
+  expect(inCard('title')).toBe(OTHER)
+  expect(document.querySelectorAll('.issues-view__unsaved')).toHaveLength(1)
+})
