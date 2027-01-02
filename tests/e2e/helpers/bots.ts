@@ -1,6 +1,6 @@
 import fs from "node:fs"
 import path from "node:path"
-import { expect, type Locator, type Page } from "@playwright/test"
+import { expect, type Locator, type Page, type TestInfo } from "@playwright/test"
 import { PLUGIN_ID, openTaskChute } from "./aiTask"
 import { createNotes } from "./vault"
 
@@ -75,4 +75,30 @@ export const runNotes = (vaultDir: string): number => fs.readdirSync(path.join(v
 export async function runNow(page: Page): Promise<void> {
   await botView(page).locator('[data-job="patrol"]').getByRole("button", { name: "More" }).click()
   await page.locator(".menu-item", { hasText: "Run now" }).click()
+}
+
+/** The screen of the Bots after Obsidian opened again, whether or not it brought the screen back by itself. */
+export async function showBots(page: Page): Promise<void> {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  if (!(await botView(page).first().isVisible())) {
+    await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-taskchute-view`)
+    await page.locator('.taskchute-view-root [data-screen="bots"]').click()
+  }
+  await expect(botView(page).locator(".ai-chat")).toBeVisible()
+}
+
+/**
+ * Waits until what Obsidian keeps on this device (its local storage) has the text on the disk. Chromium writes it a few
+ * seconds after it was saved, and an Obsidian that is killed before then loses it.
+ */
+export async function waitUntilOnDisk(testInfo: TestInfo, text: string): Promise<void> {
+  const dir = testInfo.outputPath("run", "config", "Local Storage", "leveldb")
+  // A value with a letter outside Latin-1 is there in two bytes each.
+  const forms = [Buffer.from(text, "latin1"), Buffer.from(text, "utf16le")]
+  const isThere = (): boolean =>
+    fs.readdirSync(dir).filter((name) => /\.(log|ldb)$/.test(name)).some((name) => {
+      const bytes = fs.readFileSync(path.join(dir, name))
+      return forms.some((form) => bytes.includes(form))
+    })
+  await expect.poll(isThere, { message: `"${text}" on the disk`, timeout: 20_000 }).toBe(true)
 }

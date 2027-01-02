@@ -6,11 +6,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: verify-320-noid863
+  group: verify-320-k3154
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: ee026c8572fa402cb393f82c62ba01693a912f58
+  PRODUCT_SHA: bea1f8829a0cac7f9c43d1833d5fef5b54954a0e
 jobs:
   full:
     name: probe-${{ matrix.name }}
@@ -20,15 +20,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: windows-new, os: windows-2025, side: after, ver: '' }
-          - { name: windows-old, os: windows-2025, side: before, ver: '' }
-          - { name: linux1162-new, os: ubuntu-24.04, side: after, ver: '1.16.2' }
-          - { name: linux1162-old, os: ubuntu-24.04, side: before, ver: '1.16.2' }
+          - { name: windows-1162, os: windows-2025, side: after, ver: '' }
+          - { name: linux-1162, os: ubuntu-24.04, side: after, ver: 1.16.2 }
+          - { name: linux-1137, os: ubuntu-24.04, side: after, ver: 1.13.7 }
     env:
       SIDE: ${{ matrix.side }}
       PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ github.workspace }}/proof/results.json
       VER: ${{ matrix.ver }}
-      BEFORE_SHA: 79ae6c64ebe1d90bbaca3c74e575e9c3659bbf4a
+      BEFORE_SHA: 7079bfd72f3a7e154e2082c46ad8114849979d99
       TZ: UTC
     steps:
       - uses: actions/checkout@v7
@@ -78,7 +77,7 @@ jobs:
           code=0
           [[ -z "$VER" ]] || export TASKCHUTE_E2E_OBSIDIAN_VERSION="$VER"
           show=(env); [[ "$RUNNER_OS" != Linux ]] || show=(xvfb-run -a -s "-screen 0 1800x1100x24")
-          "${show[@]}" npm run test:e2e -- specs/today/move-reset-and-rerun-task.spec.ts:146 specs/today/link-task-to-goal.spec.ts:329 --repeat-each=30 --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
+          "${show[@]}" npm run test:e2e -- specs/bots/keep-unsent-rows-single.spec.ts specs/bots/keep-half-written-messages.spec.ts specs/bots/send-after-reopening.spec.ts specs/bots/talk-with-a-bot.spec.ts specs/bots/start-ai-work-at-its-time.spec.ts specs/ai-pane/keep-waiting-messages.spec.ts specs/upgrade/update-from-chat-release.spec.ts --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
           find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
             d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
           done || true
