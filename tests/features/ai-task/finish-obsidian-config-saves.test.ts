@@ -941,6 +941,28 @@ describe('finishing Obsidian settings saves before the reload of an update', () 
       expect(mockWentOn).toEqual([])
     })
 
+    // Obsidian lists the plugin once onload is over, so these saves now come in the same wait.
+    test.each([
+      ['while main.js is read', 0],
+      ['as onload ends', 100],
+      ['as the plugin is listed', 110],
+      ['while the list is written', 160],
+      ['while the files are read back', 205],
+    ])('saves core-plugins.json whole beside the list when a core plugin is switched %s', async (_, ms) => {
+      const obsidian = new FakeObsidian()
+      Object.assign(obsidian, { mainReadMs: 100, listReadMs: 10, writeMs: 100 })
+      leaveManager(obsidian, AI_TASK_MANAGER_API_VERSION - 1)
+      toggleOff(obsidian)
+      void toggleOn(obsidian)
+      setTimeout(() => obsidian.internalPlugins.requestSaveConfig(), ms)
+
+      await jest.advanceTimersByTimeAsync(10_000)
+
+      expect(obsidian.filesAtReload).toEqual({ ...BEFORE, [LIST]: `["other","added","${ID}"]`, [CORE]: SAVED[CORE] })
+      expect(obsidian.events.slice(-2)).toEqual(['detach', 'app:reload'])
+      expect(obsidian.events.filter((event) => event === `write ${CORE}`)).toHaveLength(1)
+    })
+
     // Another plugin can call the reload off. This one then waits to be switched on again.
     test('starts when it is switched off and on in a window whose reload was called off', async () => {
       const obsidian = new FakeObsidian()

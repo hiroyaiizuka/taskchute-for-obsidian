@@ -20,6 +20,7 @@ import {
 import { botView, makeBot } from "../../helpers/bots"
 import { type FakeAgent, reply, writeFakeAgent } from "../../helpers/fakeAgent"
 import { THIS_MANAGER, crashCode, installAndReload, releasedMainJs } from "../../helpers/pluginUpdate"
+import { readJsonFile } from "../../helpers/readJsonFile"
 import { createNotes } from "../../helpers/vault"
 import { pluginArtifactsDir } from "../../obsidian/paths"
 
@@ -48,11 +49,14 @@ interface Case {
   scene: Scene
   /** As measured before this test was written: this build ran in the window first. */
   sameWindow?: true
+  /** A core plugin is switched on just before the update, so Obsidian has yet to save core-plugins.json. */
+  corePlugin?: true
 }
 
 const CASES: Case[] = [
   { from: "3.1.15", manager: 3, scene: "AI off" },
   { from: "3.1.15", manager: 3, scene: "AI idle" },
+  { from: "3.1.15", manager: 3, scene: "AI idle", corePlugin: true },
   { from: "3.1.15", manager: 3, scene: "terminals" },
   { from: "3.2.0-beta.19", manager: 14, scene: "a chat", sameWindow: true },
   { from: "3.2.0-beta.20", manager: 15, scene: "AI idle" },
@@ -113,6 +117,77 @@ async function bring(page: Page, type: "taskchute-view" | "taskchute-bot"): Prom
     await sleep(700)
     expect(await root.isVisible()).toBe(true)
   }).toPass({ timeout: 10_000 })
+}
+
+// ---- Obsidian's own settings
+
+const SETTINGS = ["app", "appearance", "core-plugins", "community-plugins"] as const
+type Settings = Record<(typeof SETTINGS)[number], Record<string, unknown> | "none" | "broken">
+
+async function readSettings(vaultDir: string): Promise<Settings> {
+  const read = async (name: string): Promise<Settings["app"]> => {
+    const file = path.join(vaultDir, ".obsidian", `${name}.json`)
+    if (!fs.existsSync(file)) return "none"
+    const value = await readJsonFile<Record<string, unknown> | string[]>(file).catch(() => "broken" as const)
+    return Array.isArray(value) ? Object.fromEntries(value.map((id) => [id, true])) : value
+  }
+  return Object.fromEntries(await Promise.all(SETTINGS.map(async (name) => [name, await read(name)] as const))) as Settings
+}
+
+/** "same", or what is not as it was, as "core-plugins (graph, webviewer)". */
+function compareSettings(before: Settings, after: Settings): string {
+  const changed = SETTINGS.flatMap((name) => {
+    const [old, now] = [before[name], after[name]]
+    if (typeof old === "string" || typeof now === "string") return old === now && now !== "broken" ? [] : [`${name} (${typeof now === "string" ? now : "new"})`]
+    const keys = [...new Set([...Object.keys(old), ...Object.keys(now)])].filter((key) => JSON.stringify(old[key]) !== JSON.stringify(now[key]))
+    return keys.length > 0 ? [`${name} (${keys.join(", ")})`] : []
+  })
+  return changed.join("; ") || "same"
+}
+
+interface SettingsStores {
+  plugins: { requestSaveConfig: { run(): Promise<void> | undefined } }
+  internalPlugins: SettingsStores["plugins"] & { getPluginById(id: string): { enable(save: boolean): Promise<void> } | null }
+  vault: SettingsStores["plugins"] & { configDir: string; adapter: { exists(path: string): Promise<boolean>; read(path: string): Promise<string> } }
+}
+
+/** Lets Obsidian finish saving its settings. Returns whose save was still to come. */
+function finishSettings(page: Page): Promise<string[]> {
+  return page.evaluate(async (names) => {
+    const app = window.app as unknown as SettingsStores
+    const waited: string[] = []
+    for (let round = 0; round < 20; round += 1) {
+      const begun = (["plugins", "internalPlugins", "vault"] as const).flatMap((store) => {
+        const save = app[store].requestSaveConfig.run()
+        if (save) waited.push(store)
+        return save ? [save] : []
+      })
+      await Promise.all(begun)
+      // Obsidian does one file operation at a time, so this also waits for a save under way.
+      for (const name of names) {
+        const file = `${app.vault.configDir}/${name}.json`
+        if (await app.vault.adapter.exists(file)) await app.vault.adapter.read(file)
+      }
+      if (round > 0 && begun.length === 0) return waited
+    }
+    throw new Error("Obsidian does not stop saving its settings")
+  }, SETTINGS)
+}
+
+/** What went wrong in Obsidian, by what the test was doing then. */
+class Stages {
+  private readonly begun: { name: string; from: number }[] = [{ name: "opening Obsidian", from: 0 }]
+
+  constructor(private readonly obsidian: { errors: string[] }) {}
+
+  begin(name: string): void {
+    this.begun.push({ name, from: this.obsidian.errors.length })
+  }
+
+  errors(): Record<string, string[]> {
+    const found = this.begun.map(({ name, from }, i) => [name, this.obsidian.errors.slice(from, this.begun[i + 1]?.from).map((error) => error.split("\n")[0])] as const)
+    return Object.fromEntries(found.filter(([, errors]) => errors.length > 0))
+  }
 }
 
 // ---- What is there before the update
@@ -225,13 +300,21 @@ interface Before {
   broker?: number | null
 }
 
-async function setScene({ from, manager, scene, sameWindow }: Case, page: Page, vaultDir: string, home: string, agent: FakeAgent, bin: string): Promise<Before> {
-  await installAndReload(page, vaultDir, await releasedMainJs(from))
-  if (!sameWindow) {
-    // The window of a person who updates has run nothing but the release.
-    await page.reload()
-    await waitForPlugin(page)
-  }
+/**
+ * The window of a person who updates has run nothing but the release. The vault of a
+ * test starts without a core-plugins.json, so Obsidian may still be saving one. Cut off
+ * by this reload, it is read empty, which looks like a fault of the update's reload.
+ */
+async function openAgain(page: Page, stages: Stages): Promise<string[]> {
+  const waited = await finishSettings(page)
+  stages.begin("the reload of the setup")
+  await page.reload()
+  await waitForPlugin(page)
+  stages.begin("the setup")
+  return waited
+}
+
+async function setScene({ manager, scene }: Case, page: Page, vaultDir: string, home: string, agent: FakeAgent, bin: string): Promise<Before> {
   if (scene !== "AI off") {
     await enableAiTasks(page, scene === "terminals" ? writeTerminalClaude(bin, home) : agent.cli)
     expect(await managerNumber(page)).toBe(manager)
@@ -378,19 +461,30 @@ const answers = (page: Page): Promise<boolean> => Promise.race([page.evaluate(()
 
 test.describe("Update the plugin while Obsidian is open", () => {
   for (const scenario of CASES) {
-    const { from, manager, scene } = scenario
+    const { from, manager, scene, corePlugin } = scenario
+    const open = corePlugin ? `a core plugin just switched on and ${scene}` : scene
     const reloadsExpected = scene !== "AI off" && manager < THIS_MANAGER ? 1 : 0
     const ending = reloadsExpected ? "the window reloads once and does not crash" : "the window stays as it is"
 
-    test(`${from}, with ${scene}: ${ending}, and the records and chats are still there`, async ({ obsidian, home }, testInfo) => {
+    test(`${from}, with ${open}: ${ending}, and the records and chats are still there`, async ({ obsidian, home }, testInfo) => {
       test.setTimeout(300_000)
       const { page, vaultDir } = obsidian
       const agent = writeFakeAgent(home!, { readable: true, turns: [[reply(ANSWER)]] })
       page.setDefaultTimeout(15_000)
+      const stages = new Stages(obsidian)
+      await installAndReload(page, vaultDir, await releasedMainJs(from))
+      const savedInSetup = scenario.sameWindow ? [] : await openAgain(page, stages)
       const before = await setScene(scenario, page, vaultDir, home!, agent, testInfo.outputPath("bin"))
       const files = wholeFiles(vaultDir)
+      const settings = await readSettings(vaultDir)
+      if (corePlugin) {
+        const core = settings["core-plugins"]
+        if (typeof core === "string" || core.webviewer === true) throw new Error("the web viewer cannot be switched on")
+        core.webviewer = true
+      }
 
       try {
+        stages.begin("the update")
         const at: { reloaded?: number; crashed?: number } = {}
         let reloads = 0
         const begun = Date.now()
@@ -401,6 +495,13 @@ test.describe("Update the plugin while Obsidian is open", () => {
         page.on("crash", () => {
           at.crashed ??= Date.now() - begun
         })
+        if (corePlugin) {
+          await page.evaluate(async () => {
+            const { internalPlugins } = window.app as unknown as SettingsStores
+            await internalPlugins.getPluginById("webviewer")!.enable(true)
+          })
+          expect((await readSettings(vaultDir))["core-plugins"], "core-plugins.json is saved before the update").not.toEqual(settings["core-plugins"])
+        }
         // The reload may cut these calls off.
         await installAndReload(page, vaultDir, path.join(pluginArtifactsDir(), "main.js")).catch(() => undefined)
         if (scene !== "AI off") await activateProLicense(page).catch(() => undefined)
@@ -452,7 +553,7 @@ test.describe("Update the plugin while Obsidian is open", () => {
         else if (lives && !reloadsExpected) outcome = "no reload"
         const line = {
           from,
-          scene,
+          scene: open,
           manager: `${manager} -> ${THIS_MANAGER}`,
           repeat: testInfo.repeatEachIndex,
           outcome,
@@ -461,6 +562,9 @@ test.describe("Update the plugin while Obsidian is open", () => {
           records: String(records),
           chats: scene === "terminals" || scene === "a chat" ? String(chats) : "none",
           after,
+          settings: compareSettings(settings, await readSettings(vaultDir)),
+          savedInSetup,
+          errors: stages.errors(),
           ms: at,
         }
         console.log(`[reload] ${JSON.stringify(line)}`)
@@ -470,6 +574,7 @@ test.describe("Update the plugin while Obsidian is open", () => {
           reloads: reloadsExpected,
           records: "kept",
           chats: scene === "terminals" || scene === "a chat" ? "kept" : "none",
+          settings: "same",
         })
         if (scene !== "AI off") expect(after.manager).toBe(THIS_MANAGER)
       } finally {
