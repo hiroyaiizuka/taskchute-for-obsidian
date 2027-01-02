@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: verify-320-left2
+  group: verify-320-left
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
@@ -59,7 +59,7 @@ jobs:
           [[ "$SIDE" == after ]] || export TC_BEFORE=1
           code=0
           export TASKCHUTE_E2E_STDERR=1
-          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- specs/upgrade/zz-probe-left.spec.ts -g "${{ matrix.cond }}:" --repeat-each=2 --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
+          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- specs/upgrade/zz-probe-left.spec.ts -g "${{ matrix.cond }}:" --repeat-each=40 --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
           find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
             d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
           done || true
