@@ -332,8 +332,8 @@ export class IssueRepository {
   }
 
   /** See {@link trashIssues}. `taskFolder` is where a restore looks for the tasks of a note that gets another name. */
-  trash(files: readonly TFile[], taskFolder: string): Promise<IssueTrashBackup> {
-    return trashIssues(this.app, { issues: this.folder, tasks: taskFolder }, files)
+  trash(files: readonly TFile[], taskFolder: string, isStillWanted?: (note: IssueNote) => boolean): Promise<IssueTrashBackup> {
+    return trashIssues(this.app, { issues: this.folder, tasks: taskFolder }, files, isStillWanted)
   }
 
   /** See {@link restoreIssues}. */

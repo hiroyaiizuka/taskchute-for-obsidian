@@ -4,9 +4,10 @@ import { t } from '@/i18n'
 import { permanentDeleteWarning } from '@/features/goal/ui/trashWording'
 import { showUndoNotice } from '@/ui/components/undoNotice'
 import { showConfirmModal } from '@/ui/modals/ConfirmModal'
+import type { IssueNote } from '../IssueNoteReader'
 import type { IssueRepository } from '../IssueRepository'
 import { IssueTrashError, type IssueTrashBackup } from '../IssueTrash'
-import { subtree, type IssueNode } from '../IssueTreeModel'
+import { subtree, type IssueNode, type TreeIssue } from '../IssueTreeModel'
 import { refusalText, TYPE_EMOJI } from './issueLabels'
 
 /** More names than this do not help anyone decide. */
@@ -33,22 +34,27 @@ export async function askAndTrashIssue(host: TrashHost, node: IssueNode): Promis
   })
 }
 
-/** Asks, then trashes every lost hypothesis, also those the filter hides. */
+/** Asks, then trashes every lost hypothesis, also those the filter hides. One that is not lost any more by then stays. */
 export async function askAndTrashLost(host: TrashHost, lost: readonly IssueNode[]): Promise<void> {
   await askAndTrash(host, lost, {
     title: t('issues.trash.lostTitle', 'Delete all lost hypotheses ({count})?', { count: lost.length }),
     description: namesOf(lost),
+    isStillWanted: isLost,
   })
 }
 
 export function lostHypotheses(nodes: Iterable<IssueNode>): IssueNode[] {
-  return [...nodes].filter(({ issue }) => issue.type === 'hypothesis' && issue.status === 'lost')
+  return [...nodes].filter(({ issue }) => isLost(issue))
+}
+
+function isLost(issue: TreeIssue): boolean {
+  return issue.type === 'hypothesis' && issue.status === 'lost'
 }
 
 async function askAndTrash(
   host: TrashHost,
   nodes: readonly IssueNode[],
-  { title, description }: { title: string; description: string },
+  { title, description, isStillWanted }: { title: string; description: string; isStillWanted?: (note: IssueNote) => boolean },
 ): Promise<void> {
   const { app, repository, taskFolder, onChanged } = host
   const isSure = await showConfirmModal(app, {
@@ -61,18 +67,23 @@ async function askAndTrash(
   })
   if (!isSure) return
   try {
-    const backup = await repository.trash(nodes.map(({ issue }) => issue.file), taskFolder)
-    offerUndo(host, backup, t('issues.trash.done', 'Deleted {count}', { count: backup.issues.length }))
+    const backup = await repository.trash(nodes.map(({ issue }) => issue.file), taskFolder, isStillWanted)
+    if (backup.issues.length > 0) offerUndo(host, backup, t('issues.trash.done', 'Deleted {count}', { count: backup.issues.length }))
+    else sayNotDeleted()
   } catch (error) {
     if (error instanceof IssueTrashError && error.backup.issues.length > 0) {
       const done = { count: error.backup.issues.length, all: nodes.length }
       offerUndo(host, error.backup, t('issues.trash.partly', 'Deleted {count} of {all}, then it stopped.', done))
     } else {
       console.warn('[Issues] Could not delete', error)
-      new Notice(refusalText(error) ?? t('issues.trash.failed', 'Could not delete. The notes may have changed meanwhile.'))
+      sayNotDeleted(refusalText(error))
     }
   }
   onChanged()
+}
+
+function sayNotDeleted(reason: string | null = null): void {
+  new Notice(reason ?? t('issues.trash.failed', 'Could not delete. The notes may have changed meanwhile.'))
 }
 
 function offerUndo(host: TrashHost, backup: IssueTrashBackup, message: string): void {

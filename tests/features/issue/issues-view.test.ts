@@ -304,6 +304,49 @@ describe('deleting', () => {
     expect([vault.has(seedPath('n8')), vault.has(seedPath('n7'))]).toEqual([false, true])
   })
 
+  describe('every lost hypothesis, with one that is not lost any more', () => {
+    const LOST_TOO = 'Issues/Hypothesis - これも負け.md'
+    const withTwo = () => {
+      const vault = seedVault()
+      vault.add(LOST_TOO, vault.text(seedPath('n8')).replace('note_id: n8', 'note_id: n8b'))
+      return vault
+    }
+    const won = (vault: IssueVault) => vault.write(seedPath('n8'), vault.text(seedPath('n8')).replace('status: lost', 'status: won'))
+    const pressTrashLost = async (count: number) => {
+      document.querySelector<HTMLElement>('.goal-tree-filter__button')?.click()
+      await screen.click(`負けた仮説をまとめて消す（${count} 件）`)
+    }
+
+    test('since the question was asked: it stays, and the others go', async () => {
+      const { vault } = await open(withTwo())
+      jest.mocked(showConfirmModal).mockImplementationOnce(async () => {
+        won(vault)
+        return true
+      })
+      await pressTrashLost(2)
+      expect([vault.has(seedPath('n8')), vault.has(LOST_TOO)]).toEqual([true, false])
+      expect(jest.mocked(showUndoNotice).mock.calls.map(([message]) => message)).toEqual(['1 件を削除しました'])
+    })
+
+    test('and that Obsidian has not read yet: it stays too', async () => {
+      const { vault } = await open(withTwo())
+      vault.indexing = false
+      won(vault)
+      await pressTrashLost(2)
+      expect([vault.has(seedPath('n8')), vault.has(LOST_TOO)]).toEqual([true, false])
+    })
+
+    test('and no other: nothing goes, and it says so', async () => {
+      const { vault } = await open()
+      await screen.pick(LOST)
+      screen.button('勝ち').click()
+      await pressTrashLost(1)
+      expect(vault.fields(seedPath('n8'))?.status).toBe('won')
+      expect(showUndoNotice).not.toHaveBeenCalled()
+      expect(notices()).toEqual([expect.stringContaining('削除できませんでした')])
+    })
+  })
+
   test('after one that could not be deleted, what was deleted can still be brought back', async () => {
     const { vault } = await open()
     const before = vault.snapshot()

@@ -11,7 +11,7 @@ import { listFilesInFolder } from '@/utils/vaultFiles'
 import { readWikilinkPath } from '@/utils/wikilink'
 import { ISSUE_GOAL_KEY, ISSUE_ID_KEY, ISSUE_PARENT_KEY, ISSUE_PROJECT_KEY } from './IssueConfig'
 import { createNumbered, fileAt, folderOf, inTurn, linkTo, readFreshFrontmatter, resolveLink, type IssueApp } from './IssueNoteFiles'
-import { readFreshNotes } from './IssueNoteReader'
+import { readFreshNotes, type IssueNote } from './IssueNoteReader'
 import { followRef, nameKey, PARENT_REF, readId, TASK_REF, writeRef, type NewRef, type RefKeys } from './IssueRefs'
 import { ancestors, buildIssueTree, type IssueNode } from './IssueTreeModel'
 
@@ -82,9 +82,15 @@ export class IssueTrashError extends Error {
  * Trashes the notes given and no others, the lower ones first. Refuses, with
  * nothing written, when a note that is not given is under one of them in the
  * tree: give what `subtree` lists. Throws {@link IssueTrashError} when it
- * stops partway.
+ * stops partway. One that `isStillWanted` says no to, as its file has it now,
+ * is left out.
  */
-export function trashIssues(app: IssueApp, folders: IssueTrashBackup['folders'], files: readonly TFile[]): Promise<IssueTrashBackup> {
+export function trashIssues(
+  app: IssueApp,
+  folders: IssueTrashBackup['folders'],
+  files: readonly TFile[],
+  isStillWanted: (note: IssueNote) => boolean = () => true,
+): Promise<IssueTrashBackup> {
   return inTurn(app, async () => {
     const { notes, ids } = await readFreshNotes(app, folders.issues)
     const { byPath } = buildIssueTree(notes)
@@ -92,7 +98,7 @@ export function trashIssues(app: IssueApp, folders: IssueTrashBackup['folders'],
     for (const file of files) {
       const node = byPath.get(file.path)
       if (!node || fileAt(app, file.path) !== file) throw new Error(`Not an issue or hypothesis note: ${file.path}`)
-      given.set(node, file)
+      if (notes.some((note) => note.file === file && isStillWanted(note))) given.set(node, file)
     }
     const left = [...given.keys()].flatMap((node) => node.children).filter((child) => !given.has(child))
     if (left.length > 0) throw new IssueHasChildrenError(left.map(({ issue }) => issue.path))
