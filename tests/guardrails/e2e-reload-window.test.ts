@@ -26,6 +26,10 @@ const ALLOWED_RAW_RELOADS: Record<string, { reloads: number; why: string }> = {
     reloads: 1,
     why: 'the plugin asks for this reload, and the spec looks at when it does; waiting first would hide that',
   },
+  'specs/upgrade/reload-after-update.spec.ts': {
+    reloads: 2,
+    why: 'one follows a wait of its own, which writes down what was still to be saved; the other is the reload the plugin asks for, which the spec looks at',
+  },
 }
 
 function rawReloads(source: string): number {

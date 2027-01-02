@@ -271,6 +271,8 @@ test("after Obsidian reloads, only a chat that still owed an answer says it was 
   await expect(chat(page).locator(".ai-chat__reply")).toHaveText("Hello.")
   await expect(cutOff).toHaveCount(0)
 
+  // As one does: Obsidian 1.16 drops the keys pressed while it is still starting.
+  await startChat(page)
   await say("And now?")
   await expect(chat(page).locator(".ai-chat__reply").last()).toHaveText("Let me see.")
   await reload()
