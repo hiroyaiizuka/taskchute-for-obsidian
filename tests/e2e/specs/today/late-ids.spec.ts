@@ -18,12 +18,19 @@ interface Seen {
   known: Record<string, number>
   rowsFrom: number | null
   refusedRows: Array<[number, number]>
+  listed: Record<string, number>
+  refusedFrom: Record<string, number>
+  refusedTo: Record<string, number>
+  ticks: number[]
+  order: string[]
   notices: Array<[number, string]>
 }
 
 /** Runs in the window from its first moment on. */
 function watch(): void {
-  const seen: Seen = { stamped: {}, known: {}, rowsFrom: null, refusedRows: [], notices: [] }
+  // The frames that Obsidian draws things in have no app, and may not run scripts.
+  if (window.top !== window) return
+  const seen: Seen = { stamped: {}, known: {}, rowsFrom: null, refusedRows: [], listed: {}, refusedFrom: {}, refusedTo: {}, ticks: [], order: [], notices: [] }
   ;(window as unknown as { __late: Seen }).__late = seen
   type Instance = { task: { path: string; taskId?: string } }
   type App = {
@@ -43,19 +50,28 @@ function watch(): void {
           (fm) => {
             const before = fm.taskId
             const result = fn(fm)
-            if (!before && fm.taskId) seen.stamped[file.path] = performance.now()
+            if (!before && fm.taskId) {
+              seen.stamped[file.path] = performance.now()
+              seen.order.push(file.path)
+            }
             return result
           },
           o,
         )
     }
     const now = performance.now()
+    seen.ticks.push(now)
     const rows = app?.workspace?.getLeavesOfType?.("taskchute-view")[0]?.view.taskInstances ?? []
     if (rows.length && seen.rowsFrom === null) seen.rowsFrom = now
     let refused = 0
     for (const { task } of rows) {
+      seen.listed[task.path] ??= now
       if (task.taskId) seen.known[task.path] ??= now
-      else if (seen.stamped[task.path]) refused++
+      else if (seen.stamped[task.path]) {
+        refused++
+        seen.refusedFrom[task.path] ??= now
+        seen.refusedTo[task.path] = now
+      }
     }
     if (rows.length && refused !== lastRefused) {
       seen.refusedRows.push([Math.round(now), refused])
@@ -129,8 +145,7 @@ for (const count of [100, 1000]) {
     const seen = await page.evaluate(() => (window as unknown as { __late: Seen }).__late)
     const stamps = Object.values(seen.stamped)
     const rows = Array.from({ length: count }, (_, i) => i).filter(isToday).map(numbered)
-    // A row that was never listed without its ID refused nothing.
-    const waits = rows.map((file) => ({ from: Math.max(seen.stamped[file] ?? Infinity, seen.rowsFrom ?? 0), to: seen.known[file] ?? Infinity })).map(({ from, to }) => Math.round(Math.max(0, to - from)))
+    const refusedFor = rows.filter((file) => seen.refusedFrom[file] !== undefined).map((file) => Math.round(seen.refusedTo[file] - seen.refusedFrom[file]))
     const refusing = seen.refusedRows.filter(([, n]) => n > 0)
     say(`start-${count}`, {
       hadIdBefore: left,
@@ -138,7 +153,10 @@ for (const count of [100, 1000]) {
       firstStamp: Math.round(Math.min(...stamps)),
       lastStamp: Math.round(Math.max(...stamps)),
       stampingMs: Math.round(Math.max(...stamps) - Math.min(...stamps)),
-      rowRefusesMs: { min: middle(waits, 0), median: middle(waits, 0.5), p90: middle(waits, 0.9), max: middle(waits, 1) },
+      longestGapOfTheSampler: Math.round(Math.max(...seen.ticks.slice(1).map((at, i) => at - seen.ticks[i]))),
+      rowRefusesMs: { rows: refusedFor.length, median: middle(refusedFor, 0.5), p90: middle(refusedFor, 0.9), max: middle(refusedFor, 1) },
+      // place among the stamps, listed, stamped, refused from, refused to, known
+      each: rows.map((file) => [seen.order.indexOf(file), ...[seen.listed, seen.stamped, seen.refusedFrom, seen.refusedTo, seen.known].map((at) => Math.round(at[file] ?? -1))]),
       rowsNeverKnown: rows.filter((file) => seen.known[file] === undefined).length,
       someRowRefusesFromTo: refusing.length ? [refusing[0][0], seen.refusedRows[seen.refusedRows.length - 1]] : null,
       mostRowsAtOnce: Math.max(0, ...seen.refusedRows.map(([, n]) => n)),
