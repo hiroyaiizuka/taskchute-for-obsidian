@@ -2200,7 +2200,7 @@ export const en = {
       modelUnchanged: "{agent} did not offer a model choice. The model was not changed.",
       effortUnavailable: "The selected effort is unavailable. Choose another effort.",
       thought_level: "The chosen effort is not available. The default one is used.",
-      mode: "The chosen way of asking for permission is not available. {agent} asks each time.",
+      mode: "The permissions you chose are not available. Check the current permissions below the message box.",
     },
   },
   aiSetup: {

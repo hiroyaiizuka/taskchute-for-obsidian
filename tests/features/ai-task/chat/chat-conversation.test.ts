@@ -1,9 +1,12 @@
 import type { SessionConfigOption } from '@agentclientprotocol/sdk'
+import { getLanguage } from 'obsidian'
 import { AcpAuthRequiredError, AcpClient, AcpExitError } from '@/features/ai-task/acp/AcpClient'
 import { AcpRequestError } from '@/features/ai-task/acp/AcpConnection'
 import type { AcpSetupItem } from '@/features/ai-task/acp/acpSetup'
 import type { ChatConversation } from '@/features/ai-task/chat/ChatConversation'
+import { chatNoticeText } from '@/features/ai-task/chat/chatWording'
 import type { AiStreamEvent } from '@/features/ai-task/types'
+import { initializeLocaleManager } from '@/i18n'
 import { fakeConversation, READY, type FakeAcpClient } from './fakeAcpClient'
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
@@ -848,6 +851,32 @@ describe('ChatConversation', () => {
     expect(chat.options.map((option) => option.type === 'select' && option.currentValue)).toEqual(['opus[1m]', 'high'])
     expect(shown(chat)).toContain('notice: missing mode')
     expect(clients[0].lastPrompt).toBe('first')
+  })
+
+  test.each([
+    ['en', 'The permissions you chose are not available. Check the current permissions below the message box.'],
+    ['ja', '選んだ権限は使えませんでした。今の権限は、入力欄の下の表示で確かめてください。'],
+  ])('a refused permission never claims that the agent asks each time (%s)', async (locale, wording) => {
+    const { chat, clients } = await started({
+      settings: { mode: 'default' },
+      setUp: (client) => {
+        client.configOptions = [{
+          id: 'mode', category: 'mode', name: 'Mode', type: 'select', currentValue: 'bypassPermissions',
+          options: [{ value: 'default', name: 'Manual' }, { value: 'bypassPermissions', name: 'Bypass Permissions' }],
+        }]
+        client.setConfigOption = () => Promise.reject(new AcpRequestError(-32602, 'Not allowed'))
+      },
+    })
+    expect(chat.options[0]).toMatchObject({ currentValue: 'bypassPermissions' })
+    expect(clients[0].lastPrompt).toBe('first')
+    expect(shown(chat)).toContain('notice: missing mode')
+    jest.mocked(getLanguage).mockReturnValueOnce(locale)
+    initializeLocaleManager()
+    try {
+      expect(chatNoticeText('claude', { missing: 'mode' })).toBe(wording)
+    } finally {
+      initializeLocaleManager()
+    }
   })
 
   test('asks for a model that is not listed, and says when it is refused', async () => {
