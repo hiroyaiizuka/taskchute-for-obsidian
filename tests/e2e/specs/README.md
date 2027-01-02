@@ -11,7 +11,6 @@ calculations belong in unit tests.
 | `today/` | The today list (TaskChute view) |
 | `ai-pane/` | The AI pane: chats, the list of past ones, and what starts them |
 | `goals/` | The goals screen |
-| `issues/` | The issue screen |
 | `tree/` | The goal tree |
 | `projects/` | The project board and project notes |
 | `routine/` | The routine screen |

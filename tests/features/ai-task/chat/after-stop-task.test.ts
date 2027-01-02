@@ -1251,6 +1251,11 @@ describe('after checking a task connection', () => {
     if (reason === 'start') jest.spyOn(FakeAcpClient.prototype, 'start').mockRejectedValueOnce(new Error('offline'))
     if (reason === 'open') jest.spyOn(FakeAcpClient.prototype, 'resumeSession').mockRejectedValueOnce(new Error('gone'))
     if (reason === 'sign in') jest.spyOn(FakeAcpClient.prototype, 'resumeSession').mockRejectedValueOnce(new AcpAuthRequiredError('sign in', []))
+    if (reason === 'permission') {
+      // The new one does not offer full access.
+      const { sayMode } = FakeAcpClient.prototype
+      jest.spyOn(FakeAcpClient.prototype, 'sayMode').mockImplementation(function (this: FakeAcpClient) { sayMode.call(this) })
+    }
     await write('Keep this once')
     expect(resume).toHaveBeenCalledTimes(1)
     expect(rowsAndNote()).toEqual(original)

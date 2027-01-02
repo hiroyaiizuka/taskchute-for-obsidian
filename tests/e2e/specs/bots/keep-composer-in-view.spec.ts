@@ -316,7 +316,7 @@ test.describe("Keep the chat composer in view", () => {
       await setScreenMode(page, view, mode, 600)
       await expectComposerInsideScreen(page, view, projectChat, `project conversation ${mode}x600`)
 
-      if (mode !== "wide") await view.locator(".bot-view__threads-toggle").click()
+      if (mode !== "wide") await view.locator(".bot-view__open-side").click()
       if ((await view.locator(".tc-threads__detail").count()) === 0) {
         if (!(await resting.evaluate((el) => el.hasAttribute("open")))) await resting.locator("summary").click()
         await resting.locator(".tc-threads__open").click()
@@ -348,7 +348,7 @@ test.describe("Keep the chat composer in view", () => {
     // Right thread at desktop 420x400.
     await projectRow.locator(".bot-view__open").click()
     await expect(projectChat.locator("strong")).toHaveText("Course site")
-    await view.locator(".bot-view__threads-toggle").click()
+    await view.locator(".bot-view__open-side").click()
     if ((await view.locator(".tc-threads__detail").count()) === 0) {
       if (!(await resting.evaluate((el) => el.hasAttribute("open")))) await resting.locator("summary").click()
       await resting.locator(".tc-threads__open").click()
@@ -382,7 +382,7 @@ test.describe("Keep the chat composer in view", () => {
       await projectRow.locator(".bot-view__open").click()
       await setScreenMode(page, view, "420", 400)
       await expectComposerInsideScreen(page, view, projectChat, "project mobile 420x400")
-      await view.locator(".bot-view__threads-toggle").click()
+      await view.locator(".bot-view__open-side").click()
       if ((await view.locator(".tc-threads__detail").count()) === 0) {
         if (!(await resting.evaluate((el) => el.hasAttribute("open")))) await resting.locator("summary").click()
         await resting.locator(".tc-threads__open").click()
