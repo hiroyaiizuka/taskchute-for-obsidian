@@ -36,7 +36,7 @@ import { ChatQuota } from './ChatQuota'
 import { AcpSetupModal } from '../setup/AcpSetupModal'
 import { FoldedProjects } from './foldedProjects'
 import { interruptedCard, setupCard, signInCard, unreadCard, type ChatCardHost } from './ChatCards'
-import type { ChatChoice, NextMode } from '@/features/ai-task/chat/chatLaunchSettings'
+import { choicesOf, type ChatChoice, type NextMode } from '@/features/ai-task/chat/chatLaunchSettings'
 import { ChosenModes } from '@/features/ai-task/chat/ChosenModes'
 import { promiseMode, startingMode } from './chatModeText'
 import { localChat, type LocalChat } from './LocalChat'
@@ -271,8 +271,10 @@ interface PaneChat {
   saved?: SavedDraft
   sendingThreadDraft?: { original: string; saved: SavedDraft; edited: string; cancel?: () => ChatDraft }
   /** The message a past chat is being started again with, and by whom. */
-  resuming?: { draft: ChatDraft; manager: AiTaskManager; held?: symbol; cancelSettings?: () => void; cancel?: () => Promise<void> }
+  resuming?: { draft: ChatDraft; manager: AiTaskManager; under?: NextMode; held?: symbol; cancelSettings?: () => void; cancel?: () => Promise<void> }
   checking?: 'pending' | 'failed'
+  /** The permission last named under its input for a past chat. Undefined once the real one is on screen. */
+  named?: NextMode
   /** × was pressed meanwhile: it is ended once it has started, as its timer is that run's by then. */
   isEnded?: boolean
 }
@@ -2641,9 +2643,9 @@ export class ChatView extends ItemView {
       view.thread && view.chatTab?.conversation === chat && view.chatTab.sendingThreadDraft))
   }
 
-  private submitRight(tab: PaneChat, chat: ChatConversation, input: ChatDraft, source?: 'user'): void {
+  private submitRight(tab: PaneChat, chat: ChatConversation, input: ChatDraft, source?: 'user', under?: NextMode): void {
     const initial = tab.initialQueue
-    const submit = () => source ? chat.send(input, source) : chat.send(input)
+    const submit = () => under ? chat.send(input, source, under) : source ? chat.send(input, source) : chat.send(input)
     const saved = tab.saved
     // The user can already be writing again while resumeTask is starting the run.
     const thread = this.waitsForThread(chat)
@@ -4546,13 +4548,12 @@ export class ChatView extends ItemView {
       pane.giveBack(tab, left)
       pane.followInOtherPane(run.id, chat)
       if (tab.resuming?.manager === manager) {
-        const { draft } = tab.resuming
+        const { draft, under } = tab.resuming
         const checked = checkedTasks.get(chat)
         if (checked) await pane.resumeCheckedTask(tab, chat, checked, tab.resuming, 'user')
         else {
           tab.resuming = undefined
-          if (live && !taskPath) holdForMode(chat, previous)
-          pane.submitRight(tab, chat, draft, 'user')
+          pane.submitRight(tab, chat, draft, 'user', under)
         }
       }
     } catch (error) {
@@ -4591,6 +4592,19 @@ export class ChatView extends ItemView {
       manager.stopRun(runId)
       await cancelStart()
     }
+    // One that is picked meanwhile is meant for this message too, also when the AI then refuses it.
+    let { under } = request
+    const picks = preview.modePicks
+    const followPick = () => {
+      if (request.under && preview.modePicks === picks) return
+      const change = preview.phase.kind === 'idle' ? preview.permissionChange : undefined
+      if (change?.kind === 'pending') {
+        const mode = preview.options.find(({ category }) => category === 'mode')
+        under = (mode && choicesOf(mode).find(({ value }) => value === change.value)) ?? { value: change.value, name: change.value }
+      } else if (preview.modePicks !== picks && under === request.under) under = undefined
+    }
+    const unfollow = preview.onChange(followPick)
+    followPick()
     try {
       await preview.whenOpened()
       if (!current() || preview.phase.kind !== 'idle') return
@@ -4626,8 +4640,9 @@ export class ChatView extends ItemView {
         checkedTasks.delete(preview)
         tab.resuming = undefined
         const pane = this.paneOf(tab)
+        if (held) holdForMode(preview, { nextMode: under })
         if (held && tab.record) await pane.sendHeld(tab, tab.record, preview, held)
-        else if (!held) pane.submitRight(tab, preview, draft, source)
+        else if (!held) pane.submitRight(tab, preview, draft, source, under)
         return
       }
       if (!id) return
@@ -4644,18 +4659,22 @@ export class ChatView extends ItemView {
       manager.stopRun(runId)
       started.takeQueue(preview)
       Object.assign(tab, { runId: id, record, conversation: started })
-      if (!held && this.waitsForThread(started)) this.submitRight(tab, started, draft, source)
-      else if (!held) started.send(draft, source)
+      if (!held && this.waitsForThread(started)) this.submitRight(tab, started, draft, source, under)
+      else if (!held) started.send(draft, source, under)
       const pane = this.paneOf(tab)
       if (pane.chatTab === tab) pane.fill(tab, { kind: 'run', runId: id, record }, started)
       pane.oneTabOf(tab, id)
       if (held) {
-        await pane.sendHeld(tab, record, started, held)
+        holdForMode(started, { nextMode: under })
+        // Said before it is sent: it waits in the chat that was started, which then stays.
+        if (started.holdKept()) created = undefined
+        else await pane.sendHeld(tab, record, started, held)
         if (started.phase.kind !== 'idle' || !started.queue.some(row => bound(started, row)?.message === held)) created = undefined
       }
     } catch (error) {
       notifyFailure(error)
     } finally {
+      unfollow()
       checked.starting = false
       const pane = this.paneOf(tab)
       if (tab.resuming === request && !tab.isEnded) {
@@ -4678,12 +4697,14 @@ export class ChatView extends ItemView {
     const record = this.shownRecord()
     const bot = this.shownBot()
     const fresh = record?.taskPath === '' && !hasMessages(conversation)
+    const tab = this.chatTab
     return {
       app: this.host.app,
       recordsFolder: () => this.host.recordsFolder(),
       conversation,
       connection: this.connection(conversation),
       cancelSettings: this.chatTab?.resuming?.cancelSettings,
+      onNamed: (mode) => { if (tab) tab.named = mode },
       isOver: conversation.phase.kind === 'ended' && conversation.sessionId === undefined && !record?.taskPath,
       hosts: this.thread ? [conversation.host] : getEnabledAiHosts(this.host.settings()),
       settings: this.host.settings(),
@@ -5092,7 +5113,7 @@ export class ChatView extends ItemView {
     } catch (error) { notifyFailure(error) } finally { cancel() }
   }
 
-  private async send(draft: ChatDraft, source?: 'user'): Promise<void> {
+  private async send(draft: ChatDraft, source?: 'user', under = this.chatTab?.named): Promise<void> {
     const { conversation, shown, manager, chatTab: tab } = this
     if (!conversation || !shown || !manager || !tab) return
     if (!this.threadEnabled(conversation) || !this.matchesThread(conversation) ||
@@ -5109,18 +5130,18 @@ export class ChatView extends ItemView {
       return
     }
     if (tab.checking === 'pending') {
-      tab.resuming = { draft, manager }
+      tab.resuming = { draft, manager, under }
       this.draw()
       return
     }
     if (shown.kind === 'run' && conversation.phase.kind !== 'ended') {
       const checked = checkedTasks.get(conversation)
       if (checked) {
-        tab.resuming = { draft, manager }
+        tab.resuming = { draft, manager, under }
         this.draw()
         return this.resumeCheckedTask(tab, conversation, checked, tab.resuming, source)
       }
-      this.submitRight(tab, conversation, draft, source)
+      this.submitRight(tab, conversation, draft, source, under)
       return
     }
     const { sessionId } = conversation
@@ -5129,16 +5150,13 @@ export class ChatView extends ItemView {
       this.screen?.composer.restore(draft)
       return
     }
-    const isTask = !!this.taskOf(conversation)
-    const namedMode = this.screen?.composer.taskModeShownFor(conversation)
     // Another pane may have gone on with it meanwhile.
     const live = sessionId === undefined ? undefined : this.liveRun(conversation.host, sessionId)
     if (live) {
       const chat = manager.getConversation(live.id)
       if (conversation.pendingSettings) chat?.takeResumePick(conversation)
-      if (chat) holdForMode(chat, isTask ? { nextMode: namedMode } : conversation)
       this.openRun(live.id)
-      return this.shown === shown ? this.screen?.composer.restore(draft) : this.send(draft, source)
+      return this.shown === shown ? this.screen?.composer.restore(draft) : this.send(draft, source, under)
     }
     const first = conversation.items.find((item) => item.kind === 'user')
     const firstMessage = first?.kind === 'user' ? first.text : ''
@@ -5149,9 +5167,10 @@ export class ChatView extends ItemView {
     const thread = sessionId && manager.getChatThreads()?.find(tab.host, sessionId)
     if (thread && thread.task && !chat.taskPath && [...openViews].some(view => view.manager === manager &&
         view.thread?.id === thread.id && view.thread.project === thread.project)) chat.taskPath = thread.task
-    const shownMode = namedMode ?? this.taskState(conversation).taskMode
+    const isTask = !!this.taskOf(conversation)
+    const shownMode = under ?? this.taskState(conversation).taskMode
     const { runId } = tab
-    const resuming = { draft, manager }
+    const resuming = { draft, manager, under }
     tab.resuming = resuming
     this.draw()
     // What is on screen by the time it has started may be another tab, or another pane; AI may be off.
@@ -5200,8 +5219,8 @@ export class ChatView extends ItemView {
         }
         tab.resuming = undefined
         const before = !this.onlyBot && sessionId !== undefined && started.phase.kind === 'opening' ? started.items.length : undefined
-        if (this.waitsForThread(started)) this.submitRight(tab, started, draft, source)
-        else started.send(draft, source)
+        if (this.waitsForThread(started)) this.submitRight(tab, started, draft, source, under)
+        else started.send(draft, source, under)
         const added = before === undefined ? undefined : started.items[before]
         if (added?.kind === 'user') openingMessages.set(started, { item: added, returned: false })
         // A newly typed chat can acquire its thread after the tab was created.

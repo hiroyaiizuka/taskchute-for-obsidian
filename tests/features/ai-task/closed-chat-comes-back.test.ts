@@ -4380,7 +4380,7 @@ describe('what is written in a stopped chat of a task goes out in the permission
   let asked: string[] = []
   let got: string[] = []
   const modeOf = (process: FakeAcpClient) => String(process.configOptions.find(({ category }) => category === 'mode')?.currentValue)
-  const stopped = async (kind: string, chosen: string | undefined, how: 'stopped' | 'started again' | 'closed', real: string, refuses: boolean, refused?: string) => {
+  const stopped = async (kind: string, chosen: string | undefined, how: 'stopped' | 'started again' | 'closed', real: string, refuses: boolean, refused?: string, waits?: string) => {
     asked = []
     got = []
     // The other one than the chosen, as the note of the task may ask for either.
@@ -4401,6 +4401,10 @@ describe('what is written in a stopped chat of a task goes out in the permission
       w.processes.at(-1)!.setConfigOption = () => Promise.reject(new AcpRequestError(-32603, 'refused'))
       await chat.setOption('mode', refused)
       await w.pass(500)
+    }
+    if (waits) {
+      await say('Is being answered')
+      await say(waits)
     }
     // Something was said in it since.
     if (chosen === 'bypassPermissions' && !refused) for (const session of w['sessions'].values()) session.mode = chosen
@@ -4515,6 +4519,158 @@ describe('what is written in a stopped chat of a task goes out in the permission
     // The task starts again, with its own settings.
     expect(got).toEqual(['Next in auto'])
   })
+
+  /** As the person does it: in the window of the permission under the input. */
+  const connect = async () => {
+    await press(all('.ai-chat-mode__trigger').find(isShown), 'the permission')
+    button('Connect to check', document.body)!.click()
+  }
+  const modeNamed = (name: string) => (name in CHOICES ? CHOICES[name as keyof typeof CHOICES] : name)
+  const WHEN = ['before it is connected', 'while it is being connected', 'once it is connected'] as const
+  const REAL = ['plan', 'default', 'auto', 'bypassPermissions']
+  test.each([...TASKS, 'a past chat of a project'].flatMap((kind) => WHEN.flatMap((when) => (['Manual', 'Auto'] as const).flatMap((choice) => REAL.flatMap((real) => [false, true].map((refuses) => [kind, choice, when, real, refuses] as const))))))(
+    '%s, with %s on screen: what is sent %s goes out in that, or waits once (the AI starts in %s, refuses another: %s)', async (kind, choice, when, real, refuses) => {
+      const mode = CHOICES[choice]
+      await stopped(kind, mode, 'stopped', real, refuses)
+      if (when !== WHEN[0]) await connect()
+      if (when === WHEN[2]) await w.pass(1000)
+      const input = w.pane!.input!
+      input.value = 'Next'
+      input.dispatchEvent(new Event('input'))
+      const named = label()
+      ACTIONS.send(w, w.pane!)
+      await w.pass(1500)
+      const shown = named[0]?.startsWith('Permissions: ') ? choice : named[0]
+      const first = { got: [...got], why: notice() }
+      if (first.got.length) expect(first).toEqual({ got: [`Next in ${modeNamed(shown)}`], why: [] })
+      else expect(first).toEqual({ got: [], why: [expect.stringMatching(/^Not sent yet: permissions started as .*, not .* press "Send now"/u)] })
+      // The chat of a project is asked for the one on screen, and that of a task, once checked, for one that is not wider.
+      if (!refuses && (when === WHEN[0] || !kind.endsWith('a task'))) expect(first.got).toEqual([`Next in ${mode}`])
+      if (!first.got.length) await press(button('Send now'), 'Send now')
+      await w.pass(1000)
+      await answer()
+      expect(got).toHaveLength(1)
+      expect(waiting()).toEqual([])
+    })
+
+  test.each(['plan', 'default'])('a message that waited since the stop is not sent unsaid after a picked %s was refused in the checked chat of a task', async (pick) => {
+    await stopped('a past chat of a task', 'auto', 'stopped', 'auto', true, undefined, 'Waits')
+    await connect()
+    await w.pass(1000)
+    expect(waiting()).toEqual(['Not sent: Waits'])
+    const row = button('Send now')
+    void w.manager!.getConversation(live()!.id)!.setOption('mode', pick)
+    row!.click()
+    await w.pass(1500)
+    expect(notice()).toEqual([expect.stringMatching(/^Not sent yet: permissions started as auto, not .* press "Send now"/u)])
+    expect(got).toEqual([])
+    expect(waiting()).toEqual(['Not sent: Waits'])
+    await press(button('Send now'), 'Send now')
+    await w.pass(1000)
+    await answer()
+    expect(got).toEqual(['Waits in auto'])
+  })
+
+  test.each([...TASKS, 'a past chat of a project'].flatMap((kind) => (['while it is being connected', 'once it is connected'] as const).flatMap((when) => ['plan', 'default', 'auto'].flatMap((pick) => [false, true].map((refuses) => [kind, when, pick, refuses] as const)))))(
+    '%s: another permission is picked after %s (%s, refused: %s), and what is sent is meant for that one', async (kind, when, pick, refuses) => {
+      const real = pick === 'auto' ? 'default' : 'auto'
+      await stopped(kind, real, 'stopped', real, refuses)
+      await connect()
+      const write = () => {
+        const input = w.pane!.input!
+        input.value = 'Next'
+        input.dispatchEvent(new Event('input'))
+        ACTIONS.send(w, w.pane!)
+      }
+      if (when === 'once it is connected') await w.pass(1000)
+      else write()
+      const open = () => live() && w.manager!.getConversation(live()!.id)
+      // The choices are there before the message goes out.
+      for (let n = 0; n < 500 && !open()?.options.some(({ category }) => category === 'mode'); n += 1) await Promise.resolve()
+      expect(got).toEqual([])
+      void open()!.setOption('mode', pick)
+      if (when === 'once it is connected') write()
+      jest.mocked(Notice).mockClear()
+      await w.pass(1500)
+      const said = jest.mocked(Notice).mock.calls.map(([text]) => text)
+      const isOpen = when === 'once it is connected'
+      if (refuses) {
+        expect(got).toEqual([])
+        // It waits in the chat, or is in the box again with the reason.
+        if (isOpen) expect(waiting()).toEqual(['Not sent: Next'])
+        else if (kind.endsWith('a task')) expect([w.pane!.input!.value, said.length]).toEqual(['Next', 1])
+        if (!isOpen) return
+        await press(button('Send now'), 'Send now')
+        await w.pass(1000)
+        await answer()
+        expect(got).toEqual([`Next in ${real}`])
+      } else if (!isOpen && kind.endsWith('a task') && pick === 'auto') {
+        // A wider one that was picked before it was open is to be picked again.
+        expect({ got, box: w.pane!.input!.value, said }).toEqual({ got: [], box: 'Next', said: ['Permissions: Unconfirmed — select again'] })
+      } else expect(got).toEqual([`Next in ${pick}`])
+    })
+
+  const STARTS = ['connects', 'sends'] as const
+  const SHOWN = ['names it', 'is connecting'] as const
+  test.each([...TASKS, 'a past chat of a project', 'a past chat with a Bot'].flatMap((kind) => [...REAL.map((other) => ['default', other] as const), ['auto', 'default'] as const, ['auto', 'plan'] as const].flatMap(([mine, other]) => STARTS.flatMap((start) => SHOWN.flatMap((first) => [false, true].map((refuses) => [kind, other, start, first, mine, refuses] as const))))))(
+    '%s in two panes: the other, in %s, %s, and the first, which still %s, sends under %s before it is connected (the AI refuses another: %s)', async (kind, other, start, first, mine, refuses) => {
+      await stopped(kind, mine, 'stopped', mine === 'auto' ? 'default' : 'auto', refuses)
+      const one = w.pane!
+      const { sessionId } = one.view['conversation']!
+      const show = (pane: typeof one) => { while (w.pane !== pane) w.panes.push(w.panes.shift()!) }
+      const isTask = kind.endsWith('a task')
+      // The chat of a task has no choices until it is connected: it was chosen there before, and the first pane was not drawn again.
+      if (isTask) w.manager!['chosenModes'].choose('claude', sessionId!, other)
+      await openRight()
+      await pastRow(sessionId!)
+      const two = w.pane!
+      if (!isTask && other !== mine) two.view['conversation']!.pickMode({ value: other, name: other })
+      await w.pass(500)
+      const names = [label()]
+      const write = (text: string) => {
+        const input = w.pane!.input!
+        input.value = text
+        input.dispatchEvent(new Event('input'))
+        ACTIONS.send(w, w.pane!)
+      }
+      if (start === 'connects') await connect()
+      else write('Two')
+      show(one)
+      names.push(label())
+      if (first === 'is connecting') {
+        all('.ai-chat-mode__trigger').find(isShown)!.click()
+        button('Connect to check', document.body)!.click()
+        expect(label()).toEqual(['Permissions: Connecting…'])
+      }
+      write('One')
+      await w.pass(2000)
+      await answer()
+      await w.pass(1000)
+      const before = [...got]
+      const itsOwn = `Two in ${other}`
+      // Nothing goes out in another permission than the one its own pane named. That of a pane which named none is as the task has it.
+      const isNamed = names[0][0] !== 'Permissions: Not connected'
+      for (const each of before) if (each.startsWith('One') || isNamed) expect([`One in ${mine}`, itsOwn]).toContain(each)
+      const reasons = () => notice().length
+      show(one)
+      if (!before.some((each) => each.startsWith('One'))) {
+        // It waits with why, or is in the box again.
+        expect([waiting().includes('Not sent: One') && reasons() > 0, first === 'is connecting' && one.input!.value === 'One']).toContain(true)
+        if (one.input!.value === 'One') ACTIONS.send(w, one)
+        await w.pass(1000)
+      }
+      for (const pane of [one, two]) {
+        show(pane)
+        for (let n = 0; n < 4; n += 1) {
+          await answer()
+          if (!button('Send now')) break
+          expect(reasons()).toBeGreaterThan(0)
+          await press(button('Send now'), 'Send now')
+          await w.pass(1000)
+        }
+      }
+      expect(got.map((each) => each.split(' in ')[0]).sort()).toEqual(start === 'connects' ? ['One'] : ['One', 'Two'])
+    })
 
   const PICKS = [['Manual', 'auto'], ['Manual', 'bypassPermissions'], ['Auto', 'default'], ['Manual', 'plan']] as const
   test.each(TASKS.flatMap((kind) => PICKS.flatMap(([choice, then]) => (['connected', 'stopped', 'stopped, and the AI refuses another'] as const)
