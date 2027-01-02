@@ -66,7 +66,11 @@ export interface RecordedConversation {
   version: string
   /** What the agent would replay; null when only the agent can tell. */
   updates: readonly SessionUpdate[] | null
+  /** Its file was there and was read. */
+  isThere?: true
 }
+
+const isGone = (error: unknown): boolean => (error as { code?: unknown } | null)?.code === 'ENOENT'
 
 export interface AgentSessionPage {
   items: AgentSessionListItem[]
@@ -319,14 +323,27 @@ export class AgentSessionHistory {
     }
   }
 
-  /** The conversation of a session as its agent replays it, read from its file; null when the file is gone. */
+  /**
+   * The conversation of a session as its agent replays it, read from its
+   * file; null when the file is gone. Rejects when that cannot be told.
+   */
   async recordOf(session: Pick<AgentSessionSummary, 'host' | 'id' | 'path' | 'cwd'>): Promise<RecordedConversation | null> {
+    const source = this.sources.get(session.host)
     const stat = await this.fs.stat(session.path)
-    if (stat === null || stat.isDirectory) return null
+    if (stat === null || stat.isDirectory) {
+      // Only opening it says why it is not seen.
+      const error: unknown = source?.conversationUpdates && (await this.fs.readRange(session.path, 0, 0).catch((reason: unknown) => reason))
+      if (isGone(error)) return null
+      throw new Error('The file of the session cannot be seen')
+    }
     const file = { host: session.host, id: session.id, path: session.path, size: stat.size, mtimeMs: stat.mtimeMs }
     const version = await this.versionOf(session, stat)
-    const updates = await this.sources.get(session.host)?.conversationUpdates?.(this.fs, file, session.cwd)
-    return { version, updates: updates ?? null }
+    try {
+      const updates = await source?.conversationUpdates?.(this.fs, file, session.cwd)
+      return updates === undefined ? { version, updates: null } : { version, updates, isThere: true }
+    } catch (error) {
+      return isGone(error) ? null : { version, updates: null }
+    }
   }
 
   /** The `version` recordOf gives now, without reading the file; null when it is gone. */

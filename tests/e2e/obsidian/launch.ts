@@ -5,7 +5,6 @@ import os from "node:os"
 import path from "node:path"
 import { type Browser, type Page, chromium } from "@playwright/test"
 import { shutDownAiRuntime } from "./broker"
-import { type ReportedError, isObsidiansIllegalAccess, watchClosedWindows } from "./illegalAccess"
 import { pathWithoutAgents } from "./pathWithoutAgents"
 import { PLUGIN_ID, REPO_ROOT, pluginArtifactsDir } from "./paths"
 
@@ -36,17 +35,12 @@ export interface LaunchOptions {
    * folders: vault-relative path → content, or null for an empty folder.
    */
   seedVault?: Record<string, string | null>
-  /**
-   * Told each time Obsidian's own "illegal access" is left out of `errors`
-   * (see illegalAccess.ts). Without it, none is left out.
-   */
-  onIllegalAccess?: () => void
 }
 
 export interface ObsidianSession {
   page: Page
   vaultDir: string
-  /** Console errors and uncaught page errors seen since the plugin loaded, but for those onIllegalAccess hears of. */
+  /** Console errors and uncaught page errors seen since the plugin loaded. */
   errors: string[]
   /** Every console line, for attaching to a failed test. */
   consoleLines: string[]
@@ -356,31 +350,14 @@ async function launchOnce(options: LaunchOptions, opened?: Directories): Promise
 
     const errors: string[] = []
     const consoleLines: string[] = []
-    const closedWindows = watchClosedWindows(page.context())
-    const report = (seen: Omit<ReportedError, "platform" | "at" | "closedWindows">) => {
-      const error = { ...seen, platform: process.platform, at: performance.now(), closedWindows }
-      if (options.onIllegalAccess && isObsidiansIllegalAccess(error)) options.onIllegalAccess()
-      else errors.push(`[${seen.source}] ${seen.message}`)
-    }
     page.on("console", (message) => {
-      consoleLines.push(`[${message.type()}] ${message.text()}`)
-      if (message.type() !== "error") return
-      report({ source: "error", message: message.text(), name: "", stack: "", location: { url: "", line: 0, column: 0 } })
+      const line = `[${message.type()}] ${message.text()}`
+      consoleLines.push(line)
+      if (message.type() === "error") errors.push(line)
     })
-    // The page's "pageerror", which comes from the same event, does not tell where the error was thrown.
-    page.context().on("weberror", (webError) => {
-      if (webError.page() !== page) return
-      const { message, name, stack } = webError.error()
-      consoleLines.push(`[pageerror] ${stack ?? message}`)
-      report({ source: "pageerror", message, name, stack: stack ?? "", location: webError.location() })
-    })
-
-    // A rejected promise can arrive without an origin whoever rejected it, and so pass for Obsidian's own
-    // "illegal access", which is always thrown (15 of 15). Logged as an error too, it fails the test.
-    await page.addInitScript(() => {
-      window.addEventListener("unhandledrejection", ({ reason }) => {
-        if (String(reason).includes("illegal access")) console.error("illegal access (rejected)")
-      })
+    page.on("pageerror", (error) => {
+      consoleLines.push(`[pageerror] ${error.stack ?? error.message}`)
+      errors.push(`[pageerror] ${error.message}`)
     })
 
     await page.reload()

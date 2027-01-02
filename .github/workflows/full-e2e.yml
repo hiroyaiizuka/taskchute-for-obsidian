@@ -1,5 +1,5 @@
-name: Count illegal access right after the settings window closes
-# (a) many closings are counted and pass, (b) any other error still fails. Lives on verify/320-full only.
+name: Before and after shots of the chats
+# Draws made-up chats in the commit named below and in the one before it. Lives on verify/320-full only.
 on:
   push:
     branches: [verify/320-full]
@@ -10,17 +10,19 @@ concurrency:
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: b857d754c7c957ed21152a2d3cfdb7b567045128
+  PRODUCT_SHA: 221afd2ba09743d8da1cc4535579fb0954716fb1
 jobs:
-  count:
-    name: repeat-${{ matrix.part }}
+  full:
+    name: shots-${{ matrix.side }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2]
+        side: [before, after]
     env:
+      SIDE: ${{ matrix.side }}
+      BEFORE_SHA: f17187911b6a397d191c7003fcdab6853498ab6e
       TZ: Asia/Tokyo
     steps:
       - uses: actions/checkout@v7
@@ -35,7 +37,7 @@ jobs:
         run: |
           sudo apt-get -o Acquire::Retries=3 update -qq
           sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libnspr4 libasound2t64
-      - name: Close the settings many times, then fail on purpose
+      - name: Run this part of the suite
         shell: bash
         run: |
           set -euo pipefail
@@ -47,223 +49,345 @@ jobs:
           unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
           node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
           npm ci --no-fund --no-audit --ignore-scripts
+          [[ "$SIDE" == after ]] || git checkout "$BEFORE_SHA" -- src styles.css tests package.json package-lock.json
           npm run build
           export TASKCHUTE_E2E_SKIP_BUILD=1
-          spec=tests/e2e/specs/settings/count306.spec.ts
-          cat > "$spec" <<'SPEC'
-          import type { Page } from "@playwright/test"
+          sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
+          cat > tests/e2e/specs/bots/shots8552.spec.ts <<'SPEC'
+          // LEV-854・狭い幅と広い3列での入力欄の位置・余白の前後比較撮影。コミットしない。
+          // 流す時だけ tests/e2e/specs/bots/shots855.spec.ts へ写し、
+          //   npm run test:e2e -- specs/bots/shots855.spec.ts
+          // を打つ。画像と measurements.json は e2e-results/output/ の下。
+          // 土台（f17187911b6a397d191c7003fcdab6853498ab6e）で入力欄が画面外に切れていても最後まで落ちずに完走し、
+          // 各場面の入力欄下端・送信ボタン下端・会話表示高・一覧高・画面高・下余白を measurements.json に残す。
+          import fs from "node:fs"
+          import type { Locator, Page, TestInfo } from "@playwright/test"
           import { expect, test } from "../../fixtures"
-          import { SETTINGS_WINDOW } from "../../obsidian/illegalAccess"
+          import { PLUGIN_ID, enableAiTasks } from "../../helpers/aiTask"
+          import { PROJECT, botView, makeBot } from "../../helpers/bots"
+          import { writeFakeAgent } from "../../helpers/fakeAgent"
+          import { createNotes } from "../../helpers/vault"
 
-          // Measurement only, never committed. Each test is run on its own with -g by count306-e2e.template.yml.
+          test.use({ isolatedHome: true, language: "ja" })
 
-          const CLOSINGS = Number(process.env.CLOSINGS ?? "20")
-          let clickCutShort = 0
+          const PAST_ONE = "先週の議事録を整理する"
+          const PAST_TWO = "公開前の案内文を見直す"
+          const LONG_PROMPT = "公開までの確認項目を詳しく並べてください"
+          const PROJECT_PROMPT = "講座サイトの進行状況をまとめてください"
+          const THREAD_PROMPT = "FAQ の草案を確認してください"
+          const LONG_REPLY = Array.from(
+            { length: 32 },
+            (_, index) => `${index + 1}. 確認項目 ${index + 1}: 受講開始日・視聴期限・案内メール・質問受付の導線を点検します。`,
+          ).join("\n\n")
 
-          /** Prints where the browser says each uncaught error came from: as Playwright tells it, and as the browser itself does. */
-          async function printOrigins(page: Page): Promise<void> {
-            page.context().on("weberror", (webError) => {
-              const { name, message, stack } = webError.error()
-              console.log(`LOC306 ${JSON.stringify({ name, message, stack: stack ?? null, ...webError.location() })}`)
-            })
-            const cdp = await page.context().newCDPSession(page)
-            cdp.on("Runtime.exceptionThrown", ({ exceptionDetails: d }) => {
-              console.log(
-                `CDP306 ${JSON.stringify({
-                  text: d.text, url: d.url ?? null, scriptId: d.scriptId ?? null, line: d.lineNumber, column: d.columnNumber,
-                  type: d.exception?.type ?? null, className: d.exception?.className ?? null,
-                  value: String(d.exception?.value ?? ""), description: d.exception?.description ?? null,
-                  frames: d.stackTrace?.callFrames.length ?? null,
-                })}`,
-              )
-            })
-            await cdp.send("Runtime.enable")
+          type WidthMode = "420" | "580" | "wide"
+
+          interface ShotMeasurement {
+            shot: string
+            mode: WidthMode
+            viewportWidth: number
+            viewportHeight: number
+            botViewWidth: number
+            botViewBottom: number
+            mainTop: number
+            mainBottom: number
+            listHeight: number
+            listClientHeight: number
+            listScrollTop: number
+            bodyScrollHeight: number
+            bodyClientHeight: number
+            messagesHeight: number | null
+            composerTop: number | null
+            composerBottom: number | null
+            sendBottom: number | null
+            clearanceFromMainBottom: number | null
+            composerInsideViewport: boolean
+            sendInsideViewport: boolean
           }
 
-          /** Opens Obsidian's own Appearance settings in their window, clicks a plain button there and closes the window at once. */
-          async function openAndCloseSettings(page: Page): Promise<void> {
-            const popout = page.context().waitForEvent("page", { timeout: 5_000 })
-            await page.evaluate(() => {
-              window.app.setting.open()
-              window.app.setting.openTabById("appearance")
-            })
-            const settings = await popout
-            await settings.waitForLoadState()
-            const row = settings.locator(".vertical-tab-content .setting-item:visible").first()
-            await expect(row).toBeVisible()
-            // What the launcher looks for to tell this window from others.
-            expect(await settings.locator(SETTINGS_WINDOW).count()).toBeGreaterThan(0)
-
-            await row.evaluate((element) => {
-              const button = element.ownerDocument.createElement("button")
-              button.id = "e2e-probe"
-              button.textContent = "probe"
-              button.addEventListener("click", () => (button.dataset.clicked = "1"))
-              element.prepend(button)
-            })
-            // The closings measured before had a listener of the main window on the button too.
-            await page.evaluate(() => {
-              const { activeDocument } = window as unknown as { activeDocument: Document }
-              activeDocument.getElementById("e2e-probe")?.addEventListener("click", () => undefined)
-            })
-            const probe = settings.locator("#e2e-probe")
-            await probe.click()
-            await expect(probe).toHaveAttribute("data-clicked", "1")
-
-            await settings
-              .locator(
-                [
-                  ".titlebar-button.mod-close:visible",
-                  ".titlebar .mod-close:visible",
-                  '.titlebar [aria-label="Close window" i]:visible',
-                  '.titlebar [aria-label="Close" i]:visible',
-                ].join(","),
-              )
-              .click()
-              // The press itself closes the window, and Playwright may see it gone before the press is done.
-              .catch((error: Error) => {
-                if (!error.message.includes("Target page, context or browser has been closed")) throw error
-                clickCutShort++
-              })
-            // Still has to be closed, and only that window.
-            await expect.poll(() => settings.isClosed()).toBe(true)
-            expect(page.isClosed()).toBe(false)
+          async function theme(page: Page, name: "dark" | "light"): Promise<void> {
+            await page.evaluate((wanted) => {
+              ;(window.app as unknown as { changeTheme: (theme: string) => void }).changeTheme(wanted === "dark" ? "obsidian" : "moonstone")
+            }, name)
+            await expect(page.locator("body")).toHaveClass(new RegExp(`theme-${name}`))
           }
 
-          test.describe("count306", () => {
-            test("counted", async ({ obsidian }) => {
-              test.setTimeout(180_000)
-              const { page } = obsidian
-              // Counted here too, without the launcher, to compare with the summary.
-              let seen = 0
-              await printOrigins(page)
-              page.on("pageerror", (error) => {
-                if (error.message === "illegal access") seen++
-              })
-              for (let i = 0; i < CLOSINGS; i++) {
-                await openAndCloseSettings(page)
-                await page.waitForTimeout(500)
+          async function openRightChatSidebar(page: Page): Promise<void> {
+            await page.evaluate(async () => {
+              const workspace = window.app.workspace as unknown as {
+                leftSplit: { collapse(): void }
+                rightSplit: { collapsed: boolean; expand(): void; setSize(width: number): void }
+                getRightLeaf(split: boolean): { setViewState(state: object): Promise<void> }
+                revealLeaf(leaf: object): Promise<void>
               }
-              console.log(`SEEN306 ${seen} in ${CLOSINGS} closings`)
-              console.log(`CUT306 ${clickCutShort} presses ended as the window closed`)
+              workspace.leftSplit.collapse()
+              if (workspace.rightSplit.collapsed) workspace.rightSplit.expand()
+              workspace.rightSplit.setSize(300)
+              // Asking for a leaf again would add a second chat beside the first.
+              if (document.querySelector(".mod-right-split .ai-chat")) return
+              const leaf = workspace.getRightLeaf(false)
+              await leaf.setViewState({ type: "taskchute-ai-chat", active: true })
+              await workspace.revealLeaf(leaf)
+            })
+          }
+
+          async function setScreenMode(page: Page, view: Locator, mode: WidthMode, height: number): Promise<void> {
+            if (mode === "580") {
+              await page.setViewportSize({ width: 940, height })
+              await openRightChatSidebar(page)
+              await expect(page.locator(".mod-right-split .ai-chat")).toBeVisible()
+              const sample = (await view.boundingBox())!
+              const chrome = Math.max(0, 940 - Math.round(sample.width))
+              await page.setViewportSize({ width: 580 + chrome, height })
+              return
+            }
+            await page.evaluate(() => {
+              const workspace = window.app.workspace as unknown as {
+                leftSplit: { collapse(): void }
+                rightSplit: { collapse(): void }
+              }
+              workspace.leftSplit.collapse()
+              workspace.rightSplit.collapse()
+            })
+            await page.setViewportSize({ width: mode === "420" ? 420 : 1440, height })
+          }
+
+          async function measureAndShoot(
+            page: Page,
+            testInfo: TestInfo,
+            records: ShotMeasurement[],
+            name: string,
+            mode: WidthMode,
+            chatSelector: string,
+          ): Promise<void> {
+            const view = botView(page)
+            // Reset outer body scroll so the base build captures its true initial clipped position rather than an auto-scrolled offset.
+            await view.locator(".bot-view__body").evaluate((el) => {
+              el.scrollTop = 0
             })
 
-            // Right to fail as well: the same words, thrown by a plugin's script without a stack.
-            for (const [form, thrown, reported] of [
-              ["bare", '"illegal access"', "[pageerror] illegal access"],
-              ["named", '"TaskChute: illegal access"', "[pageerror] illegal access"],
-              ["security", 'new DOMException("illegal access", "SecurityError")', "[pageerror] illegal access"],
-            ]) {
-              test(`fails on a plugin, ${form}`, async ({ obsidian }) => {
-                const { page, errors } = obsidian
-                await printOrigins(page)
-                await openAndCloseSettings(page)
-                await page.evaluate((value) => {
-                  const element = document.createElement("script")
-                  element.textContent = `setTimeout(() => { throw ${value} })\n//# sourceURL=plugin:taskchute-plus`
-                  document.head.append(element)
-                }, thrown)
-                await expect.poll(() => errors).toContain(reported)
-                console.log("REACHED306")
+            for (const color of ["dark", "light"] as const) {
+              await theme(page, color)
+              await view.locator(".bot-view__body").evaluate((el) => {
+                el.scrollTop = 0
               })
+              await page.screenshot({ path: testInfo.outputPath(`${name}-${color}.png`), animations: "disabled" })
             }
 
-            test("a window with a note is not taken for the settings", async ({ obsidian }) => {
-              const { page } = obsidian
-              const popout = page.context().waitForEvent("page", { timeout: 5_000 })
-              await page.evaluate(async () => {
-                const { workspace } = window.app as unknown as {
-                  workspace: { openPopoutLeaf(): { setViewState(state: { type: string }): Promise<void> } }
+            const measured = await page.evaluate(
+              ({ selector, shot, widthMode }) => {
+                const round = (value: number) => Math.round(value * 100) / 100
+                const root = document.querySelector<HTMLElement>(".bot-view")!
+                const body = root.querySelector<HTMLElement>(".bot-view__body")!
+                const list = root.querySelector<HTMLElement>(".bot-view__list")!
+                const main = root.querySelector<HTMLElement>(".bot-view__main")!
+                const chat = root.querySelector<HTMLElement>(selector)
+                const messages = chat?.querySelector<HTMLElement>(".ai-chat__messages") ?? null
+                const composer = chat?.querySelector<HTMLElement>(".ai-chat__composer") ?? null
+                const send = composer?.querySelector<HTMLElement>(".ai-chat__send") ?? null
+                const rootRect = root.getBoundingClientRect()
+                const listRect = list.getBoundingClientRect()
+                const mainRect = main.getBoundingClientRect()
+                const messagesRect = messages && messages.offsetWidth > 0 ? messages.getBoundingClientRect() : null
+                const composerRect = composer && composer.offsetWidth > 0 ? composer.getBoundingClientRect() : null
+                const sendRect = send && send.offsetWidth > 0 ? send.getBoundingClientRect() : null
+                const vh = window.innerHeight
+                const vw = window.innerWidth
+                return {
+                  shot,
+                  mode: widthMode,
+                  viewportWidth: vw,
+                  viewportHeight: vh,
+                  botViewWidth: round(rootRect.width),
+                  botViewBottom: round(rootRect.bottom),
+                  mainTop: round(mainRect.top),
+                  mainBottom: round(mainRect.bottom),
+                  listHeight: round(listRect.height),
+                  listClientHeight: list.clientHeight,
+                  listScrollTop: Math.round(list.scrollTop),
+                  bodyScrollHeight: body.scrollHeight,
+                  bodyClientHeight: body.clientHeight,
+                  messagesHeight: messagesRect ? round(messagesRect.height) : null,
+                  composerTop: composerRect ? round(composerRect.top) : null,
+                  composerBottom: composerRect ? round(composerRect.bottom) : null,
+                  sendBottom: sendRect ? round(sendRect.bottom) : null,
+                  clearanceFromMainBottom: composerRect ? round(mainRect.bottom - composerRect.bottom) : null,
+                  composerInsideViewport: composerRect !== null && composerRect.bottom <= vh + 0.5 && composerRect.bottom <= rootRect.bottom + 0.5,
+                  sendInsideViewport: sendRect !== null && sendRect.bottom <= vh + 0.5 && sendRect.bottom <= rootRect.bottom + 0.5,
+                } satisfies ShotMeasurement
+              },
+              { selector: chatSelector, shot: name, widthMode: mode },
+            )
+            records.push(measured)
+            console.log(
+              `[shots855] ${measured.shot}: viewport=${measured.viewportWidth}x${measured.viewportHeight} botWidth=${measured.botViewWidth} listH=${measured.listHeight} msgH=${String(measured.messagesHeight)} composerBottom=${String(measured.composerBottom)} sendBottom=${String(measured.sendBottom)} clearance=${String(measured.clearanceFromMainBottom)} inView=${String(measured.composerInsideViewport)}`,
+            )
+          }
+
+          test("LEV-854 composer visibility and clearance across 420px, 580px, wide 3-column, light/dark, history, long chat, project, and threads", async ({
+            obsidian: { page },
+            home,
+          }, testInfo) => {
+            test.setTimeout(360_000)
+            const records: ShotMeasurement[] = []
+            const agent = writeFakeAgent(home!, {
+              readable: true,
+              answersTo: {
+                [PAST_ONE]: "議事録を整理しました。",
+                [PAST_TWO]: "案内文を見直しました。",
+                [LONG_PROMPT]: LONG_REPLY,
+                [PROJECT_PROMPT]: LONG_REPLY,
+                [THREAD_PROMPT]: "草案を確認しました。",
+              },
+            })
+            await enableAiTasks(page, agent.cli)
+            await makeBot(page)
+            await page.evaluate(async (id) => {
+              const plugin = window.app.plugins.plugins[id] as { bots: { runner: { stopHere(): Promise<void> } } }
+              await plugin.bots.runner.stopHere()
+            }, PLUGIN_ID)
+
+            await createNotes(page, {
+              "Projects/Newsletter.md": "---\nstatus: in-progress\n---\n",
+              "Projects/Workshop.md": "---\nstatus: in-progress\n---\n",
+              "Projects/Archive review.md": "---\nstatus: in-progress\n---\n",
+            })
+
+            // Prepare all conversations at wide 1440x950 first so setup succeeds identically on the unfixed base too.
+            await setScreenMode(page, botView(page), "wide", 950)
+            const view = botView(page)
+            const botChatSelector = ".bot-view__columns > .workspace-leaf-content .ai-chat__chat"
+            const botChat = view.locator(botChatSelector)
+
+            for (const prompt of [PAST_ONE, PAST_TWO]) {
+              await view.locator(".ai-chat__new").click()
+              await page.locator(".menu-item", { hasText: "Claude" }).first().click()
+              await botChat.locator("textarea.ai-chat__input").fill(prompt)
+              await botChat.locator("textarea.ai-chat__input").press("Enter")
+              await expect(botChat.locator(".ai-chat__reply")).toHaveCount(1)
+              await view.locator(".bot-view__chat-line", { hasText: prompt }).locator(".bot-view__chat-close").click()
+            }
+
+            await view.locator(".ai-chat__new").click()
+            await page.locator(".menu-item", { hasText: "Claude" }).first().click()
+            await botChat.locator("textarea.ai-chat__input").fill(LONG_PROMPT)
+            await botChat.locator("textarea.ai-chat__input").press("Enter")
+            await expect(botChat.locator(".ai-chat__reply")).toContainText("確認項目 32")
+
+            const projectRow = view.locator(`.bot-view__row[data-project="${PROJECT}"]`)
+            await projectRow.locator(".bot-view__open").click()
+            const projectChat = view.locator(".project-conversation")
+            await projectChat.getByRole("textbox").fill(PROJECT_PROMPT)
+            await projectChat.locator(".ai-chat__send").click()
+            await expect(projectChat.getByRole("log").locator(".ai-chat__reply")).toContainText("確認項目 32")
+
+            await page.evaluate(
+              async ({ id, project, prompt }) => {
+                const { aiTaskManager } = window.app.plugins.plugins[id] as {
+                  aiTaskManager: { startAgentSession(options: Record<string, string>): Promise<unknown> }
                 }
-                await workspace.openPopoutLeaf().setViewState({ type: "empty" })
-              })
-              const note = await popout
-              await expect(note.locator(".workspace-leaf").first()).toBeAttached()
-              expect(await note.locator(SETTINGS_WINDOW).count()).toBe(0)
-              // Left open: what Obsidian throws as this window closes is not what is checked here.
+                const cwd = (window.app.vault.adapter as unknown as { getBasePath(): string }).getBasePath()
+                await aiTaskManager.startAgentSession({ project, host: "claude", name: "FAQ review", cwd, prompt })
+              },
+              { id: PLUGIN_ID, project: PROJECT, prompt: THREAD_PROMPT },
+            )
+            await expect(view.locator(".tc-threads__list .tc-threads__resting .tc-threads__open")).toHaveCount(1)
+
+            // Return to Bot view before starting the screenshot pass.
+            await view.locator(".bot-view__row[data-bot] .bot-view__open").first().click()
+            const historyToggle = view.locator(".bot-view__all-chats")
+            const homeRow = view.locator(".bot-view__home")
+            const longRow = view.locator(".bot-view__chat-line", { hasText: LONG_PROMPT }).locator(".bot-view__chat")
+
+            // 1. Bot view at 420px (short, history open, long, 600px, and 400px with list at top and scrolled to bottom)
+            await setScreenMode(page, view, "420", 950)
+            if ((await historyToggle.getAttribute("aria-expanded")) === "true") await historyToggle.click()
+            await homeRow.click()
+            await measureAndShoot(page, testInfo, records, "01-bot-420-short", "420", botChatSelector)
+
+            await historyToggle.click()
+            await expect(view.locator(".bot-view__history-chat")).toHaveCount(2)
+            await measureAndShoot(page, testInfo, records, "02-bot-420-history", "420", botChatSelector)
+
+            await longRow.click()
+            await measureAndShoot(page, testInfo, records, "03-bot-420-long", "420", botChatSelector)
+
+            await setScreenMode(page, view, "420", 600)
+            await measureAndShoot(page, testInfo, records, "04-bot-420x600-long", "420", botChatSelector)
+
+            await setScreenMode(page, view, "420", 400)
+            await view.locator(".bot-view__list").evaluate((el) => {
+              el.scrollTop = 0
+            })
+            await measureAndShoot(page, testInfo, records, "04b-bot-420x400-list-top", "420", botChatSelector)
+
+            await view.locator(".bot-view__list").evaluate((el) => {
+              el.scrollTop = el.scrollHeight
+              const rows = el.querySelector<HTMLElement>(".bot-view__rows")
+              if (rows) rows.scrollTop = rows.scrollHeight
+            })
+            await measureAndShoot(page, testInfo, records, "04c-bot-420x400-list-bottom", "420", botChatSelector)
+            await view.locator(".bot-view__list").evaluate((el) => {
+              el.scrollTop = 0
+              const rows = el.querySelector<HTMLElement>(".bot-view__rows")
+              if (rows) rows.scrollTop = 0
             })
 
-            // The next three are right to fail. REACHED306 tells that it was the error, not a step before it.
-            test("fails on a throw", async ({ obsidian }) => {
-              const { page, errors } = obsidian
-              await openAndCloseSettings(page)
-              await page.evaluate(() => void setTimeout(() => { throw new Error("boom306") }))
-              await expect.poll(() => errors).toContain("[pageerror] boom306")
-              console.log("REACHED306")
-            })
+            // 2. Bot view at ~580px with right sidebar open (short, history open, long, and 580x600)
+            await setScreenMode(page, view, "580", 950)
+            if ((await historyToggle.getAttribute("aria-expanded")) === "true") await historyToggle.click()
+            await homeRow.click()
+            await measureAndShoot(page, testInfo, records, "05-bot-580-short", "580", botChatSelector)
 
-            test("fails on a console error", async ({ obsidian }) => {
-              const { page, errors } = obsidian
-              await openAndCloseSettings(page)
-              await page.evaluate(() => console.error("illegal access"))
-              await expect.poll(() => errors).toContain("[error] illegal access")
-              console.log("REACHED306")
-            })
+            await historyToggle.click()
+            await expect(view.locator(".bot-view__history-chat")).toHaveCount(2)
+            await measureAndShoot(page, testInfo, records, "06-bot-580-history", "580", botChatSelector)
 
-            test("fails on a stack", async ({ obsidian }) => {
-              const { page, errors } = obsidian
-              await openAndCloseSettings(page)
-              await page.evaluate(() => void setTimeout(() => { throw new Error("illegal access") }))
-              await expect.poll(() => errors).toContain("[pageerror] illegal access")
-              console.log("REACHED306")
-            })
+            await longRow.click()
+            await measureAndShoot(page, testInfo, records, "07-bot-580-long", "580", botChatSelector)
+
+            await setScreenMode(page, view, "580", 600)
+            await measureAndShoot(page, testInfo, records, "07b-bot-580x600-long", "580", botChatSelector)
+
+            // 3. Bot view at wide 3-column (1440x950)
+            await setScreenMode(page, view, "wide", 950)
+            await measureAndShoot(page, testInfo, records, "08-bot-wide-3col", "wide", botChatSelector)
+
+            // 4. Project conversation & Right thread across 420px, 580px, and wide 3-column
+            await projectRow.locator(".bot-view__open").click()
+            await expect(projectChat.locator("strong")).toHaveText("Course site")
+
+            for (const [index, mode] of (["420", "580", "wide"] as const).entries()) {
+              await setScreenMode(page, view, mode, 950)
+              await measureAndShoot(page, testInfo, records, `0${9 + index * 2}-project-${mode}`.replace(/^0(\d\d)/, "$1"), mode, ".project-conversation")
+
+              if (mode !== "wide") await view.locator(".bot-view__threads-toggle").click()
+              const resting = view.locator(".tc-threads__list .tc-threads__resting")
+              if ((await view.locator(".tc-threads__detail").count()) === 0) {
+                if (!(await resting.evaluate((el) => el.hasAttribute("open")))) await resting.locator("summary").click()
+                await resting.locator(".tc-threads__open").click()
+              }
+              await expect(view.locator(".tc-threads__detail .ai-chat__reply")).toContainText("草案を確認しました。")
+              await measureAndShoot(page, testInfo, records, `${10 + index * 2}-thread-${mode}`, mode, ".tc-threads__detail")
+              if (mode !== "wide") await view.locator(".bot-view__close-side").click()
+            }
+
+            fs.writeFileSync(testInfo.outputPath("measurements.json"), JSON.stringify(records, null, 2) + "\n", "utf8")
           })
           SPEC
-          # As in the earlier runs on these machines: no keyring here.
-          sed -i 's/\["--no-sandbox", /["--use-mock-keychain", "--no-sandbox", /' tests/e2e/obsidian/launch.ts
-          grep -cF '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
+          true
           mkdir -p proof
-          npm run test:e2e -- --list "$spec" | tee proof/list.txt
-          grep -Eq '^Total: 8 tests in ' proof/list.txt
-          heading='illegal access（設定の窓を閉じた直後、Linux）'
-
-          # run <name of the output> <test> [options]: prints everything, leaves the exit code in $code.
-          run() {
-            local out="proof/$1.txt" title="$2"
-            shift 2
-            code=0
-            xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:e2e -- "$spec" -g "$title" --reporter=list "$@" > "$out" 2>&1 || code=$?
-            cat "$out"
-          }
-          stop() { echo "::error::$1"; exit 1; }
-
-          echo "== (a) counted, and the run passes"
-          run counted 'count306 counted$' --repeat-each=10
-          [ "$code" = 0 ] || stop "(a) failed"
-          grep -Eq '^ +10 passed' proof/counted.txt || stop "(a) did not run 10 times"
-          seen=$(grep -oE 'SEEN306 [0-9]+' proof/counted.txt | awk '{ n += $2 } END { print n + 0 }')
-          counted=$(grep -oE "^${heading}：[0-9]+件" proof/counted.txt | grep -oE '[0-9]+件$' | tr -d '件')
-          last=$(grep -v '^$' proof/counted.txt | tail -n 1)
-          echo "seen=$seen counted=$counted last=$last"
-          [ "$seen" = "$counted" ] || stop "the summary says $counted, the page reported $seen"
-          [ "$counted" -gt 0 ] || stop "not one illegal access in 200 closings: nothing was shown, run it again"
-          [[ "$last" == "- settings/count306.spec.ts › count306 › counted："*"件" ]] || stop "the summary is not the last thing printed"
-          grep -qF "${heading}：${counted}件" "$GITHUB_STEP_SUMMARY" || stop "the job summary has no count"
-
-          echo "== a window with a note is not taken for the settings"
-          run note 'not taken for the settings$'
-          [ "$code" = 0 ] || stop "the note window check failed"
-          grep -qF "${heading}：" proof/note.txt || stop "no count was printed"
-
-          echo "== (b) right to fail"
-          # must_fail <name of the output> <test> <error that has to be the reason>
-          must_fail() {
-            run "$1" "$2"
-            [ "$code" != 0 ] || stop "$1 passed, but has to fail"
-            grep -qF REACHED306 "proof/$1.txt" || stop "$1 failed before the error was made"
-            grep -qF 'console errors / uncaught exceptions in Obsidian' "proof/$1.txt" || stop "$1 failed for another reason"
-            grep -qF "\"$3\"" "proof/$1.txt" || stop "$1 does not name $3"
-            grep -Eq '^ +1 failed' "proof/$1.txt" || stop "$1 did not end as one failed test"
-          }
-          must_fail throw 'fails on a throw$' '[pageerror] boom306'
-          must_fail console 'fails on a console error$' '[error] illegal access'
-          must_fail stack 'fails on a stack$' '[pageerror] illegal access'
-          for form in bare named security; do must_fail "plugin-$form" "fails on a plugin, $form\$" '[pageerror] illegal access'; done
-          echo "== all as expected: $counted counted"
+          [[ "$SIDE" == after ]] || export TC_BEFORE=1
+          code=0
+          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- tests/e2e/specs/bots/shots8552.spec.ts $([[ "$SIDE" == after ]] && echo specs/bots/keep-composer-in-view.spec.ts) --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
+          find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
+            d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
+          done || true
+          exit "$code"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: repeat-${{ matrix.part }}
+          name: shots-${{ matrix.side }}
           path: proof/
           retention-days: 14
           if-no-files-found: error

@@ -6,6 +6,8 @@ export interface ChatBots {
   hasTerminalTabs?(botId: string): boolean
   /** Whether a schedule of the Bot opened the chat of this run, also before a restart. */
   isOfSchedule?(botId: string, chatRunId: string): boolean
+  /** Whether the schedule that opened this chat failed as nobody was signed in, and its AI was not connected since. */
+  needsSignIn?(chatRunId: string, host: AiTaskHost, isConnected: boolean): boolean
   onBotsChanged?(update: () => void): () => void
   /** The AI it talks with; undefined for the default one. */
   host(room: string): AiTaskHost | undefined
