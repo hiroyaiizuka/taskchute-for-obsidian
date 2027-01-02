@@ -1,12 +1,15 @@
 import fs from "node:fs"
 import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
-import { PLUGIN_ID, TASK_FOLDER, todayKey } from "../../helpers/aiTask"
+import { PLUGIN_ID, todayKey } from "../../helpers/aiTask"
+import { LARGE_FOLDER, NOTES, TODAY_TASKS, dayFromNow, thousandNotes } from "../../helpers/largeVault"
+import { watchIndex } from "../../helpers/noteIndex"
 
 // LEV-863: reading the notes a few at a time, and showing them as they come in,
 // must not slow down a list whose notes are all at hand, nor change its look.
 //
-// To compare with an older build, copy this file there: it needs nothing newer.
+// To compare with an older build, copy this file there, with helpers/largeVault.ts and
+// helpers/noteIndex.ts: they need nothing newer.
 // Times and the list's picture and markup go to e2e-results/output/. They are for
 // the report; the test itself does not fail for a slow computer.
 
@@ -14,40 +17,9 @@ import { PLUGIN_ID, TASK_FOLDER, todayKey } from "../../helpers/aiTask"
 const AT_ONCE_MS = 300
 const ROUNDS = 5
 const OPENS_A_ROUND = 5
-const TODAY_TASKS = 40
-const NOTES = 1000
+/** With no note more in the index for this long, it has stopped. */
+const STILL_MS = 15_000
 const VIEW = "taskchute-view"
-
-const pathOf = (i: number) => `${TASK_FOLDER}/Made-up task ${String(i).padStart(4, "0")}.md`
-const TODAY_PATHS = Array.from({ length: TODAY_TASKS }, (_, i) => pathOf(i))
-
-const pad = (n: number) => String(n).padStart(2, "0")
-function dayFromNow(days: number): string {
-  const day = new Date()
-  day.setDate(day.getDate() + days)
-  return `${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}`
-}
-
-/** Forty tasks of today, half of them routines. Of the others half are routines of other weekdays, half of other dates. */
-function thousandNotes(): Record<string, string> {
-  const notes: Record<string, string> = {}
-  for (let i = 0; i < NOTES; i++) {
-    const isToday = i < TODAY_TASKS
-    const lines = ["---", "tags:", "  - task", `taskId: tc-e2e-large-${i}`]
-    if (i % 2 === 0) {
-      lines.push("isRoutine: true", "routine_interval: 1", "routine_enabled: true", `routine_start: "${dayFromNow(-60)}"`)
-      if (isToday) lines.push("routine_type: daily")
-      else lines.push("routine_type: weekly", `routine_weekday: ${(new Date().getDay() + 2 + (i % 4)) % 7}`)
-    } else {
-      lines.push(`target_date: "${isToday ? dayFromNow(0) : dayFromNow((i % 3 === 0 ? 1 : -1) * (2 + (i % 28)))}"`)
-    }
-    // The last slot is never past, so no task moves to another one.
-    if (i % 4 < 2) lines.push(`scheduled_time: "${20 + (i % 4)}:${pad((i * 7) % 60)}"`)
-    lines.push("---", "", "A made-up note.", "")
-    notes[pathOf(i)] = lines.join("\n")
-  }
-  return notes
-}
 
 async function closeList(page: Page): Promise<void> {
   await page.evaluate((view) => window.app.workspace.detachLeavesOfType(view), VIEW)
@@ -81,25 +53,16 @@ async function timeOpening(page: Page): Promise<{ ms: number; said: boolean }> {
         watch.observe(document.body, { childList: true, subtree: true })
         window.app.commands.executeCommandById(command)
       }),
-    { paths: TODAY_PATHS, command: `${PLUGIN_ID}:open-taskchute-view` },
+    { paths: LARGE_FOLDER.today, command: `${PLUGIN_ID}:open-taskchute-view` },
   )
 }
 
 async function waitUntilRead(page: Page): Promise<void> {
   await page.waitForFunction(() => window.app?.workspace?.layoutReady === true, undefined, { timeout: 60_000 })
   await page.waitForFunction((id) => !!window.app.plugins.plugins[id], PLUGIN_ID, { timeout: 60_000 })
-  await page.waitForFunction(
-    ({ folder, count }) => {
-      const app = window.app as unknown as {
-        vault: { getMarkdownFiles(): { path: string }[] }
-        metadataCache: { getCache(path: string): { frontmatter?: unknown } | null }
-      }
-      const notes = app.vault.getMarkdownFiles().filter(({ path }) => path.startsWith(`${folder}/`))
-      return notes.length === count && notes.every(({ path }) => !!app.metadataCache.getCache(path)?.frontmatter)
-    },
-    { folder: TASK_FOLDER, count: NOTES },
-    { timeout: 60_000 },
-  )
+  const { stopped } = await watchIndex(page, LARGE_FOLDER, STILL_MS)
+  // Not the list's doing: none is open yet. reload-while-indexing.spec.ts looks into it.
+  if (stopped !== null) throw new Error(`Obsidian's index stopped before it had every note.\n${stopped}`)
   // The plugin's own work at startup is over by then.
   await page.waitForTimeout(1_000)
 }
