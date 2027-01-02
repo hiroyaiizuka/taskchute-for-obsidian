@@ -6,6 +6,7 @@
 
 import type { AgentSessionHistory } from '../sessions/AgentSessionHistory'
 import type { AgentSessionSummary } from '../sessions/AgentSessionTypes'
+import { GAP } from '../sessions/conversationRecords'
 import type { ChatConversation, ChatConversationDeps } from './ChatConversation'
 import { threadKey } from './ChatThreadStore'
 import { pastItems, type ChatItem } from './ChatTranscript'
@@ -17,6 +18,12 @@ export interface PastRecord {
   session: PastSession
   version: string
   items: readonly ChatItem[] | null
+  /** What is certain of its file; nothing when it could not be read, or is not known. */
+  file?: 'there' | 'gone'
+  /** Something of it could not be read; `items` says where. */
+  isPartial?: true
+  /** What its agent said of it before the file changed, when `items` is null. */
+  before?: readonly ChatItem[]
 }
 
 /** Conversations kept in memory: only those of which the file cannot be read. */
@@ -29,14 +36,18 @@ export class PastChats {
 
   constructor(private readonly history: () => Pick<AgentSessionHistory, 'recordOf' | 'recordVersion'> | undefined) {}
 
-  /** Null when it is not known where its file is, or the file is gone. */
+  /** Null when nothing is known of its file. */
   async read(session: PastSession): Promise<PastRecord | null> {
-    const record = await this.history()?.recordOf(session).catch(() => null)
-    if (!record) return null
+    const record = await this.history()?.recordOf(session).catch(() => undefined)
+    if (!record) return record === null ? { session, version: '', items: null, file: 'gone' } : null
     const { version, updates } = record
-    if (updates) return { session, version, items: pastItems(updates) }
+    const file = record.isThere && { file: 'there' as const }
+    const isPartial = updates?.includes(GAP)
+    if (updates && !isPartial) return { session, version, items: pastItems(updates), ...file }
     const kept = this.kept.get(threadKey(session.host, session.id))
-    return { session, version, items: kept?.version === version ? kept.items : null }
+    if (kept?.version === version) return { session, version, items: kept.items, ...file }
+    if (updates) return { session, version, items: pastItems(updates), isPartial: true, ...file }
+    return { session, version, items: null, ...file, ...(kept && { before: kept.items }) }
   }
 
   /** Puts it on screen, or has its agent say it. */
@@ -59,11 +70,14 @@ export class PastChats {
   /** For whoever goes on with the conversation: whether it is still what `conversation` shows. */
   recheckOf(conversation: ChatConversation): ChatConversationDeps['recheckShown'] {
     const source = this.sources.get(conversation)
-    if (source === undefined) return () => Promise.resolve(null)
+    // What is not all of it is said again by the agent, as what is not known.
+    if (source === undefined || source?.isPartial) return () => Promise.resolve(null)
     if (source === null) return undefined
     return async () => {
       const version = await this.history()?.recordVersion(source.session).catch(() => null)
-      return version === source.version ? undefined : ((await this.read(source.session))?.items ?? null)
+      if (version === source.version) return undefined
+      const now = await this.read(source.session)
+      return now?.isPartial ? null : (now?.items ?? null)
     }
   }
 

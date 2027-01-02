@@ -8,6 +8,7 @@ import { deliveryWarning, joinDrafts, type ChatConversation, type ChatDraft } fr
 import { readDraft, threadAnswerKey, threadDraftKey, writeDraft, type SavedDraft } from '@/features/ai-task/chat/ChatDraftStore'
 import { AiRunSessionStateStore } from '@/features/ai-task/services/AiRunSessionStateStore'
 import { bound } from '@/features/ai-task/chat/ChatLearner'
+import type { PastRecord } from '@/features/ai-task/chat/PastChats'
 import { chatName } from '@/features/ai-task/chat/chatName'
 import type { ChatItem } from '@/features/ai-task/chat/ChatTranscript'
 import { BotHomeChat } from '@/features/bot/BotHomeChat'
@@ -34,7 +35,7 @@ import { hasUnseen, visibleText } from '../visibleText'
 import { ChatQuota } from './ChatQuota'
 import { AcpSetupModal } from '../setup/AcpSetupModal'
 import { FoldedProjects } from './foldedProjects'
-import { interruptedCard, setupCard, signInCard, type ChatCardHost } from './ChatCards'
+import { interruptedCard, setupCard, signInCard, unreadCard, type ChatCardHost } from './ChatCards'
 import { localChat, type LocalChat } from './LocalChat'
 import { ChatComposer } from './ChatComposer'
 import { chatModelDefaults, type ChatModelSelection } from './ChatModelPicker'
@@ -300,6 +301,10 @@ const closedTabs = new WeakMap<App | Map<string, ChatDraft>, Set<PaneChat>>()
 const unsentChoices = new WeakMap<ChatConversation, BlankChat>()
 /** A resumed chat can display the first message before its agent has received it. */
 const openingMessages = new WeakMap<ChatConversation, { item: ChatItem; returned: boolean }>()
+/** The past chats on screen of which not all could be read. */
+const unread = new WeakMap<ChatConversation, { isPart: boolean; isReading?: boolean }>()
+/** Where a past chat was last looked for, and what is certain of its file. */
+const lookedFor = new WeakMap<ChatConversation, { item: AgentSessionListItem; file?: PastRecord['file'] }>()
 
 /** Those that are open, to leave alone the empty chat another one shows. */
 const openViews = new Set<ChatView>()
@@ -2016,8 +2021,9 @@ export class ChatView extends ItemView {
       const thread = threads.get(id)
       const run = this.runOf(id)
       const chat = run && this.manager?.getConversation(run.id)
+      const state = run && chat ? stateOf(run, chat) : 'idle'
       return {
-        id, home, working: !!chat && chatActivity(chat) === 'working',
+        id, home, working: state === 'working', waiting: state === 'waiting',
         title: home ? t('bot.homeChat.title', 'Home chat') : thread?.name || shared.get(id)?.name ||
           (this.isOfSchedule(run) && run?.taskName) || t('aiChat.newChat', 'New chat'),
         at: Math.max(thread?.startedAt ?? 0, latest.get(id) ?? 0, shared.get(id)?.updatedAt ?? 0),
@@ -2937,7 +2943,9 @@ export class ChatView extends ItemView {
     }
     const found = manager?.getSessionHistory()
     const isThere = manager && found && (await found.history.canResume(item))
-    const past = isThere ? await manager.readPastChat(item) : null
+    const read = isThere ? await manager.readPastChat(item) : null
+    // Looked at again, no AI is started for it: what one said before the file changed stays on screen.
+    const past = read?.before && !replay && !tab?.conversation?.items.length ? { ...read, items: read.before, isPartial: true as const } : read
     const isShown = isLast()
     if (!manager || !found || excluded()) return false
     if (!isThere) {
@@ -2972,19 +2980,43 @@ export class ChatView extends ItemView {
         local = localChat(item.host, undefined, item.id, context)
         local.showItems(history)
       }
+      if (!local.items.length) unread.set(local, { isPart: false })
+      lookedFor.set(local, { item, file: read?.file })
       this.show({ kind: 'past', chat }, local)
-      if (this.screen && !local.items.length) {
-        const start = this.screen.messages.startEl
-        start.empty()
-        if (this.thread) start.setText(t('aiChat.unsent.readFailed'))
-        else textButton(start, t('aiChat.back', 'Back to the list'), () => this.onlyBot ? void this.choosePast() : this.showList())
-      }
       return true
     }
     const conversation = manager.viewConversation(chat, past)
     this.viewed = conversation
+    if (past?.isPartial) {
+      unread.set(conversation, { isPart: true })
+      lookedFor.set(conversation, { item, file: past.file })
+    }
     this.show({ kind: 'past', chat }, conversation)
     return true
+  }
+
+  /** From its file, and else from its AI: the same connection as anywhere, with nothing sent. */
+  private async readAgain(conversation: ChatConversation): Promise<void> {
+    const { manager, shown } = this
+    const known = unread.get(conversation)
+    if (!manager || known?.isReading) return
+    unread.set(conversation, { isPart: false, ...known, isReading: true })
+    this.draw()
+    const isPast = shown?.kind === 'past'
+    const item = isPast ? shown.chat.item : lookedFor.get(conversation)?.item
+    const past = item ? await manager.readPastChat(item).catch(() => null) : null
+    if (item) lookedFor.set(conversation, { item, file: isPast ? past?.file : goneOnly(past?.file) })
+    // One that has its AI already is only unread until that says something.
+    if (known) unread.set(conversation, known)
+    else unread.delete(conversation)
+    if (this.conversation !== conversation || this.manager !== manager) return
+    const connection = this.connection(conversation)
+    if (isPast && past?.items && !past.isPartial) {
+      unread.delete(conversation)
+      conversation.showItems(past.items)
+    } else if ('connect' in connection) connection.connect()
+    else new Notice(t('aiChat.unsent.readFailed'))
+    this.draw()
   }
 
   private liveRun(host: AiTaskHost, sessionId: string, cwd?: string): AiRunRecord | undefined {
@@ -4190,6 +4222,8 @@ export class ChatView extends ItemView {
     const item = this.shown?.kind === 'past' ? this.shown.chat.item : undefined
     const cwd = this.shown?.kind === 'past' ? this.shown.chat.cwd : record?.cwd ?? manager.getSessionHistory()?.folder
     if (!cwd) return
+    // The title of a tab with a Bot is the name of the Bot.
+    const name = (this.shown?.kind === 'past' ? this.shown.chat.title : record?.taskName) || tab.title
     tab.checking = 'pending'
     this.draw()
     try {
@@ -4202,7 +4236,7 @@ export class ChatView extends ItemView {
       }
       const live = this.liveRun(host, sessionId, cwd)
       const launch = !live && shareLaunch(manager, tab, host, sessionId, cwd, async () => {
-        const started = await manager.resumeAgentSession({ host, sessionId, cwd, name: tab.title })
+        const started = await manager.resumeAgentSession({ host, sessionId, cwd, name })
         // A sender may be the only pane left when the shared connection resolves.
         rememberTask(started, manager.getConversation(started.id))
         return started
@@ -4222,6 +4256,8 @@ export class ChatView extends ItemView {
       }
       rememberTask(run, chat)
       chat.takeQueue(tab.conversation ?? previous, previous)
+      const looked = lookedFor.get(previous)
+      if (looked) lookedFor.set(chat, { ...looked, file: goneOnly(looked.file) })
       if (taskPath) manager.rememberCheckedQueue?.(chat)
       const left = pane.takeDraft(previous, true, tab.runId)
       if (record?.status === 'interrupted') manager.releaseRun(record.id)
@@ -4477,7 +4513,11 @@ export class ChatView extends ItemView {
     const cutOff = record !== undefined && wasCutOff(record) && phase.kind === 'ended'
     const waiting = !!this.chatTab?.resuming?.cancelSettings
     const asking = !!this.thread?.questionCount
-    const state = JSON.stringify([phase, cutOff, this.chatTab?.resuming !== undefined, waiting, asking, screen.messages.activeWork])
+    // One whose AI did not get to say it either has nothing on screen to go on from.
+    const isUnsaid = phase.kind === 'interrupted' && conversation.sessionId !== undefined && !conversation.isBlank && !hasMessages(conversation)
+    const missing = phase.kind === 'ended' || isUnsaid ? (unread.get(conversation) ?? (isUnsaid ? { isPart: false } : undefined)) : undefined
+    const isReading = !!missing && (!!missing.isReading || this.connection(conversation).kind === 'connecting')
+    const state = JSON.stringify([phase, cutOff, this.chatTab?.resuming !== undefined, waiting, asking, screen.messages.activeWork, missing, isReading, lookedFor.get(conversation)?.file])
     if (state === screen.drawnEnd) return
     screen.drawnEnd = state
     const { endEl } = screen.messages
@@ -4504,6 +4544,10 @@ export class ChatView extends ItemView {
       if (!asking && !screen.messages.activeWork) workingRow(endEl, conversation)
     } else if (phase.kind === 'setup') setupCard(endEl, conversation, phase, cards)
     else if (phase.kind === 'signIn') signInCard(endEl, conversation, phase, cards)
+    else if (missing) {
+      const cause = phase.kind === 'interrupted' ? phase.message : ''
+      unreadCard(endEl, conversation, { ...missing, file: lookedFor.get(conversation)?.file, cause }, isReading ? undefined : () => void this.readAgain(conversation), cards)
+    }
     else if (phase.kind === 'interrupted') interruptedCard(endEl, phase.message, () => conversation.goOn(ask), cards)
     else if (cutOff) interruptedCard(endEl, '', () => void this.send({ text: conversation.sessionId === undefined ? '' : ask, attachments: [] }), cards)
   }
@@ -5178,6 +5222,9 @@ function notifyNotSent({ title }: Pick<PaneChat, 'title'>): void {
 function notifyNoGrant(): void {
   new Notice(t('aiChat.unsent.readOnly', 'This tab cannot edit the saved text. Check the original conversation.'))
 }
+
+/** An AI that is asked may not know a chat whose file is there: then nothing is said of the file. */
+const goneOnly = (file: PastRecord['file']): PastRecord['file'] => (file === 'gone' ? file : undefined)
 
 function notifyGone(): void {
   new Notice(t('aiChat.gone', 'This chat can no longer be found (its file or folder is gone).'))

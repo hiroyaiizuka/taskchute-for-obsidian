@@ -14914,27 +14914,19 @@ body.is-mobile .bot-view__history > button {
 }
 
 .bot-view__chat-line > button.bot-view__chat {
+  flex: 1 1 0;
   min-width: 0;
+  overflow: hidden;
   padding-inline-end: 0;
 }
 
 .bot-view__chats > button.bot-view__home {
   justify-content: flex-start;
+  overflow: hidden;
 }
 
-.bot-view__time.is-working {
-  display: inline-flex;
-  gap: var(--size-4-1);
-  align-items: center;
-  color: var(--color-orange);
-}
-
-.bot-view__time.is-working::before {
-  content: "";
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: currentColor;
+.bot-view__chats > button.bot-view__home > .taskchute-icon {
+  flex: none;
 }
 
 .bot-view .ai-chat__tab {
@@ -14950,9 +14942,30 @@ body.is-mobile .bot-view__history > button {
 }
 
 .bot-view__time {
+  display: inline-flex;
   flex: none;
+  align-items: center;
+  gap: var(--size-4-1);
   font-size: var(--font-ui-smaller);
   color: var(--text-muted);
+}
+
+.bot-view__time.is-working {
+  color: var(--color-orange);
+}
+
+.bot-view__time.is-waiting {
+  color: var(--tc-waiting-color);
+}
+
+.bot-view__time.is-working::before,
+.bot-view__time.is-waiting::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentcolor;
 }
 
 .bot-view__row {
@@ -14995,6 +15008,7 @@ body.is-mobile .bot-view__history > button {
 }
 
 .bot-view__name {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -16477,124 +16491,38 @@ body:not(.is-mobile) .bot-view__side :is(.bot-row__reason, .bot-row__when, .bot-
   justify-content: flex-end;
 }
 
-/* Narrow: the list is over the rest; each scrolls in itself and the list shrinks first, on a computer down to
-   one row. The main part's 275px (336px in the mobile app, with more under the input) hold 120px of messages. */
+/* Narrow: the list is over the rest, and all of it scrolls together. */
 @container taskchute-bot (max-width: 600px) {
   .bot-view__body {
     flex-direction: column;
-    overflow: hidden;
+    overflow-y: auto;
   }
 
   .bot-view__list {
-    flex: 0 9999 auto;
-    min-height: 27px;
-    max-height: 40%;
-    overflow-y: auto;
+    flex: 0 0 auto;
     border-inline-end: none;
     border-bottom: 1px solid var(--background-modifier-border);
   }
 
-  :is(.is-mobile, .is-phone, .is-tablet) .bot-view__list {
-    min-height: 0;
-  }
-
-  .bot-view__rows {
-    flex: none;
-    overflow-y: visible;
-  }
-
   .bot-view__main {
-    flex: 1 1 275px;
-    min-height: 0;
+    flex: 1 0 auto;
+    overflow: visible;
     padding: 16px;
-  }
-
-  :is(.is-mobile, .is-phone, .is-tablet) .bot-view__main {
-    flex-basis: 336px;
   }
 
   .is-mobile .bot-view__rows {
     padding-bottom: 16px;
   }
 
+  /* As high as the screen, so that its own button stays at the bottom of it. */
+  .bot-view__main.is-project,
+  .bot-view__main.has-threads,
+  .bot-view__main.is-bot {
+    flex: 0 0 100%;
+  }
+
   .bot-view__body > .taskchute-resize-handle {
     display: none;
-  }
-
-  /* A long draft scrolls in itself: what is left under the last messages is all the input can take. */
-  .bot-view .ai-chat__body {
-    container: bot-chat / size;
-  }
-
-  .bot-view .ai-chat__messages {
-    flex: 1 1 0;
-    min-height: clamp(0px, 100cqh - 150px, 72px);
-  }
-
-  /* Here the header is in the same box. */
-  .bot-view .project-conversation > .ai-chat__messages {
-    min-height: clamp(0px, 100cqh - 175px, 72px);
-  }
-
-  .bot-view .ai-chat__bottom,
-  .bot-view .ai-chat__composer {
-    flex-shrink: 1;
-    min-height: 0;
-  }
-
-  .bot-view .ai-chat__bottom > .ai-chat__queue:not(:empty) {
-    flex-shrink: 9999;
-    min-height: 34px;
-    overflow-y: auto;
-  }
-
-  .bot-view .ai-chat__bottom > .ai-chat__queue > * {
-    flex: none;
-  }
-
-  .bot-view .ai-chat__slash,
-  .bot-view .ai-chat__slash:not(.is-hidden).has-slash-list {
-    max-height: min(320px, 50vh, var(--ai-chat-menu-room, 320px));
-  }
-
-  /* Low: the keys go, and the button scrolls with the rows, so the first row is in sight. */
-  .bot-view .has-low-menu > .ai-chat__slash:not(.is-hidden).has-slash-list {
-    display: block;
-    overflow-y: auto;
-  }
-
-  .bot-view .has-low-menu .ai-chat__slash-list {
-    overflow-y: visible;
-  }
-
-  .bot-view .has-low-menu .ai-chat__slash-keys {
-    display: none;
-  }
-
-  /* The menu may cover what is over the chat of a thread. */
-  .bot-view .tc-threads__slot > .workspace-leaf-content,
-  .bot-view .tc-threads__slot .view-content.ai-chat {
-    overflow: visible;
-  }
-
-  @media (max-height: 480px) {
-    .bot-view .ai-chat__messages {
-      padding-block: var(--size-4-2);
-    }
-  }
-
-  /* A picture leaves the line that is being written in sight. */
-  @container bot-chat (max-height: 300px) {
-    .bot-view .ai-chat__composer .ai-chat__attachment.is-image > img {
-      width: 32px;
-      height: 32px;
-    }
-  }
-
-  @container bot-chat (max-height: 250px) {
-    .bot-view .ai-chat__body > .ai-chat__messages {
-      padding-block: var(--size-4-2);
-    }
   }
 }
 
@@ -17050,7 +16978,7 @@ body:not(.is-mobile) .bot-view__side :is(.bot-row__reason, .bot-row__when, .bot-
 }
 
 body:not(.is-mobile, .is-phone, .is-tablet) :is(.ai-chat__bottom:not(:only-child), .project-conversation) {
-  padding-block-end: var(--ai-chat-clearance, 17px);
+  padding-block-end: var(--ai-chat-clearance, 12px);
 }
 
 .tc-threads__slot > .tc-threads__requests:not(:empty) {
