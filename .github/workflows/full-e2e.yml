@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: 470d4766826289c3f903c8665ae35bbaf5d3e18a
+  PRODUCT_SHA: e66b502e56cabc048dbc9679e90d601723080e39
 jobs:
   full:
     name: shots-${{ matrix.side }}
@@ -19,10 +19,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        side: [after]
+        side: [before, after]
     env:
       SIDE: ${{ matrix.side }}
-      BEFORE_SHA: 0000000000000000000000000000000000000000
+      BEFORE_SHA: 470d4766826289c3f903c8665ae35bbaf5d3e18a
       TZ: Asia/Tokyo
     steps:
       - uses: actions/checkout@v7
@@ -53,99 +53,198 @@ jobs:
           npm run build
           export TASKCHUTE_E2E_SKIP_BUILD=1
           sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
-          cat > tests/e2e/specs/bots/keep-unsent-rows-single.spec.ts <<'SPEC'
-          import type { Page } from "@playwright/test"
+          cat > tests/e2e/specs/bots/shots-fb1.spec.ts <<'SPEC'
+          // beta.19 の後の表示の直しの撮影。コミットしない。
+          //   npm run test:e2e -- specs/bots/shots-fb1.spec.ts
+          // 画像と、測った位置の layout.json は e2e-results/output/ の下。AI は模擬。
+          // 前の版でも最後まで動く：まだ無い部品（幅を動かす境目、「一覧から外す」）の所は飛ばし、良し悪しは確かめずに撮るだけ。
+          import fs from "node:fs"
+          import type { Page, TestInfo } from "@playwright/test"
           import { expect, test } from "../../fixtures"
-          import { PLUGIN_ID, enableAiTasks } from "../../helpers/aiTask"
-          import { botView, makeBot } from "../../helpers/bots"
-          import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
+          import { enableAiTasks } from "../../helpers/aiTask"
+          import { PROJECT, botView, makeBot } from "../../helpers/bots"
+          import { writeFakeAgent } from "../../helpers/fakeAgent"
+          import { createNotes } from "../../helpers/vault"
 
-          // LEV-857: a message that is not sent is there once, however often Obsidian is
-          // quit and opened again, and never goes out by itself.
-          // Where to put it: tests/e2e/specs/bots/keep-unsent-rows-single.spec.ts
+          test.use({ isolatedHome: true, language: "ja" })
 
-          const FIRST = "Plan the first lesson"
-          const WAITS = "Then write the FAQ"
-          /** Written twice on purpose: two messages, not one row too many. */
-          const TWICE = "Then check the links"
-          const UNSENT = [WAITS, TWICE, TWICE]
+          const LONG = "Projects/来年の春に公開する講座のサイトと申し込みの流れをまとめて作り直すプロジェクト.md"
+          const HIDDEN = "Projects/去年の合宿.md"
 
-          const chat = (page: Page) => botView(page).locator(".ai-chat")
-          const rows = (page: Page) => chat(page).locator(".ai-chat__queued-text")
+          async function theme(page: Page, name: "dark" | "light"): Promise<void> {
+            await page.evaluate((wanted) => {
+              ;(window.app as unknown as { changeTheme: (theme: string) => void }).changeTheme(wanted === "dark" ? "obsidian" : "moonstone")
+            }, name)
+            await expect(page.locator("body")).toHaveClass(new RegExp(`theme-${name}`))
+          }
 
-          /**
-           * Where each message is on screen: in a row that waits, or as a line of the chat.
-           * A quit may keep what waited in either of them, by how far the window got while it closed.
-           */
-          async function places(page: Page): Promise<{ rows: string[]; lines: string[]; input: string }> {
+          async function bothThemes(page: Page, testInfo: TestInfo, name: string): Promise<void> {
+            for (const color of ["dark", "light"] as const) {
+              await theme(page, color)
+              await page.screenshot({ path: testInfo.outputPath(`${name}-${color}.png`), animations: "disabled" })
+            }
+          }
+
+          async function openCenter(page: Page, home: string): Promise<void> {
+            await enableAiTasks(page, writeFakeAgent(home).cli)
+            await makeBot(page)
+            await createNotes(page, { [LONG]: "---\nstatus: todo\n---\n", [HIDDEN]: "---\nstatus: todo\n---\n" })
+            await page.evaluate(() => {
+              const workspace = window.app.workspace as unknown as Record<"leftSplit" | "rightSplit", { collapse(): void }>
+              workspace.leftSplit.collapse()
+              workspace.rightSplit.collapse()
+            })
+          }
+
+          const rowOf = (page: Page, note: string) => botView(page).locator(`.bot-view__row[data-project="${note}"]`)
+
+          async function openProject(page: Page, note: string): Promise<void> {
+            await rowOf(page, note).locator(".bot-view__open").click()
+            await expect(botView(page).locator(".project-conversation textarea.ai-chat__input")).toBeEditable()
+          }
+
+          /** 画面の中の位置。前後の画像と並べて見る。 */
+          const layout = (page: Page) => page.evaluate(() => {
+            const of = (selector: string) => {
+              const box = document.querySelector(selector)?.getBoundingClientRect()
+              return box && { x: box.x, y: box.y, width: box.width, height: box.height }
+            }
             return {
-              rows: (await rows(page).allTextContents()).map((text) => text.trim()),
-              lines: (await chat(page).locator('[data-kind="user"]').allTextContents()).map((text) => text.trim()),
-              input: await chat(page).locator(".ai-chat__input").inputValue(),
+              main: of(".bot-view__main"), openList: of(".bot-view__open-list"), header: of(".project-conversation__header"),
+              chat: of(".project-conversation"), side: of(".bot-view__main .bot-view__side"), sideHeader: of(".bot-view__main .tc-threads__header"),
             }
-          }
-          const onScreen = async (page: Page): Promise<string[]> => {
-            const { rows: waiting, lines, input } = await places(page)
-            return [...waiting, ...lines, input].filter(Boolean).sort()
-          }
+          })
 
-          async function say(page: Page, text: string): Promise<void> {
-            const input = chat(page).locator(".ai-chat__input")
-            await input.fill(text)
+          test("a project with the list open and closed", async ({ obsidian: { page }, home }, testInfo) => {
+            test.setTimeout(180_000)
+            await openCenter(page, home!)
+            const view = botView(page)
+            const measured: Record<string, unknown> = {}
+            for (const [name, note] of [["short", PROJECT], ["long", LONG]] as const) {
+              await page.setViewportSize({ width: 1200, height: 800 })
+              await openProject(page, note)
+              for (const state of ["open", "closed"] as const) {
+                if (state === "closed") await view.locator(".bot-view__close-list").click()
+                for (const width of [1200, 600]) {
+                  await page.setViewportSize({ width, height: 800 })
+                  // 幅が変わった後の置き直しを待つ。
+                  await expect(view.locator(".bot-view__threads-toggle")).toBeVisible({ visible: width === 600 })
+                  await bothThemes(page, testInfo, `1-${name}-list-${state}-${width}`)
+                  measured[`${name}-${state}-${width}`] = await layout(page)
+                }
+              }
+              await view.locator(".bot-view__open-list").click()
+            }
+            fs.writeFileSync(testInfo.outputPath("layout.json"), JSON.stringify(measured, null, 2))
+          })
+
+          test("the column of threads, wide and narrow", async ({ obsidian: { page }, home }, testInfo) => {
+            test.setTimeout(180_000)
+            await openCenter(page, home!)
+            await page.setViewportSize({ width: 1440, height: 800 })
+            await openProject(page, PROJECT)
+            await bothThemes(page, testInfo, "2-usual")
+            const handle = botView(page).locator(".bot-view__columns > .taskchute-resize-handle")
+            if (await handle.count() === 0) return
+            const measured: Record<string, unknown> = { usual: await layout(page) }
+            const box = (await handle.boundingBox())!
+            for (const [name, to] of [["wide", box.x - 250], ["narrow", box.x + 200]] as const) {
+              const from = (await handle.boundingBox())!
+              await page.mouse.move(from.x, 400)
+              await page.mouse.down()
+              await page.mouse.move(to, 400, { steps: 5 })
+              await page.mouse.up()
+              await page.mouse.move(400, 300)
+              await bothThemes(page, testInfo, `2-${name}`)
+              measured[name] = await layout(page)
+            }
+            fs.writeFileSync(testInfo.outputPath("layout.json"), JSON.stringify(measured, null, 2))
+          })
+
+          test("the kinds of chats in a narrow sidebar", async ({ obsidian: { page }, home }, testInfo) => {
+            test.setTimeout(180_000)
+            await enableAiTasks(page, writeFakeAgent(home!, { readable: true }).cli)
+            await page.setViewportSize({ width: 1200, height: 800 })
+            await page.evaluate(async () => {
+              const workspace = window.app.workspace as unknown as {
+                rightSplit: { expand(): void; setSize(width: number): void }
+                getRightLeaf(split: boolean): { setViewState(state: object): Promise<void> }
+                revealLeaf(leaf: object): Promise<void>
+              }
+              workspace.rightSplit.expand()
+              workspace.rightSplit.setSize(320)
+              const leaf = workspace.getRightLeaf(false)
+              await leaf.setViewState({ type: "taskchute-ai-chat", active: true })
+              await workspace.revealLeaf(leaf)
+            })
+            // プロジェクトに属さない会話が1つあると、「セッション」が4つ目に出る。
+            const pane = page.locator(".mod-right-split .ai-chat")
+            await pane.locator(".ai-chat__list-nav-button").first().click()
+            const input = pane.locator("textarea.ai-chat__input")
+            await input.fill("今週を振り返る")
             await input.press("Enter")
-          }
-
-          /** The screen of the Bots again, whether or not Obsidian brought it back by itself. */
-          async function openBots(page: Page): Promise<void> {
-            await page.setViewportSize({ width: 1440, height: 900 })
-            if (!(await botView(page).first().isVisible())) {
-              await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-taskchute-view`)
-              await page.locator('.taskchute-view-root [data-screen="bots"]').click()
+            await expect(pane.locator(".ai-chat__reply").first()).toBeVisible({ timeout: 30_000 })
+            await pane.locator(".ai-chat__back").click()
+            const list = pane.locator(".ai-chat__list")
+            await expect(list.locator('.ai-chat__kinds [data-kind="sessions"]')).toBeVisible()
+            for (const width of [180, 240, 300]) {
+              // サイドバーの下限に関わらず、一覧をこの幅にする。
+              await list.evaluate((el, px) => { el.style.width = `${px}px` }, width)
+              for (const color of ["dark", "light"] as const) {
+                await theme(page, color)
+                await list.screenshot({ path: testInfo.outputPath(`3-kinds-${width}-${color}.png`), animations: "disabled" })
+              }
             }
-            await expect(chat(page)).toBeVisible({ timeout: 20_000 })
-          }
+          })
 
-          test.describe("Keep each message that was not sent to a Bot once", () => {
-            for (const [how, killed] of [["quit", false], ["killed", true]] as const) {
-              test(`Obsidian ${how} and opened again three times shows each message once, and sends none of them`, async ({ obsidian, home }, testInfo) => {
-                test.setTimeout(240_000)
-                // The first answer never ends, so what is written next has to wait.
-                const agent = writeFakeAgent(home!, { turns: [[reply("Working on it."), "until-stopped"], [reply("Done.")]] })
-                await enableAiTasks(obsidian.page, agent.cli)
-                await makeBot(obsidian.page)
-                await say(obsidian.page, FIRST)
-                await expect(chat(obsidian.page).locator(".ai-chat__reply")).toHaveText("Working on it.", { timeout: 20_000 })
-                for (const [index, text] of UNSENT.entries()) {
-                  await say(obsidian.page, text)
-                  await expect(rows(obsidian.page)).toHaveCount(index + 1)
-                }
-                await expect(rows(obsidian.page)).toHaveText(UNSENT)
-                const before = agent.messages()
-                expect(before).toHaveLength(1)
-                expect(before[0]).toContain(FIRST)
-                // What a killed Obsidian had not written to the disk yet is not what this is about.
-                if (killed) await obsidian.page.waitForTimeout(6_000)
-
-                const all = [FIRST, ...UNSENT].sort()
-                for (let round = 1; round <= 3; round += 1) {
-                  await obsidian.reopen({ killed })
-                  const { page } = obsidian
-                  await enableAiTasks(page, agent.cli)
-                  await openBots(page)
-                  await expect.poll(() => onScreen(page), { message: `each message once after start ${round}`, timeout: 20_000 }).toEqual(all)
-                  // Long enough for one that goes out by itself to have gone out, and for a second row to be drawn.
-                  await page.waitForTimeout(3_000)
-                  const at = await places(page)
-                  console.log(`LEV857 ${how} start ${round} ${JSON.stringify(at)}`)
-                  testInfo.annotations.push({ type: `start ${round}`, description: JSON.stringify(at) })
-                  expect(await onScreen(page), `each message once some time after start ${round}`).toEqual(all)
-                  // Nothing closes a killed Obsidian in order: what waited is still a row.
-                  if (killed) expect(at.rows, `rows after start ${round}`).toEqual(UNSENT)
-                  expect(agent.messages(), `sent after start ${round}`).toEqual(before)
-                  await page.screenshot({ path: testInfo.outputPath(`start-${round}.png`) })
-                  if (killed) await page.waitForTimeout(6_000)
-                }
-              })
+          test("a project taken off the list", async ({ obsidian: { page }, home }, testInfo) => {
+            test.setTimeout(240_000)
+            await openCenter(page, home!)
+            const view = botView(page)
+            await openProject(page, PROJECT)
+            const menuOf = async (note: string) => {
+              await rowOf(page, note).hover()
+              await rowOf(page, note).locator(".bot-view__more").click()
+              await expect(page.locator(".menu")).toBeVisible()
+            }
+            const item = page.locator(".menu .menu-item", { hasText: "一覧から外す" })
+            for (const width of [1200, 600]) {
+              await page.setViewportSize({ width, height: 800 })
+              await menuOf(HIDDEN)
+              await bothThemes(page, testInfo, `4-menu-${width}`)
+              if (await item.count() === 0) {
+                await page.keyboard.press("Escape")
+                continue
+              }
+              // 知らせは8秒で消えるので、1枚ずつ外して撮る。
+              for (const color of ["dark", "light"] as const) {
+                await page.keyboard.press("Escape")
+                await theme(page, color)
+                await menuOf(HIDDEN)
+                await item.click()
+                const undo = page.locator(".taskchute-undo-notice button")
+                await expect(undo).toBeVisible()
+                await page.screenshot({ path: testInfo.outputPath(`4-notice-${width}-${color}.png`), animations: "disabled" })
+                await undo.click()
+                await expect(rowOf(page, HIDDEN)).toBeVisible()
+              }
+              await menuOf(HIDDEN)
+              await item.click()
+              await expect(page.locator(".taskchute-undo-notice")).toHaveCount(0, { timeout: 15_000 })
+              const heading = view.locator(".bot-view__hidden-projects")
+              await heading.scrollIntoViewIfNeeded()
+              await bothThemes(page, testInfo, `4-folded-${width}`)
+              await heading.click()
+              await rowOf(page, HIDDEN).scrollIntoViewIfNeeded()
+              await bothThemes(page, testInfo, `4-unfolded-${width}`)
+              await heading.click()
+              await view.locator(".bot-view__search input").fill("合宿")
+              await rowOf(page, HIDDEN).scrollIntoViewIfNeeded()
+              await bothThemes(page, testInfo, `4-search-${width}`)
+              await menuOf(HIDDEN)
+              await page.locator(".menu .menu-item", { hasText: "一覧に戻す" }).click()
+              await view.locator(".bot-view__search input").fill("")
+              await expect(heading).toHaveCount(0)
             }
           })
           SPEC
@@ -153,7 +252,7 @@ jobs:
           mkdir -p proof
           [[ "$SIDE" == after ]] || export TC_BEFORE=1
           code=0
-          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- tests/e2e/specs/bots/keep-unsent-rows-single.spec.ts $([[ "$SIDE" == after ]] && echo ) --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
+          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- tests/e2e/specs/bots/shots-fb1.spec.ts $([[ "$SIDE" == after ]] && echo ) --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
           find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
             d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
           done || true

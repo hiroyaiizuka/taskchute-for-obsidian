@@ -662,3 +662,78 @@ test.each([
     await view.onClose()
   }
 })
+
+test('the button for the closed list is in the row with the name, and keeps its focus', async () => {
+  const { view, main, select } = await openCenter()
+  const root = view.contentEl
+  const name = () => main.querySelector<HTMLElement>('.project-conversation__header')!
+  const open = () => main.querySelector<HTMLElement>('.bot-view__open-list')!
+  root.querySelector<HTMLElement>('.bot-view__close-list')!.click()
+  expect(document.activeElement).toBe(open())
+  expect(name().firstElementChild?.contains(open())).toBe(true)
+  expect(main.firstElementChild?.className).toBe('bot-view__columns')
+  // The row is made again for another project.
+  await select(other)
+  expect(name().firstElementChild?.contains(open())).toBe(true)
+  open().focus()
+  view.onAiTaskSettingsChanged()
+  await world.pass(300)
+  expect(document.activeElement).toBe(open())
+  open().click()
+  expect(document.activeElement).toBe(root.querySelector('.bot-view__close-list'))
+  await view.onClose()
+})
+
+test('the focus stays on the button for the closed list while a project opens', async () => {
+  const { view, main } = await openCenter()
+  view.contentEl.querySelector<HTMLElement>('.bot-view__close-list')!.click()
+  view.contentEl.querySelector<HTMLElement>(`[data-project="${other}"] .bot-view__open`)!.click()
+  const waiting = main.querySelector<HTMLElement>('.bot-view__open-list')!
+  expect(document.activeElement).toBe(waiting)
+  await world.pass(300)
+  expect(waiting.closest('.project-conversation__header')).not.toBeNull()
+  expect(document.activeElement).toBe(waiting)
+  await view.onClose()
+})
+
+test('the way to the threads is at the end of the row with the name', async () => {
+  const { view, main } = await openCenter()
+  const toggle = main.querySelector('.bot-view__threads-toggle')!
+  expect(main.querySelector('.project-conversation__header')!.lastElementChild).toBe(toggle)
+  await view.onClose()
+})
+
+test('the column of threads is made wider and narrower, and its width is kept apart from that of a bot', async () => {
+  const { app, view, main } = await openCenter()
+  const key = 'taskchute-plus.bot-widths.v1'
+  app.saveLocalStorage(key, { list: 200, side: 500 })
+  const width = (column: string) => view.contentEl.style.getPropertyValue(`--bot-${column}-width`)
+  const side = main.querySelector<HTMLElement>('.bot-view__side')!
+  const center = main.querySelector<HTMLElement>('.project-conversation')!
+  const handle = main.querySelector<HTMLElement>('.bot-view__columns > .taskchute-resize-handle')!
+  expect(handle?.nextElementSibling).toBe(side)
+  expect(width('threads')).toBe('350px')
+  const usual = width('side')
+  const room = 955
+  const sideWidth = () => parseInt(width('threads'))
+  Object.defineProperty(side, 'offsetWidth', { get: sideWidth })
+  Object.defineProperty(center, 'offsetWidth', { get: () => room - sideWidth() })
+  const press = (arrow: string, times = 1) => {
+    for (let i = 0; i < times; i++) handle.dispatchEvent(new KeyboardEvent('keydown', { key: arrow }))
+  }
+  press('ArrowLeft')
+  expect(width('threads')).toBe('366px')
+  expect(app.loadLocalStorage(key)).toEqual({ list: 200, side: 500, threads: 366 })
+  press('ArrowLeft', 40)
+  expect(width('threads')).toBe(`${room - 320}px`)
+  press('ArrowRight', 40)
+  expect(width('threads')).toBe('280px')
+  expect(width('side')).toBe(usual)
+
+  // The screen opened again.
+  await view.onClose()
+  await view.onOpen()
+  expect(width('threads')).toBe('280px')
+  expect(width('side')).toBe('500px')
+  await view.onClose()
+})

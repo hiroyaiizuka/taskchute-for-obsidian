@@ -12962,19 +12962,40 @@ body.is-mobile .ai-chat__list {
   }
 }
 
+/* All in one row, or one under another when they do not fit. The box is as wide as all of them in a row, also where
+   that is more than the list has; then each button asks for the whole width of the list, and gets a row of its own. */
 .ai-chat__kinds {
+  --kinds-room: calc(100cqi - 2 * var(--size-4-2) - 4px);
+
+  position: relative;
+  z-index: 0;
   display: flex;
   flex: none;
-  margin: var(--size-4-2) var(--size-4-2) 0;
-  padding: 2px;
-  border-radius: var(--radius-m);
-  background-color: var(--background-modifier-hover);
   flex-wrap: wrap;
   gap: 2px;
+  width: max-content;
+  min-width: calc(var(--kinds-room) + 4px);
+  margin: var(--size-4-2) var(--size-4-2) 0;
+  padding: 2px;
+}
+
+/* The box can be wider than the list, so what is seen of it is drawn here. */
+.ai-chat__kinds::before {
+  position: absolute;
+  z-index: -1;
+  inset-block: 0;
+  inset-inline-start: 0;
+  width: calc(var(--kinds-room) + 4px);
+  border-radius: var(--radius-m);
+  background-color: var(--background-modifier-hover);
+  content: "";
 }
 
 .ai-chat__kinds > button {
   flex: 1 0 auto;
+  min-width: min(var(--kinds-room), (100% - var(--kinds-room)) * 99999);
+  max-width: var(--kinds-room);
+  margin-inline-end: max(0px, 100% - var(--kinds-room));
   padding: 0 3px;
   border-radius: var(--radius-s);
   font-size: 12px;
@@ -13245,10 +13266,6 @@ body:not(.is-mobile) .ai-chat__row > .ai-chat__row-self {
   .ai-chat__elsewhere-tag::before {
     content: "↗";
     font-size: 11px;
-  }
-
-  .ai-chat__kinds.has-sessions > button {
-    flex-basis: 48%;
   }
 }
 
@@ -14874,6 +14891,38 @@ body:not(.is-mobile) .bot-view__search input {
   font-size: 11px;
 }
 
+/* The whole heading is the button. */
+.bot-view__heading > button.bot-view__hidden-projects {
+  flex: 1 1 auto;
+  justify-content: space-between;
+  gap: 4px;
+  min-width: 0;
+  height: auto;
+  min-height: 24px;
+  margin-inline: -4px;
+  padding: 0 4px;
+  background: transparent;
+  box-shadow: none;
+  color: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+  text-align: start;
+  white-space: normal;
+  cursor: pointer;
+}
+
+.is-mobile .bot-view__heading > button.bot-view__hidden-projects {
+  min-height: var(--input-height);
+}
+
+.bot-view__heading > button.bot-view__hidden-projects:hover {
+  color: var(--text-normal);
+}
+
+.bot-view__heading > button.bot-view__hidden-projects:focus-visible {
+  box-shadow: var(--tc-focus-ring);
+}
+
 .bot-view__heading:first-child {
   margin-top: 0;
 }
@@ -15253,7 +15302,7 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
 .tc-threads__slot > .workspace-leaf-content > .view-header,
 .bot-view__columns > .bot-view__shade,
 .bot-view__main:is(.is-bot, .has-threads):not(.is-side-open) > .bot-view__columns > .bot-view__side,
-.bot-view__main.is-bot:not(.is-wide.is-side-open) > .bot-view__columns > .taskchute-resize-handle {
+.bot-view__main:is(.is-bot, .has-threads):not(.is-wide.is-side-open) > .bot-view__columns > .taskchute-resize-handle {
   display: none;
 }
 
@@ -15336,10 +15385,14 @@ body:not(.is-mobile) .bot-view__tabs > button.bot-view__tab {
   flex: none;
   align-items: center;
   gap: 8px;
-  height: 40px;
+  min-height: 40px;
   border-bottom: 1px solid var(--background-modifier-border);
   color: var(--text-muted);
   font-size: var(--font-ui-small);
+}
+
+.project-conversation__header > :is(.bot-view__bar, .bot-view__threads-toggle) {
+  flex: none;
 }
 
 .project-conversation__header > span {
@@ -15416,16 +15469,10 @@ body:not(.is-mobile) .bot-view__tabs > button.bot-view__tab {
 }
 
 .bot-view__main.has-threads .bot-view__side {
-  flex: 0 0 min(350px, 48%);
+  flex: 0 0 min(var(--bot-threads-width), calc(100% - 320px));
   min-width: 0;
   border-inline-start: 1px solid var(--background-modifier-border);
   background: var(--background-primary);
-}
-
-.bot-view__main.has-threads:not(.is-wide) > .bot-view__bar {
-  display: flex;
-  align-items: center;
-  padding: 8px 16px 0;
 }
 
 .bot-view__threads-toggle {
@@ -15511,7 +15558,7 @@ body.is-mobile .bot-view__main .ai-chat__tab-row > button.bot-view__restart {
   min-width: 44px;
 }
 
-.ai-chat__tabs .bot-view__bar > button.ai-chat__icon-button,
+:is(.ai-chat__tabs, .project-conversation__header) .bot-view__bar > button.ai-chat__icon-button,
 .ai-chat__tabs-end > button.ai-chat__icon-button {
   gap: 4px;
   width: auto;
