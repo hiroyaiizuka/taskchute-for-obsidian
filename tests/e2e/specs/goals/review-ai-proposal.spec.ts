@@ -5,7 +5,6 @@ import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute } from "../../helpers/aiTask"
 import { startFromAiMenu } from "../../helpers/aiLaunchMenu"
 import { writeFakeAgent } from "../../helpers/fakeAgent"
-import { reloadWindow } from "../../helpers/reloadWindow"
 import { createNotes } from "../../helpers/vault"
 
 // LEV-648: what the AI proposes in a chat about a goal or a project. New tasks
@@ -175,7 +174,7 @@ test.describe("Review what the AI proposes for a goal or a project", () => {
     await page.keyboard.press("Escape")
     await expect(review).toHaveCount(0)
 
-    await reloadWindow(page)
+    await page.reload()
     await page.waitForFunction(
       (id) => window.app?.workspace?.layoutReady === true && !!window.app.plugins.plugins[id], PLUGIN_ID, { timeout: 60_000 },
     )
@@ -228,7 +227,7 @@ test.describe("起動時に残っている AI の案を確認する", () => {
     await expect(page.locator(".taskchute-proposal-notice")).toHaveCount(0)
     const edited = "受講者が10人に達する"
     await editNote(page, note, successLine, edited)
-    await reloadWindow(page)
+    await page.reload()
     await page.waitForFunction(
       (id) => window.app?.workspace?.layoutReady === true && !!window.app.plugins.plugins[id], PLUGIN_ID, { timeout: 60_000 },
     )

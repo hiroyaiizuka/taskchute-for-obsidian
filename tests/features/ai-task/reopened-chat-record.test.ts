@@ -32,7 +32,7 @@ jest.mock('@/features/project/ui/ProjectView', () => ({
 
 type Line = Record<string, unknown>
 /** `behind` is work that goes on behind the conversation. */
-type Said = readonly ['user' | 'reply' | 'tool' | 'behind' | 'plan' | 'not known', string]
+type Said = readonly ['user' | 'reply' | 'tool' | 'behind' | 'not known', string]
 type Host = 'claude' | 'codex'
 const CWD = '/vault'
 const PROJECT = 'Projects/Plan.md'
@@ -54,10 +54,6 @@ function updatesOf(host: Host, said: readonly Said[], from = 0): SessionUpdate[]
     if (kind === 'user') return [{ type: 'user', message: { role: 'user', content: text } }]
     if (kind === 'reply') return [{ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] } }]
     if (kind === 'not known') return [{ type: 'later', message: text }]
-    if (kind === 'plan') return [
-      { type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'TodoWrite', input: { todos: [{ content: text, status: 'pending' }] } }] } },
-      { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'done' }] } },
-    ]
     return [
       { type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'Bash', input: { command: text, ...(kind === 'behind' && { run_in_background: true }) } }] } },
       { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'done' }] } },
@@ -315,29 +311,6 @@ describe.each(PLACES)('a chat in which something was sent, in %s', (place) => {
     expect(box().value).toBe('Not sent yet')
     expect(lines()).toEqual(all)
     expect(given()).not.toContain('Not sent yet')
-  })
-})
-
-describe.each(PLACES)('a reply in the middle of which the plan changed, in %s', (place) => {
-  const times = (text: string) => words(items()).split(text).length - 1
-
-  test('is there once, before its file is read and after it', async () => {
-    const id = prepare(place)
-    await show(place)
-    await send('Go on')
-    files[id].push(['user', 'Go on'])
-    await says(id, [['reply', 'I look at the tests first. '], ['plan', 'Tests'], ['reply', 'Two of them fail. '], ['plan', 'Fix'], ['reply', 'Both are fixed now.']])
-    await ends()
-    let done!: () => void
-    reading = new Promise((resolve) => (done = resolve))
-    await reopen(place)
-    const each = () => ['I look at the tests first.', 'Two of them fail.', 'Both are fixed now.'].map(times)
-    expect(each()).toEqual([1, 1, 1])
-    done()
-    await pass()
-    expect(each()).toEqual([1, 1, 1])
-    await reopen(place)
-    expect(each()).toEqual([1, 1, 1])
   })
 })
 

@@ -3,7 +3,6 @@ import type { Locator, Page, TestInfo } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, TASK_FOLDER, openTaskChute, rowState, todayKey } from "../../helpers/aiTask"
 import { readJsonFile } from "../../helpers/readJsonFile"
-import { reloadWindow } from "../../helpers/reloadWindow"
 import { createNotes } from "../../helpers/vault"
 
 // A finished copy used to take the original's row with it the next time the
@@ -83,7 +82,7 @@ test.describe("Duplicate a task and finish one copy", () => {
       await expect.soft.poll(() => rowStates(page)).toEqual(expected)
       await attachList(page, testInfo, "2-opened-again")
 
-      await reloadWindow(page)
+      await page.reload()
       await page.waitForFunction(() => window.app?.workspace?.layoutReady === true, undefined, { timeout: 60_000 })
       await page.waitForFunction((id) => !!window.app.plugins.plugins[id], PLUGIN_ID, { timeout: 60_000 })
       await openTaskChute(page)

@@ -162,62 +162,6 @@ export function planTreeMove(
   })
 }
 
-/**
- * {@link planTreeMove} for a row let go on the tree as it was `drawn`, by the
- * notes as they are `now`. Null where a row went elsewhere, moved among its
- * siblings, or is gone, since it was drawn: the row would land where it was
- * not shown to, or the other change would be undone.
- */
-export function planDrop(
-  drawn: readonly GoalTreeNode[],
-  now: readonly GoalTreeNode[],
-  sourceId: string,
-  targetId: string,
-  position: GoalDropPosition,
-): TreeMovePlan | null {
-  const before = indexTree(drawn)
-  const after = indexTree(now)
-  const stayed = (id: string) => before.get(id)?.container === after.get(id)?.container
-  if (!stayed(sourceId)) return null
-  // Dropped inside a row, it goes wherever that one went.
-  if (position !== 'inside') {
-    const source = before.get(sourceId)
-    const shown = before.get(targetId)
-    const target = after.get(targetId)
-    if (!source || !shown || !target || !stayed(targetId)) return null
-    if (!isSamePlace(shown.siblings, target.siblings, source.path, target.path, position)) return null
-  }
-  return planTreeMove(now, sourceId, targetId, position)
-}
-
-/**
- * Whether the line drawn `position` the target still means one place among
- * its siblings. It does between the same two rows, the dragged one left out,
- * and beside a target that stayed while one other row was moved (as by the
- * drop just before). Rows that came or went meanwhile do not move the line.
- */
-function isSamePlace(
-  drawn: readonly string[],
-  now: readonly string[],
-  source: string,
-  target: string,
-  position: 'before' | 'after',
-): boolean {
-  const before = drawn.filter((path) => now.includes(path))
-  const after = now.filter((path) => drawn.includes(path))
-  const acrossLine = (paths: readonly string[]) => {
-    const rest = paths.filter((path) => path !== source)
-    return rest[rest.indexOf(target) + (position === 'before' ? -1 : 1)]
-  }
-  if (acrossLine(before) === acrossLine(after)) return true
-  const isOnlyMoved = (moved: string) => {
-    const rest = after.filter((path) => path !== moved)
-    return before.filter((path) => path !== moved).every((path, index) => path === rest[index])
-  }
-  // Two that changed places: either may be the one that moved.
-  return !isOnlyMoved(target) && before.some(isOnlyMoved)
-}
-
 type TaskEntry = Extract<IndexEntry, { kind: 'task' }>
 type TaskPlan = Extract<TreeMovePlan, { kind: 'task' }>
 
@@ -256,14 +200,7 @@ function subtaskPaths(task: TreeTaskNode): string[] {
 }
 
 type IndexEntry =
-  | {
-      kind: 'goal'
-      path: string
-      node: GoalTreeNode
-      /** The goal it sits under, or null at the top level. */
-      container: string | null
-      siblings: string[]
-    }
+  | { kind: 'goal'; path: string; node: GoalTreeNode }
   | {
       kind: 'project'
       path: string
@@ -306,12 +243,8 @@ function indexTree(roots: readonly GoalTreeNode[]): Map<string, IndexEntry> {
       addTasks(task.subtasks, taskTreeId(task.path), task.path)
     }
   }
-  const addGoals = (nodes: readonly GoalTreeNode[], container: string | null): void => {
-    const siblings = nodes.map((node) => node.goal.path)
-    for (const node of nodes) visit(node, container, siblings)
-  }
-  const visit = (node: GoalTreeNode, container: string | null, siblings: string[]): void => {
-    index.set(node.goal.path, { kind: 'goal', path: node.goal.path, node, container, siblings })
+  const visit = (node: GoalTreeNode): void => {
+    index.set(node.goal.path, { kind: 'goal', path: node.goal.path, node })
     const projects = node.projects.map((project) => project.path)
     for (const project of node.projects) {
       index.set(projectTreeId(project.path), {
@@ -324,9 +257,9 @@ function indexTree(roots: readonly GoalTreeNode[]): Map<string, IndexEntry> {
       addTasks(project.tasks, projectTreeId(project.path), null)
     }
     addTasks(node.tasks, node.goal.path, null)
-    addGoals(node.children, node.goal.path)
+    node.children.forEach(visit)
   }
-  addGoals(roots, null)
+  roots.forEach(visit)
   // A subtask's home is where buildGoalTree would put it without a parent:
   // its project when that sits under its goal, or else its goal.
   for (const entry of index.values()) {

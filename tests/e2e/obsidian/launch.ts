@@ -4,7 +4,6 @@ import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import { type Browser, type Page, chromium } from "@playwright/test"
-import { reloadStartingWindow } from "../helpers/reloadWindow"
 import { shutDownAiRuntime } from "./broker"
 import { type ReportedError, isObsidiansIllegalAccess, watchClosedWindows } from "./illegalAccess"
 import { pathWithoutAgents } from "./pathWithoutAgents"
@@ -384,7 +383,7 @@ async function launchOnce(options: LaunchOptions, opened?: Directories): Promise
       })
     })
 
-    await reloadStartingWindow(page)
+    await page.reload()
     await page.waitForFunction(() => window.app?.workspace?.layoutReady === true, undefined, {
       timeout: READY_TIMEOUT_MS,
     })

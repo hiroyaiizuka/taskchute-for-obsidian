@@ -5,7 +5,6 @@ import { PLUGIN_ID, enableAiTasks } from "../../helpers/aiTask"
 import { BotTask, DUE, TASK_NAME, TASK_PROMPT, chatsBegun, modesOfMessages, taskRuns } from "../../helpers/botTasks"
 import { botView } from "../../helpers/bots"
 import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
-import { reloadWindow } from "../../helpers/reloadWindow"
 
 // LEV-848: a schedule of a Bot that does the work begins a chat at its time.
 
@@ -50,7 +49,7 @@ test.describe("A Bot does the work of a schedule at its time", () => {
     expect(await task.lookAt(DUE + 7)).toBeNull()
 
     // Nor is it made up for after Obsidian was opened again.
-    await reloadWindow(page)
+    await page.reload()
     await page.waitForFunction((id) => window.app?.workspace?.layoutReady === true && !!window.app.plugins.plugins[id], PLUGIN_ID, { timeout: 60_000 })
     await task.clock.set(page, { minutes: DUE + 9 })
     await enableAiTasks(page, agent.cli)

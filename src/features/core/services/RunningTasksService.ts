@@ -1043,6 +1043,8 @@ export class RunningTasksService {
     deletedInstances: DeletedInstance[]
     findTaskByPath: (path: string) => TaskData | undefined
     generateInstanceId: (task: TaskData) => string
+    /** Leaves alone the timers of tasks that are not in `instances`, and tells of them. */
+    leaveOut?: (record: RunningTaskRecord) => void
   }): Promise<TaskInstance[]> {
     const {
       dateString,
@@ -1154,6 +1156,11 @@ export class RunningTasksService {
       if (record.taskPath && deletedPaths.includes(record.taskPath)) continue
       if (isHiddenRecord(record)) continue
       if (isDeletedRecord(record)) continue
+      if (options.leaveOut && !instances.some((inst) =>
+        inst.instanceId === record.instanceId || inst.task.path === record.taskPath)) {
+        options.leaveOut(record)
+        continue
+      }
 
       // An id is made from the note's path, so a new note under a timer's old
       // name has the id of that timer: the timer's own note comes first.

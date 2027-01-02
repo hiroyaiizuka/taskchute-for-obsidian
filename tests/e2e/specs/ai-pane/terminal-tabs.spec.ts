@@ -5,7 +5,6 @@ import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, TASK_FOLDER, aiRuns, enableAiTasks, openTaskChute, rowState, taskRow, todayKey } from "../../helpers/aiTask"
 import { botView, makeBot } from "../../helpers/bots"
 import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
-import { reloadWindow } from "../../helpers/reloadWindow"
 import { createNotes } from "../../helpers/vault"
 
 // Chats and terminals are tabs of one pane, so that a command the AI cannot run
@@ -221,7 +220,7 @@ test("a terminal goes on after Obsidian reloads", async ({ obsidian, home }) => 
   await expect.poll(() => screen(page)).toContain("set_42")
   await page.waitForTimeout(800)
 
-  await reloadWindow(page)
+  await page.reload()
   await page.waitForFunction(() => window.app?.workspace?.layoutReady === true, undefined, { timeout: 60_000 })
   await openPane()
   await tab(page, "Terminal").click()

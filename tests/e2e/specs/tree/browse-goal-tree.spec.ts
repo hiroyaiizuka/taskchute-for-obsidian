@@ -7,7 +7,6 @@ import { writeFakeAgent } from "../../helpers/fakeAgent"
 import { closeMenu } from "../../helpers/menu"
 import { parentGoalInput, parentGoalNames, pickParentGoal } from "../../helpers/goalField"
 import { menuRow, startFromAiMenu } from "../../helpers/aiLaunchMenu"
-import { turnOnMobileLayout } from "../../helpers/reloadWindow"
 
 // LEV-426: the goal tree — from the top-level goals down to today's tasks on
 // one screen, opened from the TaskChute menu (only while goals are on).
@@ -521,7 +520,9 @@ test("a hundred goals open without a wait", async ({ obsidian }) => {
 
 test("the tree opens in the phone layout too", async ({ obsidian }) => {
   const { page } = obsidian
-  await turnOnMobileLayout(page)
+  await page.evaluate(() => {
+    ;(window.app as unknown as { emulateMobile(on: boolean): void }).emulateMobile(true)
+  })
   await page.waitForFunction(() => document.body.classList.contains("is-mobile"))
   await page.waitForFunction(
     (id) => !!(window.app.plugins.plugins[id] as { settings?: unknown } | undefined)?.settings,
@@ -659,63 +660,3 @@ for (const entry of ["goal", "project", "task", "human", "board", "editor", "scr
     }
   })
 }
-
-test("the effort is chosen with the keys alone, chosen again, and the AI starts once with the last one", async ({ obsidian, home }) => {
-  const { page } = obsidian
-  const claude = writeFakeAgent(home!)
-  const agy = writeFakeAgent(home!, { host: "antigravity", models: ["gemini-4-carbon", "gemini-4-neon"] })
-  await enableAiTasks(page, claude.cli)
-  await setGoals(page, true)
-  await page.evaluate(([id, cli]) => {
-    const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
-    Object.assign(plugin.settings, {
-      aiTaskEnabledHosts: ["claude", "antigravity"], aiTaskDefaultHost: "claude", aiTaskAntigravityPath: cli,
-      aiTaskAgentDefaults: { antigravity: { modelId: "gemini-4-neon", effort: "high" } },
-    })
-  }, [PLUGIN_ID, agy.cli] as const)
-  await createNotes(page, { [`${GOALS}/Publish.md`]: ["---", "status: in-progress", "---", ""] })
-  await openTaskChute(page)
-  await openGoalsFromMenu(page)
-  const menu = page.locator(".menu")
-  const button = page.locator(".goal-tree__ai").first()
-  const goTo = (name: string) => expect(async () => {
-    await page.keyboard.press("ArrowDown")
-    await expect(menuRow(page, name)).toHaveClass(/selected/, { timeout: 100 })
-  }).toPass({ timeout: 10_000 })
-  const openEfforts = async () => {
-    await goTo("Effort")
-    await page.keyboard.press("Enter")
-    await expect(menuRow(page, "Low")).toBeVisible()
-  }
-
-  // Escape after a choice starts nothing.
-  for (const ends of ["Escape", "start"]) {
-    await button.focus()
-    await page.keyboard.press("Enter")
-    await expect(menuRow(page, "Brainstorm")).toBeVisible()
-    await goTo("Brainstorm")
-    await page.keyboard.press("Enter")
-    await expect(menuRow(page, "Antigravity")).not.toHaveClass(/is-disabled/)
-    for (const effort of ["Medium", "Low"]) {
-      await openEfforts()
-      await goTo(effort)
-      await page.keyboard.press("Enter")
-      await expect(menuRow(page, "Effort")).toHaveText(`Effort${effort}`)
-      await expect(menuRow(page, "Low")).toHaveCount(0)
-      await expect(menuRow(page, "Antigravity")).toBeVisible()
-    }
-    if (ends === "Escape") await closeMenu(page)
-    else {
-      await goTo("Antigravity")
-      await page.keyboard.press("Enter")
-      await expect(menu).toHaveCount(0)
-    }
-    await page.waitForTimeout(1_000)
-    if (ends === "Escape") expect(agy.starts()).toEqual([])
-  }
-  await expect.poll(() => agy.messages().length, { timeout: 20_000 }).toBe(1)
-  // Only waiting can show that no second start follows the first one.
-  await page.waitForTimeout(3_000)
-  expect([agy.starts().length, agy.messages().length, claude.starts().length]).toEqual([1, 1, 0])
-  expect([agy.chosen("model"), agy.chosen("effort")]).toEqual([["gemini-4-neon"], ["low"]])
-})

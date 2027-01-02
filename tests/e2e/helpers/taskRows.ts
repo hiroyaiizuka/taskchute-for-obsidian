@@ -1,6 +1,5 @@
 import { expect, type CDPSession, type Locator, type Page } from "@playwright/test"
 import { PLUGIN_ID, TASK_FOLDER, openTaskChute, rowState, taskRow, todayKey } from "./aiTask"
-import { turnOnMobileLayout } from "./reloadWindow"
 
 // Today's list at a chosen width, with a finger or a mouse, and where the parts
 // of its rows are. All names are made up.
@@ -30,7 +29,7 @@ export async function useFinger(page: Page, size: { width: number; height: numbe
   const cdp = await page.context().newCDPSession(page)
   await cdp.send("Emulation.setDeviceMetricsOverride", { ...size, deviceScaleFactor: 1, mobile: false })
   await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 })
-  await turnOnMobileLayout(page)
+  await page.evaluate(() => (window.app as unknown as { emulateMobile(on: boolean): void }).emulateMobile(true))
   // Turning the emulation on reloads the window, and `app` is there before its parts are.
   await page.waitForFunction(
     (id) =>
