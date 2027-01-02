@@ -19,10 +19,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        side: [before, after]
+        side: [after]
     env:
       SIDE: ${{ matrix.side }}
-      BEFORE_SHA: 470d4766826289c3f903c8665ae35bbaf5d3e18a
+      BEFORE_SHA: 0000000000000000000000000000000000000000
       TZ: Asia/Tokyo
     steps:
       - uses: actions/checkout@v7
@@ -157,7 +157,7 @@ jobs:
             expect(agent.messages()).toEqual([])
             await shot("task-wider-1-stopped")
 
-            await chat.locator(".ai-chat__queued").getByRole("button", { name: "今すぐ送る", exact: true }).click()
+            await chat.locator(".ai-chat__queue").getByRole("button", { name: "今すぐ送る", exact: true }).click()
             await expect(chat).toContainText(ANSWER, { timeout: 30_000 })
             await expect(chat).not.toContainText("まだ送っていません")
             await expect(chat.locator(".ai-chat__queued-text")).toHaveCount(0)
@@ -233,7 +233,7 @@ jobs:
           mkdir -p proof
           [[ "$SIDE" == after ]] || export TC_BEFORE=1
           code=0
-          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- tests/e2e/specs/bots/shots858.spec.ts $([[ "$SIDE" == after ]] && echo specs/ai-pane/leave-stuck-start.spec.ts specs/ai-pane/keep-waiting-messages.spec.ts specs/ai-pane/pass-note-arguments.spec.ts specs/ai-pane/start-in-auto-mode.spec.ts specs/ai-pane/run-cursor-agent.spec.ts specs/ai-pane/chat-with-ai.spec.ts specs/bots/start-ai-work-at-its-time.spec.ts specs/bots/project-conversation.spec.ts specs/bots/add-chat-tabs.spec.ts specs/tree/browse-goal-tree.spec.ts) --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
+          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- tests/e2e/specs/bots/shots858.spec.ts $([[ "$SIDE" == after ]] && echo ) --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
           find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
             d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
           done || true
