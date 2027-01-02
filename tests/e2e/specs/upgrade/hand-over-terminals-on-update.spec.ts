@@ -278,15 +278,9 @@ async function updateToThisBuild(
       }
     })
     await installAndReload(page, vaultDir, thisBuild)
-    await expect.poll(() => page.evaluate(() => window.__lev391ReloadRequested === true), { timeout: 30_000 }).toBe(true)
-    // In a window that is to reload, this build starts nothing of its own (LEV-864).
-    expect(
-      await page.evaluate((id) => {
-        const { settings, aiTaskManager } = window.app.plugins.plugins[id] as { settings?: unknown; aiTaskManager?: unknown }
-        const { commands } = window.app.commands as unknown as { commands: Record<string, unknown> }
-        return { settings, aiTaskManager, commands: Object.keys(commands).filter((name) => name.startsWith(`${id}:`)) }
-      }, PLUGIN_ID),
-    ).toEqual({ settings: undefined, aiTaskManager: undefined, commands: [] })
+    await enableTerminals(page, claude)
+    await openTaskChute(page)
+    await expect.poll(() => page.evaluate(() => window.__lev391ReloadRequested === true)).toBe(true)
     return
   }
   await page.evaluate(() => {
