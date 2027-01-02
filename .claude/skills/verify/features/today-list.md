@@ -26,7 +26,7 @@ The main screen: the tasks of the day in time slots, with a menu and icons that 
 Preconditions: none. Each spec opens the list and makes the notes and settings it needs.
 
 - **Load the plugin.** Open a vault that trusts its plugins. Run `npm run test:e2e -- specs/app/load-plugin.spec.ts -g "loads the plugin outside restricted mode"`. The plugin is loaded and no dialog is up.
-- **Find the commands.** Look at what the plugin adds. Run `npm run test:e2e -- specs/app/load-plugin.spec.ts -g "registers its commands"`. Obsidian has exactly the 16 commands the spec lists. It runs none of them.
+- **Find the commands.** Look at what the plugin adds. Run `npm run test:e2e -- specs/app/load-plugin.spec.ts -g "registers its commands"`. Obsidian has exactly the 18 commands the spec lists. It runs none of them.
 - **Open the list.** Run the command `Open TaskChute`. Run `npm run test:e2e -- specs/app/load-plugin.spec.ts -g "opens the TaskChute view"`. One tab shows the slots 0:00-8:00, 8:00-12:00, 12:00-16:00 and 16:00-0:00, though there are no tasks.
 - **Open it in English and Japanese.** Run the same command in both languages. Run `npm run test:e2e -- specs/app/load-plugin.spec.ts -g "localizes commands and the view"`. The command's name and the word for today on the list follow Obsidian's language.
 - **Go between the list and a note.** Press the ribbon's daily note and TaskChute buttons in turn, several times. Run `npm run test:e2e -- specs/app/return-from-ribbon.spec.ts`. Each press puts its own screen in front, and TaskChute is then Obsidian's current tab.
