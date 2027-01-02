@@ -1237,3 +1237,37 @@ test('narrow Bot screens fit the stacked list and main pane in the viewport and 
   expect(clearance).toMatch(/padding-block-end:\s*var\(--ai-chat-clearance,\s*17px\);/)
 })
 
+test('the letters and gaps of the Bot screen and the right sidebar are as the owner set them, on a computer only', () => {
+  const css = styles()
+  const desktop = 'body:not(.is-mobile) '
+  // No stronger than the plain rule, so that what follows it still wins: the first heading, a finger's 44px.
+  const plain = ':where(body:not(.is-mobile)) '
+  // With the reading font at its usual 16px, max(a, b) is a.
+  const values: [rule: string, declarations: string[]][] = [
+    [`${desktop}.bot-view__search input`, ['height: 23px', 'font-size: 12px']],
+    [`${plain}.bot-view__heading`, ['font-size: 11px', 'margin-top: 12px']],
+    [`${desktop}.bot-view__row`, ['min-height: 28px', 'margin-bottom: 3px']],
+    [`${desktop}.bot-view__row:not(.has-chats) > .bot-view__open`, ['padding-inline-start: 14px']],
+    [`${desktop}.bot-view__chats > button,\n${desktop}.bot-view__chats .bot-view__chat`, ['font-size: 11px', 'padding-inline-start: 23px']],
+    [`${desktop}.bot-view__home > .taskchute-icon`, ['--taskchute-icon-size: 16px']],
+    [`${desktop}.bot-view__time`, ['font-size: 11px']],
+    [`${desktop}.bot-view__tabs > button.bot-view__tab`, ['font-size: 12px', 'padding-block: 4px']],
+    [`${desktop}.bot-view__side .tc-section-heading`, ['font-size: max(11px, calc(var(--font-text-size) * 11 / 16))']],
+    [`${desktop}.bot-section + .bot-section`, ['margin-top: 13px']],
+    [`${desktop}.bot-view__side .tc-section-heading__count`, ['font-size: 11px']],
+    [`${desktop}.tc-bot-item-row.is-needs_you > .tc-bot-item-row__title`, ['font-size: 12px']],
+    [`${desktop}.ai-chat__age`, ['font-size: 11px', 'padding-block: 8px']],
+    [`${desktop}.ai-chat__row > .ai-chat__row-self`, ['margin-bottom: 0']],
+    [`${desktop}.ai-chat__group-head.tree-item-self`, ['font-size: 11px']],
+    [`${desktop}.ai-chat > :is(.ai-chat__tabs, .ai-chat__pane-tabs)`, ['height: max(28px, calc(var(--font-text-size) * 1.5 + 4px))']],
+    [`${desktop}.ai-chat__user-text`, ['padding-block: 16px']],
+    [`${plain}.ai-chat__fold-summary`, ['font-size: 11px', 'min-height: 24px']],
+  ]
+  expect(values.flatMap(([, declarations]) => declarations)).toHaveLength(25)
+  const ruleOf = (selector: string): string => css.split(`\n${selector} {`)[1]?.split('}')[0] ?? ''
+  const missing = values.flatMap(([selector, declarations]) =>
+    declarations.filter((declaration) => !ruleOf(selector).includes(`\n  ${declaration};`)).map((declaration) => `${selector} { ${declaration} }`))
+  expect(missing).toEqual([])
+  // The line under the tabs of the right column goes on from the one under the chats.
+  expect(ruleOf(`${desktop}.bot-view__main.is-bot.is-wide .bot-view__side-top`)).toContain('height: max(28px, calc(var(--font-text-size) * 1.5 + 4px));')
+})
