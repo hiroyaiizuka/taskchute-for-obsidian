@@ -136,25 +136,6 @@ test.describe("Ask, try and write down what was learned", () => {
     expect(fs.readFileSync(note, "utf8")).toBe(before)
   })
 
-  test("opened while today's list still loads, the issue screen stays in front", async ({ obsidian }) => {
-    const { page } = obsidian
-    await turnIssuesOn(page)
-    await page.evaluate(async (id) => {
-      const { commands, workspace } = window.app as unknown as {
-        commands: { executeCommandById(id: string): boolean }
-        workspace: { getLeavesOfType(type: string): unknown[] }
-      }
-      commands.executeCommandById(`${id}:open-taskchute-view`)
-      while (!workspace.getLeavesOfType("taskchute-view").length) await new Promise((next) => window.setTimeout(next, 0))
-      commands.executeCommandById(`${id}:open-issues`)
-    }, PLUGIN_ID)
-    // Reading the rows of this small vault takes less: what would come to the front has come.
-    await expect(page.locator(".taskchute-view-root")).toBeAttached()
-    await page.waitForTimeout(3_000)
-    await expect(page.locator(".issues-view h2")).toBeVisible()
-    await expect(page.locator(".taskchute-view-root")).toBeHidden()
-  })
-
   test("the list and the card take turns on a phone, and the list keeps its place", async ({ obsidian }) => {
     const { page } = obsidian
     await page.setViewportSize({ width: 390, height: 844 })

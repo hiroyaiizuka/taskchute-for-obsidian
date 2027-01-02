@@ -117,10 +117,10 @@ export class TaskChuteViewController {
     const current = workspace.getMostRecentLeaf?.()
     const reuseCurrent = reveal && !(current && this.backgroundLeaves.has(current))
     const leaf = workspace.getLeaf(reuseCurrent ? false : 'tab');
-    // Shown before its rows are read: later, it would cover a screen the user
-    // went to in the meantime (LEV-757).
-    const opening = leaf.setViewState({ type: VIEW_TYPE_TASKCHUTE, active: reveal });
-    await Promise.all([opening, reveal && showLeaf(workspace, leaf)]);
+    await leaf.setViewState({ type: VIEW_TYPE_TASKCHUTE, active: reveal });
+    if (reveal) {
+      await showLeaf(workspace, leaf);
+    }
   }
 
   async getOrCreateView(
