@@ -10,7 +10,8 @@
     "isolatedModules": true,
     // DOM for the page.evaluate() callbacks, which run inside Obsidian.
     "lib": ["DOM", "ES2022"],
-    "types": ["node"]
+    "types": ["node"],
+    "paths": { "@/*": ["../../src/*"] }
   },
   "include": ["**/*.ts"]
 }
