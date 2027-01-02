@@ -113,12 +113,15 @@ interface Difference {
   changed: string[]
   /** Of the notes with another text, the lines that are in them no more. */
   linesGone: Record<string, string[]>
+  /** And the lines that are new in them: what a line that is gone has become. */
+  linesAdded: Record<string, string[]>
 }
 
 function differences(before: Files, after: Files): Difference {
   const broken: string[] = []
   const changed: string[] = []
   const linesGone: Record<string, string[]> = {}
+  const linesAdded: Record<string, string[]> = {}
   for (const [name, text] of after) if (!parses(name, text)) broken.push(`${name}: does not parse (${text.length} characters)`)
   for (const [name, text] of before) {
     const now = after.get(name)
@@ -134,11 +137,15 @@ function differences(before: Files, after: Files): Difference {
       for (const line of text.split("\n")) if (!lines.has(line)) changed.push(`${name}: a line is gone: ${line.slice(0, 120)}`)
     } else {
       changed.push(`${name}: another text`)
-      const lines = new Set(now.split("\n"))
-      linesGone[name] = text.split("\n").filter((line) => !lines.has(line)).map((line) => line.slice(0, 120))
+      const notIn = (lines: string, others: string) => {
+        const known = new Set(others.split("\n"))
+        return lines.split("\n").filter((line) => !known.has(line)).map((line) => line.slice(0, 120))
+      }
+      linesGone[name] = notIn(text, now)
+      linesAdded[name] = notIn(now, text)
     }
   }
-  return { broken, changed, linesGone }
+  return { broken, changed, linesGone, linesAdded }
 }
 
 const deviceStore = (page: Page): Promise<Record<string, string>> => page.evaluate(() => ({ ...localStorage }))
