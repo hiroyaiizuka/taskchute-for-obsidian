@@ -47,6 +47,7 @@ import {
   type SectionKey,
   type TypeAndHeadings,
 } from './IssueNoteSections'
+import { listPlacements, placeIssues, type IssuePlacement, type IssuePlacementResult } from './IssuePlacement'
 import { cachedIds, newId, newRef, PARENT_REF, writeRef } from './IssueRefs'
 import { linkTask, readTaskIssue, type TaskIssue } from './IssueTasks'
 import { restoreIssues, trashIssues, type IssueRestoreResult, type IssueTrashBackup } from './IssueTrash'
@@ -244,6 +245,16 @@ export class IssueRepository {
   /** See {@link moveIssue}. */
   move(plan: IssueMovePlan): Promise<void> {
     return moveIssue(this.app, this.folder, plan)
+  }
+
+  /** See {@link listPlacements}. */
+  listPlacements(): IssuePlacement[] {
+    return listPlacements(this.app, this.list())
+  }
+
+  /** See {@link placeIssues}. */
+  place(placements: readonly IssuePlacement[]): Promise<IssuePlacementResult> {
+    return placeIssues(this.app, this.folder, placements)
   }
 
   /** See {@link readTaskIssue}. */
