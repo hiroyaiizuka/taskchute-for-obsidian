@@ -190,6 +190,15 @@ describe('a note that took one save takes the next', () => {
     expect(vault.text(A)).toBe('## 背景\n\n朝\n\n## 答え\n\n夜\n')
   })
 
+  test('with the name of a section twice: only the first starts one, and the second is a part of the text before it', async () => {
+    const { vault, issues, write } = open({ [A]: '## 背景\n\n一\n\n## 答え\n\n二\n\n## 背景\n\n三\n' })
+    expect(await issues.readSections(vault.file(A))).toEqual({ background: '一', answer: '二\n\n## 背景\n\n三' })
+    await write(A, 'background', '朝')
+    expect(vault.text(A)).toBe('## 背景\n\n朝\n\n## 答え\n\n二\n\n## 背景\n\n三\n')
+    await write(A, 'answer', '夜')
+    expect(vault.text(A)).toBe('## 背景\n\n朝\n\n## 答え\n\n夜\n')
+  })
+
   test('whatever two lines are in the note and in what is typed: only broken fields refuse a save, and they do so at once', () => {
     const lines = ['文', '## 答え', '## 背景', '# 答え', '\\## 答え', '### 答え', '## メモ', '答え', '---', '```', '- ```', '<!--', '-->', '']
     const fields = ['', '---\na: 1\n---', '---\na: 1\n---\n', '---\r\na: 1\r\n---\r\n', '---\na: 1\n', '---\na: [\n---\n', '---']
