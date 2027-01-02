@@ -56,6 +56,7 @@ class Peer {
   actual: string | null
   readonly prompts: { mode: string | null; text: string }[] = []
   readonly answers: (string | undefined)[] = []
+  signedOut = false
   private write: (chunk: string) => void = () => undefined
   private exit: (code: number | null) => void = () => undefined
   private promptId?: number
@@ -118,7 +119,7 @@ class Peer {
           if (this.plan.how === 'applied') this.actual = params.value
           return this.send({ id, result: { configOptions: this.options } })
         case 'session/prompt':
-          if (this.plan.fails === 'signedOut') return this.send({ id, error: { code: -32000, message: 'Authentication required' } })
+          if (this.signedOut || this.plan.fails === 'signedOut') return this.send({ id, error: { code: -32000, message: 'Authentication required' } })
           this.promptId = id
           this.prompts.push({ mode: this.actual, text: params.prompt.map(({ text }) => text ?? '').join('') })
           return
@@ -399,6 +400,93 @@ describe('everything an agent can do with the choice', () => {
     }
     expect(wrong).toEqual([])
   }, 60_000)
+
+  const asking = (['cursor', 'antigravity'] as const).flatMap(host => ['agent', 'plan', 'yolo', null].map(begin =>
+    ({ host, chosen: 'auto' as const, start: begin, how: 'ignored' as const })))
+  test.each(['task', 'goal'] as const)('%s: held, connected again twice, then sent: goes out once, and only when the person says so', async route => {
+    const wrong: string[] = []
+    let held = 0
+    for (const plan of [...plans, ...asking]) {
+      const { chat, peers, notices } = await start(plan, route)
+      const sent = () => peers.flatMap(({ prompts }) => prompts).length
+      const label = JSON.stringify(plan)
+      if (!sent()) {
+        held++
+        for (let again = 0; again < 2; again++) {
+          peers[peers.length - 1].die()
+          await settle()
+          chat.goOn('続けて')
+          await settle()
+        }
+        if (peers.length !== 3 || sent() || chat.queue.length !== 1) wrong.push(`handed over or lost: ${label}`)
+        await chat.sendNow(chat.queue[0].id)
+        await settle()
+        peers[2].reply()
+        await settle()
+        if (sent() !== 1 || chat.queue.length) wrong.push(`not sent once: ${label}`)
+      }
+      if (notices().some(text => text.includes('「」'))) wrong.push(`names nothing: ${label}`)
+      for (const window of open.splice(0)) window.manager.dispose()
+    }
+    expect(held).toBeGreaterThan(50)
+    expect(wrong).toEqual([])
+  }, 60_000)
+})
+
+describe('an agent that says nothing of its permission, and is connected again twice', () => {
+  const hosts = ['claude', 'codex', 'cursor', 'antigravity'] as const
+  const empty = (texts: readonly string[]) => texts.filter(text => text.includes('「」'))
+
+  test.each(hosts.flatMap(host => (['signed out', 'ends on the way'] as const).map(how => [host, how] as const)))(
+    '%s, %s: "Send now" hands the message over the first time it is pressed', async (host, how) => {
+      const { chat, peers, notices } = await start({ host, chosen: 'auto', start: null, how: 'ignored' })
+      const isAsked = host === 'claude' || host === 'codex'
+      expect(peers[0].prompts).toHaveLength(isAsked ? 0 : 1)
+      if (isAsked) await chat.sendNow(chat.queue[0].id)
+      await settle()
+      peers[0].reply()
+      await settle()
+      peers[0].die()
+      await settle()
+      chat.goOn('続けて')
+      await settle()
+      expect(peers).toHaveLength(2)
+
+      if (how === 'signed out') peers[1].signedOut = true
+      chat.send({ text: 'next', attachments: [] })
+      await settle()
+      if (how === 'signed out') {
+        expect(chat.phase.kind).toBe('signIn')
+        await chat.recheckSignIn()
+      } else {
+        expect(peers[1].prompts).toHaveLength(1)
+        peers[1].die()
+        await settle()
+        chat.goOn('続けて')
+      }
+      await settle()
+      expect(peers).toHaveLength(3)
+      if (!peers[2].prompts.length) await chat.sendNow(chat.queue[0].id)
+      await settle()
+      expect(peers[2].prompts).toHaveLength(1)
+      // What the AI may have had already is not sent again by itself.
+      expect(chat.queue.filter(({ deliveryWarning }) => !deliveryWarning)).toEqual([])
+      expect(empty(notices())).toEqual([])
+    })
+
+  test.each(['claude', 'codex'] as const)('%s: not agreeing is not taken for agreeing, however often it is connected again', async host => {
+    const { chat, peers, notices } = await start({ host, chosen: 'auto', start: null, how: 'ignored' })
+    for (const count of [2, 3]) {
+      peers[peers.length - 1].die()
+      await settle()
+      chat.goOn('続けて')
+      await settle()
+      expect(peers).toHaveLength(count)
+    }
+    expect(peers.flatMap(({ prompts }) => prompts)).toEqual([])
+    expect(chat.queue.length).toBeGreaterThan(0)
+    expect(empty(notices())).toEqual([])
+  })
 })
 
 describe('an agent without permissions of its own asks the person each time', () => {

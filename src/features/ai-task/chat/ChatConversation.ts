@@ -33,7 +33,7 @@ import type { AiRunExitOutcome, AiRunProcessHandle } from '../services/dispatche
 import { ChatTranscript, addEvents, type ChatAttachment, type ChatItem } from './ChatTranscript'
 import { choicesOf, missingSettings, nextSetting, type ChatChoice, type ChatLaunchSettings, type ChatSettingCategory } from './chatLaunchSettings'
 import { agentText, heldForPermission } from './chatWording'
-import { isWithin, unlistedModeName } from './startPermission'
+import { actualMode, isWithin, unlistedModeName } from './startPermission'
 import { unseen } from './unseen'
 import { getCurrentLocale, t } from '@/i18n'
 
@@ -668,7 +668,7 @@ export class ChatConversation {
 
   /** What was told or is on screen is what the person goes on with. */
   private tookMode(): void {
-    if (this.chosenMode !== undefined) this.chosenMode = this.modeNow?.value ?? ''
+    if (this.chosenMode !== undefined) this.chosenMode = actualMode(this.host, this.modeNow?.value)
   }
 
   get allowsEverything(): boolean {
