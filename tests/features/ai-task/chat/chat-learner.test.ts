@@ -1,4 +1,4 @@
-import { Device } from '../aiRunTurnsHarness'
+import { Device, shareBotWords } from '../aiRunTurnsHarness'
 import { ChatLearner } from '@/features/ai-task/chat/ChatLearner'
 import { ChatThreadStore, type ChatThread } from '@/features/ai-task/chat/ChatThreadStore'
 import type { SpawnedProcessHandle } from '@/features/ai-task/services/NodeProcessGateway'
@@ -57,6 +57,7 @@ async function setUp(options: {
   const device = new Device()
   device.mode = 'chat'
   const { manager, deps } = device.openWindow()
+  shareBotWords(device.storage(), deps)
   const threads = deps.chatThreads = new ChatThreadStore(device.storage())
   const learn = jest.fn<Promise<boolean>, [ChatThread, string]>(async () => true)
   const onLearned = jest.fn((t: ChatThread, n: number) => threads.learned(t.host, t.sessionId, n))

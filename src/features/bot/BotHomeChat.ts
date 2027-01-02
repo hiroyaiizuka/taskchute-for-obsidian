@@ -14,6 +14,11 @@ function read(app: App): Home[] {
   return value as Home[]
 }
 
+/** The number of the home chat of a Bot that is on no screen. One that was never opened has it from now on. */
+export function homeChatOf(app: App, bot: Owner, host: AiTaskHost): string {
+  return new BotHomeChat(app, bot, `new:${host}:${window.crypto.randomUUID()}`, host).id
+}
+
 /** The run that started the thread, or its independent blank until the first launch. */
 export class BotHomeChat {
   id: string
