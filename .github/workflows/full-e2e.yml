@@ -1,27 +1,29 @@
-name: Full desktop suite on Linux Obsidian
-# Runs every spec of tests/e2e once against the commit named below. Lives on verify/320-full only.
+name: Before and after shots of the chats
+# Draws made-up chats in the commit named below and in the one before it. Lives on verify/320-full only.
 on:
   push:
     branches: [verify/320-full]
 permissions:
   contents: read
 concurrency:
-  group: verify-320-full
+  group: verify-320-leftf
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
   PRODUCT_SHA: 3cf1dc106ef8e12e15d35d17e4ef0e3c09458e04
 jobs:
   full:
-    name: full-${{ matrix.part }}
+    name: probe-${{ matrix.cond }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6]
+        cond: [left-home, left-day, left-side, left-wait, left-typed]
     env:
-      PART: ${{ matrix.part }}
+      SIDE: after
+      PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ github.workspace }}/proof/results.json
+      BEFORE_SHA: 0000000000000000000000000000000000000000
       TZ: Asia/Tokyo
     steps:
       - uses: actions/checkout@v7
@@ -48,41 +50,25 @@ jobs:
           unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
           node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
           npm ci --no-fund --no-audit --ignore-scripts
+          [[ "$SIDE" == after ]] || git checkout "$BEFORE_SHA" -- src styles.css tests package.json package-lock.json
           npm run build
           export TASKCHUTE_E2E_SKIP_BUILD=1
           sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
-          grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
+          git show 79b0969580b15a4b62fd638ee981533d705483a5:tests/e2e/specs/upgrade/zz-probe-left.spec.ts > tests/e2e/specs/upgrade/zz-probe-left.spec.ts
+          git status --short -- src tests styles.css
           mkdir -p proof
-          npm run test:e2e -- --list > proof/all.txt
-          npm run test:e2e -- --list --shard="$PART/6" > proof/list.txt
-          tail -n 1 proof/all.txt
-          tail -n 1 proof/list.txt
-          grep -Eq '^Total: [1-9][0-9]* tests? in ' proof/list.txt
-          export PLAYWRIGHT_JSON_OUTPUT_NAME="$PWD/proof/results.json"
+          [[ "$SIDE" == after ]] || export TC_BEFORE=1
           code=0
-          xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:e2e -- --shard="$PART/6" --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
-          mkdir -p proof/screens
-          find e2e-results/output -type f -name '*markdown.png' -exec cp {} proof/screens/ \; || true
-          if [ "$code" != 0 ]; then
-            mkdir -p proof/failed
-            cp -R e2e-results/output proof/failed/ || true
-            # What Obsidian had on disk once it had closed: whether a switch made in the failed test was saved.
-            (cd e2e-results/output && find . -type f \( -path '*/.obsidian/plugins/taskchute-plus/data.json' -o -path '*/.obsidian/community-plugins.json' \) -print0) |
-              while IFS= read -r -d '' file; do
-                root=${file#./}
-                root=${root%%/*}
-                [ -e "e2e-results/output/$root/error-context.md" ] || continue
-                mkdir -p "proof/saved-settings/$(dirname "$file")"
-                cp "e2e-results/output/$file" "proof/saved-settings/$file"
-                echo "SAVED $file $(tr -d '\n' < "e2e-results/output/$file" | cut -c1-2000)"
-              done || true
-            find proof/failed -type d \( -name run -o -name home \) -prune -exec rm -rf {} +
-          fi
+          export TASKCHUTE_E2E_STDERR=1
+          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- specs/upgrade/zz-probe-left.spec.ts -g "${{ matrix.cond }}:" --repeat-each=40 --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
+          find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
+            d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
+          done || true
           exit "$code"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: full-${{ matrix.part }}
+          name: probe-${{ matrix.cond }}
           path: proof/
           retention-days: 14
           if-no-files-found: error
