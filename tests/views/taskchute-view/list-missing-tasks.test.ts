@@ -258,6 +258,17 @@ describe('A list that misses tasks', () => {
       .toEqual([[note('A'), '10:00'], [note('B'), '11:00']])
   })
 
+  test('leaves the reminders as they are when it breaks off', async () => {
+    task('A', { reminder_time: '10:00' })
+    await open()
+    expect(scheduled).toHaveBeenCalled()
+    scheduled.mockClear()
+    jest.spyOn(vault.app.metadataCache, 'getFileCache').mockImplementation(() => { throw new Error('No index') })
+    await reload()
+    expect(view.taskInstances).toEqual([])
+    expect(scheduled).not.toHaveBeenCalled()
+  })
+
   test('has one row of a task that a request starts while the list misses it', async () => {
     task('A')
     const file = task('B')

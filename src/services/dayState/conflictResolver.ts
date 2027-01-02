@@ -84,7 +84,7 @@ export function isDeleted(entry: DeletedInstance): boolean {
  * DeletedInstance のマージキーを生成
  * taskId > path > instanceId の優先順位
  */
-function getDeletedInstanceKey(entry: DeletedInstance): string {
+export function getDeletedInstanceKey(entry: DeletedInstance): string {
   const instanceId = typeof entry.instanceId === 'string' ? entry.instanceId.trim() : ''
   if (entry.deletionType === 'temporary' && instanceId) {
     return `instanceId:${instanceId}`
@@ -250,7 +250,7 @@ export function mergeDeletedInstances(
 /**
  * HiddenRoutine のマージキーを生成
  */
-function getHiddenRoutineKey(entry: HiddenRoutine): string {
+export function getHiddenRoutineKey(entry: HiddenRoutine): string {
   const instancePart = entry.instanceId ? `::${entry.instanceId}` : ''
   return `${entry.path}${instancePart}`
 }

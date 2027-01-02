@@ -358,8 +358,8 @@ export class TaskChuteView
   private boardDate: string | null | undefined = undefined
   private reading?: DayListReading
   private listInParts?: ListInParts
-  /** The load under way, and whether it holds the write barrier. */
-  private loadUnderWay: { holdsBarrier: boolean; saving?: Promise<void> } | null = null
+  /** The load under way, and the save made during it. */
+  private loadUnderWay: { saving?: Promise<void> } | null = null
   /** The day whose rows are on screen. */
   private drawnDate: string | undefined
   /** When the tasks still to be read were started, by instance and by note. */
@@ -2696,7 +2696,7 @@ export class TaskChuteView
     // Write barrier: suppress disk writes during task loading to prevent
     // overwriting synced state with stale cache data (cross-device sync fix)
     this.dayStateManager.beginWriteBarrier()
-    const load: NonNullable<typeof this.loadUnderWay> = { holdsBarrier: true }
+    const load: NonNullable<typeof this.loadUnderWay> = {}
     this.loadUnderWay = load
     try {
       await this.listReading.until(this.ensureDayStateForCurrentDate())
@@ -2707,7 +2707,7 @@ export class TaskChuteView
       this.loadUnderWay = null
       try {
         await load.saving
-        if (load.holdsBarrier) await this.dayStateManager.endWriteBarrier()
+        await this.dayStateManager.endWriteBarrier()
       } catch (error) {
         console.warn('[TaskChuteView] endWriteBarrier failed during loadTasks:', error)
       }
@@ -2726,20 +2726,14 @@ export class TaskChuteView
 
   /**
    * Saves what waits for the end of a load that takes long, such as a comment.
-   * The barrier opens for this alone: its end reads the file anew and merges,
-   * so what came in from elsewhere stays.
+   * The file is read anew and merged, so what came in from elsewhere stays.
    */
   private async saveDuringLoad(): Promise<void> {
     const load = this.loadUnderWay
-    if (!load?.holdsBarrier) return
-    load.holdsBarrier = false
-    load.saving = this.dayStateManager.endWriteBarrier()
+    if (!load || load.saving) return
+    load.saving = this.dayStateManager.saveHeld()
       .catch((error: unknown) => console.warn('[TaskChuteView] Failed to save while the list is read:', error))
-      .then(() => {
-        if (this.loadUnderWay !== load) return
-        this.dayStateManager.beginWriteBarrier()
-        load.holdsBarrier = true
-      })
+      .then(() => { load.saving = undefined })
     await load.saving
     await this.processBarrierPendingExternalChanges()
   }

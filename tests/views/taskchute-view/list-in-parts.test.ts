@@ -329,6 +329,29 @@ describe('The list of the day while its notes come in', () => {
     expect(lines().sort()).toEqual(['A', 'B', 'Made now'])
   })
 
+  test('gives way at once to a reload asked for when nothing has come in for a while', async () => {
+    task('A')
+    task('B')
+    hold(note('B'))
+    await open(3 * SECOND)
+    task('Made now')
+    void view.reloadTasksAndRestore({ clearDayStateCache: 'all' })
+    await pass(450)
+    expect(lines()).toContain('Made now')
+  })
+
+  test('gives way to a reload asked for before, once nothing comes in any more', async () => {
+    task('A')
+    task('B')
+    hold(note('B'))
+    await open(500)
+    // No event tells of it, so only the reload asked for here can find out.
+    vault.files.delete(note('A'))
+    void view.reloadTasksAndRestore({ clearDayStateCache: 'all' })
+    await pass(3 * SECOND)
+    expect(lines()).toEqual(['(B)'])
+  })
+
   test('has the reminders of every task it knows once it takes long', async () => {
     task('A', { reminder_time: '10:00' })
     task('B', { reminder_time: '11:00' })
