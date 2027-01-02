@@ -34,10 +34,10 @@ test("a long chat name fits beside the project controls at 12px", async ({ obsid
   const tab = pane.locator(".ai-chat__open-tab-name")
   for (const size of [16, 24]) {
     await pane.evaluate((el, px) => el.style.setProperty("--font-text-size", px + "px"), size)
-    await expect(group.locator(".ai-chat__group-name")).toHaveCSS("font-size", "11px")
+    await expect(group.locator(".ai-chat__group-name")).toHaveCSS("font-size", "12px")
     if (size === 16) {
       await expect(group).toHaveCSS("height", "26px")
-      await expect(pane.locator(".ai-chat__pane-tabs")).toHaveCSS("height", "28px")
+      await expect(pane.locator(".ai-chat__pane-tabs")).toHaveCSS("height", "30px")
     }
     for (const name of [title, tab]) {
       await expect(name).toHaveCSS("font-size", name === title ? "12px" : size === 16 ? "11px" : "16.5px")

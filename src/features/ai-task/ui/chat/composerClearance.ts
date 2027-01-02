@@ -6,8 +6,7 @@ export function observeClearance(box: HTMLElement, { workspace }: App, onChange?
   const doc = box.ownerDocument
   const win = doc.defaultView
   const property = '--ai-chat-clearance'
-  const gap = 17
-  const barGap = 5
+  const gap = 12
   let bar: HTMLElement | null = null
   const resize = new ResizeObserver(measure)
   function measure() {
@@ -25,7 +24,7 @@ export function observeClearance(box: HTMLElement, { workspace }: App, onChange?
       const lift = raw.width ? (parseFloat(parent.style.getPropertyValue(property)) || gap) - gap : -gap
       const frame = raw.width ? raw : parent.getBoundingClientRect()
       if (bounds.width && bounds.height && frame.width && frame.left < bounds.right && frame.right > bounds.left &&
-        frame.top + lift < bounds.bottom) extra = Math.ceil(frame.bottom + lift + barGap - bounds.top)
+        frame.top + lift < bounds.bottom) extra = Math.ceil(frame.bottom + lift - bounds.top)
     }
     const next = extra > 0 ? (gap + extra) + 'px' : ''
     if (parent.style.getPropertyValue(property) === next) return

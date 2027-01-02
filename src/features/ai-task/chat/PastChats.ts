@@ -6,6 +6,7 @@
 
 import type { AgentSessionHistory } from '../sessions/AgentSessionHistory'
 import type { AgentSessionSummary } from '../sessions/AgentSessionTypes'
+import { GAP } from '../sessions/conversationRecords'
 import type { ChatConversation, ChatConversationDeps } from './ChatConversation'
 import { threadKey } from './ChatThreadStore'
 import { pastItems, type ChatItem } from './ChatTranscript'
@@ -17,6 +18,10 @@ export interface PastRecord {
   session: PastSession
   version: string
   items: readonly ChatItem[] | null
+  /** Something of it could not be read; `items` says where. */
+  isPartial?: true
+  /** What its agent said of it before the file changed, when `items` is null. */
+  before?: readonly ChatItem[]
 }
 
 /** Conversations kept in memory: only those of which the file cannot be read. */
@@ -34,9 +39,12 @@ export class PastChats {
     const record = await this.history()?.recordOf(session).catch(() => null)
     if (!record) return null
     const { version, updates } = record
-    if (updates) return { session, version, items: pastItems(updates) }
+    const isPartial = updates?.includes(GAP)
+    if (updates && !isPartial) return { session, version, items: pastItems(updates) }
     const kept = this.kept.get(threadKey(session.host, session.id))
-    return { session, version, items: kept?.version === version ? kept.items : null }
+    if (kept?.version === version) return { session, version, items: kept.items }
+    if (updates) return { session, version, items: pastItems(updates), isPartial: true }
+    return { session, version, items: null, ...(kept && { before: kept.items }) }
   }
 
   /** Puts it on screen, or has its agent say it. */
@@ -59,11 +67,14 @@ export class PastChats {
   /** For whoever goes on with the conversation: whether it is still what `conversation` shows. */
   recheckOf(conversation: ChatConversation): ChatConversationDeps['recheckShown'] {
     const source = this.sources.get(conversation)
-    if (source === undefined) return () => Promise.resolve(null)
+    // What is not all of it is said again by the agent, as what is not known.
+    if (source === undefined || source?.isPartial) return () => Promise.resolve(null)
     if (source === null) return undefined
     return async () => {
       const version = await this.history()?.recordVersion(source.session).catch(() => null)
-      return version === source.version ? undefined : ((await this.read(source.session))?.items ?? null)
+      if (version === source.version) return undefined
+      const now = await this.read(source.session)
+      return now?.isPartial ? null : (now?.items ?? null)
     }
   }
 

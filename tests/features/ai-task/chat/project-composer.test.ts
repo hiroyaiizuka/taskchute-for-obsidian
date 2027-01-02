@@ -144,14 +144,14 @@ test('the composer clears only the overlapping part of the status bar and releas
     ({ left, top, width, height, right: left + width, bottom: top + height } as DOMRect)
   jest.spyOn(bar, 'getBoundingClientRect').mockImplementation(() => rect(left, 570, 200, 30))
   jest.spyOn(box, 'getBoundingClientRect').mockImplementation(() =>
-    rect(100, 515 - (parseInt(clearance() || '17') - 17), 300, 68))
+    rect(100, 520 - (parseInt(clearance() || '12') - 12), 300, 68))
   resize()
   expect(clearance()).toBe('')
   left = 390
   resize()
-  expect(clearance()).toBe('35px')
+  expect(clearance()).toBe('30px')
   resize()
-  expect(clearance()).toBe('35px')
+  expect(clearance()).toBe('30px')
   left = 410
   resize()
   expect(clearance()).toBe('')
@@ -232,10 +232,10 @@ test('clearance changes notify onResize and also protect bottom panes without a 
   jest.spyOn(box, 'getBoundingClientRect').mockImplementation(() =>
     box.classList.contains('is-hidden')
       ? rect(0, 0, 0, 0)
-      : rect(100, 515 - (parseInt(clearance() || '17') - 17), 300, 68))
+      : rect(100, 520 - (parseInt(clearance() || '12') - 12), 300, 68))
   jest.spyOn(parent, 'getBoundingClientRect').mockImplementation(() => rect(100, 540, 300, 60))
   window.dispatchEvent(new Event('resize'))
-  expect(clearance()).toBe('31px')
+  expect(clearance()).toBe('26px')
   expect(onResize).toHaveBeenCalledTimes(1)
   window.dispatchEvent(new Event('resize'))
   expect(onResize).toHaveBeenCalledTimes(1)
@@ -244,7 +244,7 @@ test('clearance changes notify onResize and also protect bottom panes without a 
   parent.style.removeProperty('--ai-chat-clearance')
   composer.setOptions({ ...options, isOver: true })
   window.dispatchEvent(new Event('resize'))
-  expect(clearance()).toBe('31px')
+  expect(clearance()).toBe('26px')
   composer.destroy()
 
   // 3. Shared chat from another device clears the status bar and cleans up.
@@ -257,9 +257,9 @@ test('clearance changes notify onResize and also protect bottom panes without a 
   const sharedCard = pane.querySelector<HTMLElement>('.ai-chat__card')!
   const sharedBottom = pane.querySelector<HTMLElement>('.ai-chat__bottom')!
   jest.spyOn(sharedCard, 'getBoundingClientRect').mockImplementation(() =>
-    rect(100, 515 - (parseInt(sharedBottom.style.getPropertyValue('--ai-chat-clearance') || '17') - 17), 300, 68))
+    rect(100, 520 - (parseInt(sharedBottom.style.getPropertyValue('--ai-chat-clearance') || '12') - 12), 300, 68))
   window.dispatchEvent(new Event('resize'))
-  expect(sharedBottom.style.getPropertyValue('--ai-chat-clearance')).toBe('31px')
+  expect(sharedBottom.style.getPropertyValue('--ai-chat-clearance')).toBe('26px')
   stop()
   expect(sharedBottom.style.getPropertyValue('--ai-chat-clearance')).toBe('')
 })

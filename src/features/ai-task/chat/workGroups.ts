@@ -28,7 +28,7 @@ export function workGroups(source: readonly ChatItem[], working: boolean, waitin
   const afterBackground = new Set<number>()
   let backgroundStarted = false
   for (const item of items) {
-    if (item.kind === 'user') backgroundStarted = false
+    if (item.kind === 'user') backgroundStarted &&= item.isMeanwhile === true
     else if (item.kind === 'tool' && startsBackgroundWork(item)) backgroundStarted = true
     else if (backgroundStarted && item.kind === 'reply' && wasPastReply(item)) afterBackground.add(item.id)
   }

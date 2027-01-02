@@ -1909,6 +1909,14 @@ export const en = {
     takeOver: "Take over here",
     historyChanged: "The conversation has changed. Send this message here?",
     past: "Past chats",
+    pastGap: "Part of this conversation could not be shown. Nothing was deleted from it.",
+    unread: {
+      title: "This conversation could not be read here",
+      part: "Some of this conversation may be missing here",
+      body: "Nothing was deleted from it. “Read again” reads it once more, and connects to {agent} to show it if that fails. No message is sent.",
+      again: "Read again",
+      reading: "Reading…",
+    },
     noPast: "No past chats yet.",
     openChats: "Open chats",
     closeTab: "Close",
@@ -2256,7 +2264,6 @@ export const en = {
   bot: {
     homeChat: {
       restart: "Start fresh",
-      restarted: "Started a new chat. The previous chat is in history.",
       restartStop: "AI is working. Starting fresh will stop the work. The chat will stay in history.",
       restartOne: "You have {total} unsent message. Starting fresh may lose it.",
       restartMany: "You have {total} unsent messages. Starting fresh may lose them.",

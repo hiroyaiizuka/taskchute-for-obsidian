@@ -34,7 +34,7 @@ import { hasUnseen, visibleText } from '../visibleText'
 import { ChatQuota } from './ChatQuota'
 import { AcpSetupModal } from '../setup/AcpSetupModal'
 import { FoldedProjects } from './foldedProjects'
-import { interruptedCard, setupCard, signInCard, type ChatCardHost } from './ChatCards'
+import { interruptedCard, setupCard, signInCard, unreadCard, type ChatCardHost } from './ChatCards'
 import { localChat, type LocalChat } from './LocalChat'
 import { ChatComposer } from './ChatComposer'
 import { chatModelDefaults, type ChatModelSelection } from './ChatModelPicker'
@@ -300,6 +300,8 @@ const closedTabs = new WeakMap<App | Map<string, ChatDraft>, Set<PaneChat>>()
 const unsentChoices = new WeakMap<ChatConversation, BlankChat>()
 /** A resumed chat can display the first message before its agent has received it. */
 const openingMessages = new WeakMap<ChatConversation, { item: ChatItem; returned: boolean }>()
+/** The past chats on screen of which not all could be read. */
+const unread = new WeakMap<ChatConversation, { isPart: boolean; isReading?: boolean }>()
 
 /** Those that are open, to leave alone the empty chat another one shows. */
 const openViews = new Set<ChatView>()
@@ -337,18 +339,6 @@ function shareLaunch(manager: AiTaskManager, tab: PaneChat, host: AiTaskHost, se
 const draftsOf = new Map<string, Map<string, ChatDraft>>()
 /** The last Home launch can end before the manager has a thread for it. */
 const homeLaunch = new WeakMap<Map<string, ChatDraft>, { id: string; host: AiTaskHost; picked: boolean }>()
-
-function combineBotDrafts(drafts: readonly (ChatDraft | undefined)[]): ChatDraft | undefined {
-  const seen = new Set<string>()
-  const unique = drafts.filter((draft): draft is ChatDraft => {
-    if (!draft || !isWritten(draft)) return false
-    const key = JSON.stringify([draft.text, !!draft.hadImages, draft.attachments])
-    if (seen.has(key)) return false
-    seen.add(key)
-    return true
-  })
-  return joinDrafts(unique)
-}
 
 function joinInputs(first?: ChatDraft, second?: ChatDraft): ChatDraft | undefined {
   if (!first || !second) return first ?? second
@@ -1595,7 +1585,7 @@ export class ChatView extends ItemView {
       const fresh = t('aiChat.newChat', 'New chat')
       const record = this.runOf(id)
       const conversation = record && this.manager?.getConversation(record.id)
-      if (id === this.home?.id) return { id, home: true, canRestart: this.homeHasConversation(id), title: t('bot.homeChat.title', 'Home chat'),
+      if (id === this.home?.id) return { id, home: true, title: t('bot.homeChat.title', 'Home chat'),
         state: record && conversation ? stateOf(record, conversation) : 'none' }
       if (!record || !conversation) return { id, title: threads.find((thread) => thread.id === id)?.name || fresh, state: 'none' }
       const isNew = !hasMessages(conversation) && !this.isOfSchedule(record)
@@ -1678,7 +1668,6 @@ export class ChatView extends ItemView {
       this.unreadableHome = id
       this.chatEl.empty()
       this.chatEl.createDiv({ text: t('bot.homeChat.missing', 'The previous chat could not be read.') })
-      this.renderBotTabs()
       return
     }
     this.missingChats.add(id)
@@ -1834,46 +1823,19 @@ export class ChatView extends ItemView {
     await this.closeBotChat(tab.id)
   }
 
-  private homeHasConversation(id: string): boolean {
-    if (!id || !this.onlyBot || this.home?.id !== id) return false
-    if (this.unreadableHome === id) return true
-    if (this.manager?.getChatThreads()?.list().some(thread => thread.id === id)) return true
-    const record = this.runOf(id)
-    const chats = new Set<ChatConversation>()
-    const live = record && this.manager?.getConversation(record.id)
-    if (live) chats.add(live)
-    for (const view of this.botViews()) {
-      if (view.unreadableHome === id) return true
-      if (view.openTabs?.active === id && !view.terminal && view.conversation) chats.add(view.conversation)
-      for (const tab of view.paneTabs) {
-        if (tab.kind !== 'chat') continue
-        if (tab.id !== id && (!record || tab.runId !== record.id) && this.chatIdOf(undefined, tab) !== id) continue
-        if (tab.local?.submitted.length || tab.resuming) return true
-        if (tab.conversation) chats.add(tab.conversation)
-      }
-    }
-    for (const chat of chats) {
-      if (hasMessages(chat) || chat.undelivered || chat.phase.kind === 'working' ||
-          chat.items.some(({ kind }) => kind === 'reply' || kind === 'tool') ||
-          chat.waitingForSave(true).length > 0) return true
-    }
-    return false
-  }
-
   /** Each pane owns its input. A run and its waiting messages can be drawn in several panes. */
-  private botCloseState(id: string, restart = false) {
+  private botCloseState(id: string) {
     const record = this.runOf(id)
     const chat = record && this.manager?.getConversation(record.id)
     const chats = new Set<ChatConversation>()
     if (chat) chats.add(chat)
-    const carried: (ChatDraft | undefined)[] = restart ? [this.drafts.get(id)] : []
-    const drafts: (ChatDraft | undefined)[] = restart ? [] : [this.drafts.get(id)]
+    const carryDraft = !record && this.unreadableHome === id ? this.drafts.get(id) : undefined
+    const drafts = [carryDraft ? undefined : this.drafts.get(id)]
     let working = !!record && !!chat && stateOf(record, chat) !== 'interrupted' && chatActivity(chat) !== 'idle'
     for (const view of this.botViews()) {
       const visible = view.openTabs?.active === id && !view.terminal
       if (visible) {
-        if (restart) carried.push(view.screen?.composer.draft)
-        else drafts.push(view.screen?.composer.draft)
+        drafts.push(view.screen?.composer.draft)
         if (view.conversation) chats.add(view.conversation)
       }
       for (const tab of view.paneTabs) {
@@ -1885,13 +1847,12 @@ export class ChatView extends ItemView {
         drafts.push(startingDraft(tab), ...tab.local?.submitted ?? [])
       }
     }
-    const carryDraft = restart ? combineBotDrafts(carried) : undefined
     const inputs = drafts.filter((draft): draft is ChatDraft => isWritten(draft))
     const rows = new Map([...chats].flatMap(c => c.waitingForSave(true).map(row => [row.id, row] as const)))
     const unknown = [...rows.values()].filter(row => row.isUnknown)
     const pictures = unknown.filter(row => row.hadImages || attachedTo(row, 'image'))
     const total = inputs.length + rows.size
-    const revision = JSON.stringify([record?.id, working, inputs, [...rows.values()]])
+    const revision = JSON.stringify([record?.id, working, carryDraft, inputs, [...rows.values()]])
     return { record, total, working, revision, unknown, pictures, carryDraft }
   }
 
@@ -1906,7 +1867,7 @@ export class ChatView extends ItemView {
     if (this.botViews().some(view => view.closing.has(id))) return
     this.closing.add(id)
     try {
-      let state = this.botCloseState(id, restart)
+      let state = this.botCloseState(id)
       while (state.working || state.total) {
         const { total, working, pictures, unknown } = state
         const message = [
@@ -1926,11 +1887,8 @@ export class ChatView extends ItemView {
           destructive: true,
         })) return
         if (!valid()) return
-        const latest = this.botCloseState(id, restart)
-        if (latest.revision === state.revision) {
-          state = latest
-          break
-        }
+        const latest = this.botCloseState(id)
+        if (latest.revision === state.revision) break
         state = latest
       }
       const next = restart ? this.newHomeId() : undefined
@@ -1938,51 +1896,29 @@ export class ChatView extends ItemView {
         new Notice(t('aiChat.unsent.tabsNotSaved'))
         return
       }
-      const views = this.botViews()
-      const wasUnreadable = views.some(view => view.unreadableHome === id)
       if (next && state.carryDraft) this.drafts.set(next, state.carryDraft)
       const { record, pictures } = state
       const chat = record && this.manager?.getConversation(record.id)
       if (chat && pictures.length) {
         for (const row of chat.queue) if (row.deliveryWarning && (row.hadImages || attachedTo(row, 'image'))) chat.unqueue(row.id)
       }
+      const views = this.botViews()
       // Closing the tab here also removes it in other panes. Their drafts still belong to this thread.
-      const elsewhere = next ? undefined : joinDrafts(views.filter(view => view !== this && view.openTabs?.active === id && !view.terminal)
+      const elsewhere = joinDrafts(views.filter(view => view !== this && view.openTabs?.active === id && !view.terminal)
         .map(view => view.screen?.composer.draft))
-      const ordered = next ? [this, ...views.filter(view => view !== this)] : views
-      for (const view of ordered) {
+      for (const view of views) {
         const wasShown = view.openTabs?.active === id && !view.terminal
-        if (wasShown) {
-          if (next) view.screen?.composer.replaceDraft({ text: '', attachments: [] })
-          view.leaveChat()
-        }
-        if (next) {
-          for (const each of view.paneTabs) {
-            if (each.kind === 'chat' && (each.id === id || (record && each.runId === record.id) || this.chatIdOf(undefined, each) === id)) {
-              each.draft = undefined
-            }
-          }
-        }
+        if (wasShown) view.leaveChat()
         view.paneTabs = view.paneTabs.filter(each => each.kind !== 'chat' || each.id !== id || !each.local)
         if (next) view.openTabs?.replace(id, next)
         else view.openTabs?.close(id)
-        if (wasShown) {
-          if (next && view !== this) view.isFollowing = true
-          view.openTab(view.openTabs.active)
-          if (next && view !== this) view.isFollowing = false
-        }
+        if (wasShown) view.openTab(view.openTabs.active)
       }
       if (elsewhere && !id.startsWith('new:')) this.drafts.set(id, elsewhere)
       else this.drafts.delete(id)
       if (record) await this.endRun(record.id)
       if (pictures.length) for (const view of openViews) if (view.manager === this.manager) view.list?.render()
       for (const view of views) view.renderBotTabs()
-      if (next) {
-        if (this.openTabs?.active === next && !this.terminal) this.screen?.composer.focus()
-        if (!wasUnreadable && this.botThreads().some(thread => thread.id === id)) {
-          new Notice(t('bot.homeChat.restarted', 'Started a new chat. The previous chat is in history.'))
-        }
-      }
     } finally {
       this.closing.delete(id)
     }
@@ -1995,12 +1931,7 @@ export class ChatView extends ItemView {
 
   private renderBotTabs(): void {
     this.tabs?.render()
-    if (this.onlyBot) {
-      for (const view of this.botViews()) {
-        if (view !== this) view.tabs?.render()
-        view.renderBotRows()
-      }
-    }
+    if (this.onlyBot) for (const view of this.botViews()) view.renderBotRows()
   }
 
   private renderBotRows(): void {
@@ -3009,7 +2940,9 @@ export class ChatView extends ItemView {
     }
     const found = manager?.getSessionHistory()
     const isThere = manager && found && (await found.history.canResume(item))
-    const past = isThere ? await manager.readPastChat(item) : null
+    const read = isThere ? await manager.readPastChat(item) : null
+    // Looked at again, no AI is started for it: what one said before the file changed stays on screen.
+    const past = read?.before && !replay && !tab?.conversation?.items.length ? { ...read, items: read.before, isPartial: true as const } : read
     const isShown = isLast()
     if (!manager || !found || excluded()) return false
     if (!isThere) {
@@ -3044,19 +2977,35 @@ export class ChatView extends ItemView {
         local = localChat(item.host, undefined, item.id, context)
         local.showItems(history)
       }
+      if (!local.items.length) unread.set(local, { isPart: false })
       this.show({ kind: 'past', chat }, local)
-      if (this.screen && !local.items.length) {
-        const start = this.screen.messages.startEl
-        start.empty()
-        if (this.thread) start.setText(t('aiChat.unsent.readFailed'))
-        else textButton(start, t('aiChat.back', 'Back to the list'), () => this.onlyBot ? void this.choosePast() : this.showList())
-      }
       return true
     }
     const conversation = manager.viewConversation(chat, past)
     this.viewed = conversation
+    if (past?.isPartial) unread.set(conversation, { isPart: true })
     this.show({ kind: 'past', chat }, conversation)
     return true
+  }
+
+  /** From its file, and else from its AI: the same connection as anywhere, with nothing sent. */
+  private async readAgain(conversation: ChatConversation): Promise<void> {
+    const { manager, shown } = this
+    const known = unread.get(conversation) ?? { isPart: false }
+    if (!manager || known.isReading) return
+    unread.set(conversation, { ...known, isReading: true })
+    this.draw()
+    const item = shown?.kind === 'past' ? shown.chat.item : undefined
+    const past = item ? await manager.readPastChat(item).catch(() => null) : null
+    unread.set(conversation, known)
+    if (this.conversation !== conversation || this.manager !== manager) return
+    const connection = this.connection(conversation)
+    if (past?.items && !past.isPartial) {
+      unread.delete(conversation)
+      conversation.showItems(past.items)
+    } else if ('connect' in connection) connection.connect()
+    else new Notice(t('aiChat.unsent.readFailed'))
+    this.draw()
   }
 
   private liveRun(host: AiTaskHost, sessionId: string, cwd?: string): AiRunRecord | undefined {
@@ -4549,7 +4498,11 @@ export class ChatView extends ItemView {
     const cutOff = record !== undefined && wasCutOff(record) && phase.kind === 'ended'
     const waiting = !!this.chatTab?.resuming?.cancelSettings
     const asking = !!this.thread?.questionCount
-    const state = JSON.stringify([phase, cutOff, this.chatTab?.resuming !== undefined, waiting, asking, screen.messages.activeWork])
+    // One whose AI did not get to say it either has nothing on screen to go on from.
+    const isUnsaid = phase.kind === 'interrupted' && conversation.sessionId !== undefined && !conversation.isBlank && !hasMessages(conversation)
+    const missing = phase.kind === 'ended' || isUnsaid ? (unread.get(conversation) ?? (isUnsaid ? { isPart: false } : undefined)) : undefined
+    const isReading = !!missing && (!!missing.isReading || this.connection(conversation).kind === 'connecting')
+    const state = JSON.stringify([phase, cutOff, this.chatTab?.resuming !== undefined, waiting, asking, screen.messages.activeWork, missing, isReading])
     if (state === screen.drawnEnd) return
     screen.drawnEnd = state
     const { endEl } = screen.messages
@@ -4576,6 +4529,7 @@ export class ChatView extends ItemView {
       if (!asking && !screen.messages.activeWork) workingRow(endEl, conversation)
     } else if (phase.kind === 'setup') setupCard(endEl, conversation, phase, cards)
     else if (phase.kind === 'signIn') signInCard(endEl, conversation, phase, cards)
+    else if (missing) unreadCard(endEl, conversation, missing.isPart, isReading ? undefined : () => void this.readAgain(conversation), cards, phase.kind === 'interrupted' ? phase.message : '')
     else if (phase.kind === 'interrupted') interruptedCard(endEl, phase.message, () => conversation.goOn(ask), cards)
     else if (cutOff) interruptedCard(endEl, '', () => void this.send({ text: conversation.sessionId === undefined ? '' : ask, attachments: [] }), cards)
   }
