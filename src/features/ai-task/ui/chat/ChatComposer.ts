@@ -7,6 +7,7 @@ import type { ChatDraft } from '@/features/ai-task/chat/ChatConversation'
 import type { ChatAttachment } from '@/features/ai-task/chat/ChatTranscript'
 import { ChatModePicker, modeState } from './ChatModePicker'
 import { onStartedMode } from './chatModeText'
+import { getAcpAgent } from '@/features/ai-task/acp/acpAgents'
 import { chatAgentName } from '@/features/ai-task/chat/chatWording'
 import { ChatMentionMenu } from './ChatMentionMenu'
 import { ChatSlashMenu } from './ChatSlashMenu'
@@ -463,8 +464,8 @@ export class ChatComposer {
     const { conversation } = this.options
     const mode = modeState(conversation, this.options.connection ?? { kind: 'connected' }, this.options.app)
     // What is written from here on is meant for the permission now on screen.
-    this.showsStartingMode = 'next' in mode
-    if ('next' in mode) conversation.promisedMode = mode.next
+    this.showsStartingMode = mode.next !== undefined && !conversation.sessionId
+    if (this.showsStartingMode && getAcpAgent(conversation.host).modes) conversation.promisedMode = mode.next
     this.signInHint.hidden = mode.kind !== 'signIn'
     this.modePicker.update(conversation, mode)
   }

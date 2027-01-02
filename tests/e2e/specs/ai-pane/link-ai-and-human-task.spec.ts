@@ -71,7 +71,7 @@ test.describe("human task and linked AI routine", () => {
       .toEqual([aiPath, humanPath].sort())
 
     // × on the chat in the list asks first, then ends the chat and the timers.
-    await page.locator(".ai-chat__back").click()
+    await page.locator(".ai-chat__toggle-list").click()
     await page.locator(".ai-chat__row", { hasText: "AI review" }).getByRole("button", { name: "Stop and close" }).click()
     await page.locator(".modal-container .taskchute-confirm-modal").getByRole("button", { name: "Stop and close" }).click()
 

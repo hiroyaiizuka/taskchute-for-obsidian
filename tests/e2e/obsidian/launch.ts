@@ -310,14 +310,17 @@ async function launchOnce(options: LaunchOptions, opened?: Directories): Promise
   // The tests with the real Claude Code need the programs of this machine.
   const usesRealAgent = process.env.TASKCHUTE_E2E_REAL_CLAUDE === "1"
 
+  // Probe only, not to be merged: what Obsidian says as its window crashes.
+  const stderr = process.env.TASKCHUTE_E2E_STDERR === "1" ? fs.openSync(path.join(path.dirname(options.workDir), "obsidian-stderr.txt"), "a") : "ignore"
   const child = spawn(
     options.obsidianExecutable,
     ["--no-sandbox", `--user-data-dir=${configDir}`, `--remote-debugging-port=${port}`, ...platformArgs()],
     {
       detached: true,
-      stdio: "ignore",
+      stdio: ["ignore", "ignore", stderr],
       env: {
         ...process.env,
+        ...(stderr === "ignore" ? {} : { ELECTRON_ENABLE_STACK_DUMPING: "true", ELECTRON_ENABLE_LOGGING: "1" }),
         ...localeEnv(process.env),
         LD_LIBRARY_PATH: options.ldLibraryPath,
         ...homeEnv(options.home),
