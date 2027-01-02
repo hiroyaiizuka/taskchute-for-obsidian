@@ -329,7 +329,7 @@ const checkedTasks = new WeakMap<ChatConversation, CheckedTask>()
 const learning = new WeakMap<ChatConversation, Promise<void>>()
 
 /** What was written under the permission of `shown` is not handed to `chat` in another. */
-function holdForMode(chat: ChatConversation, { nextMode: shown }: ChatConversation): void {
+function holdForMode(chat: ChatConversation, { nextMode: shown }: Pick<ChatConversation, 'nextMode'>): void {
   if (shown?.value && shown.value !== chat.modeNow?.value) chat.promisedMode ??= shown
 }
 
@@ -5129,12 +5129,14 @@ export class ChatView extends ItemView {
       this.screen?.composer.restore(draft)
       return
     }
+    const isTask = !!this.taskOf(conversation)
+    const namedMode = this.screen?.composer.taskModeShownFor(conversation)
     // Another pane may have gone on with it meanwhile.
     const live = sessionId === undefined ? undefined : this.liveRun(conversation.host, sessionId)
     if (live) {
       const chat = manager.getConversation(live.id)
       if (conversation.pendingSettings) chat?.takeResumePick(conversation)
-      if (chat && !this.taskOf(conversation)) holdForMode(chat, conversation)
+      if (chat) holdForMode(chat, isTask ? { nextMode: namedMode } : conversation)
       this.openRun(live.id)
       return this.shown === shown ? this.screen?.composer.restore(draft) : this.send(draft, source)
     }
@@ -5147,8 +5149,7 @@ export class ChatView extends ItemView {
     const thread = sessionId && manager.getChatThreads()?.find(tab.host, sessionId)
     if (thread && thread.task && !chat.taskPath && [...openViews].some(view => view.manager === manager &&
         view.thread?.id === thread.id && view.thread.project === thread.project)) chat.taskPath = thread.task
-    const isTask = !!this.taskOf(conversation)
-    const shownMode = this.taskState(conversation).taskMode
+    const shownMode = namedMode ?? this.taskState(conversation).taskMode
     const { runId } = tab
     const resuming = { draft, manager }
     tab.resuming = resuming
