@@ -1,5 +1,5 @@
-name: Before and after shots of the chats
-# Draws made-up chats in the commit named below and in the one before it. Lives on verify/320-full only.
+name: Count illegal access right after the settings window closes
+# (a) many closings are counted and pass, (b) any other error still fails. Lives on verify/320-full only.
 on:
   push:
     branches: [verify/320-full]
@@ -10,19 +10,17 @@ concurrency:
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: c25ac85b304fb232e4141a28357f594b892886f4
+  PRODUCT_SHA: 56f9482ffb15f204659097ff166a9b82a1d7c3cc
 jobs:
-  full:
-    name: shots-${{ matrix.side }}
+  count:
+    name: repeat-${{ matrix.part }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        side: [before, after]
+        part: [1, 2]
     env:
-      SIDE: ${{ matrix.side }}
-      BEFORE_SHA: f17187911b6a397d191c7003fcdab6853498ab6e
       TZ: Asia/Tokyo
     steps:
       - uses: actions/checkout@v7
@@ -37,7 +35,7 @@ jobs:
         run: |
           sudo apt-get -o Acquire::Retries=3 update -qq
           sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libnspr4 libasound2t64
-      - name: Run this part of the suite
+      - name: Close the settings many times, then fail on purpose
         shell: bash
         run: |
           set -euo pipefail
@@ -49,206 +47,172 @@ jobs:
           unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
           node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
           npm ci --no-fund --no-audit --ignore-scripts
-          [[ "$SIDE" == after ]] || git checkout "$BEFORE_SHA" -- src styles.css tests package.json package-lock.json
           npm run build
           export TASKCHUTE_E2E_SKIP_BUILD=1
-          sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
-          cat > tests/e2e/specs/bots/shots851.spec.ts <<'SPEC'
-          // LEV-850・読めない過去の会話の撮影。コミットしない。流す時だけ tests/e2e/specs/bots/shots851.spec.ts へ写し、
-          //   npm run test:e2e -- specs/bots/shots851.spec.ts
-          // を打つ。画像は e2e-results/output/ の下。Bot の会話・プロジェクトのスレッド・右の会話の3か所で、
-          // 「読めない時」と「もう一度読み込んだ後」を、明暗と幅400pxで撮る。
-          // 模擬の AI は readable を付けないと uuid の無い記録を書くので、この画面では読めない会話になる。
-          import type { Locator, Page, TestInfo } from "@playwright/test"
+          spec=tests/e2e/specs/settings/count306.spec.ts
+          cat > "$spec" <<'SPEC'
+          import type { Page } from "@playwright/test"
           import { expect, test } from "../../fixtures"
-          import { PLUGIN_ID, enableAiTasks, openTaskChute } from "../../helpers/aiTask"
-          import { PROJECT, botView, makeBot } from "../../helpers/bots"
-          import { reply, writeFakeAgent, type FakeAgent } from "../../helpers/fakeAgent"
+          import { SETTINGS_WINDOW } from "../../obsidian/illegalAccess"
 
-          test.use({ isolatedHome: true, language: "ja" })
+          // Measurement only, never committed. Each test is run on its own with -g by count306-e2e.template.yml.
 
-          const BEFORE = process.env.TC_BEFORE === "1"
-          const QUESTION = "公開前に、まず何を確認すればいい？"
-          const ANSWER = "よくある質問に、受講開始日と動画の視聴期限を載せましょう。"
-          const WHY = "この会話の記録を読み取れませんでした"
-          const AGAIN = "もう一度読み込む"
-          const BOT_TABS = "taskchute-plus.bot-chat-tabs.v1"
-          const RIGHT_TABS = "taskchute-plus.right-chat-tabs.v1"
+          const CLOSINGS = Number(process.env.CLOSINGS ?? "20")
 
-          type Plugin = {
-            aiTaskManager: {
-              startAgentSession(options: Record<string, string>): Promise<{ id: string }>
-              stopRun(id: string): void
-              getConversation(id: string): { sessionId?: string } | undefined
-            }
-            bots: { store: { bots: { id: string; room?: string }[] }; runner: { stopHere(): Promise<void> } }
-          }
-          type Storage = { loadLocalStorage(key: string): unknown; saveLocalStorage(key: string, value: unknown): void }
-          type Plugins = { disablePlugin(id: string): Promise<void>; enablePlugin(id: string): Promise<void> }
-
-          async function theme(page: Page, name: "dark" | "light"): Promise<void> {
-            await page.evaluate((wanted) => {
-              ;(window.app as unknown as { changeTheme: (theme: string) => void }).changeTheme(wanted === "dark" ? "obsidian" : "moonstone")
-            }, name)
-            await expect(page.locator("body")).toHaveClass(new RegExp(`theme-${name}`))
-          }
-
-          /** 明暗と、幅 1440px・400px の4枚。 */
-          async function shoot(page: Page, testInfo: TestInfo, name: string, target: Locator, widths = [1440, 400]): Promise<void> {
-            // 左の欄を閉じておかないと、400px では会話の幅が残らない。
-            await page.evaluate(() => (window.app.workspace as unknown as { leftSplit: { collapse(): void } }).leftSplit.collapse())
-            for (const width of widths) {
-              await page.setViewportSize({ width, height: 900 })
-              await target.scrollIntoViewIfNeeded()
-              await expect(target).toBeVisible()
-              for (const color of ["dark", "light"] as const) {
-                await theme(page, color)
-                await page.screenshot({ path: testInfo.outputPath(`${name}-${width}-${color}.png`), animations: "disabled" })
-              }
-            }
-            await page.setViewportSize({ width: 1440, height: 900 })
-          }
-
-          async function setUp(page: Page, home: string): Promise<FakeAgent> {
-            const agent = writeFakeAgent(home, { turns: [[reply(ANSWER)]] })
-            await enableAiTasks(page, agent.cli)
-            await makeBot(page)
-            await page.evaluate(async (id) => {
-              await (window.app.plugins.plugins[id] as unknown as Plugin).bots.runner.stopHere()
-            }, PLUGIN_ID)
-            return agent
-          }
-
-          /** 1往復の会話を終わらせ、その番号を返す。 */
-          async function talk(page: Page, agent: FakeAgent, origin: "bot" | "project" | "none"): Promise<string> {
-            const before = agent.messages().length
-            const id = await page.evaluate(async ({ plugin, project, prompt, origin: about }) => {
-              const { aiTaskManager, bots } = window.app.plugins.plugins[plugin] as unknown as Plugin
-              const cwd = (window.app.vault.adapter as unknown as { getBasePath(): string }).getBasePath()
-              const [bot] = bots.store.bots
-              const more: Record<string, string> = about === "project" ? { project } : about === "bot" ? { bot: bot.room ?? bot.id } : {}
-              const run = await aiTaskManager.startAgentSession({ host: "claude", name: "公開前の確認", cwd, prompt, ...more })
-              return run.id
-            }, { plugin: PLUGIN_ID, project: PROJECT, prompt: QUESTION, origin })
-            await expect.poll(() => agent.messages().length).toBe(before + 1)
-            // 返事が記録に入るまで待ってから止める。
-            await page.waitForTimeout(1_500)
-            await page.evaluate(({ plugin, run }) => {
-              ;(window.app.plugins.plugins[plugin] as unknown as Plugin).aiTaskManager.stopRun(run)
-            }, { plugin: PLUGIN_ID, run: id })
-            return id
-          }
-
-          /** プラグインを入れ直す。前に AI が話した中身は覚えていない状態になる。 */
-          async function restart(page: Page, agent: FakeAgent, tabs: { bot?: string; right?: string }): Promise<void> {
-            await page.evaluate(async ({ id, open, botKey, rightKey }) => {
-              const storage = window.app as unknown as Storage
-              const plugins = window.app.plugins as unknown as Plugins
-              const [bot] = (window.app.plugins.plugins[id] as unknown as Plugin).bots.store.bots
-              await plugins.disablePlugin(id)
-              if (open.bot) storage.saveLocalStorage(botKey, { [bot.id]: { ids: [open.bot], active: open.bot } })
-              if (open.right) storage.saveLocalStorage(rightKey, { ids: [open.right], active: open.right })
-              await plugins.enablePlugin(id)
-            }, { id: PLUGIN_ID, open: tabs, botKey: BOT_TABS, rightKey: RIGHT_TABS })
-            // 入れ直すと、試験で有効にした AI の機能は無効に戻る。
-            await enableAiTasks(page, agent.cli)
-          }
-
-          /** 読めない時のカードと、「もう一度読み込む」を押した後を撮る。文は1通も渡らない。 */
-          async function shootBoth(page: Page, testInfo: TestInfo, name: string, chat: Locator, agent: FakeAgent, hasList: boolean, widths = [1440, 400]): Promise<void> {
-            const sent = agent.messages().length
-            const starts = agent.starts().length
-            const card = chat.locator(".ai-chat__card.is-unread")
-            if (BEFORE) {
-              // 前の版では、理由を確かめずに同じ場面だけを撮る。
-              await expect(chat.first()).toBeVisible()
-              await page.waitForTimeout(3_000)
-              await shoot(page, testInfo, `${name}-unread`, chat.first(), widths)
-              return
-            }
-            await expect(card).toContainText(WHY)
-            await expect(card.getByRole("button", { name: "会話の一覧に戻る" })).toHaveCount(hasList ? 1 : 0)
-            await page.waitForTimeout(1_000)
-            expect(agent.starts()).toHaveLength(starts)
-            await shoot(page, testInfo, `${name}-unread`, card, widths)
-
-            await card.getByRole("button", { name: AGAIN }).click()
-            await expect(card).toHaveCount(0)
-            await expect(chat.locator(".ai-chat__reply").last()).toContainText(ANSWER)
-            expect(agent.messages()).toHaveLength(sent)
-            expect(agent.starts()).toHaveLength(starts + 1)
-            await shoot(page, testInfo, `${name}-read-again`, chat.locator(".ai-chat__reply").last(), widths)
-          }
-
-          test("Bot の会話", async ({ obsidian: { page }, home }, testInfo) => {
-            test.setTimeout(180_000)
-            const agent = await setUp(page, home!)
-            const id = await talk(page, agent, "bot")
-            await restart(page, agent, { bot: id })
-            await openTaskChute(page)
-            await page.locator('.taskchute-view-root [data-screen="bots"]').click()
-            await shootBoth(page, testInfo, "01-bot", botView(page).locator(".ai-chat"), agent, false)
-
-            if (BEFORE) return
-            // 左の一覧を閉じても、開き直すボタンが残る。
-            await page.locator(".bot-view__close-list").click()
-            await expect(page.locator(".bot-view__open-list")).toBeVisible()
-            await shoot(page, testInfo, "01-bot-list-closed", page.locator(".bot-view__open-list"))
-          })
-
-          test("プロジェクトのスレッド", async ({ obsidian: { page }, home }, testInfo) => {
-            test.setTimeout(180_000)
-            const agent = await setUp(page, home!)
-            await talk(page, agent, "project")
-            await restart(page, agent, {})
-            await openTaskChute(page)
-            await page.locator('.taskchute-view-root [data-screen="bots"]').click()
-            const view = botView(page)
-            await view.locator(`.bot-view__row[data-project="${PROJECT}"] .bot-view__open`).click()
-            const resting = view.locator(".tc-threads__list .tc-threads__resting")
-            await expect(resting.locator(".tc-threads__open")).toHaveCount(1)
-            if (!(await resting.evaluate((el) => el.hasAttribute("open")))) await resting.locator("summary").click()
-            await resting.locator(".tc-threads__open").click()
-            await shootBoth(page, testInfo, "02-thread", view.locator(".tc-threads__detail"), agent, false, [1440, 1100])
-          })
-
-          /** 右の欄が覚える会話の名前（AI:会話の番号）。 */
-          const rightKey = (page: Page, run: string) =>
-            page.evaluate(({ plugin, id }) => {
-              const session = (window.app.plugins.plugins[plugin] as unknown as Plugin).aiTaskManager.getConversation(id)?.sessionId
-              if (!session) throw new Error("no session")
-              return `claude:${session}`
-            }, { plugin: PLUGIN_ID, id: run })
-
-          test("右の会話", async ({ obsidian: { page }, home }, testInfo) => {
-            test.setTimeout(180_000)
-            const agent = await setUp(page, home!)
-            const id = await talk(page, agent, "none")
-            await restart(page, agent, { right: await rightKey(page, id) })
-            await page.evaluate(async () => {
-              const { workspace } = window.app as unknown as {
-                workspace: { getRightLeaf(split: boolean): { setViewState(state: object): Promise<void> }; revealLeaf(leaf: object): Promise<void> }
-              }
-              const leaf = workspace.getRightLeaf(false)
-              await leaf.setViewState({ type: "taskchute-ai-chat", active: true })
-              await workspace.revealLeaf(leaf)
+          /** Opens Obsidian's own Appearance settings in their window, clicks a plain button there and closes the window at once. */
+          async function openAndCloseSettings(page: Page): Promise<void> {
+            const popout = page.context().waitForEvent("page", { timeout: 5_000 })
+            await page.evaluate(() => {
+              window.app.setting.open()
+              window.app.setting.openTabById("appearance")
             })
-            await shootBoth(page, testInfo, "03-right", page.locator(".mod-right-split .ai-chat"), agent, true)
+            const settings = await popout
+            await settings.waitForLoadState()
+            const row = settings.locator(".vertical-tab-content .setting-item:visible").first()
+            await expect(row).toBeVisible()
+            // What the launcher looks for to tell this window from others.
+            expect(await settings.locator(SETTINGS_WINDOW).count()).toBeGreaterThan(0)
+
+            await row.evaluate((element) => {
+              const button = element.ownerDocument.createElement("button")
+              button.id = "e2e-probe"
+              button.textContent = "probe"
+              button.addEventListener("click", () => (button.dataset.clicked = "1"))
+              element.prepend(button)
+            })
+            // The closings measured before had a listener of the main window on the button too.
+            await page.evaluate(() => {
+              const { activeDocument } = window as unknown as { activeDocument: Document }
+              activeDocument.getElementById("e2e-probe")?.addEventListener("click", () => undefined)
+            })
+            const probe = settings.locator("#e2e-probe")
+            await probe.click()
+            await expect(probe).toHaveAttribute("data-clicked", "1")
+
+            await settings
+              .locator(
+                [
+                  ".titlebar-button.mod-close:visible",
+                  ".titlebar .mod-close:visible",
+                  '.titlebar [aria-label="Close window" i]:visible',
+                  '.titlebar [aria-label="Close" i]:visible',
+                ].join(","),
+              )
+              .click()
+            await expect.poll(() => settings.isClosed()).toBe(true)
+          }
+
+          test.describe("count306", () => {
+            test("counted", async ({ obsidian }) => {
+              test.setTimeout(180_000)
+              const { page } = obsidian
+              // Counted here too, without the launcher, to compare with the summary.
+              let seen = 0
+              page.on("pageerror", (error) => {
+                if (error.message === "illegal access") seen++
+              })
+              for (let i = 0; i < CLOSINGS; i++) {
+                await openAndCloseSettings(page)
+                await page.waitForTimeout(500)
+              }
+              console.log(`SEEN306 ${seen} in ${CLOSINGS} closings`)
+            })
+
+            test("a window with a note is not taken for the settings", async ({ obsidian }) => {
+              const { page } = obsidian
+              const popout = page.context().waitForEvent("page", { timeout: 5_000 })
+              await page.evaluate(async () => {
+                const { workspace } = window.app as unknown as {
+                  workspace: { openPopoutLeaf(): { setViewState(state: { type: string }): Promise<void> } }
+                }
+                await workspace.openPopoutLeaf().setViewState({ type: "empty" })
+              })
+              const note = await popout
+              await expect(note.locator(".workspace-leaf").first()).toBeAttached()
+              expect(await note.locator(SETTINGS_WINDOW).count()).toBe(0)
+              // Left open: what Obsidian throws as this window closes is not what is checked here.
+            })
+
+            // The next three are right to fail. REACHED306 tells that it was the error, not a step before it.
+            test("fails on a throw", async ({ obsidian }) => {
+              const { page, errors } = obsidian
+              await openAndCloseSettings(page)
+              await page.evaluate(() => void setTimeout(() => { throw new Error("boom306") }))
+              await expect.poll(() => errors).toContain("[pageerror] boom306")
+              console.log("REACHED306")
+            })
+
+            test("fails on a console error", async ({ obsidian }) => {
+              const { page, errors } = obsidian
+              await openAndCloseSettings(page)
+              await page.evaluate(() => console.error("illegal access"))
+              await expect.poll(() => errors).toContain("[error] illegal access")
+              console.log("REACHED306")
+            })
+
+            test("fails on a stack", async ({ obsidian }) => {
+              const { page, errors } = obsidian
+              await openAndCloseSettings(page)
+              await page.evaluate(() => void setTimeout(() => { throw new Error("illegal access") }))
+              await expect.poll(() => errors).toContain("[pageerror] illegal access")
+              console.log("REACHED306")
+            })
           })
           SPEC
-          true
+          # As in the earlier runs on these machines: no keyring here.
+          sed -i 's/\["--no-sandbox", /["--use-mock-keychain", "--no-sandbox", /' tests/e2e/obsidian/launch.ts
+          grep -cF '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
           mkdir -p proof
-          [[ "$SIDE" == after ]] || export TC_BEFORE=1
-          code=0
-          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- tests/e2e/specs/bots/shots851.spec.ts --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
-          find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
-            d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
-          done || true
-          exit "$code"
+          npm run test:e2e -- --list "$spec" | tee proof/list.txt
+          grep -Eq '^Total: 5 tests in ' proof/list.txt
+          heading='illegal access（設定の窓を閉じた直後、Linux）'
+
+          # run <name of the output> <test> [options]: prints everything, leaves the exit code in $code.
+          run() {
+            local out="proof/$1.txt" title="$2"
+            shift 2
+            code=0
+            xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:e2e -- "$spec" -g "$title" --reporter=list "$@" > "$out" 2>&1 || code=$?
+            cat "$out"
+          }
+          stop() { echo "::error::$1"; exit 1; }
+
+          echo "== (a) counted, and the run passes"
+          run counted 'count306 counted$' --repeat-each=10
+          [ "$code" = 0 ] || stop "(a) failed"
+          grep -Eq '^ +10 passed' proof/counted.txt || stop "(a) did not run 10 times"
+          seen=$(grep -oE 'SEEN306 [0-9]+' proof/counted.txt | awk '{ n += $2 } END { print n + 0 }')
+          counted=$(grep -oE "^${heading}：[0-9]+件" proof/counted.txt | grep -oE '[0-9]+件$' | tr -d '件')
+          last=$(grep -v '^$' proof/counted.txt | tail -n 1)
+          echo "seen=$seen counted=$counted last=$last"
+          [ "$seen" = "$counted" ] || stop "the summary says $counted, the page reported $seen"
+          [ "$counted" -gt 0 ] || stop "not one illegal access in 200 closings: nothing was shown, run it again"
+          [[ "$last" == "- settings/count306.spec.ts › count306 › counted："*"件" ]] || stop "the summary is not the last thing printed"
+          grep -qF "${heading}：${counted}件" "$GITHUB_STEP_SUMMARY" || stop "the job summary has no count"
+
+          echo "== a window with a note is not taken for the settings"
+          run note 'not taken for the settings$'
+          [ "$code" = 0 ] || stop "the note window check failed"
+          grep -qF "${heading}：" proof/note.txt || stop "no count was printed"
+
+          echo "== (b) right to fail"
+          # must_fail <name of the output> <test> <error that has to be the reason>
+          must_fail() {
+            run "$1" "$2"
+            [ "$code" != 0 ] || stop "$1 passed, but has to fail"
+            grep -qF REACHED306 "proof/$1.txt" || stop "$1 failed before the error was made"
+            grep -qF 'console errors / uncaught exceptions in Obsidian' "proof/$1.txt" || stop "$1 failed for another reason"
+            grep -qF "\"$3\"" "proof/$1.txt" || stop "$1 does not name $3"
+            grep -Eq '^ +1 failed' "proof/$1.txt" || stop "$1 did not end as one failed test"
+          }
+          must_fail throw 'fails on a throw$' '[pageerror] boom306'
+          must_fail console 'fails on a console error$' '[error] illegal access'
+          must_fail stack 'fails on a stack$' '[pageerror] illegal access'
+          echo "== all as expected: $counted counted"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: shots-${{ matrix.side }}
+          name: repeat-${{ matrix.part }}
           path: proof/
           retention-days: 14
           if-no-files-found: error

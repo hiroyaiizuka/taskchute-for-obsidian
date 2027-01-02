@@ -2,24 +2,23 @@
  * AI Task - the conversation of a Claude Code session, from its lines
  *
  * The same updates, in the same order, as claude-agent-acp 0.119.0 sends when
- * it replays the session, and a gap for each form that is not known.
+ * it replays the session.
  */
 
 import type { PlanEntry, PlanEntryStatus, SessionUpdate } from '@agentclientprotocol/sdk'
-import { activeClaudeRows, claudeBlocks, GAP_ROW, type ClaudeRow } from './claudeRows'
+import { activeClaudeRows, claudeBlocks, isSpeech, type ClaudeRow } from './claudeRows'
 import { claudeCall, claudeResult, resultParts, type ClaudeCall } from './claudeTools'
-import { GAP, NEXT_MESSAGE, orGap, recordAt, recordsAt, stringAt, textChunk, unknownForm } from './conversationRecords'
+import { recordAt, recordsAt, stringAt, textChunk, unknownForm } from './conversationRecords'
 import { isRecord, type JsonRecord } from './jsonLines'
 
 export function claudeUpdates(lines: readonly JsonRecord[], cwd: string): SessionUpdate[] {
   const calls = new Map<string, ClaudeCall>()
   const tasks: Tasks = new Map()
-  return activeClaudeRows(lines).flatMap((row) => {
-    if (row === GAP_ROW) return [GAP]
-    const updates = orGap(() => (isHidden(row) ? [] : claudeBlocks(row)).flatMap((block) =>
-      orGap(() => (row.type === 'user' ? userUpdates(block, calls, tasks) : replyUpdates(block, calls, cwd)))))
-    return row['isSent'] === true ? [NEXT_MESSAGE, ...updates, NEXT_MESSAGE] : updates
-  })
+  return activeClaudeRows(lines)
+    .filter((row) => isSpeech(row) && !isHidden(row))
+    .flatMap((row) =>
+      claudeBlocks(row).flatMap((block) =>
+        row.type === 'user' ? userUpdates(block, calls, tasks) : replyUpdates(block, calls, cwd)))
 }
 
 /** Lines the adapter does not replay. */
@@ -62,7 +61,6 @@ function replyUpdates(block: JsonRecord, calls: Map<string, ClaudeCall>, cwd: st
       return textChunk(isNarration(stringAt(block, 'signature') ?? '') ? 'agent_message_chunk' : 'agent_thought_chunk', text)
     }
     case 'redacted_thinking':
-    case 'fallback':
       return []
     case 'tool_use': {
       const toolCallId = stringAt(block, 'id') ?? unknownForm('tool_use')
@@ -71,10 +69,7 @@ function replyUpdates(block: JsonRecord, calls: Map<string, ClaudeCall>, cwd: st
       calls.set(toolCallId, call)
       if (call.name === 'TodoWrite') return [{ sessionUpdate: 'plan', entries: recordsAt(call.input, 'todos').map(todoEntry) }]
       if (isTaskTool(call.name)) return []
-      const shownAs = (facts: ReturnType<typeof claudeCall>): SessionUpdate[] => [
-        { sessionUpdate: 'tool_call', toolCallId, _meta: { claudeCode: { toolName: call.name } }, status: 'pending', rawInput: call.input, ...facts },
-      ]
-      return orGap(() => shownAs(claudeCall(call, cwd)), shownAs({ title: call.name || 'Tool', kind: 'other' }))
+      return [{ sessionUpdate: 'tool_call', toolCallId, _meta: { claudeCode: { toolName: call.name } }, status: 'pending', rawInput: call.input, ...claudeCall(call, cwd) }]
     }
     default:
       return unknownForm(String(block['type']))
@@ -86,10 +81,12 @@ function resultUpdates(block: JsonRecord, calls: Map<string, ClaudeCall>, tasks:
   const call = calls.get(toolCallId)
   if (!call || call.name === 'TodoWrite') return []
   if (isTaskTool(call.name)) return block['is_error'] === true ? [] : taskUpdates(call, block, tasks)
-  const changed = (facts: ReturnType<typeof claudeResult>): SessionUpdate[] => [
-    { sessionUpdate: 'tool_call_update', toolCallId, status: block['is_error'] === true ? 'failed' : 'completed', ...facts },
-  ]
-  return orGap(() => changed(claudeResult(call, block)), changed({}))
+  return [{
+    sessionUpdate: 'tool_call_update',
+    toolCallId,
+    status: block['is_error'] === true ? 'failed' : 'completed',
+    ...claudeResult(call, block),
+  }]
 }
 
 /** Tags Claude Code puts around what a slash command left behind, and around notes for the model. */

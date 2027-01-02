@@ -217,7 +217,7 @@ describe('messages to a past chat are each in one place, in their order, whateve
       async begin() {
         const load = pane.waits.hold('load')
         await pane.openPast('A')
-        pane.files.append(chats.A.path, jsonl({ type: 'user' }), 2)
+        pane.files.append(chats.A.path, jsonl({ type: 'brand-new' }), 2)
         return { well: () => load(), badly: () => load(new AcpExitError('out of memory', 1)) }
       },
     },

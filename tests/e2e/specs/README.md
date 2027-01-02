@@ -44,3 +44,24 @@ npm run test:e2e                         # every screen
 npm run test:e2e -- specs/today          # one screen
 npm run test:e2e -- specs/goals/edit-goal.spec.ts
 ```
+
+## Errors while a test runs
+
+A `console.error` line or an uncaught error in Obsidian's window fails the test, whatever
+its steps found. One error is counted instead: the "illegal access" Obsidian itself throws
+on Linux as its settings window closes, with no plugin installed as well. It is counted
+only when it
+
+- is an uncaught error, on Linux, whose whole message is `illegal access`, with an empty stack;
+- comes 0 to 100 ms after a settings window closed in the same start of Obsidian. Another
+  window, such as one with a note, does not count.
+
+Every run ends with how often that was and in which tests, whatever `--reporter` is, and
+adds it to `GITHUB_STEP_SUMMARY` where that is set:
+
+```
+illegal access（設定の窓を閉じた直後、Linux）：4件
+- projects/project-comments.spec.ts › project comments › …：4件
+```
+
+The conditions are in `tests/e2e/obsidian/illegalAccess.ts`.
