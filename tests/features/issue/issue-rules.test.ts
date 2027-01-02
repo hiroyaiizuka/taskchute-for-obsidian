@@ -5,6 +5,7 @@
  */
 import { asReadBack, fieldsProblem, readSections, writeSection } from '@/features/issue/IssueNoteSections'
 import { IssueRepository } from '@/features/issue/IssueRepository'
+import { planIssueMove } from '@/features/issue/IssueTreeMove'
 import { IssueVault } from './issueVault'
 
 jest.mock('obsidian', () => ({
@@ -64,7 +65,7 @@ describe('a note that names a parent and is not under it says why', () => {
     // The same with another note at its old name; and put under it once more, it is there again.
     await opened.make('A')
     expect(problemOf(opened)).toEqual({ reason: 'renamed', path: C })
-    await issues.move({ path: B, fromParentPath: null, parentPath: C, siblingPaths: [B] })
+    await issues.move(planIssueMove(issues.readTree(), B, C, 'inside')!)
     expect(parentOf(B)).toBe(C)
     expect(vault.fields(B)).toMatchObject({ parent_issue: '[[Issue - C]]', parent_issue_id: 'a' })
   })
@@ -111,7 +112,7 @@ describe('putting a note under an issue gives both their fields, and takes nothi
   ])('not under one whose mark is %s, with nothing written', async (reason, notes) => {
     const { vault, issues } = open({ ...notes, [B]: '', 'Tasks/t.md': '' })
     const before = vault.snapshot()
-    const plan = { path: B, fromParentPath: null, parentPath: A, siblingPaths: [B] }
+    const plan = planIssueMove(issues.readTree(), B, A, 'inside')!
     for (const press of [
       () => issues.create({ type: 'hypothesis', title: 'h', parent: vault.file(A), headings }),
       () => issues.move(plan),
@@ -132,7 +133,7 @@ describe('putting a note under an issue gives both their fields, and takes nothi
   test('confirming a link written by hand keeps its alias; one Obsidian would not update is written anew', async () => {
     const { vault, issues, parentOf } = open({ [A]: '', [B]: '---\nparent_issue: "[[Issue - A|上]]"\n---\n', 'Issues/Issue - D.md': '---\nparent_issue: Issue - A\n---\n' })
     for (const path of [B, 'Issues/Issue - D.md']) {
-      await issues.move({ path, fromParentPath: null, parentPath: A, siblingPaths: [path] })
+      await issues.move(planIssueMove(issues.readTree(), path, A, 'inside')!)
       expect(parentOf(path)).toBe(A)
     }
     expect(vault.fields(B)).toMatchObject({ parent_issue: '[[Issue - A|上]]' })

@@ -2,6 +2,7 @@
  * The tree of issues and hypotheses (LEV-756), built from already-read notes
  * so it stays a pure function: issues under issues, hypotheses under issues.
  */
+import type { TFile } from 'obsidian'
 import { compareOrder } from '@/features/goal/GoalConfig'
 import type { IssueFields } from './IssueConfig'
 import type { OwnLink } from './IssueLinks'
@@ -9,7 +10,10 @@ import type { RefProblem } from './IssueRefs'
 
 type InTree<Fields> = Fields extends IssueFields
   ? Omit<Fields, 'parentLink' | 'goalLink' | 'projectLink'> & {
+      file: TFile
       path: string
+      /** Its mark, or null while nothing has been put under it. */
+      id: string | null
       title: string
       /** The note it says it is under, whatever that is, or null. */
       parentPath: string | null

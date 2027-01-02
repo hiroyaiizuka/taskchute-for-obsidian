@@ -128,6 +128,74 @@ describe('IssueRepository.move', () => {
     expect(vault.snapshot()).toEqual(before)
   })
 
+  describe('is refused, with nothing written, when another note has the place of', () => {
+    const A = 'Issues/a.md'
+    const B = 'Issues/b.md'
+    /** Both with a mark, or both without one. */
+    const textOf = (id: string | null, text = '') => `${id === null ? '' : `---\nnote_id: ${id}\n---\n`}${text}`
+    const replaceBy = (vault: IssueVault, path: string, text: string) => {
+      vault.remove(path)
+      vault.add(path, text)
+    }
+
+    test.each([
+      ['the issue it goes under, with another mark', A, 'a', 'z'],
+      ['the issue it goes under, with no mark', A, 'a', null],
+      ['the issue it goes under, which had no mark', A, null, null],
+      ['the issue it goes under, which had no mark, and has one now', A, null, 'z'],
+      ['the note that moves, with another mark', B, 'b', 'z'],
+      ['the note that moves, with no mark', B, 'b', null],
+      ['the note that moves, which had no mark', B, null, null],
+    ])('%s', async (_name, path, seen, now) => {
+      const { vault, issues, plan } = open({ [A]: textOf(path === A ? seen : 'a'), [B]: textOf(path === B ? seen : 'b') })
+      const planned = plan('b', 'a', 'inside')
+      replaceBy(vault, path, textOf(now, 'another\n'))
+      const before = vault.snapshot()
+      await expect(issues.move(planned)).rejects.toBeInstanceOf(IssueMoveError)
+      expect(vault.snapshot()).toEqual(before)
+    })
+
+    test('the issue it goes under, whose text was replaced in its file', async () => {
+      const { vault, issues, plan } = open({ [A]: textOf('a'), [B]: textOf('b') })
+      const planned = plan('b', 'a', 'inside')
+      vault.write(A, textOf('z'))
+      await expect(issues.move(planned)).rejects.toBeInstanceOf(IssueMoveError)
+      expect(vault.text(B)).toBe(textOf('b'))
+    })
+
+    test('the note that moves, on its way to the top', async () => {
+      const { vault, issues, plan } = open()
+      const planned = plan('a1', 'b', 'before')
+      replaceBy(vault, 'Issues/a1.md', NOTES['Issues/a2.md'])
+      await expect(issues.move(planned)).rejects.toBeInstanceOf(IssueMoveError)
+      expect(vault.text('Issues/a1.md')).toBe(NOTES['Issues/a2.md'])
+    })
+  })
+
+  test.each([
+    ['with their marks', '---\nnote_id: a\n---\n', '---\nnote_id: b\n---\n'],
+    ['with no marks', '', ''],
+  ])('a sync that changed only the text of the two notes does not stop it: %s', async (_name, a, b) => {
+    const { vault, issues, plan } = open({ 'Issues/a.md': a, 'Issues/b.md': b })
+    const planned = plan('b', 'a', 'inside')
+    vault.write('Issues/a.md', `${a}同期\n`)
+    vault.write('Issues/b.md', `${b}同期\n`)
+    await issues.move(planned)
+    expect(issues.readTree().byPath.get('Issues/b.md')?.parent?.issue.path).toBe('Issues/a.md')
+  })
+
+  test('a note a sync wrote anew, with its mark, is the same one; so is one that got its mark since', async () => {
+    const { vault, issues, plan } = open({ 'Issues/a.md': '---\nnote_id: a\n---\n', 'Issues/b.md': '', 'Issues/c.md': '', 'Issues/d.md': '' })
+    const [under, one, two] = [plan('b', 'a', 'inside'), plan('c', 'd', 'inside'), plan('b', 'd', 'inside')]
+    vault.remove('Issues/a.md')
+    vault.add('Issues/a.md', '---\nnote_id: a\n---\nsynced\n')
+    await issues.move(under)
+    // Planned at once: the first gives the issue its mark.
+    await Promise.all([issues.move(one), issues.move(two)])
+    const { byPath } = issues.readTree()
+    expect(byPath.get('Issues/d.md')?.children.map(({ issue }) => issue.path).sort()).toEqual(['Issues/b.md', 'Issues/c.md'])
+  })
+
   test('siblings that are gone or went elsewhere since are left out', async () => {
     const { vault, issues, plan } = open()
     const planned = plan('h', 'a2', 'after')

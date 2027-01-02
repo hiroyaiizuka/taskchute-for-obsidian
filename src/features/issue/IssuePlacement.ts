@@ -2,6 +2,7 @@
  * Puts notes whose parent was written by hand, as a link with no mark, under
  * it, many at once. First a list to show, and then only what was shown.
  */
+import type { TFile } from 'obsidian'
 import { readWikilinkPath } from '@/utils/wikilink'
 import { fileAt, inTurn, resolveLink, type IssueApp } from './IssueNoteFiles'
 import { readFreshNotes, type IssueNote } from './IssueNoteReader'
@@ -14,7 +15,8 @@ export interface IssuePlacement {
   /** Its parent as written. */
   link: string
   parentPath: string
-  /** The mark of that one; null when it has none yet. */
+  parentFile: TFile
+  /** The mark of that one; null when it has none yet, and only its file tells it from another. */
   parentId: string | null
 }
 
@@ -39,7 +41,7 @@ export function listPlacements(app: IssueApp, notes: readonly IssueNote[]): Issu
     const [named, another] = byName.get(nameKey(parent.link)) ?? []
     // To Obsidian the link may lead to a note outside the folder.
     if (!named || another || (resolveLink(app, parent.link, path) ?? named.file) !== named.file) continue
-    placements.set(path, { path, link: parent.link, parentPath: named.path, parentId: named.id })
+    placements.set(path, { path, link: parent.link, parentPath: named.path, parentFile: named.file, parentId: named.id })
   }
   const { byPath } = buildIssueTree(
     notes.map((note) => {
@@ -76,7 +78,10 @@ async function place(app: IssueApp, folder: string, shown: IssuePlacement, given
   const now = listPlacements(app, (await readFreshNotes(app, folder)).notes).find(({ path }) => path === shown.path)
   const [file, parent] = [fileAt(app, shown.path), fileAt(app, shown.parentPath)]
   const isAsShown =
-    now?.link === shown.link && now.parentPath === shown.parentPath && now.parentId === (shown.parentId ?? given.get(shown.parentPath) ?? null)
+    now?.link === shown.link &&
+    now.parentPath === shown.parentPath &&
+    now.parentId === (shown.parentId ?? given.get(shown.parentPath) ?? null) &&
+    (shown.parentId !== null || now.parentFile === shown.parentFile)
   if (!file || !parent || !isAsShown) return false
 
   const ref = await newRef(app, folder, parent)

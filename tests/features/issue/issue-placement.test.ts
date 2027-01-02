@@ -33,9 +33,9 @@ describe('IssueRepository.listPlacements', () => {
   test('each note and the one issue it can mean, with nothing written', () => {
     const { vault, issues } = open()
     expect(issues.listPlacements()).toEqual([
-      { path: H, link: 'Issue - r', parentPath: R, parentId: 'r' },
-      { path: ONE, link: 'Issue - q', parentPath: Q, parentId: null },
-      { path: TWO, link: 'Issue - q', parentPath: Q, parentId: null },
+      { path: H, link: 'Issue - r', parentPath: R, parentFile: vault.file(R), parentId: 'r' },
+      { path: ONE, link: 'Issue - q', parentPath: Q, parentFile: vault.file(Q), parentId: null },
+      { path: TWO, link: 'Issue - q', parentPath: Q, parentFile: vault.file(Q), parentId: null },
     ])
     expect(vault.snapshot()).toEqual(NOTES)
   })
@@ -81,6 +81,10 @@ describe('IssueRepository.place', () => {
       vault.write(Q, '---\nparent_issue: "[[Issue - one]]"\nparent_issue_id: 1\n---\n')
     }],
     ['its issue is gone', (vault) => vault.remove(Q)],
+    ['its issue, which had no mark, is another note', (vault) => {
+      vault.remove(Q)
+      vault.add(Q, NOTES[Q])
+    }],
     ['another one is named', (vault) => vault.write(ONE, named('"[[Issue - r]]"'))],
     ['it was placed', (vault) => vault.write(ONE, '---\nparent_issue: "[[Issue - q]]"\nparent_issue_id: x\n---\n')],
     ['the note itself has another name', (vault) => vault.app.fileManager.renameFile(vault.file(ONE), 'Issues/Issue - 1.md')],
@@ -97,6 +101,16 @@ describe('IssueRepository.place', () => {
     vault.indexing = true
     vault.write(H, vault.text(H))
     expect(parentOf(H)).toBe(R)
+  })
+
+  test('a sync that changed only the text of an issue, or wrote one with a mark anew, leaves it the one that was shown', async () => {
+    const { vault, issues, parentOf } = open()
+    const placements = issues.listPlacements()
+    vault.write(Q, '問い\n\n同期\n')
+    vault.remove(R)
+    vault.add(R, `${NOTES[R]}同期\n`)
+    expect(await issues.place(placements)).toEqual({ placed: placements, left: [] })
+    expect([H, ONE, TWO].map(parentOf)).toEqual([R, Q, Q])
   })
 
   test('a note that is changed just before it is written is left', async () => {

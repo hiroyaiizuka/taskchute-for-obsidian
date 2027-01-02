@@ -15,9 +15,6 @@ export interface LinkedNote {
 }
 
 export type IssueNote = TreeIssue & {
-  file: TFile
-  /** Its mark, or null while nothing has been put under it. */
-  id: string | null
   /** The note it says it is under, as link and mark say together: also a hypothesis, or the note itself. */
   parent: LinkedNote | null
   /** Both as written, broken ones too; `link` is the one that counts. */
