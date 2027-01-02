@@ -1,3 +1,4 @@
+import { issueWordsEn } from "@/features/issue/words/en"
 import { TERMINAL_NAME, DATE_FORMAT_DISPLAY, CLAUDE_CODE_NAME } from "@/constants"
 
 export const en = {
@@ -320,6 +321,7 @@ export const en = {
     navigation: {
       today: "Today",
       goals: "Goals",
+      issues: "Issues",
       tree: "Tree",
       routine: "Routine",
       projects: "Projects",
@@ -1448,6 +1450,7 @@ export const en = {
     },
   },
   // LEV-420: one note per goal, nested by parent_goal.
+  issues: issueWordsEn,
   goals: {
     aiPicker: {
       changed: "The selected note or AI changed. Choose again.",

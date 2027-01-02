@@ -17469,3 +17469,520 @@ body:not(.is-mobile, .is-phone, .is-tablet) :is(.ai-chat__bottom:not(:only-child
 .tc-threads__row > button.tc-threads__resolve:hover {
   background: var(--background-modifier-hover);
 }
+
+/* LEV-757: the issue screen (☰ → ❓ Issues). The rows are the goal tree's, and
+   the fields of a card the goal screen's; this is only what those do not have. */
+.issues-view > .view-header {
+  display: none;
+}
+
+.issues-view .view-content {
+  overflow: hidden;
+  padding: 0;
+}
+
+.issues-view__main {
+  height: 100%;
+  container: issues / inline-size;
+}
+
+.issues-view__body {
+  display: flex;
+  height: 100%;
+}
+
+.issues-view__left {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  box-sizing: border-box;
+  min-width: 0;
+  padding: 24px max(24px, env(safe-area-inset-right, 0px)) 0 max(24px, env(safe-area-inset-left, 0px));
+}
+
+.issues-view__bar {
+  position: relative;
+}
+
+.issues-view__list {
+  overflow-x: hidden;
+  padding-bottom: 24px;
+}
+
+.is-mobile .issues-view__card {
+  padding-bottom: var(--taskchute-mobile-bottom-obstruction);
+}
+
+.issues-view__place {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+button[type="button"].taskchute-add-row.issues-view__add:not(.clickable-icon) {
+  width: 100%;
+  margin-top: 12px;
+}
+
+.issue-filter {
+  align-items: center;
+  gap: 8px;
+}
+
+.issue-filter__hidden {
+  white-space: nowrap;
+}
+
+button.issue-filter__trash {
+  align-self: flex-start;
+  max-width: 100%;
+  height: auto;
+  min-height: var(--input-height);
+  padding-block: 4px;
+  color: var(--text-error);
+  white-space: normal;
+}
+
+input.issue-add__input {
+  flex: 1 1 12em;
+  min-width: 0;
+}
+
+.issue-place {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 50vh;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+
+.issues-view__card {
+  flex: 0 0 clamp(320px, 34%, 460px);
+  box-sizing: border-box;
+  overflow-y: auto;
+  padding: 16px max(16px, env(safe-area-inset-right, 0px)) 24px 16px;
+  border-left: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+}
+
+.issues-view__body:not(.is-showing-card) > .issues-view__card {
+  display: none;
+}
+
+.issue-row {
+  cursor: pointer;
+  user-select: none;
+}
+
+.issue-row--question > .issue-row__name {
+  font-weight: 600;
+}
+
+.issue-row.is-selected {
+  background: color-mix(in srgb, var(--interactive-accent) 15%, transparent);
+  box-shadow: inset 2px 0 0 var(--interactive-accent);
+}
+
+.issue-row.is-lost > .issue-row__name {
+  color: var(--text-faint);
+}
+
+.issue-row__type {
+  margin-right: 6px;
+}
+
+.issue-row__facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+}
+
+.issue-row__facts:empty {
+  display: none;
+}
+
+.issue-row__facts > .goal-tree__count {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.issue-row__problem {
+  color: var(--text-warning);
+}
+
+.issue-row__link {
+  display: inline-block;
+  max-width: min(16em, 100%);
+  overflow: hidden;
+  border-radius: var(--radius-s);
+  text-overflow: ellipsis;
+  vertical-align: bottom;
+}
+
+/* A state, by its colour: filled once it is settled or under way, an outline before. */
+.issue-status {
+  display: inline-block;
+  box-sizing: border-box;
+  flex: 0 0 auto;
+  min-width: 66px;
+  padding: 1px 8px;
+  border: 1px solid var(--background-modifier-border-hover);
+  border-radius: 999px;
+  color: var(--text-normal);
+  font-size: var(--font-ui-smaller);
+  font-weight: 400;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.issue-status.is-idea {
+  border-style: dashed;
+}
+
+.issue-status.is-prototype {
+  border-color: var(--color-purple);
+  color: var(--color-purple);
+}
+
+.issue-status.is-testing {
+  border-color: var(--interactive-accent);
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+/* Dark words on the green of both themes: light ones do not read on it. */
+.issue-status.is-won,
+.issue-status.is-answered {
+  border-color: var(--color-green);
+  background: var(--color-green);
+  color: rgb(0 0 0 / 85%);
+}
+
+.issue-status.is-lost {
+  background: var(--background-modifier-border-hover);
+}
+
+.issue-status.is-unclear {
+  border-color: var(--color-yellow);
+}
+
+.issue-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.issue-card__top {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.issue-card__back {
+  display: none;
+  align-items: center;
+  gap: 2px;
+  margin-right: auto;
+}
+
+.issue-card__path {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.issue-card__issue {
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.issue-card__issue:hover {
+  color: var(--text-normal);
+  text-decoration: underline;
+}
+
+.issue-card__kind {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.issue-card__message {
+  color: var(--text-warning);
+  font-size: var(--font-ui-small);
+}
+
+.issue-card__message.is-blocking {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+}
+
+.issue-card__field {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.issue-gone + .issue-card {
+  margin-top: 24px;
+}
+
+.issue-gone__copy,
+.issue-gone__discard {
+  align-self: flex-start;
+}
+
+/* The field lies over a hidden copy of its text, which gives both their height. */
+.issue-card__grow {
+  display: grid;
+  visibility: hidden;
+  white-space: pre-wrap;
+}
+
+.issue-card__field textarea.goals-view__text {
+  visibility: visible;
+}
+
+/* `content` is for the copy alone: a field takes no notice of it. */
+.issue-card__grow::after,
+.issue-card__grow > textarea.goals-view__text {
+  content: attr(data-text) " ";
+  grid-area: 1 / 1;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  margin: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--background-modifier-border);
+  font: inherit;
+  font-size: var(--font-ui-medium);
+  line-height: 1.4;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  resize: none;
+}
+
+/* The title is the heading: large, with no frame until it is edited. */
+.issue-card__field--title .issue-card__grow::after,
+.issue-card__field--title .issue-card__grow > textarea.goals-view__text {
+  min-height: 0;
+  padding: 2px 4px;
+  border-color: transparent;
+  background: transparent;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.issue-card__field--title .issue-card__grow > textarea.goals-view__text:not([readonly]):hover {
+  border-color: var(--background-modifier-border);
+}
+
+.issue-card__field--title .issue-card__grow > textarea.goals-view__text:focus {
+  border-color: var(--interactive-accent);
+}
+
+input.issue-card__date {
+  box-sizing: border-box;
+  width: 100%;
+  height: 36px;
+}
+
+.issue-card__pair {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.issue-card__pair > .issue-card__field {
+  flex: 1 1 130px;
+}
+
+.issue-card__statuses {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-m);
+  background: var(--background-modifier-hover);
+}
+
+.issue-card__statuses > button.issue-card__status {
+  flex: 1 1 auto;
+  height: 30px;
+  padding: 0 10px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.issue-card__statuses > button.issue-card__status:hover {
+  background: var(--background-modifier-hover);
+}
+
+.issue-card__statuses > button.issue-card__status.is-selected {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+  opacity: 1;
+}
+
+.issue-card__part {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 14px;
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+.issue-card__heading {
+  font-size: var(--font-ui-small);
+  font-weight: 600;
+}
+
+.issue-card__link {
+  display: flex;
+  gap: 12px;
+}
+
+.issue-card__link-kind {
+  flex: 0 0 9em;
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.issue-card__link-value {
+  min-width: 0;
+}
+
+.issue-card__link-value > .issue-row__link {
+  max-width: 100%;
+}
+
+.issue-card__link-from,
+.issue-card__none {
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
+}
+
+.issue-card__child {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.issue-card__child > .issue-card__issue {
+  color: var(--text-normal);
+}
+
+/* Where the goal tree's rows take two lines, these are columns: the toggle, the
+   grip, the title, the buttons. What is under the title is as wide as its column. */
+@container goal-tree (max-width: 560px) {
+  .issue-tree .issue-row {
+    display: grid;
+    grid-template-columns: auto auto minmax(0, 1fr) auto;
+    gap: 0;
+  }
+
+  .issue-tree .issue-row > :is(.taskchute-tree__toggle, .taskchute-tree__spacer) {
+    grid-area: 1 / 1;
+    margin-right: 0;
+  }
+
+  .issue-tree .issue-row > .goal-tree__grip {
+    grid-area: 1 / 2;
+    margin-right: 4px;
+  }
+
+  .issue-tree .issue-row > .issue-row__name {
+    grid-area: 1 / 3 / auto / -1;
+    width: auto;
+    min-width: 0;
+  }
+
+  .issue-tree .issue-row > .issue-row__facts {
+    grid-area: 2 / 3;
+    margin-inline: 0 4px;
+  }
+
+  .issue-row__facts > .issue-status {
+    min-width: min(66px, 100%);
+  }
+
+  .issue-tree .issue-row > .goal-tree__actions {
+    grid-area: 2 / 4;
+  }
+}
+
+@container issues (max-width: 720px) {
+  .issues-view__body > .issues-view__left {
+    padding-inline: max(16px, env(safe-area-inset-left, 0px)) max(16px, env(safe-area-inset-right, 0px));
+  }
+
+  .issues-view__body.is-showing-card > .issues-view__left {
+    display: none;
+  }
+
+  /* The panel hangs from the whole bar, so that it is never wider than the screen. */
+  .issues-view__bar .issue-filter {
+    position: static;
+  }
+
+  .issue-filter > .issue-filter__panel {
+    right: 0;
+    left: 0;
+    width: auto;
+    max-width: none;
+  }
+
+  .issues-view__bar {
+    flex-wrap: wrap;
+  }
+
+  .issues-view__bar > .goal-tree-view__actions {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    margin-left: auto;
+  }
+
+  .issues-view__body.is-showing-card > .issues-view__card {
+    flex: 1 1 auto;
+    border-left: none;
+    background: none;
+  }
+
+  .issue-card__top > .issue-card__back {
+    display: inline-flex;
+  }
+
+  .issue-card__top > .issue-card__close {
+    display: none;
+  }
+}

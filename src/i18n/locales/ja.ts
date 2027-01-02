@@ -1,3 +1,4 @@
+import { issueWordsJa } from "@/features/issue/words/ja"
 import { TERMINAL_NAME, DATE_FORMAT_DISPLAY, CLAUDE_CODE_NAME } from "@/constants"
 
 export const ja = {
@@ -317,6 +318,7 @@ export const ja = {
     navigation: {
       today: "今日の一覧",
       goals: "ゴール",
+      issues: "イシュー",
       tree: "ツリー",
       routine: "ルーチン",
       projects: "プロジェクト",
@@ -1441,6 +1443,7 @@ export const ja = {
     },
   },
   // LEV-420: 1 ゴール 1 ノート。parent_goal で親子になる。
+  issues: issueWordsJa,
   goals: {
     aiPicker: {
       changed: "選んだノートまたはAIが変わりました。もう一度選んでください。",
