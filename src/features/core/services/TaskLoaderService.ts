@@ -320,6 +320,7 @@ export async function loadTasksForContext(context: TaskLoaderHost): Promise<void
     const copies = new Set(duplicatedInstances
       .map(({ instanceId }) => instanceId)
       .filter((instanceId) => !instanceId?.endsWith(originalSuffix)))
+    reads.ahead([...groups.values()].flatMap(([{ taskPath }]) => filesByPath.get(taskPath) ?? []))
     for (const group of groups.values()) {
       const { taskPath, taskTitle, taskId } = group[0]
       const local = !taskId && linkedRun(context.app, taskPath, dateKey, group[0].instanceId)
@@ -367,13 +368,15 @@ export async function loadTasksForContext(context: TaskLoaderHost): Promise<void
       }
     }
 
+    // What the cache knows settles most notes: only those with a row, or unknown to it, are read.
     const places = new Map<TFile, Place | undefined>()
     for (const file of taskFiles) {
       if (processedPaths.has(file.path)) continue
       const cached = getFrontmatter(context, file)
       const place = cached && isTaskFile('', cached) ? await placeOnDay(context, file, cached, dateKey) : undefined
-      places.set(file, place)
+      if (place !== 'none') places.set(file, place)
     }
+    reads.ahead(places.keys())
 
     for (const [file, known] of places) {
       let content: string
