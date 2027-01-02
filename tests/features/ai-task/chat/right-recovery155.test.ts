@@ -101,7 +101,7 @@ async function setup(){
               const issue=()=>{
                 w.sessions.set(sid,{host:'claude',id:sid,said:[],at:Date.now()})
                 const model={id:'model',category:'model',name:'Model',type:'select',currentValue:'small',options:[{value:'small',name:'Small'},{value:'large',name:'Large'}]}
-                reply({sessionId:sid,configOptions:stage==='B'?[model]:[]})
+                reply({sessionId:sid,configOptions:[...(stage==='B'?[model]:[]),{id:'mode',name:'Mode',category:'mode',type:'select',currentValue:'auto',options:[{value:'auto',name:'Auto'}]}]})
               }
               issue()
             }
