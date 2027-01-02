@@ -19,8 +19,8 @@ import { moveOrigin, threadKey, type ChatOrigin, type ChatThread } from '@/featu
 import type { SharedChat, SharedChatStore } from '@/features/ai-task/chat/SharedChatStore'
 import { wasCutOff } from '@/features/ai-task/chat/wasCutOff'
 import { splitReply } from '@/features/ai-task/chat/replyBlocks'
-import { defaultChatSessionArgs } from '@/features/ai-task/acp/acpAgents'
-import { agentText, chatAgentName, dayAndTime } from '@/features/ai-task/chat/chatWording'
+import { defaultChatSessionArgs, getAcpAgent } from '@/features/ai-task/acp/acpAgents'
+import { agentText, chatAgentName, dayAndTime, modeWithoutRecord } from '@/features/ai-task/chat/chatWording'
 import type { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
 import { readAiTaskConfig } from '@/features/ai-task/services/AiTaskFrontmatterReader'
 import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
@@ -36,7 +36,6 @@ import { ChatQuota } from './ChatQuota'
 import { AcpSetupModal } from '../setup/AcpSetupModal'
 import { FoldedProjects } from './foldedProjects'
 import { interruptedCard, setupCard, signInCard, unreadCard, type ChatCardHost } from './ChatCards'
-import { getAcpAgent } from '@/features/ai-task/acp/acpAgents'
 import { chatLaunchSettings, choicesOf, type ChatChoice, type NextMode } from '@/features/ai-task/chat/chatLaunchSettings'
 import { ChosenModes } from '@/features/ai-task/chat/ChosenModes'
 import { promiseMode, startingMode } from './chatModeText'
@@ -334,6 +333,11 @@ const learning = new WeakMap<ChatConversation, Promise<void>>()
 /** What was written under the permission of `shown` is not handed to `chat` in another. */
 function holdForMode(chat: ChatConversation, { nextMode: shown }: ChatConversation): void {
   if (shown?.value && shown.value !== chat.modeNow?.value) chat.promisedMode ??= shown
+}
+
+/** For the chat of a task that goes on without it: full access was given to the task, so there it asks. */
+function withoutFullAccess(host: AiTaskHost, mode: NextMode | undefined): NextMode | undefined {
+  return mode?.value && mode.value === getAcpAgent(host).modes?.['skip-permissions'] ? modeWithoutRecord(host, false) : mode
 }
 
 /** Nothing is handed over yet: what was kept of the chat of a task holds until that is in `mode`. */
@@ -3437,7 +3441,9 @@ export class ChatView extends ItemView {
     try {
       if (!current()) return
       const prior = await this.copyTarget(tab, item)
-      const mode = prior && (taskPath ? manager.taskModeOf?.(host, sessionId) : await manager.nextModeOf?.(prior))
+      // What was on screen as the words were written: chosen in the chat of a task, or else the one the chat was in.
+      const last = prior && ((taskPath ? manager.taskModeOf?.(host, sessionId) : undefined) ?? await manager.nextModeOf?.(prior))
+      const mode = taskPath ? withoutFullAccess(host, last) : last
       if (!prior || !current() || this.liveRun(tab.host, sessionId)) {
         if (this.returning !== pending && this.currentDraftTab() === tab && tab.recovery !== item) new Notice(t('aiChat.unsent.resumeFailed', 'Could not resume this conversation. No message was sent.'))
         return
@@ -3449,7 +3455,8 @@ export class ChatView extends ItemView {
       const started = task === undefined && (!taskPath || thread.checkedCard) && current() ? await this.resumeAlone(chat, mode) : task
       if (started && manager === this.host.manager() && this.liveRun(tab.host, sessionId)?.id === started) {
         const target = manager.getConversation(started)
-        if (task && target && mode) await goOnIn(target, mode)
+        // Full access is left to the task, which has the consent for it.
+        if (task && target && mode && mode === last) await goOnIn(target, mode)
         // A task may be on screen itself by now. What waits stays in the copy, to be chosen.
         if (ask) target?.send({ text: ask, attachments: [] })
         if (current()) this.showCopy(tab, true)
@@ -5262,6 +5269,7 @@ export class ChatView extends ItemView {
     if (thread && thread.task && !chat.taskPath && [...openViews].some(view => view.manager === manager &&
         view.thread?.id === thread.id && view.thread.project === thread.project)) chat.taskPath = thread.task
     const isTask = !!this.taskOf(conversation)
+    const shownMode = this.taskState(conversation).taskMode
     const { runId } = tab
     const resuming = { draft, manager }
     tab.resuming = resuming
@@ -5275,11 +5283,11 @@ export class ChatView extends ItemView {
       const previous = this.thread && new Set(manager.getRuns())
       const nextMode = async () => {
         await this.learnMode(conversation)
-        return conversation.nextMode
+        return isTask ? shownMode ?? withoutFullAccess(conversation.host, conversation.nextMode) : conversation.nextMode
       }
       const resume = async () => {
         const ofTask = bot === undefined ? await this.host.resumeTask(chat) : undefined
-        return ofTask === undefined && isOn() && this.matchesThread(conversation) ? this.resumeAlone(chat, this.taskState(conversation).taskMode ?? await nextMode()) : ofTask
+        return ofTask === undefined && isOn() && this.matchesThread(conversation) ? this.resumeAlone(chat, await nextMode()) : ofTask
       }
       const launch = sessionId && !bot ? shareLaunch(manager, tab, chat.host, sessionId, chat.cwd, async () => {
         const id = await resume()
@@ -5298,7 +5306,11 @@ export class ChatView extends ItemView {
       const started = next && !tab.isEnded && isOn() && current ? manager.getConversation(next) : undefined
       if (next && started && started.phase.kind !== 'ended' && this.botMatches(this.originOf(manager.getRun(next), started).bot, true)) {
         // It turned out to be of a task, which starts with its own settings.
-        if (!isTask && manager.getRun(next)?.taskPath) holdForMode(started, conversation)
+        if (manager.getRun(next)?.taskPath) {
+          if (!isTask) holdForMode(started, conversation)
+          // Written under that name, as in any other chat.
+          else if (shownMode) started.promisedMode ??= shownMode
+        }
         started.takeQueue(tab.conversation ?? conversation, conversation)
         const checked = checkedTasks.get(started)
         if (checked) {
