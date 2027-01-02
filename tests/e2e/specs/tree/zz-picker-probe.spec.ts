@@ -87,6 +87,13 @@ const readLog = (page: Page): Promise<string[]> =>
     return log.map(({ at, what }) => `${at}ms (+${at - log[0].at}) ${what}`)
   })
 
+/** The Obsidian that runs, which is not the same on every system of the suite. */
+const obsidianVersion = (page: Page): Promise<string> =>
+  page.evaluate(() => {
+    const host = window as unknown as { require(id: "electron"): { ipcRenderer: { sendSync(channel: "version"): string } } }
+    return host.require("electron").ipcRenderer.sendSync("version")
+  })
+
 /** `asFailing`: the AIs and defaults of the test that fails, where only Antigravity takes an effort. */
 async function setUp(page: Page, home: string, asFailing = false): Promise<Record<Ai, FakeAgent>> {
   const agents = {
@@ -118,6 +125,7 @@ async function setUp(page: Page, home: string, asFailing = false): Promise<Recor
   await page.locator('.taskchute-view-root .taskchute-screen-buttons [data-screen="tree"]').click()
   await expect(page.locator(".goal-tree-view")).toBeVisible()
   await watch(page)
+  say(`Obsidian ${await obsidianVersion(page)}`)
   return agents
 }
 
@@ -154,15 +162,19 @@ test("the pace at which the menu closes", async ({ obsidian: { page }, home }) =
   test.setTimeout(240_000)
   await setUp(page, home!, true)
   const paces: Pace[] = [{ found: true, before: 0, between: 0 }]
-  for (const before of [0, 300, 1_000]) for (const between of [0, 100, 250, 500, 1_000]) paces.push({ found: false, before, between })
+  for (const before of [0, 1_000]) for (const between of [0, 250, 1_000]) paces.push({ found: false, before, between })
   paces.push({ found: true, before: 0, between: 0 }, { found: true, before: 1_500, between: 1_000 })
   for (const pace of paces) {
     await openList(page)
     const result = await chooseLow(page, pace).catch((error: unknown) => `stopped: ${String(error).split("\n")[0]}`)
     say(`pace ${JSON.stringify(pace)} -> ${result}`)
     for (const line of await readLog(page)) say(`    ${line}`)
-    if (await page.locator(".menu").count()) await closeMenu(page)
-    await readLog(page)
+    if (await page.locator(".menu").count()) {
+      const again = await chooseLow(page, { found: false, before: 0, between: 300 }).catch(String)
+      say(`    chosen again in the same menu -> ${again.split("\n")[0]}, menus: ${await page.locator(".menu").count()}`)
+      await closeMenu(page)
+    }
+    for (const line of await readLog(page)) say(`    again ${line}`)
   }
 })
 
@@ -180,7 +192,7 @@ for (const ai of Object.keys(AIS) as Ai[]) {
       await expect.poll(() => agent.messages().length, { timeout: 25_000 }).toBeGreaterThan(0).catch(() => undefined)
       // Only waiting can show that no second one follows.
       await page.waitForTimeout(4_000)
-      say(`${ai} effort=${withEffort}: messages=${agent.messages().length} starts=${agent.starts().length} model=${agent.chosen("model").join()} effort=${agent.chosen("effort").join()}`)
+      say(`${ai} effort=${withEffort}: messages=${agent.messages().length} starts=${agent.starts().length} model=${agent.chosen("model").join()} effort=${agent.chosen("effort").join()} mode=${agent.chosen("mode").join()}`)
       for (const other of Object.keys(AIS) as Ai[]) {
         if (other !== ai) say(`    ${other}: messages=${agents[other].messages().length} starts=${agents[other].starts().length}`)
       }
