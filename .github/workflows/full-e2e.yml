@@ -6,11 +6,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: verify-320-core
+  group: verify-320-shots618
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: d674bc69886f890c8d4cb1856e987ac6e9e00016
+  PRODUCT_SHA: 6153ad3d0fde6facfc96d01bcf8ef42e306e2b05
 jobs:
   full:
     name: probe-${{ matrix.name }}
@@ -20,18 +20,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: linux1162-on, os: ubuntu-24.04, side: after, ver: '1.16.2', who: "TaskChute on" }
-          - { name: linux1162-off, os: ubuntu-24.04, side: after, ver: '1.16.2', who: "TaskChute off" }
-          - { name: linux1137-on, os: ubuntu-24.04, side: after, ver: '1.13.7', who: "TaskChute on" }
-          - { name: linux1137-off, os: ubuntu-24.04, side: after, ver: '1.13.7', who: "TaskChute off" }
-          - { name: mac-on, os: macos-15, side: after, ver: '', who: "TaskChute on" }
-          - { name: mac-off, os: macos-15, side: after, ver: '', who: "TaskChute off" }
+          - { name: after, os: ubuntu-24.04, side: after, ver: 1.16.2 }
+          - { name: before, os: ubuntu-24.04, side: before, ver: 1.16.2 }
     env:
       SIDE: ${{ matrix.side }}
       PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ github.workspace }}/proof/results.json
       VER: ${{ matrix.ver }}
-      BEFORE_SHA: 7079bfd72f3a7e154e2082c46ad8114849979d99
-      TZ: UTC
+      BEFORE_SHA: 74db26221f64e2e660d9b4f05348ebdd6c3d5f9d
+      TZ: Asia/Tokyo
     steps:
       - uses: actions/checkout@v7
         with:
@@ -80,7 +76,7 @@ jobs:
           code=0
           [[ -z "$VER" ]] || export TASKCHUTE_E2E_OBSIDIAN_VERSION="$VER"
           show=(env); [[ "$RUNNER_OS" != Linux ]] || show=(xvfb-run -a -s "-screen 0 1800x1100x24")
-          "${show[@]}" npm run test:e2e -- specs/upgrade/core-plugins-save.spec.ts -g "${{ matrix.who }}" --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
+          "${show[@]}" npm run test:e2e -- specs/tree/zz-shots-618.spec.ts --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
           find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
             d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
           done || true
