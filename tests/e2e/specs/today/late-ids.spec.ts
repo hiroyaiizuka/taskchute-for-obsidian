@@ -4,7 +4,7 @@ import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { TASK_FOLDER, openTaskChute, taskRow, todayKey } from "../../helpers/aiTask"
 import { reloadWindow } from "../../helpers/reloadWindow"
-import { reindexVault } from "../../helpers/vault"
+import { createNotes, reindexVault } from "../../helpers/vault"
 import { PLUGIN_ID } from "../../obsidian/paths"
 
 // A measurement that is not to be merged: how long a row refuses what is done
@@ -113,24 +113,11 @@ for (const count of [100, 1000]) {
     const { page, vaultDir } = obsidian
     await reindexVault(page)
     const today = await todayKey(page)
-    fs.mkdirSync(path.join(vaultDir, TASK_FOLDER), { recursive: true })
     await openTaskChute(page)
     // The rows of today are spread over the folder, so that some get their ID late.
     const every = Math.floor(count / ROWS)
     const isToday = (i: number) => i % every === 0 && i / every < ROWS
-    for (let i = 0; i < count; i++) fs.writeFileSync(path.join(vaultDir, numbered(i)), note(isToday(i) ? today : "2031-05-05"))
-    await page.waitForFunction(
-      ([folder, n]) => {
-        const app = window.app as unknown as {
-          vault: { getMarkdownFiles(): Array<{ path: string }> }
-          metadataCache: { getFileCache(file: unknown): { frontmatter?: Record<string, unknown> } | null }
-        }
-        const files = app.vault.getMarkdownFiles().filter((file) => file.path.startsWith(`${folder}/Note `))
-        return files.length === n && files.every((file) => app.metadataCache.getFileCache(file)?.frontmatter)
-      },
-      [TASK_FOLDER, count] as const,
-      { timeout: 120_000 },
-    )
+    await createNotes(page, Object.fromEntries(Array.from({ length: count }, (_, i) => [numbered(i), note(isToday(i) ? today : "2031-05-05")])))
     await expect(page.locator(".taskchute-view-root .task-item")).toHaveCount(ROWS, { timeout: 60_000 })
     await page.waitForTimeout(3_000)
     const left = Array.from({ length: count }, (_, i) => fs.readFileSync(path.join(vaultDir, numbered(i)), "utf8")).filter((text) => /taskId:/.test(text)).length
