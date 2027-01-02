@@ -2306,6 +2306,45 @@ test.each(['dies', 'is refused'])('a project row keeps the permission it was wri
   manager.dispose()
 })
 
+test.each((['dies', 'is refused', 'waits for the person'] as const).flatMap(how => (['default', 'auto'] as const).map(real => [how, real] as const)))(
+  'a project row whose first start %s is sent after a reload only in the permission the screen shows then (started in %s)', async (how, real) => {
+    const { launch } = await throughManager('claude')
+    const first = await launch(client => {
+      if (how === 'dies') client.failStart = new AcpExitError('out of memory', 1)
+      if (how === 'is refused') client.failSession = new AcpRequestError(-32603, 'Internal error')
+      client.startingMode = 'default'
+    })
+    first.submit('first')
+    await flush()
+    expect(first.agents[0].prompts).toEqual([])
+    await first.view.onClose()
+    first.manager.prepareForRendererReload()
+    const { root, click, agents, view, manager } = await launch(client => { client.startingMode = real })
+    await flush()
+    // What the first one really started in is known for as long as the app is open.
+    const shown = how === 'waits for the person' ? 'default' : 'auto'
+    expect(shownMode(root)).toBe(shown === 'auto' ? 'Auto' : 'default (fixed)')
+    const rows = () => Array.from(root.querySelectorAll('.ai-chat__end .ai-chat__item')).map(row => row.textContent?.includes('first'))
+    expect(rows()).toEqual([true])
+    click('Send now')
+    await flush()
+    if (real !== shown) {
+      expect(agents.map(({ prompts }) => prompts.length)).toEqual([0])
+      expect(rows()).toEqual([true])
+      expect(root.querySelector('[role=alert]')?.textContent).toContain(`permissions started as ${real}, not ${shown === 'auto' ? 'Auto' : 'default'}`)
+      click('Send now')
+      await flush()
+    }
+    expect(agents.map(({ prompts }) => prompts.length)).toEqual([1])
+    expect(agents[0].lastPrompt).toBe('first')
+    agents[0].finish()
+    await flush()
+    expect(rows()).toEqual([])
+    expect(agents.map(({ prompts }) => prompts.length)).toEqual([1])
+    await view.onClose()
+    manager.dispose()
+  })
+
 test('a project row keeps the permission of a chat that ended before anything was said in it', async () => {
   const { launch } = await throughManager('claude')
   const { root, submit, agents, view, manager } = await launch((client, index) => {
