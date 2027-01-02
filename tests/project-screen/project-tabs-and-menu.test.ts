@@ -5490,7 +5490,7 @@ test('opening a previous project conversation keeps the reading position when th
 
 test('the project on screen stays open with its draft when it is taken off the list', async () => {
   const { root, view, input, write, plugin } = await center('claude')
-  jest.mocked(Notice).mockImplementation(() => ({ messageEl: document.createElement('div'), hide: jest.fn() }) as unknown as Notice)
+  jest.spyOn(confirmations, 'showConfirmModal').mockResolvedValue(true)
   write('Half written')
   const shown = input()
   root.querySelector<HTMLElement>(`[data-project="${alpha}"] .bot-view__more`)!.click()

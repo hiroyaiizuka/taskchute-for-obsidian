@@ -1094,7 +1094,9 @@ export const ja = {
       unpin: "ピン留めを外す",
       hide: "一覧から外す",
       unhide: "一覧に戻す",
-      hidden: "「{name}」を一覧から外しました",
+      hideTitle: "「{name}」を一覧から外しますか？",
+      hideAbout: "ノートとタスクはそのまま残ります。",
+      hideConfirm: "外す",
     },
     rulesMemory: {
       rulesTitle: "ルール",

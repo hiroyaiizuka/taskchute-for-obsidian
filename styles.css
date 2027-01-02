@@ -16678,7 +16678,7 @@ body:not(.is-mobile) .tc-bot-item-row:is(.is-needs_you, .is-in_progress) > .tc-b
   .bot-view__list {
     flex: 0 9999 auto;
     min-height: 27px;
-    max-height: 40%;
+    max-height: min(176px, 40%);
     overflow-y: auto;
     border-inline-end: none;
     border-bottom: 1px solid var(--background-modifier-border);
