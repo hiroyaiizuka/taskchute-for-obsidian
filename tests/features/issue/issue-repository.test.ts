@@ -368,7 +368,11 @@ describe('IssueRepository sections', () => {
   test('writes one section and nothing else in the note', async () => {
     const { vault, issues } = open({ [HYPOTHESIS]: HAND_WRITTEN })
     const file = vault.file(HYPOTHESIS)
-    expect(await issues.readSections(file)).toEqual({ reason: '朝は静か\n\n### 補足\n\n表もある', plan: '', learning: '' })
+    expect(await issues.readSections(file)).toEqual({
+      reason: '朝は静か\n\n### 補足\n\n表もある\n\n## 知らない見出し\n\n| a | b |',
+      plan: '',
+      learning: '',
+    })
     await issues.writeSection(file, 'learning', '夜はだめ', '学び')
     await issues.writeSection(file, 'plan', '1週間試す', '何を試すか')
     expect(vault.text(HYPOTHESIS)).toBe(

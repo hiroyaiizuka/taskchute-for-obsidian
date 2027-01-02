@@ -106,6 +106,13 @@ export class IssueVault {
     return file
   }
 
+  /** A note whose fields Obsidian cannot read, so that it has none of them. */
+  addUnread(path: string, text: string): TFile {
+    const file = this.add(path, '')
+    this.disk.set(path, text)
+    return file
+  }
+
   /** On the disk, but not known to Obsidian yet. */
   addUnseen(path: string, text: string): void {
     this.disk.set(path, text)

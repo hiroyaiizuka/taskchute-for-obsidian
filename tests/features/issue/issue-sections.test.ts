@@ -31,18 +31,6 @@ function random(seed: number): (below: number) => number {
   }
 }
 
-/** The fence a CommonMark reader has open after `text`, or ''. */
-function openFence(text: string): string {
-  let open = ''
-  for (const line of text.split('\n')) {
-    const [, fence, rest] = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line) ?? []
-    if (!fence) continue
-    if (open) open = fence.startsWith(open) && rest.trim() === '' ? '' : open
-    else if (fence.startsWith('~') || !rest.includes('`')) open = fence
-  }
-  return open
-}
-
 describe('IssueRepository.writeSection', () => {
   test('subheadings, tags and rules are written as they are', async () => {
     const text = '朝は静か\n\n### 補足\n\n#朝活\n\n前\n\n---\n\n後\n\n-'
@@ -57,33 +45,34 @@ describe('IssueRepository.writeSection', () => {
     const note = open(noteWith('もと'))
     await note.write(typed, 'もと')
     await note.write(`もう一度\n${typed}`, typed)
-    expect((await note.read()).reason).toBe(`もう一度\n${typed.trimEnd()}\n\`\`\``)
+    expect((await note.read()).reason).toBe(`もう一度\n${typed.trimEnd()}`)
   })
 
-  test('only a line that would end the section is escaped, and reads back as it was typed', async () => {
-    const typed = ['# 大', '## 中', '### 小', '\\## 手で逃がした', '\\\\# 二重', '\\### 小は別', '```', '## 囲みの中', '```', '##タグ', ' ## 字下げ'].join('\n')
+  test('only a line that would start a section is escaped, and reads back as it was typed', async () => {
+    const typed = ['# 学び', '## 何を試すか', '### 学び', '\\## 学び', '\\\\# 学び', '\\### 学び', '```', '## 学び', '```', '##学び', ' ## What to try', '# 大', '## 中', '\\## 手で逃がした'].join('\n')
     const note = open(noteWith('もと'))
     await note.write(typed)
     expect(note.text()).toBe(
       noteWith(
-        ['\\# 大', '\\## 中', '### 小', '\\\\## 手で逃がした', '\\\\\\# 二重', '\\### 小は別', '```', '## 囲みの中', '```', '##タグ', ' \\## 字下げ'].join('\n'),
+        ['\\# 学び', '\\## 何を試すか', '### 学び', '\\\\## 学び', '\\\\\\# 学び', '\\### 学び', '```', '\\## 学び', '```', '##学び', ' \\## What to try', '# 大', '## 中', '\\## 手で逃がした'].join('\n'),
       ),
     )
     expect((await note.read()).reason).toBe(typed)
   })
 
-  test('how much is escaped goes by the level of the heading in the note', async () => {
-    const note = open(`${FIELDS}### ${HEADING}\n\nもと\n\n## 学び\n\n夜\n`)
+  test('a name of the third level starts no section: what is under it stays, and the section goes to the end', async () => {
+    const before = `${FIELDS}### ${HEADING}\n\nもと\n\n## 学び\n\n夜\n`
+    const note = open(before)
     await note.write('### 同じ段\n#### 下の段')
-    expect(note.text()).toBe(`${FIELDS}### ${HEADING}\n\n\\### 同じ段\n#### 下の段\n\n## 学び\n\n夜\n`)
+    expect(note.text()).toBe(`${before}\n## ${HEADING}\n\n### 同じ段\n#### 下の段\n`)
     expect(await note.read()).toEqual({ reason: '### 同じ段\n#### 下の段', plan: '', learning: '夜' })
   })
 
-  test('a fence left open is closed, so that the sections after it stay sections', async () => {
+  test('a fence left open stays as it was typed, and the sections after it stay sections', async () => {
     const note = open(noteWith('もと'))
     await note.write('~~~~js\n## コード')
-    expect(note.text()).toBe(noteWith('~~~~js\n## コード\n~~~~'))
-    expect((await note.read()).learning).toBe('夜はだめ')
+    expect(note.text()).toBe(noteWith('~~~~js\n## コード'))
+    expect(await note.read()).toMatchObject({ reason: '~~~~js\n## コード', learning: '夜はだめ' })
   })
 
   test('a comment in the fields is no heading: not a letter of them changes', async () => {
@@ -135,11 +124,7 @@ describe('IssueRepository.writeSection', () => {
       const saved = note.text()
       const read = await note.read()
       const plain = typed.replace(/^(?:[^\S\n]*\n)+/, '').trimEnd()
-      expect(read.reason?.startsWith(plain)).toBe(true)
-      // Only a fence that is really open gets a line that closes it.
-      const added = read.reason?.slice(plain.length)
-      expect(added).toMatch(openFence(plain) ? /^\n(`{3,}|~{3,})$/ : /^$/)
-      expect(openFence(read.reason!)).toBe('')
+      expect(read.reason).toBe(plain)
       expect(saved.startsWith(`${FIELDS}## ${HEADING}\n`)).toBe(true)
       expect(saved.endsWith(`\n${AFTER}`)).toBe(true)
       expect(read.learning).toBe('夜はだめ')
@@ -205,11 +190,11 @@ describe('code that starts like a fence and is none', () => {
     })
   })
 
-  test('a heading after code in one line is escaped, and one inside the block is not', async () => {
+  test('a heading that is no name of a section is not escaped, after code in one line or inside the block', async () => {
     const note = openIssue(issueWith('もと'))
     const typed = `${CODE}\n## 外\n\`\`\`md\n\`\`\`js\n## 中\n\`\`\``
     await note.write('background', typed)
-    expect(note.text()).toBe(issueWith(typed.replace('## 外', '\\## 外')))
+    expect(note.text()).toBe(issueWith(typed))
     expect(await note.read()).toEqual({ background: typed, answer: '大事' })
   })
 
@@ -221,19 +206,19 @@ describe('code that starts like a fence and is none', () => {
   })
 
   test.each([
-    ['backticks', '```\n## x\n```', ''],
-    ['tildes with a language', '~~~js\n## x\n~~~', ''],
-    ['a language with spaces around it', '``` js \n## x\n```  \n文', ''],
-    ['a longer end', '```\n## x\n`````', ''],
-    ['a shorter fence inside', '````\n```\n## x\n```\n````', ''],
-    ['the other kind inside', '~~~\n```\n## x\n~~~', ''],
-    ['a backtick after tildes', '~~~ a`b\n## x\n~~~', ''],
-    ['two blocks', '```\na\n```\n~~~\n## x\n~~~', ''],
-    ['left open', '````js\n## x\n```', '\n````'],
-  ])('a block is read as before: %s', async (_name, block, added) => {
+    ['backticks', '```\n## x\n```'],
+    ['tildes with a language', '~~~js\n## x\n~~~'],
+    ['a language with spaces around it', '``` js \n## x\n```  \n文'],
+    ['a longer end', '```\n## x\n`````'],
+    ['a shorter fence inside', '````\n```\n## x\n```\n````'],
+    ['the other kind inside', '~~~\n```\n## x\n~~~'],
+    ['a backtick after tildes', '~~~ a`b\n## x\n~~~'],
+    ['two blocks', '```\na\n```\n~~~\n## x\n~~~'],
+    ['left open', '````js\n## x\n```'],
+  ])('a block is read as before: %s', async (_name, block) => {
     const note = openIssue(issueWith('もと'))
     await note.write('background', block)
-    expect(note.text()).toBe(issueWith(block + added))
-    expect(await note.read()).toEqual({ background: block + added, answer: '大事' })
+    expect(note.text()).toBe(issueWith(block))
+    expect(await note.read()).toEqual({ background: block, answer: '大事' })
   })
 })

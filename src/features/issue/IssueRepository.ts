@@ -37,10 +37,12 @@ import {
 import { listIssueFiles, readIssueNote, type IssueNote } from './IssueNoteReader'
 import {
   asReadBack,
+  fieldsProblem,
   hasSection,
   readSections,
   sectionsTemplate,
   writeSection,
+  type FieldsProblem,
   type SectionKey,
   type TypeAndHeadings,
 } from './IssueNoteSections'
@@ -208,6 +210,11 @@ export class IssueRepository {
   async readSections(file: TFile): Promise<Partial<Record<SectionKey, string>>> {
     const content = await this.app.vault.read(file)
     return readSections(content, typeOf(content))
+  }
+
+  /** Why no section can be saved, to say so before anything is typed; null when each of them can. */
+  async readFieldsProblem(file: TFile): Promise<FieldsProblem | null> {
+    return fieldsProblem(await this.app.vault.read(file))
   }
 
   /** Writes one section; `heading` is for a note without it. `shown` is as in {@link update}. */
