@@ -24,9 +24,10 @@ import { readJsonFile } from "../../helpers/readJsonFile"
 import { createNotes } from "../../helpers/vault"
 import { pluginArtifactsDir } from "../../obsidian/paths"
 
-// LEV-864: the window crashed as it reloaded right after an update, in about one
-// of three updates on Linux. It was told to reload while the new version was still
-// starting. A crash comes only now and then, so one run says little: repeat a case
+// LEV-864: the window crashed as it reloaded right after an update from a release
+// with AI chats, in about one of three updates on Linux. It was told to reload while
+// the new version was still starting, and then while the processes of the AI were
+// closing. A crash comes only now and then, so one run says little: repeat a case
 // with -g "3.1.15, with terminals:" --repeat-each=40. Each run prints one line,
 // "[reload] {...}". It updates to whatever build is in place, so the same file on
 // an older commit measures that one.
@@ -41,6 +42,8 @@ type Scene =
   | "terminals"
   /** A Bot answered in its Home chat. */
   | "a chat"
+  /** The same, and a shell runs in a terminal, and a child process of another plugin. */
+  | "a chat and a terminal"
 
 interface Case {
   from: string
@@ -59,9 +62,21 @@ const CASES: Case[] = [
   { from: "3.1.15", manager: 3, scene: "AI idle", corePlugin: true },
   { from: "3.1.15", manager: 3, scene: "terminals" },
   { from: "3.2.0-beta.19", manager: 14, scene: "a chat", sameWindow: true },
+  { from: "3.2.0-beta.19", manager: 14, scene: "a chat and a terminal", sameWindow: true },
   { from: "3.2.0-beta.20", manager: 15, scene: "AI idle" },
   { from: "3.2.0-beta.20", manager: 15, scene: "a chat" },
+  // The window crashed in about one of ten of these on Linux before LEV-864 too, and it still may: only to be counted.
+  ...(process.env.TASKCHUTE_E2E_MEASURE_RELOAD === "1"
+    ? (["AI idle", "terminals"] as const).map((scene): Case => ({ from: "3.1.3", manager: 2, scene }))
+    : []),
 ]
+
+/** From this number on, the old version is let go of once the new one has started, and the window reloads after that. */
+const FIRST_WITH_CHATS = 4
+/** How long the new version waits at most for the child processes of the window to close. */
+const PROCESS_WAIT_MS = 3_000
+
+const hasChat = (scene: Scene): boolean => scene === "a chat" || scene === "a chat and a terminal"
 
 /** Longer than the minute the new version may wait for Obsidian to save its settings. */
 const RELOAD_WAIT_MS = 75_000
@@ -266,7 +281,12 @@ async function runAiTask(page: Page, home: string): Promise<string> {
   return task
 }
 
-/** A shell beside it that has answered once. */
+/** Without these files a shell asks how to set itself up. */
+function writeShellFiles(home: string): void {
+  for (const rc of [".zshrc", ".bashrc", ".bash_profile", ".zprofile"]) fs.writeFileSync(path.join(home, rc), "PS1='$ '\n")
+}
+
+/** A shell that has answered once. */
 async function runShell(page: Page): Promise<string> {
   const runId = await page.evaluate(async (id) => {
     const manager = (window.app.plugins.plugins[id] as { aiTaskManager: ManagerHandle }).aiTaskManager
@@ -297,7 +317,8 @@ async function runShell(page: Page): Promise<string> {
 interface Before {
   day: Day
   shell?: string
-  broker?: number | null
+  /** The processes to end after the test: they run outside Obsidian, or go on when its window is gone. */
+  pids: number[]
 }
 
 /**
@@ -320,13 +341,13 @@ async function setScene({ manager, scene }: Case, page: Page, vaultDir: string, 
     expect(await managerNumber(page)).toBe(manager)
   }
   if (scene === "terminals") {
-    for (const rc of [".zshrc", ".bashrc", ".bash_profile", ".zprofile"]) fs.writeFileSync(path.join(home, rc), "PS1='$ '\n")
+    writeShellFiles(home)
     const day = await makeDay(page, vaultDir, TASK_FOLDER)
     day.ai = await runAiTask(page, home)
     const shell = await runShell(page)
-    return { day, shell, broker: await brokerPid(page) }
+    return { day, shell, pids: await brokerPids(page) }
   }
-  if (scene !== "a chat") return { day: await makeDay(page, vaultDir, TASK_FOLDER) }
+  if (!hasChat(scene)) return { day: await makeDay(page, vaultDir, TASK_FOLDER), pids: [] }
 
   await makeBot(page)
   // Its schedule sends nothing of its own.
@@ -344,7 +365,53 @@ async function setScene({ manager, scene }: Case, page: Page, vaultDir: string, 
   await input.press("Enter")
   await expect(chat(page).locator(".ai-chat__reply")).toHaveText(ANSWER, { timeout: 20_000 })
   await expect(chat(page).locator(".ai-chat__working")).toHaveCount(0)
-  return { day }
+  if (scene === "a chat") return { day, pids: [] }
+  writeShellFiles(home)
+  // The terminal's own process runs outside the window, so it alone would not hold up the reload.
+  const shell = await runShell(page)
+  const other = await page.evaluate((node) => {
+    const { spawn } = (window as unknown as { require(id: string): typeof import("node:child_process") }).require("node:child_process")
+    return spawn(node, ["-e", "setTimeout(() => {}, 120_000)"], { stdio: "ignore" }).pid
+  }, process.execPath)
+  if (other === undefined) throw new Error("the process of another plugin did not start")
+  return { day, shell, pids: [...(await brokerPids(page)), other] }
+}
+
+async function brokerPids(page: Page): Promise<number[]> {
+  const pid = await brokerPid(page)
+  return pid ? [pid] : []
+}
+
+/** Says on the console, as the window is told to reload, how long ago the old version was let go of and what is still open. */
+function watchLettingGo(page: Page): Promise<void> {
+  return page.evaluate((id) => {
+    const { aiTaskManager: manager } = window.app.plugins.plugins[id] as { aiTaskManager?: { prepareForRendererReload(): void } }
+    const commands = window.app.commands as unknown as { executeCommandById(id: string): unknown }
+    const { process } = window as unknown as { process: { getActiveResourcesInfo?(): string[] } }
+    let letGoAt: number | undefined
+    if (manager) {
+      const leave = manager.prepareForRendererReload.bind(manager)
+      manager.prepareForRendererReload = () => {
+        letGoAt ??= performance.now()
+        leave()
+      }
+    }
+    const execute = commands.executeCommandById.bind(commands)
+    commands.executeCommandById = (command) => {
+      if (command === "app:reload") {
+        const open = process.getActiveResourcesInfo?.() ?? []
+        const count = (kind: string) => open.filter((name) => name === kind).length
+        const waited = letGoAt === undefined ? null : Math.round(performance.now() - letGoAt)
+        console.debug(`[let go] ${JSON.stringify({ waited, processes: count("ProcessWrap"), pipes: count("PipeWrap") })}`)
+      }
+      return execute(command)
+    }
+  }, PLUGIN_ID)
+}
+
+function lettingGo(lines: string[]): { waited: number | null; processes: number; pipes: number } | null {
+  const line = lines.find((said) => said.includes("[let go] "))
+  return line === undefined ? null : (JSON.parse(line.slice(line.indexOf("{"))) as ReturnType<typeof lettingGo>)
 }
 
 // ---- What is there after it
@@ -443,7 +510,7 @@ async function lookAtChats(page: Page, scene: Scene, home: string): Promise<Find
       return appears(page.locator(".ai-chat__row[data-session]", { hasText: TERMINAL_CHAT }))
     })
   }
-  if (scene === "a chat") {
+  if (hasChat(scene)) {
     await chats.look("the Home chat", async () => {
       await bring(page, "taskchute-view")
       await page.locator('.taskchute-view-root [data-screen="bots"]').click()
@@ -502,6 +569,7 @@ test.describe("Update the plugin while Obsidian is open", () => {
           })
           expect((await readSettings(vaultDir))["core-plugins"], "core-plugins.json is saved before the update").not.toEqual(settings["core-plugins"])
         }
+        await watchLettingGo(page)
         // The reload may cut these calls off.
         await installAndReload(page, vaultDir, path.join(pluginArtifactsDir(), "main.js")).catch(() => undefined)
         if (scene !== "AI off") await activateProLicense(page).catch(() => undefined)
@@ -560,10 +628,11 @@ test.describe("Update the plugin while Obsidian is open", () => {
           exit: at.crashed === undefined ? null : (crashCode(page) ?? "unknown"),
           reloads,
           records: String(records),
-          chats: scene === "terminals" || scene === "a chat" ? String(chats) : "none",
+          chats: scene === "terminals" || hasChat(scene) ? String(chats) : "none",
           after,
           settings: compareSettings(settings, await readSettings(vaultDir)),
           savedInSetup,
+          letGo: lettingGo(obsidian.consoleLines),
           errors: stages.errors(),
           ms: at,
         }
@@ -573,15 +642,19 @@ test.describe("Update the plugin while Obsidian is open", () => {
           outcome: reloadsExpected ? "reloaded" : "no reload",
           reloads: reloadsExpected,
           records: "kept",
-          chats: scene === "terminals" || scene === "a chat" ? "kept" : "none",
+          chats: scene === "terminals" || hasChat(scene) ? "kept" : "none",
           settings: "same",
         })
         if (scene !== "AI off") expect(after.manager).toBe(THIS_MANAGER)
+        if (reloadsExpected && manager >= FIRST_WITH_CHATS) expect(line.letGo?.waited, "the old version is let go of before the reload").not.toBeNull()
+        if (scene === "a chat and a terminal") {
+          expect(line.letGo?.waited).toBeGreaterThanOrEqual(PROCESS_WAIT_MS)
+          expect(after.shell, "the shell goes on").toBe("running")
+        }
       } finally {
-        // It runs outside Obsidian, and a crashed window cannot ask it to go.
-        if (before.broker) {
+        for (const pid of before.pids) {
           try {
-            process.kill(before.broker, "SIGKILL")
+            process.kill(pid, "SIGKILL")
           } catch {
             // Already gone.
           }
