@@ -15,8 +15,6 @@ export interface PaneTab {
 
 export interface PaneTabsHost {
   showList(): void
-  /** To what was on screen before the list; undefined when that is no longer there. */
-  wayBack(): (() => void) | undefined
   open(id: string): void
   close(id: string): void
   /** The menu of what can be opened. */
@@ -25,8 +23,9 @@ export interface PaneTabsHost {
   saveListClosed(closed: boolean): void
 }
 
-/** The row over the pane: what is open, + for more, and the button of the list, which stays where it is while the list is shown. */
+/** The row over the pane: the way to the list, what is open, and + for more. */
 export class PaneTabs {
+  private readonly listButton: HTMLElement
   private readonly tabsEl: HTMLElement
   private readonly toggleListButton: HTMLButtonElement
   private listClosed: boolean
@@ -37,15 +36,12 @@ export class PaneTabs {
     private readonly host: PaneTabsHost,
   ) {
     const el = parent.createDiv({ cls: 'ai-chat__pane-tabs' })
+    this.listButton = iconButton(el, 'list', t('aiChat.back', 'Back to the list'), () => host.showList())
+    this.listButton.addClass('ai-chat__back')
     this.tabsEl = el.createDiv({ cls: 'ai-chat__open-tabs', attr: { role: 'tablist' } })
     iconButton(el, 'plus', t('aiChat.open', 'New chat or terminal'), (button) => host.add(button)).addClass('ai-chat__new')
     this.listClosed = host.initialListClosed
     this.toggleListButton = iconButton(el, 'panel-right', '', () => {
-      if (!parent.hasClass('is-wide')) {
-        if (parent.hasClass('is-chat')) host.showList()
-        else host.wayBack()?.()
-        return
-      }
       this.listClosed = !this.listClosed
       this.drawListToggle()
       host.saveListClosed(this.listClosed)
@@ -58,28 +54,23 @@ export class PaneTabs {
     resizing.observe(el)
   }
 
-  /** Side by side it closes the list; where there is room for one of them, it leads from the one to the other. */
-  drawListToggle(): void {
+  private drawListToggle(): void {
     const hasChat = this.parent.hasClass('is-chat')
-    const isWide = this.parent.hasClass('is-wide')
-    const isClosed = hasChat && this.listClosed
-    const isOpen = isWide ? !isClosed : !hasChat
-    this.parent.toggleClass('is-list-closed', isClosed)
-    this.toggleListButton.disabled = !hasChat && (isWide || !this.host.wayBack())
-    const label = isWide
-      ? isOpen ? t('bot.closeList', 'Close the list') : t('bot.openList', 'Open the list')
-      : isOpen ? t('aiChat.backToChat', 'Back to the chat') : t('aiChat.showList', 'Show the list')
-    this.toggleListButton.setAttr('aria-label', label)
+    const isOpen = !hasChat || !this.listClosed
+    this.parent.toggleClass('is-list-closed', !isOpen)
+    this.toggleListButton.disabled = !hasChat
+    this.toggleListButton.setAttr('aria-label', isOpen ? t('bot.closeList', 'Close the list') : t('bot.openList', 'Open the list'))
     this.toggleListButton.setAttr('aria-expanded', String(isOpen))
   }
 
   /** `selected` is undefined while the list is on screen. */
   render(tabs: readonly PaneTab[], selected: string | undefined): void {
-    this.drawListToggle()
+    this.listButton.toggleClass('is-active', selected === undefined)
     // Left alone while it stays the same, so that its buttons can be pressed.
     const state = JSON.stringify([tabs, selected])
     if (state === this.drawn) return
     this.drawn = state
+    this.drawListToggle()
     this.tabsEl.empty()
     for (const tab of tabs) this.drawTab(tab, tab.id === selected)
     this.tabsEl.querySelector('.is-active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })

@@ -110,8 +110,6 @@ import {
   type AiShellSessionOptions,
 } from '../services/AiTaskManager'
 import { formatAiResultSummary } from '../services/AiResultSummary'
-import type { PastSession } from '../chat/PastChats'
-import type { NextMode } from '../chat/chatLaunchSettings'
 import { runTabLabel, runTabTooltip, type RunTabFallbackLabels } from './runTabLabel'
 import { AiBinaryNotFoundError } from '../services/BinaryLocator'
 import {
@@ -203,8 +201,6 @@ export interface AiRunPaneManagerLike {
   /** Settles supportsSessionResume() (the Windows ConPTY probe). */
   settleSessionResumeSupport?(): Promise<void>
   settleShellSessionSupport?(): Promise<void>
-  /** The permission a past session goes on in. */
-  nextModeOf?(session: PastSession): Promise<NextMode>
   /** Resume a past agent session in a new terminal tab. */
   resumeAgentSession?(options: AiSessionResumeOptions): Promise<AiRunRecord>
   /**
@@ -1070,7 +1066,6 @@ export class AiRunPaneController {
         sessionId: item.id,
         cwd: item.cwd,
         name: item.title,
-        mode: await manager.nextModeOf?.(item),
         cols: size.cols,
         rows: size.rows,
         ...(parentRunId ? { parentRunId } : {}),

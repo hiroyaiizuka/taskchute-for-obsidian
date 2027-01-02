@@ -10,13 +10,13 @@
  * Verified on 0.150.1.
  */
 
-import type { AgentSessionFile, AgentSessionSource, AgentSessionSummary, LastMode, SessionFileSystem } from './AgentSessionTypes'
+import type { AgentSessionFile, AgentSessionSource, AgentSessionSummary, SessionFileSystem } from './AgentSessionTypes'
 import { checkedSessionId, joinSessionPath } from './AgentSessionTypes'
 import { codexUpdates } from './codexConversation'
 import { readConversation } from './conversationRecords'
 import { isRecord, readJsonLineEnds, readSmallText, type JsonRecord } from './jsonLines'
 import { lastMessage, sessionSummary } from './sessionSummary'
-import { forEachJsonLine, joinMessages, lastJsonLine, WHOLE_LINES, lineTime } from './sessionText'
+import { forEachJsonLine, joinMessages, lastJsonLine, lineTime } from './sessionText'
 
 const ROLLOUT_ID = /^rollout-.+-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/u
 const INDEX_MAX_BYTES = 8 * 1024 * 1024
@@ -41,37 +41,6 @@ function mayBeMessage(raw: string): boolean {
 
 function messageOf(line: JsonRecord): string | undefined {
   return messageText(line, 'user') ?? messageText(line, 'assistant')
-}
-
-type Reach = 'read' | 'write' | 'all'
-
-/** How far a turn could write, as older versions write it and as newer ones do; null when that is not known. */
-function reachesOf({ sandbox_policy: policy, permission_profile: profile }: JsonRecord): (Reach | null)[] {
-  const reaches: (Reach | null)[] = []
-  if (isRecord(policy)) {
-    const { type } = policy
-    reaches.push(type === 'read-only' ? 'read' : type === 'workspace-write' ? 'write' : type === 'danger-full-access' ? 'all' : null)
-  }
-  if (isRecord(profile)) {
-    const files = profile['type'] === 'managed' && isRecord(profile['file_system']) ? profile['file_system'] : {}
-    const entries = files['type'] === 'restricted' && Array.isArray(files['entries']) ? files['entries'] : null
-    if (profile['type'] === 'disabled') reaches.push('all')
-    else reaches.push(entries && (entries.some((entry) => isRecord(entry) && entry['access'] === 'write') ? 'write' : 'read'))
-  }
-  return reaches
-}
-
-/** What its adapter calls the permission of a turn; undefined for one it has no name for, never a guess at a wider one. */
-function modeOfTurn(turn: unknown): string | undefined {
-  if (!isRecord(turn)) return undefined
-  const [reach, other = reach] = reachesOf(turn)
-  if (!reach || reach !== other) return undefined
-  const { approval_policy: asks, approvals_reviewer: reviewer } = turn
-  if (asks === 'never') return reach === 'all' ? 'agent-full-access' : undefined
-  if (asks !== 'on-request' || reach === 'all') return undefined
-  if (reviewer === 'auto_review') return reach === 'write' ? 'agent' : undefined
-  if (reviewer !== 'user') return undefined
-  return reach === 'write' ? 'workspace-write' : 'read-only'
 }
 
 async function readThreadNames(fs: SessionFileSystem, home: string): Promise<Map<string, string>> {
@@ -156,11 +125,6 @@ export function createCodexSessions(): AgentSessionSource {
   conversationMessages: conversationMessagesOf,
 
   conversationUpdates: (fs, file) => readConversation(fs, file, codexUpdates),
-
-  async lastMode(fs, file) {
-    return lastJsonLine<LastMode>(fs, file.path, file.size, (raw) => raw.includes('"turn_context"'), (line) =>
-      line['type'] === 'turn_context' ? { mode: modeOfTurn(line['payload']), at: lineTime(line) } : undefined, ...WHOLE_LINES)
-  },
 
   resumeArgs: (id) => ['resume', checkedSessionId(id)],
   }

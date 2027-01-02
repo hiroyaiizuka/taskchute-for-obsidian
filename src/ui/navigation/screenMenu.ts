@@ -3,6 +3,7 @@ import { t } from '@/i18n'
 import { VIEW_TYPE_TASKCHUTE, type TaskChutePluginLike } from '@/types'
 import { revealView } from '@/utils/showLeaf'
 import { openGoalScreen } from '@/features/goal/registerGoalCommands'
+import { openIssueScreen } from '@/features/issue/registerIssueCommands'
 import { navigationItems, type NavigationItem } from './navigationItems'
 import type { NavigationSection } from './NavigationSectionController'
 
@@ -100,6 +101,7 @@ function removeStalePanels(host: HTMLElement): void {
 async function openPlace(plugin: ScreenMenuPlugin, section: NavigationSection): Promise<void> {
   try {
     if (section === 'goals') return await openGoalScreen(plugin)
+    if (section === 'issues') return await openIssueScreen(plugin)
     // Everything else is the today list's own ☰ item (dialogs, settings, the project board or base).
     const leaf = await revealView(plugin.app.workspace, VIEW_TYPE_TASKCHUTE)
     await (leaf.view as TaskChuteNavigation).navigationController?.handleNavigationItemClick(section)
