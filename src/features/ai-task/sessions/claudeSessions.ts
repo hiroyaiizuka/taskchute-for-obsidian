@@ -10,7 +10,7 @@
  * line (see claudeConversation). Verified on 2.1.296.
  */
 
-import type { AgentSessionFile, AgentSessionSource, AgentSessionSummary, SessionFileSystem } from './AgentSessionTypes'
+import type { AgentSessionFile, AgentSessionSource, AgentSessionSummary, LastMode, SessionFileSystem } from './AgentSessionTypes'
 import { checkedSessionId, isAgentSessionId, joinSessionPath } from './AgentSessionTypes'
 import { claudeUpdates } from './claudeConversation'
 import { readConversation } from './conversationRecords'
@@ -140,17 +140,18 @@ export const claudeSessions: AgentSessionSource = {
 
   async lastMode(fs, file) {
     let leftPlan = false
-    const mode = await lastJsonLine(fs, file.path, file.size, mayTellMode, (line) => {
+    const last = await lastJsonLine<LastMode>(fs, file.path, file.size, mayTellMode, (line) => {
       if (line['isSidechain'] === true) return undefined
       // Of leaving a plan only that it was left is written, not what came after.
       if (isRecord(line['attachment']) && line['attachment']['type'] === 'plan_mode_exit') leftPlan = true
       if (line['type'] !== 'user') return undefined
       const own = line['permissionMode']
-      if (typeof own === 'string' && own.trim()) return own.trim()
+      const at = lineTime(line)
+      if (typeof own === 'string' && own.trim()) return { mode: own.trim(), at }
       // Each message of the person says it: an older one does not speak for this.
-      return isRecord(line['origin']) && line['origin']['kind'] === 'human' ? '' : undefined
+      return isRecord(line['origin']) && line['origin']['kind'] === 'human' ? { at } : undefined
     }, ...WHOLE_LINES)
-    return mode && !(leftPlan && mode === 'plan') ? mode : undefined
+    return leftPlan && last?.mode === 'plan' ? { at: last.at } : last
   },
 
   besidePath: rewindPath,

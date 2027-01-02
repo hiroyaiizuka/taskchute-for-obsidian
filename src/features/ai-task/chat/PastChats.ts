@@ -5,9 +5,10 @@
  */
 
 import type { AgentSessionHistory, RecordedConversation } from '../sessions/AgentSessionHistory'
-import type { AgentSessionSummary } from '../sessions/AgentSessionTypes'
+import type { AgentSessionSummary, LastMode } from '../sessions/AgentSessionTypes'
 import { GAP } from '../sessions/conversationRecords'
 import type { ChatConversation, ChatConversationDeps } from './ChatConversation'
+import type { ChosenModes } from './ChosenModes'
 import type { NextMode } from './chatLaunchSettings'
 import { modeNamed, modeWithoutRecord } from './chatWording'
 import { threadKey } from './ChatThreadStore'
@@ -41,33 +42,44 @@ export class PastChats {
   constructor(
     private readonly history: () => Pick<AgentSessionHistory, 'recordOf' | 'recordVersion' | 'modeOf'> | undefined,
     private readonly isOfBot: (session: Pick<PastSession, 'host' | 'id'>) => boolean = () => false,
+    private readonly chosen?: ChosenModes,
   ) {}
 
   /** Null when nothing is known of its file. */
   async read(session: PastSession): Promise<PastRecord | null> {
     const record = await this.history()?.recordOf(session).catch(() => undefined)
-    if (!record) return record === null ? { session, version: '', items: null, file: 'gone' } : null
-    return { ...this.itemsOf(session, record), mode: this.nextMode(session, record.version, record.mode) }
+    if (!record) {
+      if (record === null) this.chosen?.forget(session.host, session.id)
+      return record === null ? { session, version: '', items: null, file: 'gone' } : null
+    }
+    return { ...this.itemsOf(session, record), mode: this.nextMode(session, record.version, record.last ?? (record.isThere ? undefined : {})) }
   }
 
   /** The permission alone, for a chat that is on screen without its record. One that has none has no `path`. */
   async modeOf(session: Pick<PastSession, 'host' | 'id'> | PastSession): Promise<NextMode> {
-    if (!('path' in session)) return this.modeWithoutRecord(session)
+    if (!('path' in session)) return this.nextMode(session, '', undefined)
     const history = this.history()
     const version = await history?.recordVersion(session).catch(() => null)
-    return this.nextMode(session, version ?? '', version ? await history?.modeOf(session).catch(() => undefined) : undefined)
+    return this.nextMode(session, version ?? '', version ? await history?.modeOf(session).catch(() => ({})) : {})
   }
 
   modeWithoutRecord(session: Pick<PastSession, 'host' | 'id'>): NextMode {
     return modeWithoutRecord(session.host, this.isOfBot(session))
   }
 
-  private nextMode(session: PastSession, version: string, value: string | undefined): NextMode {
+  private nextMode(session: Pick<PastSession, 'host' | 'id'> | PastSession, version: string, last: LastMode | undefined): NextMode {
+    const { host, id } = session
+    const first = this.modeWithoutRecord(session)
+    const modeAfter = (said: LastMode | undefined) =>
+      modeNamed(host, this.chosen ? this.chosen.modeAfter(host, id, said, first.value) : said?.mode)
+    const mode = modeAfter(last) ?? first
+    const chosenSince = this.chosen?.recheckOf(host, id)
     const recheck = async () => {
       const history = this.history()
-      return (await history?.recordVersion(session)) === version ? undefined : modeNamed(session.host, await history?.modeOf(session))
+      if (!('path' in session) || (await history?.recordVersion(session)) === version) return chosenSince?.()
+      return modeAfter(await history?.modeOf(session).catch(() => ({})))
     }
-    return { ...(modeNamed(session.host, value) ?? this.modeWithoutRecord(session)), recheck }
+    return { ...mode, recheck }
   }
 
   private itemsOf(session: PastSession, record: RecordedConversation): PastRecord {

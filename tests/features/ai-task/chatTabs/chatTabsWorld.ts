@@ -40,6 +40,8 @@ interface Session {
   at: number
   /** The permission its file ends in, the one a new chat asks for unless told; null when the file does not say, an error when it cannot be read. */
   mode?: string | null | Error
+  /** When the person last said something in it, unless that was long ago. */
+  saidAt?: number
 }
 
 const updatesOf = (session: Session | undefined): SessionUpdate[] =>
@@ -106,7 +108,10 @@ export class AgentProcess extends FakeAcpClient {
     this.sent.push(text)
     const [first] = blocks
     this.messages.push(first?.type === 'text' ? first.text : '')
-    this.session?.said.push({ by: 'user', text })
+    if (!this.session) return
+    this.session.said.push({ by: 'user', text })
+    const mode = this.configOptions.find(({ category }) => category === 'mode')?.currentValue
+    if (typeof mode === 'string') Object.assign(this.session, { mode, saidAt: Date.now() })
   }
 
   /** The conversation it has open, as AcpClient tells. */
@@ -603,9 +608,9 @@ export class World {
       lastMessageAt: (_fs, file) => Promise.resolve(file.mtimeMs),
       summarize: (_fs, { id, path }) => Promise.resolve({ host, id, path, cwd: this.sessions.get(id)?.cwd ?? VAULT, title: this.sessions.get(id)?.said[0]?.text ?? id }),
       lastMode: (_fs, { id }) => {
-        const mode = this.sessions.get(id)?.mode
+        const { mode, saidAt = NOW - 1e6 } = this.sessions.get(id) ?? {}
         if (mode instanceof Error) return Promise.reject(mode)
-        return Promise.resolve(mode === undefined ? startingModeOf({ host, sessionId: id }) : mode ?? undefined)
+        return Promise.resolve({ mode: mode === undefined ? startingModeOf({ host, sessionId: id }) : mode ?? undefined, at: saidAt })
       },
       conversationUpdates: (_fs, { id }) => Promise.resolve(this.canRead ? updatesOf(this.sessions.get(id)) : null),
       resumeArgs: () => [],

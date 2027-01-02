@@ -77,6 +77,7 @@ import type { AcpSetupItem } from '../acp/acpSetup'
 import { getAcpAgent } from '../acp/acpAgents'
 import { AiAskError, answerOf, type AiAskOptions } from '../chat/askOnce'
 import { deliveryWarning, joinDrafts, runHandle, type ChatConversation, type ChatConversationDeps, type ChatDraft } from '../chat/ChatConversation'
+import { ChosenModes } from '../chat/ChosenModes'
 import { PastChats, type PastRecord, type PastSession } from '../chat/PastChats'
 import { readDraft, writeDraft } from '../chat/ChatDraftStore'
 import { moveOrigin, threadKey, type ChatOrigin, type ChatThread, type PassedNote, type ChatThreadStore } from '../chat/ChatThreadStore'
@@ -492,7 +493,7 @@ export type ChatSetupCheck = (
 /** What a conversation is made from; the rest of its deps are the same for all. */
 export type ChatConversationOptions = Pick<
   ChatConversationDeps,
-  'host' | 'cwd' | 'env' | 'settings' | 'allowsEverything' | 'isReplyOnly' | 'isOnce' | 'instructions' | 'sessionId' | 'mode' | 'shown' | 'recheckShown' | 'onEvent' | 'onUsed' | 'onWaiting' | 'coordinatorCurrent' | 'onUserPrompt'
+  'host' | 'cwd' | 'env' | 'settings' | 'allowsEverything' | 'isReplyOnly' | 'isOnce' | 'instructions' | 'sessionId' | 'mode' | 'chosenModes' | 'shown' | 'recheckShown' | 'onEvent' | 'onUsed' | 'onWaiting' | 'coordinatorCurrent' | 'onUserPrompt'
 >
 
 /**
@@ -973,9 +974,14 @@ export class AiTaskManager {
   private disposeError: Error | null = null
   /** The past conversation a pane shows. */
   private viewed: ChatConversation | null = null
+  private readonly chosenModes = new ChosenModes({
+    loadLocalStorage: (key) => (this.deps.app as Partial<App>).loadLocalStorage?.(key) as unknown,
+    saveLocalStorage: (key, value) => (this.deps.app as Partial<App>).saveLocalStorage?.(key, value),
+  })
   private readonly pastChats = new PastChats(
     () => this.deps.sessionHistory,
     ({ host, id }) => this.deps.chatThreads?.find(host, id)?.bot !== undefined,
+    this.chosenModes,
   )
   /** See ask. */
   private readonly asking = new Set<ChatConversation>()
@@ -1865,6 +1871,7 @@ export class AiTaskManager {
         : undefined,
       sessionId,
       mode,
+      chosenModes: this.chosenModes,
       ...viewed,
       onEvent: (event) => {
         if (origin?.role === 'coordinator' && event.kind === 'user-text') {
@@ -3737,6 +3744,7 @@ export class AiTaskManager {
         host: internal.record.host,
         cwd: internal.cwd ?? '',
         sessionId: internal.record.sessionId,
+        chosenModes: this.chosenModes,
         onWaiting: () => this.keepWaiting(internal),
       })
       const { events, waiting, origin, undelivered, requestHeld, taskPath, host, sessionId } = internal.record
@@ -3766,7 +3774,9 @@ export class AiTaskManager {
     // What it showed stays until its agent has said it again.
     const before = this.takeViewed(options.host, options.sessionId)
     this.viewed?.end()
-    this.viewed = chat.createConversation({ ...options, mode: found?.mode ?? this.pastChats.modeWithoutRecord({ host: options.host, id: options.sessionId }), ...before })
+    this.viewed = chat.createConversation({
+      ...options, mode: found?.mode ?? this.pastChats.modeWithoutRecord({ host: options.host, id: options.sessionId }), chosenModes: this.chosenModes, ...before,
+    })
     this.pastChats.open(this.viewed, found)
     return this.viewed
   }

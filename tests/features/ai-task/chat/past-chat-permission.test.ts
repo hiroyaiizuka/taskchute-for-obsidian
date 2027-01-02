@@ -1,5 +1,6 @@
 import { AcpAuthRequiredError } from '@/features/ai-task/acp/AcpClient'
 import { AcpRequestError } from '@/features/ai-task/acp/AcpConnection'
+import { CHOSEN_MODES_STORAGE_KEY } from '@/features/ai-task/chat/ChosenModes'
 import { CHAT_THREADS_STORAGE_KEY } from '@/features/ai-task/chat/ChatThreadStore'
 import { claudeSessions } from '@/features/ai-task/sessions/claudeSessions'
 import { createCodexSessions } from '@/features/ai-task/sessions/codexSessions'
@@ -323,7 +324,7 @@ async function unsaid(host: Host): Promise<string | null> {
     ]] as const
   const { fs } = memorySessionFs('/home/me', { [path]: { content: jsonl(...lines) } })
   const [file] = await source.listFiles(fs)
-  return await source.lastMode?.(fs, file) ?? null
+  return (await source.lastMode?.(fs, file))?.mode ?? null
 }
 
 describe.each(WHERE.flatMap((where) => (['recorded', 'not recorded', 'not readable', 'left a plan'] as const).flatMap((record) =>
@@ -467,6 +468,157 @@ describe.each(WHERE)('a permission chosen in a past chat of $host in $place befo
     await say(pane, 'two')
     expect(told).toEqual([[WIDE[host], 'one'], [ASKS[host], 'two']])
   })
+})
+
+/** Closes the chat and opens it again, as a person does, or has Obsidian opened again with it on screen. */
+async function openAgain(place: Place, how: 'closed' | 'restarted'): Promise<Pane> {
+  if (how === 'restarted') world.reload()
+  else {
+    // The chat called Home comes first with a Bot.
+    expect(ACTIONS[place === 'bot' ? 'x:1' : 'x:0'](world, world.pane!)).not.toBeNull()
+    await pass()
+    ACTIONS.yes(world, world.pane!)
+    await pass()
+    if (place === 'bot') ACTIONS.past(world, world.pane!)
+    await pass()
+    // One with a message that was not sent has a row of its own.
+    const rows = place === 'bot' ? ['past:first'] as const : ['row:live', 'row:a'] as const
+    expect(rows.some((row) => ACTIONS[row](world, world.pane!))).toBe(true)
+  }
+  await pass()
+  return world.pane!
+}
+
+const AGAIN = WHERE.flatMap((where) => (['closed', 'restarted'] as const).filter((how) => how === 'restarted' || where.place !== 'home').map((how) => ({ ...where, how })))
+const chosenModes = () => (world['storage'].get(CHOSEN_MODES_STORAGE_KEY) as { chats: Record<string, { mode: string; at: number }> } | undefined)?.chats ?? {}
+
+describe.each(AGAIN)('a past chat of $host in $place that was $how after a permission was chosen', ({ place, host, how }) => {
+  const names = MODES[host]
+  const key = `${host}:${place === 'right' ? 'past-a' : 'past-bot'}`
+
+  test('goes on in it, though nothing was said in it', async () => {
+    const pane = await openPast(place, host, WIDE[host])
+    await say(pane, 'one')
+    world.processes[0].reply()
+    await pass()
+    await pick(pane, names[ASKS[host]])
+    await world.pass(6000)
+    const again = await openAgain(place, how)
+    expect(label(again)).toBe(names[ASKS[host]])
+    await say(again, 'two')
+    expect(told).toEqual([[WIDE[host], 'one'], [ASKS[host], 'two']])
+    expect(waiting(again)).toEqual([])
+  })
+
+  test.each([[WIDE, ASKS], [ASKS, WIDE]])('goes on in one chosen before it was connected', async (was, next) => {
+    const pane = await openPast(place, host, was[host])
+    await choose(pane, names[next[host]])
+    const again = await openAgain(place, how)
+    expect(world.processes).toHaveLength(0)
+    expect(label(again)).toBe(names[next[host]])
+    await say(again, 'two')
+    expect(told).toEqual([[next[host], 'two']])
+  })
+
+  test('a message that waits since it started in a wider one is not handed over in that', async () => {
+    onChange = refuse
+    const pane = await openPast(place, host, WIDE[host])
+    await choose(pane, names[ASKS[host]])
+    await say(pane, 'one')
+    expect(waiting(pane)).toEqual(['one'])
+    const again = await openAgain(place, how)
+    // On the right, what was not sent is shown without an input, and so without the permission.
+    const hasInput = place !== 'right' || how === 'restarted'
+    if (hasInput) expect(label(again)).toBe(names[ASKS[host]])
+    button(again, 'Resume conversation')?.click()
+    await pass()
+    if (button(again, 'Send now')) await sendNow(again)
+    else await say(again, 'one')
+    expect(told).toEqual([])
+    expect(waiting(again)).toEqual(['one'])
+    if (hasInput) expect(label(again)).toBe(names[WIDE[host]])
+    expect(again.el.textContent).toContain(`permissions started as ${names[WIDE[host]]}, not ${names[ASKS[host]]}`)
+    await sendNow(again)
+    expect(told).toEqual([[WIDE[host], 'one']])
+  })
+
+  test('goes on in the one of a later message', async () => {
+    const pane = await openPast(place, host, WIDE[host])
+    await choose(pane, names[ASKS[host]])
+    await world.pass(6000)
+    await say(pane, 'one')
+    world.processes[0].reply()
+    await pass()
+    Object.assign(world.sessions.get(key.split(':')[1])!, { mode: OTHER[host], saidAt: Date.now() + 6000 })
+    const again = await openAgain(place, how)
+    expect(label(again)).toBe(names[OTHER[host]])
+    expect(chosenModes()).toEqual({})
+  })
+
+  test('what its agent changes by itself, or says as it ends, is no choice', async () => {
+    const pane = await openPast(place, host, ASKS[host])
+    await say(pane, 'one')
+    const [agent] = world.processes
+    await agent.setConfigOption('mode', WIDE[host])
+    await pass()
+    expect(label(pane)).toBe(names[WIDE[host]])
+    agent.reply()
+    await pass()
+    agent.die()
+    await pass()
+    expect(chosenModes()).toEqual({})
+    expect(label(await openAgain(place, how))).toBe(names[ASKS[host]])
+  })
+
+  test('one that cannot be read makes it no wider', async () => {
+    world['storage'].set(CHOSEN_MODES_STORAGE_KEY, 'broken')
+    await openPast(place, host, ASKS[host])
+    expect(label(await openAgain(place, how))).toBe(names[ASKS[host]])
+  })
+
+  test('full access is shown as such, as from its record', async () => {
+    const pane = await openPast(place, host, ASKS[host])
+    await choose(pane, names[ALL[host]])
+    button({ el: document.body } as unknown as Pane, 'Allow everything')!.click()
+    await pass()
+    const again = await openAgain(place, how)
+    expect(label(again)).toBe(names[ALL[host]])
+    expect(isDanger(again)).toBe(true)
+  })
+})
+
+describe.each(WHERE)('a past chat of $host in $place, open in two windows', ({ place, host }) => {
+  const names = MODES[host]
+  const key = `${host}:${place === 'right' ? 'past-a' : 'past-bot'}`
+  const elsewhere = (mode: string) => world['storage'].set(CHOSEN_MODES_STORAGE_KEY, { chats: { [key]: { mode, at: Date.now() } } })
+
+  test.each(['nothing', 'another one'])('holds the message when another was chosen in the other since, and keeps that: chosen here %s', async (here) => {
+    const pane = await openPast(place, host, WIDE[host])
+    if (here !== 'nothing') await choose(pane, names[ALL[host]])
+    if (here !== 'nothing') button({ el: document.body } as unknown as Pane, 'Allow everything')!.click()
+    await pass()
+    elsewhere(ASKS[host])
+    const before = chosenModes()
+    await say(pane, 'one')
+    expect(told).toEqual([])
+    expect(waiting(pane)).toEqual(['one'])
+    expect(label(pane)).toBe(names[ASKS[host]])
+    expect(chosenModes()).toEqual(before)
+    await sendNow(pane)
+    expect(told).toEqual([[ASKS[host], 'one']])
+  })
+})
+
+test.each(['cursor', 'antigravity'] as const)('nothing is kept of %s, which has one permission and tells of none', async (host) => {
+  const pane = await openPast('right', host, null)
+  await say(pane, 'one')
+  world.processes[0].reply()
+  await pass()
+  expect(chosenModes()).toEqual({})
+  const again = await openAgain('right', 'restarted')
+  expect(label(again)).toBe('Manual (fixed)')
+  await say(again, 'two')
+  expect(told.map(([, text]) => text)).toEqual(['one', 'two'])
 })
 
 test('a permission chosen in a past chat stays with that chat', async () => {

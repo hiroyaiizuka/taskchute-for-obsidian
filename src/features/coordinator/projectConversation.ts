@@ -13,6 +13,7 @@ import type { PastRecord } from '@/features/ai-task/chat/PastChats'
 import type { ChatAttachment, ChatItem } from '@/features/ai-task/chat/ChatTranscript'
 import { ConversationStore, type ConversationResult } from '@/features/ai-task/chat/ConversationStore'
 import type { ConversationRecord, ConversationTarget } from '@/features/ai-task/chat/ConversationRecord'
+import { ChosenModes } from '@/features/ai-task/chat/ChosenModes'
 import { ChatCommandStore, type ChatConnectionState } from '@/features/ai-task/chat/ChatCommandStore'
 import { ChatComposer, type ChatComposerOptions } from '@/features/ai-task/ui/chat/ChatComposer'
 import { localChat } from '@/features/ai-task/ui/chat/LocalChat'
@@ -170,7 +171,7 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
   function disconnected() {
     const session = link && !link.deleted ? resolve(link.id, undefined, 'read')?.sessionId : undefined
     return localChat(host, undefined, session ?? undefined, {
-      cwd: manager?.getSessionHistory()?.folder ?? '', commandStore: new ChatCommandStore(app), mode,
+      cwd: manager?.getSessionHistory()?.folder ?? '', commandStore: new ChatCommandStore(app), chosenModes: new ChosenModes(app), mode,
     })
   }
   let local = disconnected()

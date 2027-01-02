@@ -37,6 +37,7 @@ import { AcpSetupModal } from '../setup/AcpSetupModal'
 import { FoldedProjects } from './foldedProjects'
 import { interruptedCard, setupCard, signInCard, unreadCard, type ChatCardHost } from './ChatCards'
 import type { ChatChoice, NextMode } from '@/features/ai-task/chat/chatLaunchSettings'
+import { ChosenModes } from '@/features/ai-task/chat/ChosenModes'
 import { promiseMode, startingMode } from './chatModeText'
 import { localChat, type LocalChat } from './LocalChat'
 import { ChatComposer } from './ChatComposer'
@@ -3134,7 +3135,7 @@ export class ChatView extends ItemView {
         this.show({ kind: 'past', chat }, shared.viewed)
         return true
       }
-      const context = { cwd: item.cwd, commandStore: new ChatCommandStore(this.host.app), mode: read?.mode }
+      const context = { cwd: item.cwd, commandStore: new ChatCommandStore(this.host.app), chosenModes: new ChosenModes(this.host.app), mode: read?.mode }
       let local = tab?.conversation ?? localChat(item.host, undefined, item.id, context)
       const opening = openingMessages.get(local)
       if (!this.onlyBot && opening?.returned && local.items.includes(opening.item)) {
@@ -3391,6 +3392,7 @@ export class ChatView extends ItemView {
         }))
       }
       const personal = personalRows(item)
+      if (personal.length && this.heldFirst?.runId === item.owner.runId) body.createDiv({ cls: 'ai-chat__notice', text: this.heldFirst.reason })
       if (session && !live && (personal.length || (item.draft && this.surface?.openRecoveryDraft))) {
         const resume = textButton(body, t('aiChat.unsent.resume', 'Resume conversation'), () => void this.resumeCopy(tab, item, resume))
         const ask = t('aiChat.interrupted.ask', 'Continue')
@@ -3528,6 +3530,8 @@ export class ChatView extends ItemView {
           confirmText: t('aiChat.unsent.textOnly', 'Send text only'), cancelText: t('aiChat.cancel', 'Cancel'),
         })) return
         if (!valid() || !await this.copyTarget(tab, item) || !valid()) return
+        const reason = chat.holdKept()
+        if (reason) return void new Notice(reason)
         input.readOnly = true
         this.handing = tab
         const handed = await edit.send(text, confirm).finally(() => { if (this.handing === tab) this.handing = undefined })
@@ -3661,6 +3665,11 @@ export class ChatView extends ItemView {
         if (this.currentDraftTab() === tab) this.refreshCopy(tab)
         return
       }
+      const live = item.owner.sessionId && this.liveRun(tab.host, item.owner.sessionId)
+      const target = live ? this.manager?.getConversation(live.id) : undefined
+      const reason = target?.holdKept()
+      this.heldFirst = reason ? { runId: item.owner.runId, reason, started: target?.modeNow ?? { value: '', name: '' } } : undefined
+      if (reason) return this.showCopy(tab, false, true)
       used = true
       this.handing = tab
       try {
@@ -4987,6 +4996,7 @@ export class ChatView extends ItemView {
         confirmText: t('aiChat.unsent.resend', 'Resend'), cancelText: t('aiChat.cancel', 'Cancel'),
       }))) return
       if (this.cancelResend !== cancel || !owns() || (button && !this.chatEl.contains(button))) return
+      if (chat.holdKept()) return
       await (choice.confirmDuplicate ?? choice.send)!()
       if (moved && prepared && current() && chat.queue.some(d => bound(chat, d) === delivery)) {
         const thread = manager.getChatThreads()?.find(chat.host, session)

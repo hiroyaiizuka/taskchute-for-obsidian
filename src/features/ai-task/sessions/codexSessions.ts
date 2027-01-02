@@ -10,7 +10,7 @@
  * Verified on 0.150.1.
  */
 
-import type { AgentSessionFile, AgentSessionSource, AgentSessionSummary, SessionFileSystem } from './AgentSessionTypes'
+import type { AgentSessionFile, AgentSessionSource, AgentSessionSummary, LastMode, SessionFileSystem } from './AgentSessionTypes'
 import { checkedSessionId, joinSessionPath } from './AgentSessionTypes'
 import { codexUpdates } from './codexConversation'
 import { readConversation } from './conversationRecords'
@@ -158,9 +158,8 @@ export function createCodexSessions(): AgentSessionSource {
   conversationUpdates: (fs, file) => readConversation(fs, file, codexUpdates),
 
   async lastMode(fs, file) {
-    const mode = await lastJsonLine(fs, file.path, file.size, (raw) => raw.includes('"turn_context"'), (line) =>
-      line['type'] === 'turn_context' ? modeOfTurn(line['payload']) ?? '' : undefined, ...WHOLE_LINES)
-    return mode || undefined
+    return lastJsonLine<LastMode>(fs, file.path, file.size, (raw) => raw.includes('"turn_context"'), (line) =>
+      line['type'] === 'turn_context' ? { mode: modeOfTurn(line['payload']), at: lineTime(line) } : undefined, ...WHOLE_LINES)
   },
 
   resumeArgs: (id) => ['resume', checkedSessionId(id)],

@@ -12,7 +12,7 @@ const CODEX = `${HOME}/.codex/sessions/2026/12/31/rollout-2026-12-31T10-00-00-22
 async function lastMode(source: AgentSessionSource, path: string, lines: object[]): Promise<string | undefined> {
   const { fs } = memorySessionFs(HOME, { [path]: { content: jsonl(...lines) } })
   const [file] = await source.listFiles(fs)
-  return source.lastMode?.(fs, file)
+  return (await source.lastMode?.(fs, file))?.mode
 }
 
 describe('the last permission of a Claude Code session', () => {
@@ -73,12 +73,12 @@ describe('the last permission of a Codex session', () => {
 })
 
 test('it comes with the record, and alone', async () => {
-  const line = { type: 'user', cwd: '/v', uuid: 'a', parentUuid: null, permissionMode: 'default', message: { role: 'user', content: 'Hello' } }
+  const line = { type: 'user', cwd: '/v', uuid: 'a', parentUuid: null, timestamp: '1970-01-01T00:00:05.000Z', permissionMode: 'default', message: { role: 'user', content: 'Hello' } }
   const { fs } = memorySessionFs(HOME, { [CLAUDE]: { content: jsonl(line) } })
   const store = { loadLocalStorage: () => null, saveLocalStorage: () => undefined }
   const history = new AgentSessionHistory(fs, new Map([['claude' as const, claudeSessions]]), new SessionArchiveStore(store))
   const session = { host: 'claude' as const, id: '11111111-aaaa-4aaa-8aaa-aaaaaaaaaaaa', path: CLAUDE, cwd: '/v' }
-  expect(await history.recordOf(session)).toMatchObject({ mode: 'default' })
-  expect(await history.modeOf(session)).toBe('default')
+  expect(await history.recordOf(session)).toMatchObject({ last: { mode: 'default', at: 5000 } })
+  expect(await history.modeOf(session)).toEqual({ mode: 'default', at: 5000 })
   expect(await history.modeOf({ ...session, path: '/none.jsonl' })).toBeUndefined()
 })

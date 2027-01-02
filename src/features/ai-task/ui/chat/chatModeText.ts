@@ -47,7 +47,7 @@ export function promiseMode(app: object, asked: ChatConversation, chat: ChatConv
   const promised = asked.promisedMode
   if (!promised) return
   // It is for this chat alone, and says nothing of another new one.
-  if (promised.isPicked) return chat.pickMode(promised)
+  if (promised.isPicked) return chat.takePick(promised)
   chat.promisedMode = promised
   // What a past chat goes on in says nothing of a new one.
   if (asked.sessionId) return

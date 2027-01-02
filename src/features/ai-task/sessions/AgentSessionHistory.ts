@@ -19,7 +19,7 @@
 
 import type { SessionUpdate } from '@agentclientprotocol/sdk'
 import type { AiTaskHost } from '../types'
-import type { AgentSessionFile, AgentSessionSource, AgentSessionSummary, SessionFileSystem } from './AgentSessionTypes'
+import type { AgentSessionFile, AgentSessionSource, AgentSessionSummary, LastMode, SessionFileSystem } from './AgentSessionTypes'
 import { isAgentSessionId, joinSessionPath } from './AgentSessionTypes'
 import { SessionArchiveStore, sessionArchiveKey } from './SessionArchiveStore'
 import { searchWords } from './sessionSearch'
@@ -68,8 +68,8 @@ export interface RecordedConversation {
   updates: readonly SessionUpdate[] | null
   /** Its file was there and was read. */
   isThere?: true
-  /** The permission it was last talked in, when the file says so. */
-  mode?: string
+  /** The permission it was last talked in. */
+  last?: LastMode
 }
 
 const isGone = (error: unknown): boolean => (error as { code?: unknown } | null)?.code === 'ENOENT'
@@ -343,15 +343,15 @@ export class AgentSessionHistory {
     try {
       const updates = await source?.conversationUpdates?.(this.fs, file, session.cwd)
       if (updates === undefined) return { version, updates: null }
-      const mode = await source?.lastMode?.(this.fs, file).catch(() => undefined)
-      return { version, updates, isThere: true, ...(mode && { mode }) }
+      const last = await source?.lastMode?.(this.fs, file).catch(() => ({}))
+      return { version, updates, isThere: true, ...(last && { last }) }
     } catch (error) {
       return isGone(error) ? null : { version, updates: null }
     }
   }
 
-  /** The permission the session was last talked in; undefined when its file does not say so for certain. */
-  async modeOf({ host, id, path }: Pick<AgentSessionSummary, 'host' | 'id' | 'path'>): Promise<string | undefined> {
+  /** The permission the session was last talked in. */
+  async modeOf({ host, id, path }: Pick<AgentSessionSummary, 'host' | 'id' | 'path'>): Promise<LastMode | undefined> {
     const stat = await this.fs.stat(path)
     if (stat === null || stat.isDirectory) return undefined
     return this.sources.get(host)?.lastMode?.(this.fs, { host, id, path, size: stat.size, mtimeMs: stat.mtimeMs })
