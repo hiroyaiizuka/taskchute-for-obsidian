@@ -299,3 +299,9 @@ describe('what is certain of the file of a session', () => {
     expect(await record()).toBeNull()
   })
 })
+
+it('leaves a Codex session to its agent when a turn of it was taken back, however much of it can be read', async () => {
+  const back = { type: 'event_msg', payload: { type: 'thread_rolled_back', num_turns: 1 } }
+  const record = await open('codex', jsonl(meta(), item({ type: 'ContextCompaction' }), back)).record()
+  expect(record).toMatchObject({ updates: null, isThere: true })
+})

@@ -9,7 +9,7 @@
 
 import type { SessionUpdate, ToolCall, ToolCallContent, ToolCallStatus } from '@agentclientprotocol/sdk'
 import { GAP, mayHoldWords, orGap, recordAt, recordsAt, shown, stringAt, textChunk, unknownForm, UnknownPlace } from './conversationRecords'
-import type { JsonRecord } from './jsonLines'
+import { isRecord, type JsonRecord } from './jsonLines'
 
 /** Lines that are never part of what is replayed. */
 const QUIET_ROWS = new Set<unknown>([
@@ -29,6 +29,8 @@ export function codexUpdates(lines: readonly JsonRecord[]): SessionUpdate[] {
   if (meta['history_mode'] !== 'paginated') throw new UnknownPlace('history_mode')
   // The start of a fork is in the file of the session it comes from.
   if (Object.keys(meta).some((key) => /fork|parent|inherit/u.test(key) && meta[key])) throw new UnknownPlace('fork')
+  // Which items went with the turn that was taken back is not read here.
+  if (rows.some(({ type, payload }) => type === 'event_msg' && isRecord(payload) && payload['type'] === 'thread_rolled_back')) unknownForm('thread_rolled_back')
 
   const seen = new Map<string, string>()
   return rows.flatMap((row) => orGap(() => {

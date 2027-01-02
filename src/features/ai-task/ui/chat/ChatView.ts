@@ -2998,15 +2998,17 @@ export class ChatView extends ItemView {
   /** From its file, and else from its AI: the same connection as anywhere, with nothing sent. */
   private async readAgain(conversation: ChatConversation): Promise<void> {
     const { manager, shown } = this
-    const known = unread.get(conversation) ?? { isPart: false }
-    if (!manager || known.isReading) return
-    unread.set(conversation, { ...known, isReading: true })
+    const known = unread.get(conversation)
+    if (!manager || known?.isReading) return
+    unread.set(conversation, { isPart: false, ...known, isReading: true })
     this.draw()
     const isPast = shown?.kind === 'past'
     const item = isPast ? shown.chat.item : lookedFor.get(conversation)?.item
     const past = item ? await manager.readPastChat(item).catch(() => null) : null
     if (item) lookedFor.set(conversation, { item, file: isPast ? past?.file : goneOnly(past?.file) })
-    unread.set(conversation, known)
+    // One that has its AI already is only unread until that says something.
+    if (known) unread.set(conversation, known)
+    else unread.delete(conversation)
     if (this.conversation !== conversation || this.manager !== manager) return
     const connection = this.connection(conversation)
     if (isPast && past?.items && !past.isPartial) {
