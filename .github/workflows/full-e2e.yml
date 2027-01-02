@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: 221afd2ba09743d8da1cc4535579fb0954716fb1
+  PRODUCT_SHA: 6a1a93e0bb7ab5016797b74a8f275afe9535535f
 jobs:
   full:
     name: shots-${{ matrix.side }}
@@ -53,7 +53,7 @@ jobs:
           npm run build
           export TASKCHUTE_E2E_SKIP_BUILD=1
           sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
-          cat > tests/e2e/specs/bots/shots8552.spec.ts <<'SPEC'
+          cat > tests/e2e/specs/bots/shots8554.spec.ts <<'SPEC'
           // LEV-854・狭い幅と広い3列での入力欄の位置・余白の前後比較撮影。コミットしない。
           // 流す時だけ tests/e2e/specs/bots/shots855.spec.ts へ写し、
           //   npm run test:e2e -- specs/bots/shots855.spec.ts
@@ -369,6 +369,14 @@ jobs:
               }
               await expect(view.locator(".tc-threads__detail .ai-chat__reply")).toContainText("草案を確認しました。")
               await measureAndShoot(page, testInfo, records, `${10 + index * 2}-thread-${mode}`, mode, ".tc-threads__detail")
+              if (mode === "420" && process.env.TC_BEFORE !== "1") {
+                for (const height of [400, 500, 600]) {
+                  await page.setViewportSize({ width: 420, height })
+                  await page.waitForTimeout(300)
+                  await measureAndShoot(page, testInfo, records, `10b-thread-420x${height}`, mode, ".tc-threads__detail")
+                }
+                await page.setViewportSize({ width: 420, height: 950 })
+              }
               if (mode !== "wide") await view.locator(".bot-view__close-side").click()
             }
 
@@ -379,7 +387,7 @@ jobs:
           mkdir -p proof
           [[ "$SIDE" == after ]] || export TC_BEFORE=1
           code=0
-          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- tests/e2e/specs/bots/shots8552.spec.ts $([[ "$SIDE" == after ]] && echo specs/bots/keep-composer-in-view.spec.ts) --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
+          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- tests/e2e/specs/bots/shots8554.spec.ts $([[ "$SIDE" == after ]] && echo specs/bots/keep-composer-in-view.spec.ts) --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
           find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
             d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
           done || true

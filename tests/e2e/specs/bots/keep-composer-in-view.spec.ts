@@ -415,7 +415,7 @@ test.describe("Keep the chat composer in view", () => {
       await plugin.bots.runner.stopHere()
     }, PLUGIN_ID)
 
-    await createNotes(page, Object.fromEntries(NOTES.map((name) => [`${name}.md`, "確認する事\n"])))
+    await createNotes(page, Object.fromEntries(NOTES.map((name) => [`${name}.md`, "---\nkind: note\n---\n確認する事\n"])))
 
     const view = botView(page)
     const botChat = view.locator(".bot-view__columns > .workspace-leaf-content .ai-chat__chat")
