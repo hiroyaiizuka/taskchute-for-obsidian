@@ -162,6 +162,8 @@ async function expectNotesKeepSend(page: Page, view: Locator, chat: Locator, lab
   const input = chat.locator("textarea.ai-chat__input")
   const notes = chat.locator(".ai-chat__attachments .ai-chat__attachment-name")
   for (const [index, name] of NOTES.entries()) {
+    // The list stays closed for an "@" that is done with. Typing passes an empty box; filling it over does not.
+    await input.fill("")
     await input.fill(`@${name}`)
     await expect(chat.locator(".ai-chat__slash:not(.is-hidden) .is-selected .ai-chat__slash-title"), label).toHaveText(name)
     await input.press("Enter")
