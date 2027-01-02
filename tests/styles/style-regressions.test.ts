@@ -1285,7 +1285,7 @@ test('the letters and gaps of the Bot screen and the right sidebar are as the ow
     declarations.filter((declaration) => !ruleOf(selector).includes(`\n  ${declaration};`)).map((declaration) => `${selector} { ${declaration} }`))
   expect(missing).toEqual([])
   // The line under the tabs of the right column goes on from the one under the chats.
-  expect(ruleOf(`${desktop}.bot-view__main.is-bot.is-wide .bot-view__side-top`)).toContain('height: max(28px, calc(var(--font-text-size) * 1.5 + 4px));')
+  expect(ruleOf(`${desktop}.bot-view__main.is-bot .bot-view__side-top`)).toContain('height: max(28px, calc(var(--font-text-size) * 1.5 + 4px));')
 })
 
 test('the "n steps" row keeps its 11px while the AI works', () => {

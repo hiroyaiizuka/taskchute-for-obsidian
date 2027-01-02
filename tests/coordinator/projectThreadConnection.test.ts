@@ -25,6 +25,7 @@ jest.mock('@/features/project/ui/ProjectView', () => ({
   },
 }))
 
+const SIDE_CLOSED = 'taskchute-plus.bot-side-closed.v1'
 const project = 'Projects/Plan.md'
 const other = 'Projects/Other/Plan.md'
 let world: World
@@ -698,8 +699,83 @@ test('the focus stays on the button for the closed list while a project opens', 
 
 test('the way to the threads is at the end of the row with the name', async () => {
   const { view, main } = await openCenter()
-  const toggle = main.querySelector('.bot-view__threads-toggle')!
+  const toggle = main.querySelector('.bot-view__open-side')!
   expect(main.querySelector('.project-conversation__header')!.lastElementChild).toBe(toggle)
+  await view.onClose()
+})
+
+test('the column of threads closes on a wide screen, and comes back with the same thread, draft and run', async () => {
+  const { app, view, main } = await openCenter()
+  const { agent } = await startTwoProjects()
+  const panel = main.querySelector<HTMLElement>('.tc-threads')!
+  Array.from(panel.querySelectorAll<HTMLButtonElement>('.tc-threads__open'))
+    .find(el => el.querySelector('.tc-threads__name')?.textContent === 'Review')!.click()
+  await world.pass(300)
+  const input = panel.querySelector('textarea')!
+  input.value = 'Half written'
+  input.dispatchEvent(new Event('input'))
+  const isOpen = () => main.classList.contains('is-side-open')
+  const close = main.querySelector<HTMLElement>('.bot-view__close-side')!
+  const open = main.querySelector<HTMLElement>('.bot-view__open-side')!
+  expect([close, open].map(el => el.getAttribute('aria-label'))).toEqual(['Close the right column', 'Open the right column'])
+  expect(isOpen()).toBe(true)
+
+  close.click()
+  expect(isOpen()).toBe(false)
+  expect(document.activeElement).toBe(open)
+  agent.reply()
+  await world.pass(500)
+  expect(agent.isAlive).toBe(true)
+
+  open.click()
+  expect(isOpen()).toBe(true)
+  expect(document.activeElement).toBe(close)
+  expect(main.querySelector('.tc-threads__slot textarea')).toBe(input)
+  expect(input.value).toBe('Half written')
+  expect(panel.querySelector('.tc-threads__status')?.textContent).not.toBe('Working')
+  expect(app.loadLocalStorage(SIDE_CLOSED)).toBeUndefined()
+  await view.onClose()
+})
+
+test('a closed column of threads stays closed for every project, apart from that of a bot', async () => {
+  const { app, view, main, select } = await openCenter()
+  const isOpen = () => main.classList.contains('is-side-open')
+  app.saveLocalStorage(SIDE_CLOSED, true)
+  await select(other)
+  expect(isOpen()).toBe(true)
+  app.saveLocalStorage(SIDE_CLOSED, null)
+  main.querySelector<HTMLElement>('.bot-view__close-side')!.click()
+  expect(app.loadLocalStorage(SIDE_CLOSED)).toBeNull()
+  await select(project)
+  expect(isOpen()).toBe(false)
+
+  // The screen opened again.
+  await view.onClose()
+  await view.onOpen()
+  await world.pass(300)
+  view.contentEl.querySelector<HTMLElement>(`[data-project="${project}"] .bot-view__open`)!.click()
+  await world.pass(300)
+  const again = view.contentEl.querySelector<HTMLElement>('.bot-view__main')!
+  expect(again.querySelector('.tc-threads')).not.toBeNull()
+  expect(again.classList.contains('is-side-open')).toBe(false)
+  await view.onClose()
+})
+
+test('the focus goes along when the width hides the button it was on', async () => {
+  const { view, main } = await openCenter()
+  const close = main.querySelector<HTMLElement>('.bot-view__close-side')!
+  close.focus()
+  Object.defineProperty(main, 'clientWidth', { value: 400 })
+  resized(main)
+  expect(main.classList.contains('is-side-open')).toBe(false)
+  expect(document.activeElement).toBe(main.querySelector('.bot-view__open-side'))
+  await view.onClose()
+})
+
+test('the button that closes the list is in the corner, before the search', async () => {
+  const { view } = await openCenter()
+  const top = view.contentEl.querySelector('.bot-view__top')!
+  expect(Array.from(top.children).map(el => el.classList.contains('bot-view__close-list'))).toEqual([true, false])
   await view.onClose()
 })
 
