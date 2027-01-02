@@ -36,6 +36,8 @@ const OFTEN: Partial<Record<ActionName, number>> = {
   past: 3,
   'past:first': 4,
   resume: 0,
+  // Only where a test asks for it: the orders of the seeds stay the same.
+  back: 0,
 }
 /** Those the disk, or a timer that is saved, may answer late. */
 const LATE: ReadonlySet<ActionName> = new Set(['row:a', 'row:b', 'new:course', 'send', 'now', 'now:twice', 'now:edit', 'yes', 'tab:0', 'tab:1', 'tab:2'])

@@ -743,6 +743,8 @@ describe('what could not be kept when the chat was closed', () => {
 })
 
 describe.each(['a new chat', 'a new chat of a task', 'a past chat of a task', 'a past chat of a project'])('Obsidian ends while %s has a message that waits', (chat) => {
+  /** What was said before this window, from the file of its AI. */
+  const EARLIER = chat.startsWith('a past chat') ? ['Question of past-b'] : []
   const CONFIRM = 'Delivery unconfirmed. Resending may create a duplicate.'
   const ends: Record<string, () => void> = {
     'it is reloaded': () => undefined,
@@ -782,7 +784,7 @@ describe.each(['a new chat', 'a new chat of a task', 'a past chat of a task', 'a
       return
     }
     await openCutOff()
-    expect(said()).toEqual(['sent', CONFIRM, 'waits', 'Not sent'])
+    expect(said()).toEqual([...EARLIER, 'sent', CONFIRM, 'waits', 'Not sent'])
     expect(copies()).toEqual([])
     await w.pass(60_000)
     expect(sent()).toEqual(before)
@@ -816,7 +818,7 @@ describe.each(['a new chat', 'a new chat of a task', 'a past chat of a task', 'a
       return
     }
     await openCutOff()
-    expect(said()).toEqual(['sent', CONFIRM])
+    expect(said()).toEqual([...EARLIER, 'sent', CONFIRM])
     await press(button('Continue'), 'Continue')
     ACTIONS.reply(w)
     await w.pass(60_000)
@@ -831,7 +833,7 @@ describe.each(['a new chat', 'a new chat of a task', 'a past chat of a task', 'a
     await w.pass(500)
     await restart()
     await openCutOff()
-    expect(said()).toEqual(['sent'])
+    expect(said()).toEqual([...EARLIER, 'sent'])
   })
 
   test('what the AI took and had nothing to say to is not said to be unsure', async () => {
@@ -841,7 +843,7 @@ describe.each(['a new chat', 'a new chat of a task', 'a past chat of a task', 'a
     await w.pass(500)
     await restart()
     await openCutOff()
-    expect(said()).toEqual(['sent'])
+    expect(said()).toEqual([...EARLIER, 'sent'])
   })
 
   test('a stopped reply: what may have arrived is not put in the box to be sent again', async () => {

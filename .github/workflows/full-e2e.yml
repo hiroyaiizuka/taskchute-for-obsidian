@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: b220bbc21bea30a665fdc985213955698072876f
+  PRODUCT_SHA: 3aef94c4135eb9b58695eae693124eda3f0bfce8
 jobs:
   full:
     name: shots-${{ matrix.side }}
@@ -57,7 +57,7 @@ jobs:
           mkdir -p proof
           [[ "$SIDE" == after ]] || export TC_BEFORE=1
           code=0
-          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e --  $([[ "$SIDE" == after ]] && echo tests/e2e/specs/app/keep-issue-parent-and-fields.spec.ts) --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
+          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e --  $([[ "$SIDE" == after ]] && echo specs/upgrade/update-from-chat-release.spec.ts specs/upgrade/hand-over-terminals-on-update.spec.ts) --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
           find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
             d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
           done || true

@@ -404,6 +404,8 @@ export class ChatView extends ItemView {
   private readonly closing = new Set<string>()
   /** What was pressed last, until it is on screen; `tab` when it was one. */
   private opening: { tab?: PaneChat; runId?: string } | null = null
+  /** What was on screen last, to go back to from the list: a tab, or the id of a chat of another device. */
+  private lastShown?: PaneChat | TerminalTab | string
   private shown: Shown | null = null
   private conversation: ChatConversation | null = null
   /** The chat of another device on screen, instead of `shown`. */
@@ -579,6 +581,7 @@ export class ChatView extends ItemView {
     if (rename) this.registerEvent(rename)
     this.strip = new PaneTabs(this.contentEl, {
       showList: () => this.showList(),
+      wayBack: () => this.wayBack(),
       open: (id) => void this.openPaneTab(id),
       close: (id) => void this.closePaneTab(id),
       add: (button) => this.openAddMenu(button),
@@ -649,6 +652,7 @@ export class ChatView extends ItemView {
       const { clientWidth } = this.contentEl
       const isWide = clientWidth >= WIDE
       this.contentEl.toggleClass('is-wide', isWide)
+      this.strip?.drawListToggle()
       if (isWide) applyWidth()
       if (clientWidth > 0 && (previousWidth === 0 || isWide !== (previousWidth >= WIDE))) this.refreshShownList()
       previousWidth = clientWidth
@@ -844,6 +848,7 @@ export class ChatView extends ItemView {
     const record = this.manager?.getRun(runId)
     if (!conversation || (record && this.isCoordinator(record, conversation.sessionId))) return
     this.show({ kind: 'run', runId, record }, conversation)
+    void this.manager?.readInterrupted?.(runId)
   }
 
   /** A chat of the vault's projects: on this device to go on with it, one of another device to see what it wrote. */
@@ -961,8 +966,26 @@ export class ChatView extends ItemView {
       this.showTabs(this.onlyBot.room)
       return
     }
+    this.noteShown()
     this.opening = null
     this.toList()
+  }
+
+  private noteShown(): void {
+    if (!this.contentEl.hasClass('is-chat')) return
+    this.lastShown = this.paneTabs.find(({ id }) => id === this.terminal) ?? this.chatTab ?? this.elsewhere?.id ?? this.opening?.tab ?? this.lastShown
+  }
+
+  /** As its tab is pressed, or the row of what has none. */
+  private wayBack(): (() => void) | undefined {
+    const { lastShown } = this
+    if (!lastShown) return undefined
+    if (typeof lastShown === 'string') {
+      const chat = this.sharedChat(lastShown)
+      return chat && chat.role !== 'coordinator' ? () => this.openElsewhere(lastShown) : undefined
+    }
+    if (this.paneTabs.includes(lastShown)) return () => void this.openPaneTab(lastShown.id)
+    return lastShown.kind === 'chat' && lastShown.beforeFirst ? this.activeChats().find(({ runId }) => runId === lastShown.runId)?.recover : undefined
   }
 
   private toList(): void {
@@ -1418,6 +1441,7 @@ export class ChatView extends ItemView {
   }
 
   private drawPaneTabs(): void {
+    this.noteShown()
     this.strip?.render(
       this.paneTabs.map((tab): PaneTab => (tab.kind === 'chat' ? this.drawnChat(tab) : this.drawnTerminal(tab))),
       this.selectedTab(),
@@ -1621,7 +1645,7 @@ export class ChatView extends ItemView {
         state: record && conversation ? stateOf(record, conversation) : 'none' }
       if (!record || !conversation) return { id, title: threads.find((thread) => thread.id === id)?.name || fresh, state: 'none' }
       const isNew = !hasMessages(conversation) && !this.isOfSchedule(record)
-      return { id, title: isNew ? fresh : titleOf(record.taskName, conversation), state: isNew ? 'none' : stateOf(record, conversation) }
+      return { id, title: isNew && isBlank(conversation) ? fresh : titleOf(record.taskName, conversation), state: isNew ? 'none' : stateOf(record, conversation) }
     })
     for (const tab of this.paneTabs) {
       if (tab.kind === 'terminal') chats.push({ id: tab.id, title: this.drawnTerminal(tab).title, state: 'none' })
@@ -4297,7 +4321,7 @@ export class ChatView extends ItemView {
     if (bot) return bot.name
     const record = this.shownRecord()
     const project = record?.origin?.project
-    const projectName = project !== undefined && !hasMessages(conversation) ? this.host.projectName(project) : undefined
+    const projectName = project !== undefined && !hasMessages(conversation) && isBlank(conversation) ? this.host.projectName(project) : undefined
     return projectName === undefined ? titleOf(record?.taskName ?? fallback, conversation) : `${projectName} › ${chatAgentName(conversation.host)}`
   }
 
@@ -4715,7 +4739,8 @@ export class ChatView extends ItemView {
     else if (phase.kind === 'signIn') signInCard(endEl, conversation, phase, cards)
     else if (missing) {
       const cause = phase.kind === 'interrupted' ? phase.message : ''
-      unreadCard(endEl, conversation, { ...missing, file: lookedFor.get(conversation)?.file, cause }, isReading ? undefined : () => void this.readAgain(conversation), cards)
+      const isNotFound = phase.kind === 'interrupted' && phase.isNotFound
+      unreadCard(endEl, conversation, { ...missing, file: lookedFor.get(conversation)?.file, cause, isNotFound }, isReading ? undefined : () => void this.readAgain(conversation), cards)
     }
     else if (phase.kind === 'interrupted') interruptedCard(endEl, phase.message, () => conversation.goOn(ask), cards)
     else if (cutOff) interruptedCard(endEl, '', () => void this.send({ text: conversation.sessionId === undefined ? '' : ask, attachments: [] }), cards)
@@ -5372,6 +5397,11 @@ function stateOf(record: AiRunRecord, conversation: ChatConversation): ActiveCha
 
 function hasMessages(conversation: ChatConversation): boolean {
   return conversation.items.some(({ kind }) => kind === 'user') || conversation.queue.length > 0
+}
+
+/** It did not begin before; one that did keeps its name when its AI cannot show it. */
+function isBlank(conversation: ChatConversation): boolean {
+  return conversation.sessionId === undefined || conversation.isBlank
 }
 
 function titleOf(name: string, conversation: ChatConversation): string {
