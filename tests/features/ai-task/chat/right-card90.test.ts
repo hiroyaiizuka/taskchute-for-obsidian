@@ -100,7 +100,8 @@ async function exercise(stage:Stage){
               w.sessions.set(sid,{host:'claude',id:sid,said:[{by:'agent',text:'fixture history'}],at:Date.now()})
               input({id,result:{sessionId:sid,configOptions:[{id:'mode',name:'Mode',category:'mode',type:'select',currentValue:'auto',options:[{value:'auto',name:'Auto'}]}]}})
             })
-            if(method==='session/resume'||method==='session/load')window.queueMicrotask(()=>input({id,result:{}}))
+            // As Claude Code does, it says which permission it is in.
+            if(method==='session/resume'||method==='session/load')window.queueMicrotask(()=>input({id,result:{configOptions:[{id:'mode',name:'Mode',category:'mode',type:'select',currentValue:'default',options:[{value:'default',name:'Manual'}]}]}}))
             if(method==='session/prompt'){
               const text=params.prompt[0].text
               messages.push(text)

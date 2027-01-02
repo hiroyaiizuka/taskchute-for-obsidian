@@ -227,26 +227,30 @@ export function removePinnedProject(
   return next.length === current.length ? null : next
 }
 
-/** Updates `settings.pinnedProjects` synchronously if `oldPath` was pinned, then persists. */
-export function syncPinnedProjectsOnRename(plugin: PinnedPlugin, oldPath: string, newPath: string): boolean {
-  const next = renamePinnedProject(plugin.settings.pinnedProjects, oldPath, newPath)
-  if (!next) return false
-  plugin.settings.pinnedProjects = next
-  void plugin.saveSettings().catch((error: unknown) => {
-    console.error('[Project] Could not save renamed pinned project', error)
-  })
+/** The pinned projects and those off the list follow their notes the same way, and are saved once. */
+function syncPaths(
+  plugin: PinnedPlugin, follow: (paths: readonly string[] | undefined) => string[] | null, failure: string,
+): boolean {
+  let changed = false
+  for (const key of ['pinnedProjects', 'hiddenProjects'] as const) {
+    const next = follow(plugin.settings[key])
+    if (!next) continue
+    plugin.settings[key] = next
+    changed = true
+  }
+  if (!changed) return false
+  void plugin.saveSettings().catch((error: unknown) => console.error(failure, error))
   return true
 }
 
-/** Updates `settings.pinnedProjects` synchronously if `deletedPath` was pinned, then persists. */
+/** Updates the settings synchronously if `oldPath` was pinned or off the list, then persists. */
+export function syncPinnedProjectsOnRename(plugin: PinnedPlugin, oldPath: string, newPath: string): boolean {
+  return syncPaths(plugin, (paths) => renamePinnedProject(paths, oldPath, newPath), '[Project] Could not save renamed project')
+}
+
+/** Updates the settings synchronously if `deletedPath` was pinned or off the list, then persists. */
 export function syncPinnedProjectsOnDelete(plugin: PinnedPlugin, deletedPath: string): boolean {
-  const next = removePinnedProject(plugin.settings.pinnedProjects, deletedPath)
-  if (!next) return false
-  plugin.settings.pinnedProjects = next
-  void plugin.saveSettings().catch((error: unknown) => {
-    console.error('[Project] Could not save unpinned deleted project', error)
-  })
-  return true
+  return syncPaths(plugin, (paths) => removePinnedProject(paths, deletedPath), '[Project] Could not save deleted project')
 }
 
 /** Orders pinned projects ahead of unpinned ones, keeping alphabetical order within each group. */

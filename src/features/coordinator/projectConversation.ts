@@ -5,13 +5,15 @@ import { showConfirmModal } from '@/ui/modals/ConfirmModal'
 import { projectDisplayName } from '@/features/project/instructions/openProjectInstructionsEditor'
 import { isAiTaskFeatureAvailable } from '@/features/ai-task/availability'
 import { replyOnlyHost, replyOnlyHosts } from '@/features/ai-task/acp/replyOnlyHost'
-import { choicesOf } from '@/features/ai-task/chat/chatLaunchSettings'
+import { choicesOf, type NextMode } from '@/features/ai-task/chat/chatLaunchSettings'
 import { agentText, permissionText, toolTitle } from '@/features/ai-task/chat/chatWording'
 import { deliveryWarning, type ChatConversation } from '@/features/ai-task/chat/ChatConversation'
 import { threadKey } from '@/features/ai-task/chat/ChatThreadStore'
+import type { PastRecord } from '@/features/ai-task/chat/PastChats'
 import type { ChatAttachment, ChatItem } from '@/features/ai-task/chat/ChatTranscript'
 import { ConversationStore, type ConversationResult } from '@/features/ai-task/chat/ConversationStore'
 import type { ConversationRecord, ConversationTarget } from '@/features/ai-task/chat/ConversationRecord'
+import { ChosenModes } from '@/features/ai-task/chat/ChosenModes'
 import { ChatCommandStore, type ChatConnectionState } from '@/features/ai-task/chat/ChatCommandStore'
 import { ChatComposer, type ChatComposerOptions } from '@/features/ai-task/ui/chat/ChatComposer'
 import { localChat } from '@/features/ai-task/ui/chat/LocalChat'
@@ -114,17 +116,26 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     return { chatId, subjectId, host, role: 'coordinator', path: project, sessionId: thread?.sessionId ?? null,
       history: historyOf(source?.items ?? past) }
   }
-  async function historyFor(session: string | undefined, ai = host): Promise<readonly ChatItem[]> {
+  async function sessionOf(session: string | undefined, ai = host) {
     const source = manager?.getSessionHistory()
-    if (!source || !session) return []
+    if (!source || !session) return undefined
     const { folder, history } = source
-    try {
-      await history.refresh()
-      const { items } = await history.page({ folder, only: new Set([threadKey(ai, session)]), limit: 1, archived: false })
-      return items[0]?.host === ai && items[0].id === session ? (await manager?.readPastChat(items[0]))?.items ?? [] : []
-    } catch { return [] }
+    await history.refresh()
+    const { items } = await history.page({ folder, only: new Set([threadKey(ai, session)]), limit: 1, archived: false })
+    return items[0]?.host === ai && items[0].id === session ? items[0] : undefined
   }
-  if (link && !link.deleted && !chat?.items.length) past = await historyFor(resolve(link.id, undefined, 'read')?.sessionId ?? undefined)
+  async function pastOf(session: string | undefined, ai = host): Promise<Partial<PastRecord>> {
+    try {
+      const item = await sessionOf(session, ai)
+      return (item && await manager?.readPastChat(item)) || {}
+    } catch { return {} }
+  }
+  let mode: NextMode | undefined
+  if (link && !link.deleted && !chat?.items.length) {
+    const found = await pastOf(resolve(link.id, undefined, 'read')?.sessionId ?? undefined)
+    past = found.items ?? []
+    mode = found.mode
+  }
   const store = new ConversationStore(app.vault, app, resolve, mounted)
   const containerEl = createDiv({ cls: 'ai-chat ai-chat__chat ai-chat__body project-conversation' })
   const header = containerEl.createDiv('project-conversation__header')
@@ -144,13 +155,15 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
   const log = messages.createDiv({ cls: 'ai-chat__items', attr: { role: 'log' } })
   const status = messages.createDiv({ cls: 'ai-chat__end' })
   const rows = messages.createDiv({ cls: 'ai-chat__end ai-chat__queue' })
-  const warning = containerEl.createDiv({ attr: { role: 'alert' } })
+  const warning = containerEl.createDiv({ cls: 'project-conversation__warning', attr: { role: 'alert' } })
   const missingImage = containerEl.createDiv()
   const images = new Map<string, Extract<ChatAttachment, { kind: 'image' }>>()
   const notes = new Map<string, Map<string, TAbstractFile>>()
   let view: ConversationRecord | undefined
   let pending: string | undefined
   let discarding: string | undefined
+  /** Why the row would have waited, had the person not been asked just then whether to discard it. */
+  let heldMeanwhile: string | undefined
   let shownApplying: string | undefined
   let visibleSend: { phase: ChatConversation['phase']; bubble: HTMLElement; id: string; attempt: number } | undefined
   let off: (() => void) | undefined
@@ -164,10 +177,28 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
   function disconnected() {
     const session = link && !link.deleted ? resolve(link.id, undefined, 'read')?.sessionId : undefined
     return localChat(host, undefined, session ?? undefined, {
-      cwd: manager?.getSessionHistory()?.folder ?? '', commandStore: new ChatCommandStore(app),
+      cwd: manager?.getSessionHistory()?.folder ?? '', commandStore: new ChatCommandStore(app), chosenModes: new ChosenModes(app), mode,
     })
   }
   let local = disconnected()
+  // One that is back after a restart is shown from its run, which has no permission.
+  /** Nothing is connected while the permission it goes on in is looked up. */
+  let learning: Promise<void> | undefined
+  function learn(work: Promise<void>) {
+    const own = learning = work.finally(() => { if (learning === own) learning = undefined })
+  }
+  function learnMode() {
+    const back = chat ?? local
+    const isUnknown = () => back.phase.kind === 'ended' && !back.nextMode && typeof back.goOnIn === 'function'
+    const { sessionId } = back
+    if (!sessionId || !manager?.nextModeOf || !isUnknown()) return
+    // Not with the whole record, which can take long: what is sent waits for this.
+    learn(sessionOf(sessionId).catch(() => undefined).then(async item => {
+      const known = await manager.nextModeOf?.(item ?? { host, id: sessionId })
+      if (known && isUnknown()) back.goOnIn(known)
+    }))
+  }
+  learnMode()
   function connection(): ChatConnectionState {
     const phase = chat?.phase
     if (phase?.kind === 'opening' || (phase?.kind === 'setup' && phase.checking)) return { kind: 'connecting' }
@@ -272,7 +303,7 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
         const thread = matches?.length === 1 ? matches[0] : undefined
         const session = old.sessionId ?? (thread?.role === 'coordinator' && thread.project === old.path &&
           thread.host === old.host && !thread.bot && !thread.task && !thread.goal ? thread.sessionId : undefined)
-        void (items?.length ? Promise.resolve(items) : historyFor(session, old.host)).then(history => {
+        void (items?.length ? Promise.resolve(items) : pastOf(session, old.host).then(found => found.items ?? [])).then(history => {
           const { rows, lastReplies } = workGroups(withoutPlans(history), false)
           const folds = new WorkRows().render(rows.filter((item): item is Work => item.kind === 'work'))
           for (const item of rows) {
@@ -375,6 +406,17 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
         view.rows.some(row => row.state === 'waiting')) showWarning(t('aiChat.unsent.projectOnHold'))
     renderRows()
   }
+  function isLastSaid(text: string) {
+    const said = chat?.items.filter(item => item.kind === 'user') ?? []
+    const last = said[said.length - 1]
+    return last?.kind === 'user' && last.text.trim() === text.trim()
+  }
+  /** Obsidian was closed on it: what its AI has in its file comes after what was kept here. */
+  function readInterrupted() {
+    const reopened = chat
+    if (!link || !reopened) return
+    void manager?.readInterrupted?.(link.id)?.then(() => { if (!disposed && mounted() && chat === reopened) renderRows() })
+  }
   function renderRows() {
     if (visibleSend && (visibleSend.phase !== chat?.phase || !log.contains(visibleSend.bubble))) visibleSend = undefined
     shownApplying = applyingRow()
@@ -386,10 +428,12 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
       const resend = row.state === 'unconfirmed'
       const sending = resend && chat?.phase.kind === 'working'
       const applying = shownApplying === row.id
+      // Its AI has the same words last, and had something new since: they are above. Whether they are this message is not known.
+      const isAbove = resend && !!chat?.isUntouched && isLastSaid(row.text) && view?.target.history !== historyOf(chat.items)
       const label = sending ? t('aiChat.sending') : resend ? t('aiChat.unsent.unconfirmed')
         : applying ? t('projectConversation.applying') : t('aiChat.held')
-      el.createSpan({ cls: 'ai-chat__queued-label', text: label })
-      el.createSpan({ cls: 'ai-chat__queued-text', text: row.text, attr: { title: row.text } })
+      el.createSpan({ cls: 'ai-chat__queued-label', text: label, attr: isAbove ? { title: row.text } : {} })
+      if (!isAbove) el.createSpan({ cls: 'ai-chat__queued-text', text: row.text, attr: { title: row.text } })
       if (sending) continue
       if (applying) {
         const active = chat
@@ -432,7 +476,11 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
             if (discarding === row.id) discarding = undefined
             if (ok) {
               if (pending === row.id) pending = undefined
-              publish(choice.confirm())
+              if (publish(choice.confirm()) && heldMeanwhile) {
+                chat?.holdOnce()
+                showWarning(t('aiChat.notice.mode'))
+              }
+              heldMeanwhile = undefined
             } else if (pending === row.id) draw()
           })
       }, 'ai-chat__queued-send')
@@ -515,7 +563,14 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
   }
   function open(target: ConversationTarget, rowId?: string) {
     if (!link) return
+    if (learning) {
+      void learning.then(() => { if (!disposed && !readOnly && current()) open(target, rowId) })
+      return
+    }
     const previous = chat && manager?.getConversation(link.id) === chat ? chat : undefined
+    // One that ran since Obsidian was opened hands over its own.
+    const before = chat ?? local
+    const shown = before.isUntouched && before.sessionId && before.promisedMode && !before.promisedMode.isPicked ? before.nextMode : undefined
     let next: ChatConversation | undefined
     try { next = manager?.openCoordinator({ id: link.id, project: path, host, sessionId: target.sessionId ?? undefined }) }
     catch { next = undefined }
@@ -537,7 +592,11 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     if (previous && previous !== next) next.resumeCoordinatorSettings(previous)
     else if (settings?.model !== undefined || settings?.thought_level !== undefined) next.setWantedSettings(settings)
     // A retry is held for what the chat before it was: the person saw no other permission since.
-    if (next !== asked) promiseMode(app, asked, next)
+    if (next !== asked) {
+      if (shown && typeof next.goOnIn === 'function') next.goOnIn(shown)
+      else promiseMode(app, asked, next)
+    }
+    next.waitsElsewhere = () => !disposed && chat === next && !!pending
     off = next.onChange(draw)
     draw()
   }
@@ -606,6 +665,12 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     const items = ordered.filter((item): item is ChatItem => item.kind !== 'work')
     let keep = 0
     while (drawn[keep] && drawn[keep].item === items[keep] && (items[keep].kind !== 'permission' || !drawn[keep].el)) keep++
+    // What came before these may be new, as when the file of the chat was read.
+    const rest = new Set(items.slice(keep))
+    const moved = new Map<ChatItem, typeof drawn[number]>()
+    for (let i = drawn.length - 1; i >= keep; i--) {
+      if (drawn[i].item.kind === 'reply' && rest.has(drawn[i].item)) moved.set(drawn[i].item, drawn.splice(i, 1)[0])
+    }
     const before = drawn[keep]
     const update = items[keep]
     const streaming = chat && before?.chat === chat && before.item.kind === 'reply' &&
@@ -613,6 +678,8 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     trim(streaming ? keep + 1 : keep)
     for (let i = keep; i < items.length; i++) {
       const item = items[i]
+      const known = moved.get(item)
+      if (known) { drawn[i] = known; continue }
       if (item.kind === 'permission') {
         drawn.push({ item, el: chat && permission(chat, item) })
         continue
@@ -684,7 +751,10 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
       busy = { chat, kind: phase.kind, active }
       if (!active) workingRow(status, chat)
     } else {
-      const row = phase.kind === 'idle' && pending === discarding ? undefined : pending
+      const asking = phase.kind === 'idle' && !!pending && pending === discarding
+      const held = heldMeanwhile ?? chat.heldReason
+      heldMeanwhile = asking ? held : undefined
+      const row = asking ? undefined : pending
       if (row) pending = undefined
       if (phase.kind === 'signIn') signInCard(status, chat, phase, { openSetup })
       if (phase.kind === 'setup') setupCard(status, chat, phase, { openSetup })
@@ -693,9 +763,12 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
           ? 'aiChat.unsent.interruptedDelivery' : 'aiChat.interrupted.cause') })
         if (link && !readOnly && threads().length) offerChoice(status, link)
       }
-      const notice = phase.kind === 'idle' && row ? chat.brokenPromise : undefined
-      if (notice) showWarning(notice)
-      else if (phase.kind === 'idle' && row && view && !readOnly && current() && ready(row) && settingsReady(chat, row)) {
+      const notice = phase.kind === 'idle' && row ? held : undefined
+      if (notice) {
+        // What is sent next goes in the permission that is shown with it.
+        chat.holdOnce()
+        showWarning(notice)
+      } else if (phase.kind === 'idle' && row && view && !readOnly && current() && ready(row) && settingsReady(chat, row)) {
         void deliver(chat, row, store.prepare(view, row, images.has(row)))
       }
     }
@@ -784,6 +857,7 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     if (switched) {
       host = saved.host
       chat = active
+      mode = undefined
       local = disconnected()
       failed = false
       past = []
@@ -796,13 +870,20 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     if (latest.status === 'elsewhere') { images.clear(); notes.clear() }
     show(latest, unsaved)
     if (switched && !active?.items.length && saved.sessionId && resolve(chatId)) {
-      void historyFor(saved.sessionId).then(items => { if (link?.id === chatId) { past = items; draw() } })
+      void pastOf(saved.sessionId).then(found => {
+        if (link?.id !== chatId) return
+        past = found.items ?? []
+        mode = found.mode
+        draw()
+      })
     }
+    if (switched) learnMode()
     if (switched || active !== chat) {
       off?.()
       chat = active
       off = (chat ?? local).onChange(draw)
       draw()
+      readInterrupted()
     }
     if (!unsaved && wasReadOnly && latest.status === 'missing') fail(t('aiChat.unsent.readOnly'))
   }
@@ -810,6 +891,7 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
   const unsubscribe = store.onReceipt(id => { if (id === link?.id) refresh(id) })
   off = (chat ?? local).onChange(draw)
   draw()
+  readInterrupted()
   return {
     containerEl,
     dispose() {

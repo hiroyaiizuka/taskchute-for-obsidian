@@ -1,6 +1,5 @@
 import { isGoalFeatureEnabled } from '@/features/goal/GoalConfig'
 import { openGoalScreen } from '@/features/goal/registerGoalCommands'
-import { openIssueScreen } from '@/features/issue/registerIssueCommands'
 import { App, Notice, WorkspaceLeaf } from 'obsidian'
 import type { TaskChutePluginLike } from '@/types'
 import RoutineManagerModal from '@/features/routine/modals/RoutineManagerModal'
@@ -31,7 +30,7 @@ export interface NavigationSectionHost {
   leaf: WorkspaceLeaf
 }
 
-export type NavigationSection = 'today' | 'routine' | 'goals' | 'issues' | 'recipes' | 'projects' | 'review' | 'log' | 'settings'
+export type NavigationSection = 'today' | 'routine' | 'goals' | 'recipes' | 'projects' | 'review' | 'log' | 'settings'
 
 interface NavigationCallbacks {
   closeNavigation: () => void
@@ -107,13 +106,6 @@ export default class NavigationSectionController {
           console.error(`[Navigation] Failed to open ${section}:`, error)
         })
       }
-      this.callbacks.closeNavigation()
-      return
-    }
-    if (section === 'issues') {
-      await openIssueScreen(this.host.plugin).catch((error: unknown) => {
-        console.error(`[Navigation] Failed to open ${section}:`, error)
-      })
       this.callbacks.closeNavigation()
       return
     }
