@@ -1,6 +1,6 @@
 import { ChatConversation } from '@/features/ai-task/chat/ChatConversation'
 import type { SpawnedProcessHandle } from '@/features/ai-task/services/NodeProcessGateway'
-import { READY, IN_AUTO } from './fakeAcpClient'
+import { READY } from './fakeAcpClient'
 import { ACTIONS } from '../chatTabs/chatTabsActions'
 import { World, type Pane } from '../chatTabs/chatTabsWorld'
 
@@ -81,8 +81,7 @@ async function setupHistory() {
               w.sessions.set(sid, { host: 'claude', id: sid, said: [], at: Date.now() })
               reply({ sessionId: sid, configOptions: [] })
             }
-            // A past chat is shown in the permission it goes on in, and its agent says so.
-            if (method === 'session/resume') reply(IN_AUTO)
+            if (method === 'session/resume') reply({})
             if (method === 'session/prompt' || method === '_session/steering') {
               const text = params.prompt[0].text
               wire.push({ prompt: params.prompt, id, session: params.sessionId, text, input })

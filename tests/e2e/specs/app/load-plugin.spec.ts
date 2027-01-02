@@ -22,6 +22,9 @@ const COMMAND_IDS = [
   "open-goal-tree",
   // LEV-504: the goal screen
   "open-goals",
+  // LEV-757: registered always, offered only while issues are turned on.
+  "open-issues",
+  "create-issue",
 ].map((id) => `${PLUGIN_ID}:${id}`)
 
 test("loads the plugin outside restricted mode", async ({ obsidian }) => {

@@ -5,7 +5,7 @@ import {SharedChatStore} from '@/features/ai-task/chat/SharedChatStore'
 import {BotVault} from '@tests/features/bot/botVault'
 import { ChatConversation } from '@/features/ai-task/chat/ChatConversation'
 import type { SpawnedProcessHandle } from '@/features/ai-task/services/NodeProcessGateway'
-import { READY, IN_AUTO } from './fakeAcpClient'
+import { READY } from './fakeAcpClient'
 import { ACTIONS } from '../chatTabs/chatTabsActions'
 import { World, type Pane } from '../chatTabs/chatTabsWorld'
 
@@ -108,7 +108,7 @@ async function setup(blockIssue:boolean){
               if(peer===1 || blockIssue)pending.push(issue)
               else issue()
             }
-            if(method==='session/resume'){correct &&= params.sessionId==='right2' && params.cwd==='/vault';reply(IN_AUTO)}
+            if(method==='session/resume'){correct &&= params.sessionId==='right2' && params.cwd==='/vault';reply({})}
             if(method==='session/prompt'||method==='_session/steering'){
               const text=params.prompt[0].text
               wire.push({peer,id,session:params.sessionId,text,method,image:params.prompt.some((b:{type:string})=>b.type==='image'),input})

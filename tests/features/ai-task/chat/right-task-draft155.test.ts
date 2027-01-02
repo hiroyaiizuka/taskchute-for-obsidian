@@ -115,10 +115,9 @@ test.each(['unknown', 'none'])('issued unmarked rows stay private while the draf
               input({id,result:{sessionId:sid}})
             })
 
-            // As Claude Code does, it says which permission it is in.
             if(method==='session/resume'||method==='session/load'){
               destination.push([params.sessionId,params.cwd])
-              window.queueMicrotask(()=>input({id,result:{configOptions:[{id:'mode',name:'Mode',category:'mode',type:'select',currentValue:'default',options:[{value:'default',name:'Manual'}]}]}}))
+              window.queueMicrotask(()=>input({id,result:{}}))
             }
             if(method==='session/prompt'){
               expect(params.sessionId).toBe(sid)
