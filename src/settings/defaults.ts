@@ -12,8 +12,6 @@ export const DEFAULT_SETTINGS: TaskChuteSettings = {
   goalFeatureEnabled: false,
   goalsFolder: null,
   goalTitlePrefix: 'Goal - ',
-  issueFeatureEnabled: false,
-  issuesFolder: null,
 
   useOrderBasedSort: true,
   slotKeys: {},

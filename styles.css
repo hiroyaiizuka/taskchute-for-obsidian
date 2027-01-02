@@ -17729,16 +17729,18 @@ input.issue-add__input {
 /* The field lies over a hidden copy of its text, which gives both their height. */
 .issue-card__grow {
   display: grid;
-}
-
-.issue-card__grow::after {
-  content: attr(data-text) " ";
   visibility: hidden;
   white-space: pre-wrap;
 }
 
+.issue-card__field textarea.goals-view__text {
+  visibility: visible;
+}
+
+/* `content` is for the copy alone: a field takes no notice of it. */
 .issue-card__grow::after,
 .issue-card__grow > textarea.goals-view__text {
+  content: attr(data-text) " ";
   grid-area: 1 / 1;
   box-sizing: border-box;
   width: 100%;

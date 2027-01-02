@@ -19,12 +19,18 @@ async function turnIssuesOn(page: Page): Promise<void> {
   }, PLUGIN_ID)
 }
 
+/** Wide enough for the list and the card side by side: a new window is not, with the file list open. */
+async function makeRoomForBoth(page: Page): Promise<void> {
+  await page.setViewportSize({ width: 1440, height: 900 })
+}
+
 async function openIssues(page: Page): Promise<void> {
   await openTaskChute(page)
   const today = page.locator(".taskchute-view-root")
   await today.locator(".drawer-toggle").click()
   await today.locator('.navigation-nav-item[data-section="issues"]').click()
   await expect(page.locator(".issues-view h2")).toHaveText("Issues")
+  await expect(page.locator(".issues-view h2")).toBeVisible()
 }
 
 async function createIssue(page: Page, title: string): Promise<void> {
@@ -49,6 +55,7 @@ test.describe("Ask, try and write down what was learned", () => {
   }) => {
     const { page, vaultDir } = obsidian
     const read = (note: string) => fs.readFileSync(path.join(vaultDir, note), "utf8")
+    await makeRoomForBoth(page)
     await turnIssuesOn(page)
     await openIssues(page)
     await createIssue(page, "Why do people stop in the first week")
@@ -93,6 +100,7 @@ test.describe("Ask, try and write down what was learned", () => {
   test("a hypothesis dragged onto another issue goes under it, and a deleted one comes back with Undo", async ({ obsidian }) => {
     const { page, vaultDir } = obsidian
     const note = path.join(vaultDir, FIRST)
+    await makeRoomForBoth(page)
     await turnIssuesOn(page)
     await openIssues(page)
     await createIssue(page, "Why do people stop in the first week")
@@ -126,6 +134,25 @@ test.describe("Ask, try and write down what was learned", () => {
     await page.locator(".taskchute-undo-notice button").click()
     await expect(row).toBeVisible()
     expect(fs.readFileSync(note, "utf8")).toBe(before)
+  })
+
+  test("opened while today's list still loads, the issue screen stays in front", async ({ obsidian }) => {
+    const { page } = obsidian
+    await turnIssuesOn(page)
+    await page.evaluate(async (id) => {
+      const { commands, workspace } = window.app as unknown as {
+        commands: { executeCommandById(id: string): boolean }
+        workspace: { getLeavesOfType(type: string): unknown[] }
+      }
+      commands.executeCommandById(`${id}:open-taskchute-view`)
+      while (!workspace.getLeavesOfType("taskchute-view").length) await new Promise((next) => window.setTimeout(next, 0))
+      commands.executeCommandById(`${id}:open-issues`)
+    }, PLUGIN_ID)
+    // Reading the rows of this small vault takes less: what would come to the front has come.
+    await expect(page.locator(".taskchute-view-root")).toBeAttached()
+    await page.waitForTimeout(3_000)
+    await expect(page.locator(".issues-view h2")).toBeVisible()
+    await expect(page.locator(".taskchute-view-root")).toBeHidden()
   })
 
   test("the list and the card take turns on a phone, and the list keeps its place", async ({ obsidian }) => {
