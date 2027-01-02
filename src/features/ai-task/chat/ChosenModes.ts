@@ -9,7 +9,7 @@ import type { App } from 'obsidian'
 import type { AiTaskHost } from '../types'
 import type { LastMode } from '../sessions/AgentSessionTypes'
 import { getAcpAgent } from '../acp/acpAgents'
-import type { NextMode } from './chatLaunchSettings'
+import type { ChatChoice, NextMode } from './chatLaunchSettings'
 import { modeNamed } from './chatWording'
 import { threadKey } from './ChatThreadStore'
 import { isWithin } from './startPermission'
@@ -49,6 +49,12 @@ export class ChosenModes {
     // One without a name is none: an agent with a single permission may tell of it in no way.
     if (modeNamed(host, mode)) chats.set(key, { mode, at: Date.now() })
     this.save(chats)
+  }
+
+  /** The one chosen last, whatever was said in the chat since. */
+  chosenIn(host: AiTaskHost, sessionId: string): ChatChoice | undefined {
+    const chosen = this.load()?.get(threadKey(host, sessionId))
+    return isChosenMode(chosen) ? modeNamed(host, chosen.mode) : undefined
   }
 
   /** Its chat is gone. */

@@ -4249,7 +4249,7 @@ describe('words kept of a chat in which a permission was chosen are sent in that
   const KINDS = ['a past chat of a project', 'a past chat of a task', 'a new chat of a task']
   /** What the AI got since the chat was closed, each with the permission it was in. */
   let got: string[] = []
-  const closed = async (kind: string, what: 'message' | 'draft', again: boolean, refuses: boolean) => {
+  const closed = async (kind: string, what: 'message' | 'draft', again: boolean, refuses: boolean, chosen = 'default') => {
     got = []
     w.prepare = (process) => {
       process.startingMode ??= 'auto'
@@ -4264,7 +4264,7 @@ describe('words kept of a chat in which a permission was chosen are sent in that
       await type('Keep')
     }
     const chat = w.manager!.getConversation(live()!.id)!
-    await chat.setOption('mode', 'default')
+    await chat.setOption('mode', chosen)
     await w.pass(500)
     await close()
     if (again) await restart()
@@ -4345,6 +4345,24 @@ describe('words kept of a chat in which a permission was chosen are sent in that
     expect(got).toEqual(['Keep in bypassPermissions'])
   })
 
+  test.each(['a new chat', ...KINDS].flatMap((kind) => (['message', 'draft'] as const).map((what) => [kind, what] as const)))(
+    '%s, a %s: a change that the AI refused on the screen of the chat is said once on that of the copy', async (kind, what) => {
+      await closed(kind, what, false, false, 'auto')
+      await goOn('Resume conversation')
+      const { id } = live()!
+      w.pane!.view.openRun(id)
+      await w.pass(500)
+      w.processes.at(-1)!.setConfigOption = () => Promise.reject(new AcpRequestError(-32603, 'refused'))
+      await w.manager!.getConversation(id)!.setOption('mode', 'default')
+      await w.pass(500)
+      await openRow()
+      const still = [expect.stringMatching(/^Not sent yet: permissions are still auto, not (Manual|default)\./i)]
+      expect({ said: await send(), got }).toEqual({ said: still, got: [] })
+      expect({ said: await send(), got }).toEqual({ said: [], got: ['Keep in auto'] })
+      await answer()
+      expect(got).toEqual(['Keep in auto'])
+    })
+
   test.each(['a new chat', ...KINDS])('%s: Continue goes out in Manual, and what was kept after it', async (kind) => {
     await closed(kind, 'message', false, false)
     await goOn('Continue')
@@ -4352,5 +4370,106 @@ describe('words kept of a chat in which a permission was chosen are sent in that
     await answer()
     expect(await send()).toEqual([])
     expect(got).toEqual(['Continue in default', 'Keep in default'])
+  })
+})
+
+describe('what is written in a stopped chat of a task goes out in the permission chosen in it', () => {
+  const CHOICES = { Manual: 'default', Auto: 'auto', 'Bypass permissions': 'bypassPermissions', nothing: undefined } as const
+  const label = () => all('.ai-chat-mode__trigger').filter(isShown).map((each) => each.textContent)
+  /** What the AI is asked to be in, and what it gets, since the chat was stopped. */
+  let asked: string[] = []
+  let got: string[] = []
+  const modeOf = (process: FakeAcpClient) => String(process.configOptions.find(({ category }) => category === 'mode')?.currentValue)
+  const stopped = async (kind: string, chosen: string | undefined, how: 'stopped' | 'started again', real: string, refuses: boolean) => {
+    asked = []
+    got = []
+    // The other one than the chosen, as the note of the task may ask for either.
+    const before = chosen === 'auto' ? 'default' : 'auto'
+    w.prepare = (process) => {
+      process.startingMode = before
+      const tell = process.sayMode.bind(process)
+      process.sayMode = () => tell(true)
+    }
+    await start(kind)
+    await say('sent')
+    await answer()
+    const { id } = live()!
+    const chat = w.manager!.getConversation(id)!
+    if (chosen) await chat.setOption('mode', chosen)
+    await w.pass(500)
+    if (how === 'started again') await restart()
+    else {
+      w.manager!.stopRun(id)
+      await w.pass(500)
+    }
+    w.prepare = (process) => {
+      process.startingMode = real
+      const tell = process.sayMode.bind(process)
+      process.sayMode = () => tell(true)
+      const set = process.setConfigOption.bind(process)
+      process.setConfigOption = (option, value) => {
+        asked.push(String(value))
+        return refuses ? Promise.reject(new AcpRequestError(-32603, 'refused')) : set(option, value)
+      }
+      const prompt = process.prompt.bind(process)
+      process.prompt = (blocks, done) => {
+        const [first] = blocks
+        got.push(`${first.type === 'text' ? first.text : ''} in ${modeOf(process)}`)
+        return prompt(blocks, done)
+      }
+    }
+    if (!w.pane!.input) await openRow()
+  }
+  const notice = () => all('.ai-chat__notice').map((each) => each.textContent).filter((text) => text?.startsWith('Not sent yet'))
+  const TASKS = ['a new chat of a task', 'a past chat of a task']
+  const HOW = ['stopped', 'started again'] as const
+  const each = (choices: (keyof typeof CHOICES)[]) => TASKS.flatMap((kind) => HOW.flatMap((how) => choices.map((choice) => [kind, how, choice] as const)))
+
+  test.each(each(['Manual', 'Auto']))('%s that was %s: %s is on screen, is asked for, and is what it goes out in once', async (kind, how, choice) => {
+    const mode = CHOICES[choice]
+    await stopped(kind, mode, how, mode === 'auto' ? 'default' : 'auto', false)
+    expect(label()).toEqual([choice])
+    await say('Next')
+    await w.pass(1000)
+    expect({ asked, got, notice: notice(), label: label() }).toEqual({ asked: [mode], got: [`Next in ${mode}`], notice: [], label: [mode] })
+    await answer()
+    expect(got).toHaveLength(1)
+  })
+
+  test.each(each(['Manual', 'Auto']))('%s that was %s: an AI that starts in a wider one than %s and stays there gets it once the person was told', async (kind, how, choice) => {
+    await stopped(kind, CHOICES[choice], how, 'bypassPermissions', true)
+    expect(label()).toEqual([choice])
+    await say('Next')
+    await w.pass(1000)
+    expect({ got, notice: notice() }).toEqual({ got: [], notice: [expect.stringContaining('permissions started as bypassPermissions, not ')] })
+    await press(button('Send now'), 'Send now')
+    await w.pass(1000)
+    await answer()
+    expect(got).toEqual(['Next in bypassPermissions'])
+  })
+
+  test.each(HOW)('a new chat of a task that was %s: an AI that stays in a narrower one than Auto gets it', async (how) => {
+    await stopped('a new chat of a task', 'auto', how, 'default', true)
+    await say('Next')
+    await w.pass(1000)
+    await answer()
+    expect(got).toEqual(['Next in default'])
+  })
+
+  test.each(each(['nothing', 'Bypass permissions']).filter(([kind]) => kind === 'a new chat of a task'))('%s that was %s after %s was chosen: the task has its own settings, as before', async (kind, how, choice) => {
+    await stopped(kind, CHOICES[choice], how, 'bypassPermissions', false)
+    expect(label()).toEqual(['Permissions: Not connected'])
+    await say('Next')
+    await w.pass(1000)
+    await answer()
+    expect({ asked, got }).toEqual({ asked: ['auto'], got: ['Next in auto'] })
+  })
+
+  test.each(HOW)('the task is started anew after Manual was chosen in its chat that was %s: it has its own settings', async (how) => {
+    await stopped('a new chat of a task', 'default', how, 'default', false)
+    const options = { host: 'claude', modelId: '', effort: 'automatic', mode: 'brainstorm', session: { prompt: 'Once more', cwd: '/vault' } }
+    await w.manager!.startPreparedRun(await w.manager!.prepareSessionRun(note, options as never))
+    await w.pass(1000)
+    expect({ asked, got }).toEqual({ asked: ['auto'], got: ['Once more in auto'] })
   })
 })

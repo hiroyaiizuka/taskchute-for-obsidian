@@ -332,7 +332,7 @@ export class ChatConversation {
   /** Something was handed over on this connection, or is about to be written with its permission in sight. */
   private modeChecked = false
   private heldNotice?: number
-  /** What `heldNotice` said, until the screen of a kept copy beside this chat said it too. */
+  /** Why a message waits, as the screen of this chat said it, until that of a kept copy beside it did too. */
   private saidHere?: { reason: string; mode?: string; modeSelection: number }
   /** What the person asked for and the agent did not do, until a screen has shown it. */
   private unseenRefusal?: ChatChoice
@@ -788,11 +788,17 @@ export class ChatConversation {
 
   /** It is on screen, with the permission the agent is in: what is sent now is meant for that one. */
   sawRefusal(): void {
-    if (this.tellsRefusal) this.unseenRefusal = undefined
+    if (!this.tellsRefusal) return
+    this.saidInChat(this.heldReason)
+    this.unseenRefusal = undefined
+  }
+
+  private saidInChat(reason: string | undefined): void {
+    this.saidHere = reason === undefined ? undefined : { reason, mode: this.modeNow?.value, modeSelection: this.modeSelection }
   }
 
   private sayHeld(reason: string): void {
-    this.saidHere = { reason, mode: this.modeNow?.value, modeSelection: this.modeSelection }
+    this.saidInChat(reason)
     this.transcript.remove(this.heldNotice)
     this.heldNotice = this.transcript.add({ kind: 'notice', tone: 'info', text: reason })
   }

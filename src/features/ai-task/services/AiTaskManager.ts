@@ -1833,6 +1833,9 @@ export class AiTaskManager {
     const project = origin?.role === 'coordinator' && origin.project
       ? this.deps.app.vault.getAbstractFileByPath?.(origin.project) : undefined
     if (project instanceof TFile) internal.coordinatorProject = project
+    // A task that goes on in its own chat; one that starts anew has no session yet. One that is connected hands over its own.
+    const isConnected = [...this.runs.values()].some((run) => run !== internal && !run.exited && run.record.host === host && run.chat?.sessionId === sessionId)
+    const chosen = internal.record.taskPath && sessionId !== undefined && !isConnected ? this.taskModeOf(host, sessionId) : undefined
     const viewed = options.shown ? { shown: options.shown } : sessionId === undefined ? {} : this.takeViewed(host, sessionId)
     const logTurns = new ChatOutputTurns()
     let firstThread: ChatThread | undefined
@@ -1863,7 +1866,7 @@ export class AiTaskManager {
       cwd: internal.cwd ?? this.getVaultBasePath() ?? '',
       // A chat of no task has no run to report back for.
       env: internal.record.taskPath === '' ? {} : buildAiRunEnv(internal.record),
-      settings: sessionId === undefined ? chatLaunchSettings(host, args) : undefined,
+      settings: sessionId === undefined ? chatLaunchSettings(host, args) : chosen && { mode: chosen.value },
       allowsEverything: allowsEverything(host, args),
       instructions: withInstructions
         ? async () => {
@@ -3793,6 +3796,15 @@ export class AiTaskManager {
   /** The permission a past chat goes on in, for one that is on screen without its record. */
   nextModeOf(session: Parameters<PastChats['modeOf']>[0]): Promise<NextMode> {
     return this.pastChats.modeOf(session)
+  }
+
+  /**
+   * The permission the person chose last in the chat of a task, which the task goes on in when it starts again in that
+   * chat. Full access is left to the task, which has the consent for it. Undefined: as the task starts otherwise.
+   */
+  taskModeOf(host: AiTaskHost, sessionId: string): ChatChoice | undefined {
+    const chosen = this.chosenModes.chosenIn(host, sessionId)
+    return chosen?.value === getAcpAgent(host).modes?.['skip-permissions'] ? undefined : chosen
   }
 
   /** The one of a past chat that is opened again without anyone having seen one, such as the one of a task. */

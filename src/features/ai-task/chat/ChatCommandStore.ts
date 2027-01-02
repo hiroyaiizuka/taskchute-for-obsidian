@@ -1,10 +1,11 @@
 import type { AvailableCommand } from '@agentclientprotocol/sdk'
 import type { App } from 'obsidian'
 import type { AiTaskHost } from '../types'
+import type { ChatChoice } from './chatLaunchSettings'
 
 export type ChatConnectionState =
   | { kind: 'disconnected'; reason: 'aiOff' | 'startsTask' | 'noSession' }
-  | { kind: 'disconnected' | 'failed'; connect: () => void; isOfTask?: boolean }
+  | { kind: 'disconnected' | 'failed'; connect: () => void; isOfTask?: boolean; taskMode?: ChatChoice }
   | { kind: 'connecting' | 'signIn' | 'connected' }
 
 export type ChatCommandList =

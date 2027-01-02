@@ -36,7 +36,6 @@ import { ChatQuota } from './ChatQuota'
 import { AcpSetupModal } from '../setup/AcpSetupModal'
 import { FoldedProjects } from './foldedProjects'
 import { interruptedCard, setupCard, signInCard, unreadCard, type ChatCardHost } from './ChatCards'
-import { getAcpAgent } from '@/features/ai-task/acp/acpAgents'
 import type { ChatChoice, NextMode } from '@/features/ai-task/chat/chatLaunchSettings'
 import { ChosenModes } from '@/features/ai-task/chat/ChosenModes'
 import { promiseMode, startingMode } from './chatModeText'
@@ -334,10 +333,8 @@ function holdForMode(chat: ChatConversation, { nextMode: shown }: ChatConversati
   if (shown?.value && shown.value !== chat.modeNow?.value) chat.promisedMode ??= shown
 }
 
-/** A task starts again in the permission of its note. What was kept of its chat was written in `mode`, and is not handed over in another. */
+/** Nothing is handed over yet: what was kept of the chat of a task holds until that is in `mode`. */
 async function goOnIn(chat: ChatConversation, mode: NextMode): Promise<void> {
-  // Full access is left to the task, which has the consent for it.
-  if (mode.value === getAcpAgent(chat.host).modes?.['skip-permissions']) return
   const { phase, modeNow } = chat
   const option = chat.options.find(({ category }) => category === 'mode')
   if (!option || (phase.kind !== 'idle' && phase.kind !== 'working')) chat.goOnIn(mode)
@@ -3321,7 +3318,7 @@ export class ChatView extends ItemView {
     try {
       if (!current()) return
       const prior = await this.copyTarget(tab, item)
-      const mode = prior && await manager.nextModeOf?.(prior)
+      const mode = prior && (taskPath ? manager.taskModeOf?.(host, sessionId) : await manager.nextModeOf?.(prior))
       if (!prior || !current() || this.liveRun(tab.host, sessionId)) {
         if (this.returning !== pending && this.currentDraftTab() === tab && tab.recovery !== item) new Notice(t('aiChat.unsent.resumeFailed', 'Could not resume this conversation. No message was sent.'))
         return
@@ -4190,6 +4187,12 @@ export class ChatView extends ItemView {
       this.manager?.getRuns().find(run => run.host === host && run.sessionId === sessionId && run.taskPath)?.taskPath
   }
 
+  private taskState(conversation: ChatConversation): { isOfTask: boolean; taskMode?: ChatChoice } {
+    const { host, sessionId } = conversation
+    const isOfTask = !!sessionId && !!this.taskOf(conversation)
+    return { isOfTask, taskMode: isOfTask ? this.manager?.taskModeOf?.(host, sessionId) : undefined }
+  }
+
   /** A chat that is back after a restart is shown from its run, which has no permission: its agent's record has. */
   private learnMode(conversation: ChatConversation): Promise<void> {
     const { manager } = this
@@ -4463,7 +4466,7 @@ export class ChatView extends ItemView {
     const failed = tab?.checking === 'failed' || tab?.local?.attempted || phase.kind === 'interrupted' || phase.kind === 'setup'
     return {
       kind: failed ? 'failed' : 'disconnected',
-      isOfTask: !!conversation.sessionId && !!this.taskOf(conversation),
+      ...this.taskState(conversation),
       connect: () => {
         if (!tab || tab !== this.chatTab || this.conversation !== conversation || !this.manager ||
             this.manager !== this.host.manager() || tab.resuming || tab.checking === 'pending' || tab.isEnded || !this.matchesThread(conversation) ||
@@ -5154,7 +5157,7 @@ export class ChatView extends ItemView {
       }
       const resume = async () => {
         const ofTask = bot === undefined ? await this.host.resumeTask(chat) : undefined
-        return ofTask === undefined && isOn() && this.matchesThread(conversation) ? this.resumeAlone(chat, await nextMode()) : ofTask
+        return ofTask === undefined && isOn() && this.matchesThread(conversation) ? this.resumeAlone(chat, this.taskState(conversation).taskMode ?? await nextMode()) : ofTask
       }
       const launch = sessionId && !bot ? shareLaunch(manager, tab, chat.host, sessionId, chat.cwd, async () => {
         const id = await resume()
