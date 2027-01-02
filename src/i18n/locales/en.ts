@@ -1931,6 +1931,8 @@ export const en = {
     title: "AI chats",
     newChat: "New chat",
     back: "Back to the list",
+    showList: "Show the list",
+    backToChat: "Back to the chat",
     screenToday: "Today's tasks",
     screenDay: "Tasks of {date}",
     open: "New chat or terminal",
