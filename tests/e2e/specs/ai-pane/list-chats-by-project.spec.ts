@@ -126,8 +126,13 @@ test("a chat about a project gets its instructions, and stays listed under it wh
     await vault.delete(vault.getAbstractFileByPath("Rooms/AGENTS.md"))
   })
   await page.locator(".ai-chat__passed button", { hasText: "AGENTS.md" }).click()
-  await expect(page.locator(".notice", { hasText: "This note no longer exists." })).toBeVisible()
+  const gone = page.locator(".notice", { hasText: "This note no longer exists." })
+  await expect(gone).toBeVisible()
   expect(await page.evaluate(() => (window.app.vault as unknown as { getAbstractFileByPath(path: string): unknown }).getAbstractFileByPath("Rooms/AGENTS.md"))).toBeNull()
+
+  // It lies over the top right, and stays for as long as the mouse is on it: pressed, it goes.
+  await gone.click()
+  await expect(gone).toHaveCount(0)
 
   // Found by a word of the user's, not by one of the instructions.
   await page.locator(".ai-chat__toggle-list").click()
