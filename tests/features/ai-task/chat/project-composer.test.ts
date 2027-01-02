@@ -325,6 +325,25 @@ test('a menu over the input knows how much room the main part of the Bot screen 
   composer.destroy()
 })
 
+test('measuring the draft leaves the messages where they were (LEV-854)', () => {
+  const { composer, input, parent } = mount()
+  parent.addClass('ai-chat__body')
+  const messages = parent.createDiv('ai-chat__messages')
+  // With the height let go the messages are higher for a moment, and the browser moves them up from their end.
+  const set = input.style.setProperty.bind(input.style)
+  jest.spyOn(input.style, 'setProperty').mockImplementation((name, value) => {
+    if (value === 'auto') messages.scrollTop = Math.min(messages.scrollTop, 452)
+    set(name, value)
+  })
+  for (const at of [500, 120]) {
+    messages.scrollTop = at
+    input.value += 'one more line\n'
+    input.dispatchEvent(new Event('input'))
+    expect(messages.scrollTop).toBe(at)
+  }
+  composer.destroy()
+})
+
 test('the chat of the Bot screen asks the list for a row of each part and of its messages, and shares what is left (LEV-854)', () => {
   const observers: Array<() => void> = []
   const mocked = window.ResizeObserver

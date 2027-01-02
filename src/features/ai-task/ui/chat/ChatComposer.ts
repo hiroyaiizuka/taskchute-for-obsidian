@@ -337,9 +337,12 @@ export class ChatComposer {
   }
 
   private fitHeight(): void {
-    // Measured with the height let go.
+    const messages = this.boxEl.closest('.ai-chat__body')?.querySelector(':scope > .ai-chat__messages')
+    const at = messages?.scrollTop
+    // Measured with the height let go. That can move the messages up from their end.
     this.input.style.setProperty('--ai-chat-input-height', 'auto')
     this.input.style.setProperty('--ai-chat-input-height', `${Math.min(this.input.scrollHeight, MAX_INPUT_HEIGHT)}px`)
+    if (messages && at !== undefined && messages.scrollTop !== at) messages.scrollTop = at
   }
 
   private updateMenus(): void {
