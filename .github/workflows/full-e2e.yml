@@ -6,24 +6,24 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: verify-320-leftf2
+  group: verify-320-hides
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
   PRODUCT_SHA: 3a2681b53788d7e2f64d91792b58cbbe0ff07376
 jobs:
   full:
-    name: probe-${{ matrix.cond }}
+    name: shots-${{ matrix.side }}-${{ matrix.part }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        cond: [left-home, left-day, left-side, left-wait, left-typed]
+        side: [beta19, now, fixed]
+        part: [1, 2]
     env:
-      SIDE: after
-      PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ github.workspace }}/proof/results.json
-      BEFORE_SHA: 0000000000000000000000000000000000000000
+      SIDE: ${{ matrix.side }}
+      BEFORE_SHA: 470d4766826289c3f903c8665ae35bbaf5d3e18a
       TZ: Asia/Tokyo
     steps:
       - uses: actions/checkout@v7
@@ -50,25 +50,101 @@ jobs:
           unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
           node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
           npm ci --no-fund --no-audit --ignore-scripts
-          [[ "$SIDE" == after ]] || git checkout "$BEFORE_SHA" -- src styles.css tests package.json package-lock.json
+          [[ "$SIDE" != beta19 ]] || git checkout "$BEFORE_SHA" -- src styles.css tests package.json package-lock.json
+          [[ "$SIDE" != fixed ]] || git checkout 8c052680ca4657724931938df7fdbfd09c61a667 -- src/utils/showLeaf.ts src/app/taskchute/TaskChuteViewController.ts
           npm run build
           export TASKCHUTE_E2E_SKIP_BUILD=1
           sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
-          git show 79b0969580b15a4b62fd638ee981533d705483a5:tests/e2e/specs/upgrade/zz-probe-left.spec.ts > tests/e2e/specs/upgrade/zz-probe-left.spec.ts
-          git status --short -- src tests styles.css
+          cat > tests/e2e/specs/app/who-hides-projects.spec.ts <<'SPEC'
+          // 測るだけの試験。コミットしない。プロジェクトの画面を開いた後、どのタブが前に残るかを見る。
+          // held：今日の一覧の読み込みをわざと遅らせる。slow：画面の処理を遅くして、自然に起きるかを見る。
+          import type { Page } from "@playwright/test"
+          import { test } from "../../fixtures"
+          import { PLUGIN_ID, activateProLicense, openTaskChute } from "../../helpers/aiTask"
+
+          test.use({ seedVault: { "Projects/Site.md": "---\nstatus: todo\n---\n" } })
+
+          type Held = typeof window & { tabLog: string[]; release?: () => void; loaded?: string }
+
+          async function prepare(page: Page, isHeld: boolean): Promise<void> {
+            await activateProLicense(page)
+            await page.evaluate(
+              ([id, held]) => {
+                const plugin = window.app.plugins.plugins[id as string] as { settings: Record<string, unknown> }
+                plugin.settings.projectsFolder = "Projects"
+                const own = window as Held
+                const log: string[] = (own.tabLog = [])
+                const start = performance.now()
+                const say = (text: string) => log.push(`${Math.round(performance.now() - start)}:${text}`)
+                window.app.workspace.on("active-leaf-change", (leaf) => say(leaf?.view.getViewType() ?? "none"))
+                const { viewByType } = (window.app as unknown as { viewRegistry: { viewByType: Record<string, (leaf: unknown) => { onOpen(): Promise<void> }> } }).viewRegistry
+                const create = viewByType["taskchute-view"]
+                viewByType["taskchute-view"] = (leaf) => {
+                  const view = create(leaf)
+                  const open = view.onOpen.bind(view)
+                  view.onOpen = async () => {
+                    await open()
+                    if (held) await new Promise<void>((done) => (own.release = done))
+                    say("(list loaded)")
+                  }
+                  return view
+                }
+              },
+              [PLUGIN_ID, isHeld] as const,
+            )
+          }
+
+          async function toProjects(page: Page, name: string, isHeld: boolean): Promise<void> {
+            await openTaskChute(page)
+            const view = page.locator(".taskchute-view-root")
+            await view.locator(".drawer-toggle").click()
+            await view.locator('.navigation-nav-item[data-section="projects"]').click()
+            const card = page.locator(".project-board-card", { hasText: "Site" })
+            await card.waitFor({ state: "attached", timeout: 40_000 })
+            if (isHeld) {
+              await page.waitForTimeout(500)
+              await page.evaluate(() => (window as Held).release?.())
+            }
+            await page.waitForTimeout(2_000)
+            const shown = await card.isVisible()
+            const why = await card
+              .locator(".project-board-card__menu")
+              .click({ timeout: 3_000 })
+              .then(() => "clicked", (error: Error) => (error.message.includes("element is not visible") ? "element is not visible" : error.message.slice(0, 120)))
+            const log = await page.evaluate(() => (window as Held).tabLog.join(" "))
+            console.log(`[front] ${name} ${shown ? "projects" : "HIDDEN"} | ${why} | ${log}`)
+          }
+
+          for (let round = 0; round < 5; round++) {
+            test(`held ${round}`, async ({ obsidian: { page } }) => {
+              await prepare(page, true)
+              await toProjects(page, "held", true)
+            })
+          }
+
+          for (let round = 0; round < 30; round++) {
+            test(`slow ${round}`, async ({ obsidian: { page } }) => {
+              test.setTimeout(120_000)
+              await prepare(page, false)
+              const cdp = await page.context().newCDPSession(page)
+              await cdp.send("Emulation.setCPUThrottlingRate", { rate: 8 })
+              await toProjects(page, "slow", false)
+            })
+          }
+          SPEC
           mkdir -p proof
           [[ "$SIDE" == after ]] || export TC_BEFORE=1
           code=0
-          export TASKCHUTE_E2E_STDERR=1
-          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- specs/upgrade/zz-probe-left.spec.ts -g "${{ matrix.cond }}:" --repeat-each=2 --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
+          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- specs/app/who-hides-projects.spec.ts --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
           find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
             d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
           done || true
+          grep -F "[front]" proof/run.txt | cut -d"|" -f1 | sort | uniq -c
           exit "$code"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: probe-${{ matrix.cond }}
+          name: shots-${{ matrix.side }}-${{ matrix.part }}
           path: proof/
           retention-days: 14
           if-no-files-found: error
