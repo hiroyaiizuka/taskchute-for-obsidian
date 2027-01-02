@@ -2,6 +2,7 @@ import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, openTaskChute } from "../../helpers/aiTask"
 import { parentGoalInput, parentGoalNames, pickParentGoal } from "../../helpers/goalField"
+import { turnOnMobileLayout } from "../../helpers/reloadWindow"
 
 // LEV-504 / LEV-507: ☰ → 🎯 Goals opens the goal screen — every goal on the
 // left, the chosen one's name, purpose, success line, due date, parent and
@@ -261,10 +262,8 @@ test("the list and the chosen goal scroll apart", async ({ obsidian }) => {
 test("on a phone the parent field keeps its label", async ({ obsidian }) => {
   const { page } = obsidian
   await page.setViewportSize({ width: 390, height: 844 })
-  await page.evaluate(() => {
-    ;(window.app as unknown as { emulateMobile(on: boolean): void }).emulateMobile(true)
-  })
-  await page.waitForFunction(() => document.body.classList.contains("is-mobile"))
+  await turnOnMobileLayout(page)
+  await page.waitForFunction(() => document.body?.classList.contains("is-mobile"))
   await page.waitForFunction(
     (id) => !!(window.app?.plugins?.plugins[id] as { settings?: unknown } | undefined)?.settings,
     PLUGIN_ID,
@@ -280,10 +279,8 @@ test("on a phone the parent field keeps its label", async ({ obsidian }) => {
 test("on a phone the list keeps its place after a goal is opened and closed", async ({ obsidian }) => {
   const { page } = obsidian
   await page.setViewportSize({ width: 390, height: 844 })
-  await page.evaluate(() => {
-    ;(window.app as unknown as { emulateMobile(on: boolean): void }).emulateMobile(true)
-  })
-  await page.waitForFunction(() => document.body.classList.contains("is-mobile"))
+  await turnOnMobileLayout(page)
+  await page.waitForFunction(() => document.body?.classList.contains("is-mobile"))
   await page.waitForFunction(
     (id) => !!(window.app?.plugins?.plugins[id] as { settings?: unknown } | undefined)?.settings,
     PLUGIN_ID,
@@ -373,4 +370,48 @@ test("the menu icon beside each screen's heading goes to the other screens and b
   await expect(page.locator(".goal-tree__row--goal", { hasText: "Launch" })).toBeVisible()
   await page.locator('.goal-tree-view__header [data-screen="today"]').click()
   await expect(page.locator(".taskchute-view-root")).toBeVisible()
+})
+
+// LEV-866: a note that changed (a sync, an AI) drew the list again under the hand, and the goal fell out of it.
+test("a goal being dragged stays in the hand while notes change, and lands where it is dropped", async ({ obsidian }) => {
+  const { page } = obsidian
+  await setGoals(page)
+  await createNotes(page, {
+    [`${GOALS}/Alpha.md`]: ["---", "order: 1", "---", ""],
+    [`${GOALS}/Bravo.md`]: ["---", "order: 2", "---", ""],
+    [`${GOALS}/Charlie.md`]: ["---", "order: 3", "---", ""],
+  })
+  await openGoalScreen(page)
+  const names = page.locator(".goals-view__item-name")
+  const row = (name: string) => page.locator(`.goals-view__item[data-goal-path="${GOALS}/${name}.md"]`)
+  await expect(names).toHaveText(["🎯 Alpha", "🎯 Bravo", "🎯 Charlie"])
+
+  const from = (await row("Alpha").locator(".goals-view__item-name").boundingBox())!
+  const to = (await row("Charlie").boundingBox())!
+  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(to.x + to.width / 2, to.y + to.height * 0.9, { steps: 12 })
+  await expect(page.locator(".goal-tree__drop-line")).toBeVisible()
+
+  await createNotes(page, { [`${GOALS}/Delta.md`]: ["---", "order: 4", "---", ""] })
+  await page.evaluate(async (path) => {
+    const vault = window.app.vault as unknown as {
+      getAbstractFileByPath(path: string): unknown
+      process(file: unknown, change: (text: string) => string): Promise<string>
+    }
+    await vault.process(vault.getAbstractFileByPath(path), (text) => `${text}Written meanwhile\n`)
+  }, `${GOALS}/Bravo.md`)
+  // The list is drawn again 250 ms after a change, when no goal is held.
+  await page.waitForTimeout(800)
+  await expect(row("Alpha")).toHaveClass(/is-dragging/)
+  await expect(page.locator(".goal-tree__drop-line")).toBeVisible()
+  await expect(names).toHaveText(["🎯 Alpha", "🎯 Bravo", "🎯 Charlie"])
+
+  await page.mouse.up()
+  await expect(names).toHaveText(["🎯 Bravo", "🎯 Charlie", "🎯 Alpha", "🎯 Delta"])
+  await expect(page.locator(".is-dragging, .goal-tree__drop-line")).toHaveCount(0)
+  await expect.poll(async () => (await frontmatter(page, `${GOALS}/Alpha.md`)).order).toBe(3)
+  const bravo = await readNote(page, `${GOALS}/Bravo.md`)
+  expect(bravo).toContain("order: 1")
+  expect(bravo).toContain("Written meanwhile")
 })

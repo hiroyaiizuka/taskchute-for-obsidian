@@ -10,8 +10,49 @@ const CONFIG_SAVE_START_LIMIT_MS = 3_000
 /** Less than the 500 ms Obsidian holds back a save of core plugins, the shortest of its three delays. */
 const QUICK_ROUND_MS = 400
 
+const PROCESS_WAIT_LIMIT_MS = 3_000
+const PROCESS_LOOK_MS = 50
+
 /** Not in Obsidian's public API. */
 type ConfigStore = { requestSaveConfig?: Debouncer<[], Promise<void>>; enabledPlugins: Set<string> }
+
+/**
+ * Told to reload while a plugin is starting, the window crashes now and then
+ * (LEV-864). Call this from onload without awaiting it: it ends once that
+ * onload is over and the layout is there, or the wait is called off.
+ */
+export async function waitUntilStarted(app: App, signal: AbortSignal): Promise<void> {
+  let renew: number | undefined
+  const extendGrace = () => {
+    restartLegacyReleaseTimer(app)
+    renew = stableTimeoutSource.setTimeout(extendGrace, AI_TASK_RUNTIME_HANDOFF_GRACE_MS / 2)
+  }
+  extendGrace()
+  await new Promise<void>(resolve => {
+    signal.addEventListener('abort', () => resolve(), { once: true })
+    // With the layout there already, this calls back at once, inside the onload.
+    app.workspace.onLayoutReady(() => stableTimeoutSource.setTimeout(resolve, 0))
+  })
+  if (renew !== undefined) stableTimeoutSource.clearTimeout(renew)
+}
+
+/**
+ * Reloaded while the processes of an AI close, the window crashes too (LEV-864).
+ * So wait until no child process is left and the pipes stay as they are. Whose
+ * they are cannot be told: with one of another plugin this takes the full limit.
+ */
+export async function waitUntilProcessesClosed(signal: AbortSignal): Promise<void> {
+  const node = (window as { process?: { getActiveResourcesInfo?(): string[] } }).process
+  const deadline = window.performance.now() + PROCESS_WAIT_LIMIT_MS
+  let pipesBefore: number | undefined
+  while (!signal.aborted && window.performance.now() < deadline) {
+    const open = node?.getActiveResourcesInfo?.()
+    const pipes = open?.filter((kind) => kind === 'PipeWrap').length
+    if (open && !open.includes('ProcessWrap') && pipes === pipesBefore) return
+    pipesBefore = pipes
+    await new Promise<void>((resolve) => stableTimeoutSource.setTimeout(resolve, PROCESS_LOOK_MS))
+  }
+}
 
 /**
  * A window reload during a settings save leaves that file empty, and the next

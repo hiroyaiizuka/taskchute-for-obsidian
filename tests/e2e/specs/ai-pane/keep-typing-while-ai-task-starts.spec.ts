@@ -30,12 +30,6 @@ async function writeInNote(page: Page, cli: string): Promise<void> {
     leaf.view.editor.setCursor({ line, ch: 0 })
     leaf.view.editor.focus()
   }, [NOTE, TYPING_LINE] as const)
-  await createNotes(page, {
-    [DUE]: [
-      "---", "tags:", "  - task", `target_date: "${today}"`, 'scheduled_time: "00:00"', "ai_task: true", "ai_task_host: claude", "---",
-      "", "## Prompt", "", "Summarize the notes.", "",
-    ].join("\n"),
-  })
   await page.evaluate(() => {
     const seen = new Set<string>()
     ;(window as unknown as { seenTabs: Set<string> }).seenTabs = seen
@@ -45,6 +39,12 @@ async function writeInNote(page: Page, cli: string): Promise<void> {
     }
     look()
     new MutationObserver(look).observe(document.body, { childList: true, subtree: true })
+  })
+  await createNotes(page, {
+    [DUE]: [
+      "---", "tags:", "  - task", `target_date: "${today}"`, 'scheduled_time: "00:00"', "ai_task: true", "ai_task_host: claude", "---",
+      "", "## Prompt", "", "Summarize the notes.", "",
+    ].join("\n"),
   })
 }
 

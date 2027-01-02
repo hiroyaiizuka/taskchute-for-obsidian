@@ -1,6 +1,7 @@
 import type { Locator } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { openTaskChute, PLUGIN_ID } from "../../helpers/aiTask"
+import { turnOnMobileLayout } from "../../helpers/reloadWindow"
 
 // LEV-416. Synthetic pointer events bypass the browser's decision to scroll.
 const steps = ["Warm up", "Sit-ups", "Plank", "Squats", "Dance"]
@@ -33,10 +34,10 @@ test.describe("Reorder the steps of an existing recipe", () => {
       const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown>; saveSettings(): Promise<void> }
       plugin.settings.recipeFeatureEnabled = true
       await plugin.saveSettings()
-      ;(window.app as unknown as { emulateMobile(on: boolean): void }).emulateMobile(true)
     }, PLUGIN_ID)
+    await turnOnMobileLayout(page)
     await expect(page.locator("body")).toHaveClass(/is-phone/)
-    await page.waitForFunction((id) => window.app.workspace.layoutReady && !!window.app.plugins.plugins[id], PLUGIN_ID)
+    await page.waitForFunction((id) => window.app?.workspace?.layoutReady && !!window.app.plugins?.plugins?.[id], PLUGIN_ID)
     await openTaskChute(page)
     await page.locator(".taskchute-view-root .drawer-toggle").click()
     await page.locator('.navigation-nav-item[data-section="recipes"]').click()
