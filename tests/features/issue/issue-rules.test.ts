@@ -114,9 +114,9 @@ describe('putting a note under an issue gives both their fields, and takes nothi
     const before = vault.snapshot()
     const plan = planIssueMove(issues.readTree(), B, A, 'inside')!
     for (const press of [
-      () => issues.create({ type: 'hypothesis', title: 'h', parent: vault.file(A), headings }),
+      () => issues.create({ type: 'hypothesis', title: 'h', parent: issues.read(vault.file(A)), headings }),
       () => issues.move(plan),
-      () => issues.linkTask(vault.file('Tasks/t.md'), vault.file(A)),
+      () => issues.linkTask(vault.file('Tasks/t.md'), issues.read(vault.file(A))),
     ]) {
       await expect(press()).rejects.toMatchObject({ name: 'IssueMarkError', path: A, reason })
     }
@@ -125,7 +125,7 @@ describe('putting a note under an issue gives both their fields, and takes nothi
 
   test('a note that does not fit leaves the issue above it as it was', async () => {
     const { vault, issues } = open({ [A]: '本文\n' })
-    const input = { type: 'hypothesis' as const, title: 'h', parent: vault.file(A), headings, fields: { due: 'soon' } }
+    const input = { type: 'hypothesis' as const, title: 'h', parent: issues.read(vault.file(A)), headings, fields: { due: 'soon' } }
     await expect(issues.create(input)).rejects.toMatchObject({ name: 'IssueFieldError' })
     expect(vault.snapshot()).toEqual({ [A]: '本文\n' })
   })
@@ -141,6 +141,107 @@ describe('putting a note under an issue gives both their fields, and takes nothi
   })
 })
 
+describe('an issue that was seen, whose file has another one by the time it is written to', () => {
+  const TASK = 'Tasks/t.md'
+  /** Read after the issue: what happens there is too late for a look at the notes. */
+  const LAST = 'Issues/Issue - Last.md'
+  const headings = { reason: '', plan: '', learning: '' }
+  const textOf = (id: string | null, text: string) => `${id === null ? '' : `---\nnote_id: ${id}\n---\n`}${text}\n`
+
+  type Opened = ReturnType<typeof open>
+  /** Looks at the notes, and gives the press that follows. Each says in its own way that it was refused. */
+  const PRESSES: Record<string, { at: [when: string, path: string][]; look: (opened: Opened) => () => Promise<unknown>; refused: unknown }> = {
+    move: {
+      at: [['while the other notes are read', LAST]],
+      look: ({ issues }) => {
+        const plan = planIssueMove(issues.readTree(), B, A, 'inside')!
+        return () => issues.move(plan)
+      },
+      refused: 'IssueMoveError',
+    },
+    place: {
+      at: [['while the other notes are read', LAST]],
+      look: ({ issues }) => {
+        const placements = issues.listPlacements()
+        return () => issues.place(placements)
+      },
+      refused: { placed: [], left: [{ placement: { path: B }, reason: 'changed' }] },
+    },
+    create: {
+      at: [['before the press', ''], ['at the first read', A]],
+      look: ({ vault, issues }) => {
+        const parent = issues.read(vault.file(A))
+        return () => issues.create({ type: 'hypothesis', title: 'h', parent, headings })
+      },
+      refused: 'IssueMarkError',
+    },
+    'link a task': {
+      at: [['before the press', ''], ['at the first read', A]],
+      look: ({ vault, issues }) => {
+        const issue = issues.read(vault.file(A))
+        return () => issues.linkTask(vault.file(TASK), issue)
+      },
+      refused: 'IssueMarkError',
+    },
+  }
+  const openWith = (id: string | null) =>
+    open({ [A]: textOf(id, 'the one'), [B]: '---\nparent_issue: "[[Issue - A]]"\n---\n', [LAST]: '', [TASK]: 'メモ\n' })
+  const press = (work: () => Promise<unknown>) => work().catch((error: Error) => error.name)
+  const cases = Object.entries(PRESSES).flatMap(([name, { at }]) => at.map(([when, path]) => [name, when, path] as const))
+
+  describe.each(cases)('%s, %s', (name, _when, path) => {
+    const { look, refused } = PRESSES[name]
+    const replace = ({ vault }: Opened, text: string) => {
+      if (path === '') vault.write(A, text)
+      else vault.beforeOnce('read', path, () => vault.write(A, text))
+    }
+
+    test.each([['another mark', 'z'], ['no mark', null]])('one with %s: refused, and nothing is written, not in that one either', async (_mark, id) => {
+      const opened = openWith('a')
+      const work = look(opened)
+      const before = opened.vault.snapshot()
+      const another = textOf(id, 'another one')
+      replace(opened, another)
+      const result = await press(work)
+      expect(opened.vault.snapshot()).toEqual({ ...before, [A]: another })
+      if (typeof refused === 'string') expect(result).toBe(refused)
+      else expect(result).toMatchObject(refused as object)
+    })
+
+    test.each([['a mark', 'a'], ['no mark', null]])('the same one with %s, and other text: it goes there', async (_mark, id) => {
+      const opened = openWith(id)
+      const work = look(opened)
+      replace(opened, textOf(id, '同期'))
+      await work()
+      const { vault, issues, parentOf } = opened
+      const under = name === 'link a task' ? issues.readTaskIssue(vault.file(TASK))?.file?.path : parentOf(name === 'create' ? 'Issues/Hypothesis - h.md' : B)
+      expect(under).toBe(A)
+      expect(vault.text(A)).toBe(textOf(vault.fields(A)?.note_id as string, '同期'))
+    })
+  })
+
+  test('with no mark, it is told by its file: a task is not linked to another note at its path, and that one gets no mark', async () => {
+    const opened = openWith(null)
+    const work = PRESSES['link a task'].look(opened)
+    opened.vault.remove(A)
+    opened.vault.add(A, 'another one\n')
+    const before = opened.vault.snapshot()
+    expect(await press(work)).toBe('IssueMarkError')
+    expect(opened.vault.snapshot()).toEqual(before)
+  })
+
+  test('the next one of those placed together is left too, when the first gave the mark', async () => {
+    const C = 'Issues/Issue - C.md'
+    const { vault, issues } = open({ [A]: 'the one\n', [B]: '---\nparent_issue: "[[Issue - A]]"\n---\n', [C]: '---\nparent_issue: "[[Issue - A]]"\n---\n', [LAST]: '' })
+    const placements = issues.listPlacements()
+    // Once b is there, and the notes are read again for c.
+    vault.beforeOnce('processFrontMatter', B, () => vault.beforeOnce('read', LAST, () => vault.write(A, 'another one\n')))
+    const before = vault.text(C)
+    expect(await issues.place(placements)).toMatchObject({ placed: [{ path: B }], left: [{ placement: { path: C }, reason: 'changed' }] })
+    expect([vault.text(A), vault.text(C)]).toEqual(['another one\n', before])
+  })
+})
+
 describe('the issue a task is for', () => {
   test('is written with its mark, follows a rename, says when it is gone, and can be taken out', async () => {
     const task = 'Tasks/t.md'
@@ -150,7 +251,7 @@ describe('the issue a task is for', () => {
       return found && { link: found.link, path: found.file?.path ?? null, problem: found.problem }
     }
     expect(read()).toBeNull()
-    await issues.linkTask(vault.file(task), vault.file(A))
+    await issues.linkTask(vault.file(task), issues.read(vault.file(A)))
     expect(vault.fields(task)).toEqual({ estimate: 5, issue: '[[Issue - A]]', issue_id: vault.fields(A)?.note_id })
     await issues.rename(vault.file(A), 'C')
     expect(read()).toEqual({ link: 'Issue - C', path: 'Issues/Issue - C.md', problem: null })

@@ -4,7 +4,7 @@ import { readWikilinkPath } from '@/utils/wikilink'
 import { TASK_ISSUE_KEY } from './IssueConfig'
 import { fileAt, inTurn, type IssueApp } from './IssueNoteFiles'
 import type { LinkedNote } from './IssueNoteReader'
-import { cachedIds, clearRef, followRef, newRef, TASK_REF, writeRef, type RefProblem } from './IssueRefs'
+import { cachedIds, clearRef, followRef, newRef, TASK_REF, writeRef, type RefProblem, type SeenIssue } from './IssueRefs'
 
 /** `link` is as written, and empty when it is not readable. */
 export type TaskIssue = (LinkedNote & { file: TFile; problem: null }) | (LinkedNote & { file: null; problem: RefProblem })
@@ -21,8 +21,8 @@ export function readTaskIssue(app: IssueApp, folder: string, frontmatter: Record
   return file ? { link, file, problem: null } : { link, file: null, problem: followed.problem ?? { reason: 'missing' } }
 }
 
-/** Says what a task is for; null for nothing. The issue gets a mark when it has none yet. */
-export function linkTask(app: IssueApp, folder: string, task: TFile, issue: TFile | null): Promise<void> {
+/** Says what a task is for; null for nothing. The issue, as the screen shows it, gets a mark when it has none yet. */
+export function linkTask(app: IssueApp, folder: string, task: TFile, issue: SeenIssue | null): Promise<void> {
   return inTurn(app, async () => {
     const ref = issue && (await newRef(app, folder, issue))
     await app.fileManager.processFrontMatter(task, (frontmatter: Record<string, unknown>) => {

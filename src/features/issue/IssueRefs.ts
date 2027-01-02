@@ -10,7 +10,7 @@
 import type { TFile } from 'obsidian'
 import { readWikilinkPath } from '@/utils/wikilink'
 import { ISSUE_ID_KEY, ISSUE_PARENT_ID_KEY, ISSUE_PARENT_KEY, TASK_ISSUE_ID_KEY, TASK_ISSUE_KEY } from './IssueConfig'
-import { linkTo, listIssueFiles, readFreshFrontmatter, resolveLink, type IssueApp } from './IssueNoteFiles'
+import { fileAt, linkTo, listIssueFiles, readFreshFrontmatter, resolveLink, type IssueApp } from './IssueNoteFiles'
 
 type Frontmatter = Record<string, unknown>
 
@@ -94,17 +94,33 @@ export function nameKey(pathOrLink: string): string {
 
 /**
  * Nothing can be made to belong to the note: another one has both its name and
- * its mark, or its mark is something else, which is not ours to replace.
+ * its mark (`shared`), its mark is something else, which is not ours to
+ * replace (`unreadable`), or it is not the one that was seen (`changed`).
  */
 export class IssueMarkError extends Error {
   readonly name = 'IssueMarkError'
 
   constructor(
     readonly path: string,
-    readonly reason: 'shared' | 'unreadable',
+    readonly reason: 'shared' | 'unreadable' | 'changed',
   ) {
     super(`The mark of ${path} is ${reason}`)
   }
+}
+
+/**
+ * An issue as it was when it was chosen: the note the screen shows, not one
+ * read again for the press. Its file may hold another issue by now.
+ */
+export interface SeenIssue {
+  file: TFile
+  /** Null when it had no mark, and only its file tells it from another. */
+  id: string | null
+}
+
+/** Another issue is in the file of the one that was seen. */
+export function isReplaced(error: unknown): boolean {
+  return error instanceof IssueMarkError && error.reason === 'changed'
 }
 
 /** What to write into a note, so that it belongs to `target`. */
@@ -113,9 +129,10 @@ export interface NewRef {
   id: string
 }
 
-/** Gives `target` a mark when it has none yet. Throws {@link IssueMarkError}. */
-export async function newRef(app: IssueApp, folder: string, target: TFile): Promise<NewRef> {
-  const id = await ensureId(app, target)
+/** Gives `seen` a mark when it has none yet. Throws {@link IssueMarkError}. */
+export async function newRef(app: IssueApp, folder: string, seen: SeenIssue): Promise<NewRef> {
+  const target = seen.file
+  const id = await ensureId(app, seen)
   if (id === null) throw new IssueMarkError(target.path, 'unreadable')
   const isShared = listIssueFiles(app, folder).some(
     (file) => file !== target && cachedId(app, file) === id && nameKey(file.path) === nameKey(target.path),
@@ -124,8 +141,11 @@ export async function newRef(app: IssueApp, folder: string, target: TFile): Prom
   return { target, id }
 }
 
-async function ensureId(app: IssueApp, file: TFile): Promise<string | null> {
+async function ensureId(app: IssueApp, { file, id: seenId }: SeenIssue): Promise<string | null> {
   const known = readId((await readFreshFrontmatter(app, file))?.[ISSUE_ID_KEY])
+  // Before a mark is given: another issue is not to get one.
+  const isSeen = seenId === null ? fileAt(app, file.path) === file : known === seenId
+  if (!isSeen) throw new IssueMarkError(file.path, 'changed')
   if (known !== null) return known
   let id: string | null = null
   await app.fileManager.processFrontMatter(file, (frontmatter: Frontmatter) => {

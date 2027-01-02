@@ -188,7 +188,7 @@ describe('IssueRepository.trash', () => {
     let creating: Promise<unknown> = Promise.resolve()
     vault.beforeOnce('trash', OTHER, () => {
       const headings = { reason: 'Why', plan: 'What', learning: 'Learnings' }
-      creating = issues.create({ type: 'hypothesis', title: 'new', parent: vault.file(OTHER), headings }).then(() => 'made', (error: unknown) => error)
+      creating = issues.create({ type: 'hypothesis', title: 'new', parent: issues.read(vault.file(OTHER)), headings }).then(() => 'made', (error: unknown) => error)
     })
     await trash(OTHER)
     expect(await creating).toBeInstanceOf(IssueParentError)
@@ -917,6 +917,41 @@ describe('IssueRepository.restore', () => {
         replace(G)
         for (let again = 0; again < 3; again += 1) expect(await press(backup)).toEqual([X])
         expect(vault.text(X)).toBe(text)
+      })
+
+      test('that was renamed outside of Obsidian since, with another one in its place, is reported, and the line stays', async () => {
+        const { vault, trash, press } = openLinked(key)
+        const backup = await trash(X, Y)
+        expect(await press(backup)).toEqual([])
+        const text = vault.text(X)
+        vault.updatesLinks = false
+        await vault.app.fileManager.renameFile(vault.file(G), H)
+        vault.add(G, 'another one')
+        for (let again = 0; again < 3; again += 1) expect(await press(backup)).toEqual([X])
+        expect(vault.text(X)).toBe(text)
+      })
+
+      test('that was left out is reported each time, when the write reported a failure and the other field is no link', async () => {
+        const other = key === 'goal' ? 'project' : 'goal'
+        const { vault, trash, press, replace } = openLinked(key)
+        vault.write(X, vault.text(X).replace('status: open', `${other}: [[z]]\nstatus: open`))
+        const backup = await trash(X, Y)
+        replace(G)
+        vault.failOnce('processFrontMatter', X, true)
+        expect(await press(backup)).toBe('processFrontMatter failed')
+        for (let again = 0; again < 3; again += 1) expect(await press(backup)).toEqual([X])
+        expect(vault.fields(X)).toEqual({ note_id: 'x', [other]: [['z']], status: 'open' })
+      })
+
+      test('that could not be left out is at the next press, also when the note could not be read after the failure', async () => {
+        const { vault, trash, press, replace } = openLinked(key)
+        const backup = await trash(X, Y)
+        replace(G)
+        vault.beforeOnce('processFrontMatter', X, () => vault.failOnce('read', X))
+        vault.failOnce('processFrontMatter', X)
+        expect(await press(backup)).toBe('processFrontMatter failed')
+        for (let again = 0; again < 3; again += 1) expect(await press(backup)).toEqual([X])
+        expect(vault.fields(X)).toEqual({ note_id: 'x', status: 'open' })
       })
 
       test.each([

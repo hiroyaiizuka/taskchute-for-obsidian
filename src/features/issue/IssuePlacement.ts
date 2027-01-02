@@ -6,7 +6,7 @@ import type { TFile } from 'obsidian'
 import { readWikilinkPath } from '@/utils/wikilink'
 import { fileAt, inTurn, resolveLink, type IssueApp } from './IssueNoteFiles'
 import { readFreshNotes, type IssueNote } from './IssueNoteReader'
-import { nameKey, newRef, PARENT_REF, readId, writeRef } from './IssueRefs'
+import { isReplaced, nameKey, newRef, PARENT_REF, readId, writeRef } from './IssueRefs'
 import { buildIssueTree } from './IssueTreeModel'
 
 /** A note that could go under the issue it names. All of it is what the person agreed to. */
@@ -67,7 +67,7 @@ export function placeIssues(app: IssueApp, folder: string, placements: readonly 
         if (await place(app, folder, placement, given)) result.placed.push(placement)
         else result.left.push({ placement, reason: 'changed' })
       } catch (error) {
-        result.left.push({ placement, reason: 'failed', error })
+        result.left.push(isReplaced(error) ? { placement, reason: 'changed' } : { placement, reason: 'failed', error })
       }
     }
     return result
@@ -77,14 +77,15 @@ export function placeIssues(app: IssueApp, folder: string, placements: readonly 
 async function place(app: IssueApp, folder: string, shown: IssuePlacement, given: Map<string, string>): Promise<boolean> {
   const now = listPlacements(app, (await readFreshNotes(app, folder)).notes).find(({ path }) => path === shown.path)
   const [file, parent] = [fileAt(app, shown.path), fileAt(app, shown.parentPath)]
+  const parentId = shown.parentId ?? given.get(shown.parentPath) ?? null
   const isAsShown =
     now?.link === shown.link &&
     now.parentPath === shown.parentPath &&
-    now.parentId === (shown.parentId ?? given.get(shown.parentPath) ?? null) &&
+    now.parentId === parentId &&
     (shown.parentId !== null || now.parentFile === shown.parentFile)
   if (!file || !parent || !isAsShown) return false
 
-  const ref = await newRef(app, folder, parent)
+  const ref = await newRef(app, folder, { file: parent, id: parentId })
   if (shown.parentId === null) given.set(shown.parentPath, ref.id)
   let isPlaced = false
   await app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {

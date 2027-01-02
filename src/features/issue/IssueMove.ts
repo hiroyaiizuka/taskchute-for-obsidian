@@ -2,7 +2,7 @@ import type { TFile } from 'obsidian'
 import { ISSUE_ORDER_KEY } from './IssueConfig'
 import { fileAt, inTurn, type IssueApp } from './IssueNoteFiles'
 import { readFreshNotes } from './IssueNoteReader'
-import { clearRef, newRef, PARENT_REF, writeRef } from './IssueRefs'
+import { clearRef, isReplaced, newRef, PARENT_REF, writeRef, type SeenIssue } from './IssueRefs'
 import { buildIssueTree } from './IssueTreeModel'
 import { canGoUnder, type IssueMovePlan } from './IssueTreeMove'
 
@@ -37,7 +37,11 @@ export function moveIssue(app: IssueApp, folder: string, plan: IssueMovePlan): P
       throw new IssueMoveError()
     }
     const isThere = tree.byPath.get(plan.path)?.issue.parentPath === plan.parentPath
-    const ref = parent && !isThere ? await newRef(app, folder, parent) : null
+    const refTo = (seen: SeenIssue) =>
+      newRef(app, folder, seen).catch((error: unknown) => {
+        throw isReplaced(error) ? new IssueMoveError() : error
+      })
+    const ref = parent && !isThere ? await refTo({ file: parent, id: plan.parentId ?? null }) : null
 
     // A sibling that is gone, or under another issue by now, is not one any more.
     const siblings = plan.siblingPaths.filter((path) => {

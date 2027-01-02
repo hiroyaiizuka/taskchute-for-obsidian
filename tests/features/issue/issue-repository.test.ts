@@ -148,7 +148,7 @@ describe('IssueRepository.create', () => {
   test('a hypothesis starts as an idea under its issue, with the fields given', async () => {
     const { vault, issues } = open({ [ISSUE]: '本文\n' })
     const file = await issues.create(
-      newHypothesis('朝なら続く', { parent: vault.file(ISSUE), fields: { aim: 30, due: '2026-12-31' } }),
+      newHypothesis('朝なら続く', { parent: issues.read(vault.file(ISSUE)), fields: { aim: 30, due: '2026-12-31' } }),
     )
     expect(vault.fields(file.path)).toEqual({
       issue_type: 'hypothesis',
@@ -173,10 +173,10 @@ describe('IssueRepository.create', () => {
     const before = vault.snapshot()
     for (const input of [
       newHypothesis('a', { parent: null }),
-      newHypothesis('a', { parent: vault.file(HYPOTHESIS) }),
-      newHypothesis('a', { parent: vault.file('Memo.md') }),
-      newIssue('a', { parent: vault.file(HYPOTHESIS) }),
-      newIssue('a', { parent: fresh }),
+      newHypothesis('a', { parent: issues.read(vault.file(HYPOTHESIS)) }),
+      newHypothesis('a', { parent: issues.read(vault.file('Memo.md')) }),
+      newIssue('a', { parent: issues.read(vault.file(HYPOTHESIS)) }),
+      newIssue('a', { parent: issues.read(fresh) }),
     ]) {
       await expect(issues.create(input)).rejects.toBeInstanceOf(IssueParentError)
     }

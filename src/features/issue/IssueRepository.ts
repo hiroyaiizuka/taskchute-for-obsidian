@@ -48,7 +48,7 @@ import {
   type TypeAndHeadings,
 } from './IssueNoteSections'
 import { listPlacements, placeIssues, type IssuePlacement, type IssuePlacementResult } from './IssuePlacement'
-import { cachedIds, newId, newRef, PARENT_REF, writeRef } from './IssueRefs'
+import { cachedIds, newId, newRef, PARENT_REF, writeRef, type SeenIssue } from './IssueRefs'
 import { linkTask, readTaskIssue, type TaskIssue } from './IssueTasks'
 import { restoreIssues, trashIssues, type IssueRestoreResult, type IssueTrashBackup } from './IssueTrash'
 import { buildIssueTree, compareIssues, type IssueTree } from './IssueTreeModel'
@@ -72,8 +72,8 @@ export interface IssueChanges {
 
 export type CreateIssueInput = TypeAndHeadings & {
   title: string
-  /** The issue it goes under. A hypothesis needs one. */
-  parent: TFile | null
+  /** The issue it goes under, as the screen shows it. A hypothesis needs one. */
+  parent: SeenIssue | null
   target?: IssueTarget | null
   fields?: IssueChanges
 }
@@ -146,14 +146,15 @@ export class IssueRepository {
 
   /**
    * Fields and headings go in with one write, so a failure leaves no half a
-   * note. The issue it goes under gets a mark first when it has none. Waits for
-   * a trash that is under way: its parent may be in it.
+   * note. The issue it goes under gets a mark first when it has none; with
+   * another issue in its file by then, nothing is made. Waits for a trash that
+   * is under way: its parent may be in it.
    */
   async create(input: CreateIssueInput): Promise<TFile> {
     const nameOf = (number?: number) => issueFileName(titlePrefix(input.type), input.title, number)
     const path = `${this.folder}/${nameOf()}`
     return inTurn(this.app, async () => {
-      await this.checkParent(input.type, input.parent)
+      await this.checkParent(input.type, input.parent?.file ?? null)
       const frontmatter: Record<string, unknown> = {
         [ISSUE_TYPE_KEY]: input.type,
         [ISSUE_STATUS_KEY]: input.type === 'question' ? QUESTION_STATUSES[0] : HYPOTHESIS_STATUSES[0],
@@ -263,7 +264,7 @@ export class IssueRepository {
   }
 
   /** See {@link linkTask}. */
-  linkTask(task: TFile, issue: TFile | null): Promise<void> {
+  linkTask(task: TFile, issue: SeenIssue | null): Promise<void> {
     return linkTask(this.app, this.folder, task, issue)
   }
 

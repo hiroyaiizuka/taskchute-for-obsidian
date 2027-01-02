@@ -82,7 +82,7 @@ describe('the checks of the sketch', () => {
     const before = vault.snapshot()
     const headings = { background: '背景', answer: '答え', reason: '', plan: '', learning: '' }
     for (const input of [
-      { type: 'question', title: 'x', parent: file('n3'), headings },
+      { type: 'question', title: 'x', parent: issues.read(file('n3')), headings },
       { type: 'hypothesis', title: 'x', parent: null, headings },
     ] as CreateIssueInput[]) {
       await expect(issues.create(input)).rejects.toBeInstanceOf(IssueParentError)

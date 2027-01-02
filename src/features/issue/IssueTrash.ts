@@ -10,7 +10,7 @@ import { parseFrontmatterFromContent } from '@/utils/taskFrontmatter'
 import { listFilesInFolder } from '@/utils/vaultFiles'
 import { readWikilinkPath } from '@/utils/wikilink'
 import { ISSUE_GOAL_KEY, ISSUE_ID_KEY, ISSUE_PARENT_KEY, ISSUE_PROJECT_KEY } from './IssueConfig'
-import { createNumbered, fileAt, folderOf, inTurn, linkTo, resolveLink, type IssueApp } from './IssueNoteFiles'
+import { createNumbered, fileAt, folderOf, inTurn, linkTo, readFreshFrontmatter, resolveLink, type IssueApp } from './IssueNoteFiles'
 import { readFreshNotes } from './IssueNoteReader'
 import { followRef, nameKey, PARENT_REF, readId, TASK_REF, writeRef, type NewRef, type RefKeys } from './IssueRefs'
 import { ancestors, buildIssueTree, type IssueNode } from './IssueTreeModel'
@@ -18,14 +18,15 @@ import { ancestors, buildIssueTree, type IssueNode } from './IssueTreeModel'
 const LINK_KEYS = [ISSUE_PARENT_KEY, ISSUE_GOAL_KEY, ISSUE_PROJECT_KEY] as const
 
 type Frontmatter = Record<string, unknown>
-type LinkFields = Partial<Record<(typeof LINK_KEYS)[number], unknown>>
+type LinkKey = (typeof LINK_KEYS)[number]
+type LinkFields = Partial<Record<LinkKey, unknown>>
 
 export interface TrashedIssue {
   file: TFile
   path: string
   content: string
   /** The notes its links led to. Each has its name of today. */
-  links: Partial<Record<(typeof LINK_KEYS)[number], TFile>>
+  links: Partial<Record<LinkKey, TFile>>
   /** The path of the last write that reported a failure: the note may be there all the same. */
   triedPath?: string
   /** Its links as the first restore that got to them left them. Any other value since is a person's. */
@@ -213,17 +214,15 @@ async function relinkNote(app: IssueApp, file: TFile, issue: TrashedIssue): Prom
   const now = parseFrontmatterFromContent(await app.vault.read(file))
   if (written && !now) return true
   let done = relink(app, { ...now }, written, file.path, issue)
-  if (done.isChanged) {
-    let after: Frontmatter | undefined
+  if (done.changed.length > 0) {
     try {
       await app.fileManager.processFrontMatter(file, (frontmatter: Frontmatter) => {
         done = relink(app, frontmatter, written, file.path, issue)
-        after = { ...frontmatter }
       })
     } catch (error) {
       // Written all the same? Else the next press would take it for a choice made by hand.
-      const there = after && parseFrontmatterFromContent(await app.vault.read(file).catch(() => ''))
-      if (there && LINK_KEYS.every((key) => isSameValue(there[key], after?.[key]))) issue.settled = done.settled
+      const there = await readFreshFrontmatter(app, file).catch(() => undefined)
+      if (there && done.changed.every((key) => isSameValue(there[key], done.settled[key]))) issue.settled = done.settled
       throw error
     }
   }
@@ -237,9 +236,9 @@ function relink(
   written: Frontmatter | undefined,
   path: string,
   { links, settled }: TrashedIssue,
-): { isUnsure: boolean; isChanged: boolean; settled: LinkFields } {
+): { isUnsure: boolean; changed: LinkKey[]; settled: LinkFields } {
   const before = settled ?? written
-  const done = { isUnsure: false, isChanged: false, settled: {} as LinkFields }
+  const done = { isUnsure: false, changed: [] as LinkKey[], settled: {} as LinkFields }
   for (const key of LINK_KEYS) {
     const value = frontmatter[key]
     done.settled[key] = before?.[key]
@@ -258,14 +257,14 @@ function relink(
     const mayWrite = isParent || !settled || !there
     if (target && mayWrite) {
       frontmatter[key] = done.settled[key] = linkTo(app, target, path)
-      done.isChanged = true
+      done.changed.push(key)
     } else if (!isParent) {
       // Another note of that name, and no mark to tell them apart, as a parent has.
       done.isUnsure = true
       if (linked && !settled) {
         delete frontmatter[key]
         done.settled[key] = undefined
-        done.isChanged = true
+        done.changed.push(key)
       }
     }
   }
