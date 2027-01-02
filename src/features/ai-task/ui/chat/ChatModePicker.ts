@@ -3,7 +3,7 @@ import { createIconSpan } from '@/ui/icons'
 import type { ChatConnectionState } from '@/features/ai-task/chat/ChatCommandStore'
 import type { ChatConversation } from '@/features/ai-task/chat/ChatConversation'
 import { getAcpAgent, MANUAL_MODE_OPTION } from '@/features/ai-task/acp/acpAgents'
-import { agentText } from '@/features/ai-task/chat/chatWording'
+import { agentText, modesToStartIn } from '@/features/ai-task/chat/chatWording'
 import { choicesOf, type ChatChoice } from '@/features/ai-task/chat/chatLaunchSettings'
 import { pickerButton } from './chatPicker'
 import { modeChoice, modeText, startingMode } from './chatModeText'
@@ -39,7 +39,11 @@ export function modeState(chat: ChatConversation, connection: ChatConnectionStat
   // One that ends here keeps the permission its message was written under.
   const isNew = connection.kind === 'disconnected' &&
     (chat.phase.kind === 'opening' || (chat.phase.kind === 'ended' && !chat.sessionId && chat.isUntouched))
-  return { kind: connection.kind, previous, connect, ...(isNew && { next: startingMode(app, chat) }) }
+  // The chat of a task goes on with the settings of the task, which starts again.
+  const isPast = connection.kind === 'disconnected' && !!chat.sessionId && chat.phase.kind === 'ended' && !connection.isOfTask
+  const next = isNew ? startingMode(app, chat)
+    : isPast ? chat.nextMode ?? { value: '', name: modeText('checking', 'Permissions: Checking…') } : undefined
+  return { kind: connection.kind, previous, connect, next }
 }
 
 type Choice = ReturnType<typeof modeChoice>
@@ -155,16 +159,23 @@ export class ChatModePicker {
     this.showChoices = undefined
     if (state.kind === 'hidden') return
 
-    const choices = option && chat ? choicesOf(option).map(choice => modeChoice(chat.host, choice)) : []
-    const current = state.kind === 'current' ? choices.find(choice => choice.value === option?.currentValue) : undefined
+    // Known before there is an agent to ask: what the chat can start in.
+    const { next } = state
+    const offered = next && chat ? next.value ? modesToStartIn(chat.host, next) : [] : option ? choicesOf(option) : []
+    const choices = chat ? offered.map(choice => modeChoice(chat.host, choice)) : []
+    const chosen = next ? next.value : state.kind === 'current' ? option?.currentValue : undefined
+    const current = choices.find(choice => choice.value === chosen)
+    // Its modes are not about asking: TaskChute answers what it asks in each of them.
+    const allowsAll = !next && !!current && !!chat?.allowsEverything
+    const named = triggerLabel(state, choices, current)
     const label = state.kind === 'current' && option && !choices.length
       ? modeText('empty', 'Permissions: No choices')
-      : triggerLabel(state, choices, current)
+      : allowsAll ? `${agentText('Bypass permissions')} · ${named}` : named
     const enabled = !!connect || !!this.explain || (choices.length > 0 && !(current && choices.length === 1))
     const button = pickerButton(this.parent, label, `${title()} · ${label}`, enabled ? 'dialog' : undefined)
     this.trigger = button
     button.addClass('ai-chat-mode__trigger')
-    if (current?.full || state.kind === 'fixedFullAccess') button.addClass('is-danger')
+    if (current?.full || allowsAll || state.kind === 'fixedFullAccess') button.addClass('is-danger')
     if (focused) button.focus()
     if (!enabled) return
     this.refresh?.(current?.value)
@@ -187,6 +198,19 @@ export class ChatModePicker {
         this.close()
         this.trigger.focus()
         if (this.isCurrent(chat)) apply()
+      }
+      if (next && chat && choices.length) {
+        list.createDiv({ cls: 'ai-chat-mode__description ai-chat-mode__detail', text: modeText('before', 'Choices before connecting. They are checked once connected.') })
+        drawChoices(list.createDiv(), choices, current, value => finish(() => {
+          const pick = offered.find(choice => choice.value === value)
+          if (pick && value !== next.value) chat.pickMode(pick)
+        }), confirm)
+        if (connect) {
+          list.createDiv({ cls: 'ai-chat-mode__description ai-chat-mode__detail', text: modeText('noSend', 'No message will be sent.') })
+          const actions = list.createDiv({ cls: 'ai-chat-mode__actions' })
+          textButton(actions, modeText('connect', 'Connect to check'), () => finish(() => this.connect?.()), 'mod-cta')
+        }
+        return
       }
       if (connect) {
         const failed = state.kind !== 'disconnected'

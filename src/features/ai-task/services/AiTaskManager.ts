@@ -77,13 +77,15 @@ import type { AcpSetupItem } from '../acp/acpSetup'
 import { getAcpAgent } from '../acp/acpAgents'
 import { AiAskError, answerOf, type AiAskOptions } from '../chat/askOnce'
 import { deliveryWarning, joinDrafts, runHandle, type ChatConversation, type ChatConversationDeps, type ChatDraft } from '../chat/ChatConversation'
+import { ChosenModes } from '../chat/ChosenModes'
 import { PastChats, type PastRecord, type PastSession } from '../chat/PastChats'
+import type { ChatItem } from '../chat/ChatTranscript'
 import { readDraft, writeDraft } from '../chat/ChatDraftStore'
 import { moveOrigin, threadKey, type ChatOrigin, type ChatThread, type PassedNote, type ChatThreadStore } from '../chat/ChatThreadStore'
 import type { ChatRecorder } from '../chat/chatRecorder'
 import { ChatOutputTurns, bound, finishedTurn, identified, learningClaims } from '../chat/ChatLearner'
 import { chatName } from '../chat/chatName'
-import { allowsEverything, chatLaunchSettings, type ChatChoice } from '../chat/chatLaunchSettings'
+import { allowsEverything, chatLaunchSettings, type ChatChoice, type NextMode } from '../chat/chatLaunchSettings'
 import type { FollowUpLogInfo } from './AiTaskLogWriter'
 import { readAiTaskConfig } from './AiTaskFrontmatterReader'
 import { getAiAgent } from '../agents'
@@ -492,7 +494,7 @@ export type ChatSetupCheck = (
 /** What a conversation is made from; the rest of its deps are the same for all. */
 export type ChatConversationOptions = Pick<
   ChatConversationDeps,
-  'host' | 'cwd' | 'env' | 'settings' | 'allowsEverything' | 'isReplyOnly' | 'isOnce' | 'instructions' | 'sessionId' | 'shown' | 'recheckShown' | 'onEvent' | 'onUsed' | 'onWaiting' | 'coordinatorCurrent' | 'onUserPrompt'
+  'host' | 'cwd' | 'env' | 'settings' | 'allowsEverything' | 'isReplyOnly' | 'isOnce' | 'instructions' | 'sessionId' | 'mode' | 'findMode' | 'chosenModes' | 'shown' | 'recheckShown' | 'onEvent' | 'onUsed' | 'onWaiting' | 'coordinatorCurrent' | 'onUserPrompt'
 >
 
 /**
@@ -621,6 +623,8 @@ export interface AiSessionResumeOptions {
   cwd: string
   /** The tab's name. */
   name: string
+  /** The permission it goes on in, as it was shown. */
+  mode?: NextMode
   cols?: number
   rows?: number
   /**
@@ -971,7 +975,15 @@ export class AiTaskManager {
   private disposeError: Error | null = null
   /** The past conversation a pane shows. */
   private viewed: ChatConversation | null = null
-  private readonly pastChats = new PastChats(() => this.deps.sessionHistory)
+  private readonly chosenModes = new ChosenModes({
+    loadLocalStorage: (key) => (this.deps.app as Partial<App>).loadLocalStorage?.(key) as unknown,
+    saveLocalStorage: (key, value) => (this.deps.app as Partial<App>).saveLocalStorage?.(key, value),
+  })
+  private readonly pastChats = new PastChats(
+    () => this.deps.sessionHistory,
+    ({ host, id }) => this.deps.chatThreads?.find(host, id)?.bot !== undefined,
+    this.chosenModes,
+  )
   /** See ask. */
   private readonly asking = new Set<ChatConversation>()
   /** True only after the first broker shutdown attempt was unconfirmed. */
@@ -1810,16 +1822,16 @@ export class AiTaskManager {
   /** Opens the conversation of a run. It goes on until the run is stopped. */
   private startChat(
     internal: InternalRun,
-    options: { host: AiTaskHost; args: readonly string[]; prompt: string; sessionId?: string; withInstructions?: boolean; recoveringTimer?: boolean },
+    options: { host: AiTaskHost; args: readonly string[]; prompt: string; sessionId?: string; mode?: NextMode; withInstructions?: boolean; recoveringTimer?: boolean; shown?: readonly ChatItem[] },
   ): void {
     const { chat } = this.deps
     if (!chat) throw new Error('Chats are not available')
-    const { host, args, prompt, sessionId, withInstructions } = options
+    const { host, args, prompt, sessionId, mode, withInstructions } = options
     const { origin, id } = internal.record
     const project = origin?.role === 'coordinator' && origin.project
       ? this.deps.app.vault.getAbstractFileByPath?.(origin.project) : undefined
     if (project instanceof TFile) internal.coordinatorProject = project
-    const viewed = sessionId === undefined ? {} : this.takeViewed(host, sessionId)
+    const viewed = options.shown ? { shown: options.shown } : sessionId === undefined ? {} : this.takeViewed(host, sessionId)
     const logTurns = new ChatOutputTurns()
     let firstThread: ChatThread | undefined
     let beforeTurn: AiStreamEvent | undefined
@@ -1859,6 +1871,13 @@ export class AiTaskManager {
           }
         : undefined,
       sessionId,
+      mode,
+      findMode: sessionId === undefined ? undefined : async () => {
+        // A task that starts again in its own chat has the one of its note.
+        const own = args.length && internal.record.taskPath ? chatLaunchSettings(host, args).mode : undefined
+        return own === undefined ? this.findMode(host, sessionId) : { value: own, name: own }
+      },
+      chosenModes: this.chosenModes,
       ...viewed,
       onEvent: (event) => {
         if (origin?.role === 'coordinator' && event.kind === 'user-text') {
@@ -2565,7 +2584,7 @@ export class AiTaskManager {
             this.deps.chatThreads?.find(host,session) || !store.absentThread?.({...owner,sessionId:session})) return
         // Compared before the copy is tied to this chat: until then it can say again that nothing was sent.
         target.promisedMode = shown
-        const reason = target.brokenPromise
+        const reason = target.heldReason
         if (reason) {
           this.stopRun(record.id)
           return { reason, started: target.modeNow ?? { value: '', name: '' } }
@@ -3731,6 +3750,7 @@ export class AiTaskManager {
         host: internal.record.host,
         cwd: internal.cwd ?? '',
         sessionId: internal.record.sessionId,
+        chosenModes: this.chosenModes,
         onWaiting: () => this.keepWaiting(internal),
       })
       const { events, waiting, origin, undelivered, requestHeld, taskPath, host, sessionId } = internal.record
@@ -3760,7 +3780,9 @@ export class AiTaskManager {
     // What it showed stays until its agent has said it again.
     const before = this.takeViewed(options.host, options.sessionId)
     this.viewed?.end()
-    this.viewed = chat.createConversation({ ...options, ...before })
+    this.viewed = chat.createConversation({
+      ...options, mode: found?.mode ?? this.pastChats.modeWithoutRecord({ host: options.host, id: options.sessionId }), chosenModes: this.chosenModes, ...before,
+    })
     this.pastChats.open(this.viewed, found)
     return this.viewed
   }
@@ -3768,6 +3790,55 @@ export class AiTaskManager {
   /** What viewConversation can show without starting the agent. */
   readPastChat(session: PastSession): Promise<PastRecord | null> {
     return this.pastChats.read(session)
+  }
+
+  /** The permission a past chat goes on in, for one that is on screen without its record. */
+  nextModeOf(session: Parameters<PastChats['modeOf']>[0]): Promise<NextMode> {
+    return this.pastChats.modeOf(session)
+  }
+
+  /** The one of a past chat that is opened again without anyone having seen one. */
+  private async findMode(host: AiTaskHost, sessionId: string): Promise<NextMode> {
+    const session = await this.findPast(host, sessionId).catch(() => undefined)
+    return this.nextModeOf(session ?? { host, id: sessionId })
+  }
+
+  private async findPast(host: AiRunRecord['host'], sessionId: string): Promise<AgentSessionListItem | undefined> {
+    const source = this.getSessionHistory()
+    if (!source) return undefined
+    const only = new Set([sessionArchiveKey(host, sessionId)])
+    const find = async () => {
+      for (const archived of [false, true]) {
+        const { items } = await source.history.page({ folder: source.folder, only, archived, limit: 1 })
+        if (items[0]) return items[0]
+      }
+      return undefined
+    }
+    const found = await find()
+    if (found) return found
+    await source.history.refresh()
+    return find()
+  }
+
+  /**
+   * Obsidian was closed on this chat: it shows what was kept of its run, and
+   * then also what its AI has in its own file. No AI is started for it.
+   */
+  async readInterrupted(runId: string): Promise<void> {
+    const run = this.runs.get(runId)
+    if (!run || !this.getSessionHistory() || run.record.status !== 'interrupted') return
+    const { host, sessionId } = run.record
+    const chat = this.getConversation(runId)
+    if (!chat?.isUntouched || !sessionId) return
+    const isCurrent = (): boolean => !this.disposed && !this.isLeaving && this.runs.get(runId) === run && run.chat === chat &&
+      chat.sessionId === sessionId && ![...this.runs.values()].some(({ exited, chat: other, record }) =>
+        !exited && record.host === host && other?.sessionId === sessionId)
+    try {
+      const session = await this.findPast(host, sessionId)
+      if (session && isCurrent()) await this.pastChats.addTo(chat, session, isCurrent)
+    } catch (error) {
+      this.deps.log?.('warn', '[AiTaskManager] Failed to read the file of a chat', error)
+    }
   }
 
   closeViewedConversation(viewed = this.viewed): void {
@@ -4139,6 +4210,7 @@ export class AiTaskManager {
         args: [],
         prompt: '',
         sessionId: options.sessionId,
+        mode: options.mode,
         // A Bot is told how things are now.
         ...(bot === undefined ? {} : { withInstructions: true, origin: { bot } }),
       })
@@ -4225,6 +4297,7 @@ export class AiTaskManager {
         thread.project !== project || thread.bot || thread.task || thread.goal)) return
     if (threads.list().some(other => other.id === id && other !== thread)) return
     const run = this.runs.get(id)
+    const shown = run?.chat?.recordShown
     if (run) {
       const { record, chat } = run
       if (record.origin?.role !== 'coordinator' || record.origin.project !== project || record.host !== host ||
@@ -4234,7 +4307,7 @@ export class AiTaskManager {
       chat?.end()
     }
     this.launchChatSession({ host, cwd, name: project }, {
-      args: defaultChatSessionArgs(host), prompt: '', sessionId, withInstructions: !sessionId,
+      args: defaultChatSessionArgs(host), prompt: '', sessionId, withInstructions: !sessionId, shown,
       origin: { role: 'coordinator', project },
     }, id)
     return this.runs.get(id)?.chat
@@ -4243,7 +4316,7 @@ export class AiTaskManager {
   /** A conversation tied to no task: no log note, no timer. */
   private launchChatSession(
     options: { host: AiTaskHost; cwd: string; name: string; isScheduled?: boolean },
-    { origin, ...chat }: { args: readonly string[]; prompt: string; sessionId?: string; withInstructions?: boolean; origin?: ChatOrigin },
+    { origin, ...chat }: { args: readonly string[]; prompt: string; sessionId?: string; mode?: NextMode; withInstructions?: boolean; origin?: ChatOrigin; shown?: readonly ChatItem[] },
     coordinatorId?: string,
   ): AiRunRecord {
     const record: AiRunRecord = {

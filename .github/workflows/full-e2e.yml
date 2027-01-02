@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: d3410fa688cf0c636b0b458940f89fe1714f080e
+  PRODUCT_SHA: b26f8cdcd863e4727b6dbb9a2c1e148cbf52427f
 jobs:
   full:
     name: shots-${{ matrix.side }}
@@ -19,10 +19,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        side: [after]
+        side: [before, after]
     env:
       SIDE: ${{ matrix.side }}
-      BEFORE_SHA: 0000000000000000000000000000000000000000
+      BEFORE_SHA: 470d4766826289c3f903c8665ae35bbaf5d3e18a
       TZ: Asia/Tokyo
     steps:
       - uses: actions/checkout@v7
@@ -53,11 +53,185 @@ jobs:
           npm run build
           export TASKCHUTE_E2E_SKIP_BUILD=1
           sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
+          cat > tests/e2e/specs/bots/shots851c.spec.ts <<'SPEC'
+          // LEV-851・過去の会話の権限の撮影。コミットしない。
+          //   npm run test:e2e -- specs/bots/shots851c.spec.ts
+          // 画像は e2e-results/output/ の下。AI は模擬で、記録も架空。明暗と幅 400px で撮る。
+          // 右の会話・Bot の会話・プロジェクトの会話で、つなぐ前の名前、選択肢、選んだ後、断られて止まった所を見る。
+          import fs from "node:fs"
+          import path from "node:path"
+          import type { Locator, Page, TestInfo } from "@playwright/test"
+          import { expect, test } from "../../fixtures"
+          import { PLUGIN_ID, enableAiTasks, openTaskChute } from "../../helpers/aiTask"
+          import { PROJECT, botView, makeBot } from "../../helpers/bots"
+          import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
+
+          test.use({ isolatedHome: true, language: "ja" })
+
+          const ASKED = "公開前に確認する事を3つ挙げて"
+          const NEXT = "その3つを表にして"
+          const DONE = "表にしました。"
+
+          async function theme(page: Page, name: "dark" | "light"): Promise<void> {
+            await page.evaluate((wanted) => {
+              ;(window.app as unknown as { changeTheme: (theme: string) => void }).changeTheme(wanted === "dark" ? "obsidian" : "moonstone")
+            }, name)
+            await expect(page.locator("body")).toHaveClass(new RegExp(`theme-${name}`))
+          }
+
+          const shooter = (page: Page, testInfo: TestInfo, before: () => Promise<void> = () => Promise.resolve()) => async (name: string, open = false): Promise<void> => {
+            for (const [size, width] of [["wide", 1440], ["400", 400]] as const) {
+              await page.setViewportSize({ width, height: 900 })
+              for (const color of ["dark", "light"] as const) {
+                await theme(page, color)
+                if (open) await before()
+                await page.screenshot({ path: testInfo.outputPath(`${name}-${size}-${color}.png`), animations: "disabled" })
+                if (open) await page.keyboard.press("Escape")
+              }
+            }
+            await page.setViewportSize({ width: 1440, height: 900 })
+          }
+
+          /** 権限を変えられない AI。 */
+          function refuseModes(home: string): void {
+            const bin = path.join(home, ".local", "bin")
+            const line = "config.find((option) => option.id === params.configId).currentValue = params.value"
+            let changed = 0
+            for (const name of fs.readdirSync(bin)) {
+              const file = path.join(bin, name)
+              const source = fs.readFileSync(file, "utf8")
+              if (!source.includes(line)) continue
+              fs.writeFileSync(file, source.replace(line, `if (params.configId !== "mode") ${line}`))
+              changed++
+            }
+            expect(changed).toBeGreaterThan(0)
+          }
+
+          const collapse = (page: Page) =>
+            page.evaluate(() => (window.app.workspace as unknown as { leftSplit: { collapse(): void } }).leftSplit.collapse())
+
+          /** 記録の最後の権限が `mode` の会話を、右の一覧から開く。 */
+          async function openRight(page: Page, home: string, mode: string | undefined): Promise<Locator> {
+            const vault = await page.evaluate(() => (window.app.vault.adapter as unknown as { getBasePath(): string }).getBasePath())
+            const file = path.join(home, ".claude", "projects", "p", "77777777-7777-4777-8777-777777777777.jsonl")
+            fs.mkdirSync(path.dirname(file), { recursive: true })
+            const rows = [
+              { type: "user", uuid: "a", parentUuid: null, cwd: vault, origin: { kind: "human" }, ...(mode && { permissionMode: mode }), message: { role: "user", content: ASKED } },
+              { type: "assistant", uuid: "b", parentUuid: "a", cwd: vault, message: { id: "m", role: "assistant", content: [{ type: "text", text: "リンク、料金、問い合わせ先の3つです。" }] } },
+              { type: "ai-title", aiTitle: "公開前の確認" },
+            ]
+            fs.writeFileSync(file, rows.map((row) => `${JSON.stringify(row)}\n`).join(""))
+            await openTaskChute(page)
+            await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-session-history`)
+            await page.locator(".ai-chat__row[data-session]", { hasText: "公開前の確認" }).click()
+            await expect(page.locator(".ai-chat__reply")).toHaveText("リンク、料金、問い合わせ先の3つです。")
+            await collapse(page)
+            return page.locator(".workspace-split.mod-right-split .ai-chat").first()
+          }
+
+          const CASES = [
+            { name: "recorded-manual", mode: "default", shown: "毎回確認" },
+            { name: "recorded-full", mode: "bypassPermissions", shown: "確認なし" },
+            { name: "unknown", mode: undefined, shown: "毎回確認" },
+          ] as const
+
+          for (const { name, mode, shown } of CASES) {
+            test(`right: ${name}`, async ({ obsidian: { page }, home }, testInfo) => {
+              test.setTimeout(180_000)
+              const agent = writeFakeAgent(home!, { mode: "auto", turns: [[reply(DONE)]] })
+              await enableAiTasks(page, agent.cli)
+              const chat = await openRight(page, home!, mode)
+              const trigger = chat.locator(".ai-chat-mode__trigger")
+              await expect(trigger).not.toContainText("未接続")
+              await expect(trigger).toHaveText(shown)
+              const label = await trigger.textContent()
+              expect(agent.starts()).toEqual([])
+              const shot = shooter(page, testInfo, async () => trigger.click())
+              await shot(`${name}-1-before`)
+              await shot(`${name}-2-choices`, true)
+              expect(agent.starts()).toEqual([])
+              await chat.locator("textarea.ai-chat__input").fill(NEXT)
+              await chat.locator(".ai-chat__send").click()
+              await expect(chat).toContainText(DONE, { timeout: 30_000 })
+              await expect(trigger).toHaveText(label!)
+              expect(agent.received().filter((each) => each.method === "prompt-mode").map((each) => each.params.mode)).toEqual([mode ?? "default"])
+              await shot(`${name}-3-after`)
+            })
+          }
+
+          test("right: chosen before connecting", async ({ obsidian: { page }, home }, testInfo) => {
+            test.setTimeout(180_000)
+            const agent = writeFakeAgent(home!, { mode: "default", turns: [[reply(DONE)]] })
+            await enableAiTasks(page, agent.cli)
+            const chat = await openRight(page, home!, "default")
+            const trigger = chat.locator(".ai-chat-mode__trigger")
+            await trigger.click()
+            await page.locator(".ai-chat-mode__row").filter({ has: page.getByText("自動", { exact: true }) }).click()
+            await expect(trigger).toHaveText("自動")
+            expect(agent.starts()).toEqual([])
+            const shot = shooter(page, testInfo, async () => {
+              await trigger.click()
+              await page.locator(".ai-chat-mode__row").last().click()
+            })
+            await shot("chosen-1-before")
+            await shot("chosen-2-confirm-full", true)
+            await chat.locator("textarea.ai-chat__input").fill(NEXT)
+            await chat.locator(".ai-chat__send").click()
+            await expect(chat).toContainText(DONE, { timeout: 30_000 })
+            expect(agent.received().filter((each) => each.method === "prompt-mode").map((each) => each.params.mode)).toEqual(["auto"])
+            await shot("chosen-3-after")
+          })
+
+          test("right: stopped in another permission", async ({ obsidian: { page }, home }, testInfo) => {
+            test.setTimeout(180_000)
+            const agent = writeFakeAgent(home!, { mode: "auto", turns: [[reply(DONE)]] })
+            refuseModes(home!)
+            await enableAiTasks(page, agent.cli)
+            const chat = await openRight(page, home!, "default")
+            await chat.locator("textarea.ai-chat__input").fill(NEXT)
+            await chat.locator(".ai-chat__send").click()
+            await expect(chat).toContainText("まだ送っていません", { timeout: 30_000 })
+            await expect(chat.locator(".ai-chat-mode__trigger")).toHaveText("自動")
+            await expect(chat).toContainText(NEXT)
+            expect(agent.messages()).toEqual([])
+            await shooter(page, testInfo)("stopped")
+          })
+
+          for (const surface of ["bot", "project"] as const) {
+            test(`${surface}: a past chat after Obsidian was opened again`, async ({ obsidian: { page }, home }, testInfo) => {
+              test.setTimeout(180_000)
+              // 模擬の AI の記録には権限が無い：Bot は「自動」、プロジェクトは「毎回確認」。
+              const agent = writeFakeAgent(home!, { mode: "auto", readable: true, turns: [[reply("リンク、料金、問い合わせ先の3つです。")], [reply(DONE)]] })
+              await enableAiTasks(page, agent.cli)
+              await makeBot(page)
+              const view = botView(page)
+              const open = async () => {
+                if (surface === "project") await view.locator(`.bot-view__row[data-project="${PROJECT}"] .bot-view__open`).click()
+              }
+              await open()
+              const chat = view.locator(surface === "project" ? ".project-conversation" : ".ai-chat")
+              await chat.locator("textarea.ai-chat__input").fill(ASKED)
+              await chat.locator(".ai-chat__send").click()
+              await expect(chat).toContainText("リンク、料金、問い合わせ先の3つです。", { timeout: 30_000 })
+              await page.evaluate(() => (window.app.workspace as unknown as { saveLayout(): Promise<void> }).saveLayout())
+              await page.reload()
+              await page.waitForFunction(() => window.app?.workspace?.layoutReady === true, undefined, { timeout: 60_000 })
+              await collapse(page)
+              await expect(view).toBeVisible({ timeout: 30_000 })
+              if (!(await chat.isVisible())) await open()
+              const trigger = chat.locator(".ai-chat-mode__trigger")
+              await expect(trigger).toHaveText(surface === "bot" ? "自動" : "毎回確認", { timeout: 30_000 })
+              const shot = shooter(page, testInfo, async () => trigger.click())
+              await shot(`${surface}-1-before`)
+              await shot(`${surface}-2-choices`, true)
+            })
+          }
+          SPEC
           true
           mkdir -p proof
           [[ "$SIDE" == after ]] || export TC_BEFORE=1
           code=0
-          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e --  $([[ "$SIDE" == after ]] && echo tests/e2e/specs/app/keep-issue-parent-and-fields.spec.ts) --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
+          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- tests/e2e/specs/bots/shots851c.spec.ts $([[ "$SIDE" == after ]] && echo ) --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
           find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
             d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
           done || true

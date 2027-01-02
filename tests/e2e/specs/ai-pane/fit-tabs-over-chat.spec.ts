@@ -14,13 +14,14 @@ test.describe("Open several chats beside the chat list", () => {
     const list = pane.locator(".ai-chat__list")
     const chat = pane.locator(".ai-chat__chat")
     const input = pane.locator(".ai-chat__input")
-    await expect(add).toBeVisible()
     const resize = (width: number) => page.evaluate((px) => {
       const workspace = window.app.workspace as unknown as { rightSplit: { setSize(width: number): void } }
       workspace.rightSplit.setSize(px)
     }, width)
     await resize(630)
     await expect(pane).not.toHaveClass(/is-wide/)
+    await pane.getByRole("button", { name: "Back to the chat" }).click()
+    await expect(add).toBeVisible()
 
     const topics = ["Planning", "Research", "Design", "Testing", "Launch"]
     for (const [i, topic] of topics.entries()) {
@@ -61,7 +62,7 @@ test.describe("Open several chats beside the chat list", () => {
 
     await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-session-history`)
     await expect(chat).toBeHidden()
-    await expect(pane.locator(".ai-chat__back")).toBeHidden()
+    await expect(pane.getByRole("button", { name: "Show the list" })).toBeHidden()
     expect(await bounds(list)).toEqual(sidebar)
     expect((await bounds(tabs)).left).toBe(column.left)
     await tabs.getByRole("tab").last().click()

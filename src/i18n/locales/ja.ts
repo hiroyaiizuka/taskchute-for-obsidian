@@ -248,7 +248,6 @@ export const ja = {
     projectFolder: "プロジェクトフォルダ",
     logDataFolder: "ログデータフォルダ",
     reviewDataFolder: "レビューデータフォルダ",
-    issueFolder: "問いのフォルダ",
     errors: {
       absoluteNotAllowed: "絶対パスは使用できません",
       parentSegmentNotAllowed: "パスに'..'を含めることはできません",
@@ -1093,6 +1092,11 @@ export const ja = {
       openMemory: "記憶を開く",
       pin: "ピン留め",
       unpin: "ピン留めを外す",
+      hide: "一覧から外す",
+      unhide: "一覧に戻す",
+      hideTitle: "「{name}」を一覧から外しますか？",
+      hideAbout: "ノートとタスクはそのまま残ります。",
+      hideConfirm: "外す",
     },
     rulesMemory: {
       rulesTitle: "ルール",
@@ -1911,6 +1915,8 @@ export const ja = {
       body: "記録は消えていません。「もう一度読み込む」を押すと読み直し、読めない時は {agent} につないで表示します。メッセージは送りません。",
       goneBody: "{agent} が古い記録を消したか、ほかのパソコンの会話かもしれません。「もう一度読み込む」を押すともう一度探し、見つからない時は {agent} につないで表示します。メッセージは送りません。",
       unknownBody: "「もう一度読み込む」を押すと読み直し、読めない時は {agent} につないで表示します。メッセージは送りません。",
+      goneWhy: "{agent} が古い記録を消したか、ほかのパソコンの会話かもしれません。",
+      notFound: "{agent} につないでも見つかりませんでした。",
       again: "もう一度読み込む",
       reading: "読み込み中…",
     },
@@ -1920,6 +1926,8 @@ export const ja = {
     title: "AI の会話",
     newChat: "新しい会話",
     back: "会話の一覧に戻る",
+    showList: "一覧を出す",
+    backToChat: "会話に戻る",
     screenToday: "今日の一覧",
     screenDay: "{date} の一覧",
     open: "新しい会話やターミナルを開く",
@@ -2092,6 +2100,8 @@ export const ja = {
     permissions: {
       title: "この会話の権限",
       disconnected: "権限：未接続",
+      checking: "権限：確認中…",
+      before: "つなぐ前の選択肢です。つないだ後に確かめます。",
       signInHint: "会話の最後にあるログインの案内に従ってください。",
       previous: "前回の選択肢です。接続すると変わることがあります。",
       explain: "AI に接続すると、今の権限と選択肢が分かります。",
@@ -2195,6 +2205,7 @@ export const ja = {
       effortUnavailable: "選んだ思考量は使えません。別の思考量を選んでください。",
       thought_level: "選んだ思考量が使えないので、標準の思考量で動かします。",
       mode: "選んだ権限は使えませんでした。今の権限は、入力欄の下の表示で確かめてください。",
+      startedIn: "選んだ「{wanted}」は使えないため、「{startedIn}」で始めました。",
     },
   },
   aiSetup: {
@@ -2286,6 +2297,7 @@ export const ja = {
     archive: "アーカイブ",
     archived: "アーカイブ済み",
     archivedNotice: "「{name}」をアーカイブしました",
+    hiddenProjects: "一覧から外したプロジェクト {count}件",
     change: {
       new: "追加",
       applied: "この内容にしました",
