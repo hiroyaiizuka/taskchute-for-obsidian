@@ -77,7 +77,7 @@ test.describe("Keep what is typed when its note goes away elsewhere", () => {
     const other = fs.readFileSync(at(OTHER), "utf8")
 
     fs.rmSync(at(ASKED))
-    await expect(page.locator(".issue-card__gone")).toHaveText("ノートがありません")
+    await expect(page.locator(".issue-card__gone")).toHaveText("ノートがありません。書いた文は保存していません")
     await expect(background(page)).toBeFocused()
     await expect(background(page)).toHaveValue(TYPED)
     await page.screenshot({ path: testInfo.outputPath("gone-while-typing.png") })
@@ -106,6 +106,32 @@ test.describe("Keep what is typed when its note goes away elsewhere", () => {
     expect(fs.readFileSync(at(OTHER), "utf8")).toBe(other)
   })
 
+  test("renamed on the disk in two steps, with another card opened between them: the text goes into the note all the same", async ({
+    obsidian,
+  }, testInfo) => {
+    const { page, vaultDir } = obsidian
+    const at = (title: string) => path.join(vaultDir, noteOf(title))
+    await openIssues(page, 1440)
+    await typeBackground(page)
+    const [asked, other] = [ASKED, OTHER].map((title) => fs.readFileSync(at(title), "utf8"))
+
+    fs.rmSync(at(ASKED))
+    await expect(page.locator(".issue-card__gone")).toBeVisible()
+    await row(page, OTHER).click()
+    const gone = page.locator(".issue-gone")
+    await expect(gone.locator('[data-field="background"]')).toHaveValue(TYPED)
+    await expect(background(page)).toHaveValue("")
+
+    fs.writeFileSync(at(RENAMED), asked)
+    await expect.poll(() => fs.readFileSync(at(RENAMED), "utf8")).toContain(TYPED)
+    await expect(gone).toHaveCount(0)
+    await expect(page.locator(".issues-view__unsaved")).toHaveCount(0)
+    expect(fs.readFileSync(at(OTHER), "utf8")).toBe(other)
+    await row(page, RENAMED).click()
+    await expect(background(page)).toHaveValue(TYPED)
+    await page.screenshot({ path: testInfo.outputPath("came-back-and-saved.png") })
+  })
+
   for (const width of [300, 400]) {
     test(`in a pane ${width}px wide the card of a deleted note fits, and goes back to the list`, async ({ obsidian }, testInfo) => {
       const { page, vaultDir } = obsidian
@@ -123,6 +149,11 @@ test.describe("Keep what is typed when its note goes away elsewhere", () => {
       await gone.locator(".issue-card__back").click()
       await expect(page.locator(".issues-view__list")).toBeVisible()
       await expect(gone).toBeHidden()
+      const line = page.locator(".issues-view__unsaved")
+      await expect(line).toContainText(`「${ASKED}」に、保存していない文があります`)
+      await page.screenshot({ path: testInfo.outputPath(`unsaved-line-${width}.png`) })
+      await line.getByRole("button", { name: "開く" }).click()
+      await expect(gone.locator('[data-field="background"]')).toHaveValue(TYPED)
     })
   }
 
