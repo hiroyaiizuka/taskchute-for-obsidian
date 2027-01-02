@@ -42,7 +42,7 @@ function modeLabel(chat: ChatConversation, { name }: ChatChoice): string {
 export function promiseMode(app: object, asked: ChatConversation, chat: ChatConversation): void {
   const { host } = chat
   let model = asked.pendingSettings?.model
-  const promised = asked.shownMode
+  const promised = asked.promisedMode
   if (!promised) return
   chat.promisedMode = promised
   const learn = () => {

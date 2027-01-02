@@ -2326,6 +2326,42 @@ test('a project row keeps the permission of a chat that ended before anything wa
   manager.dispose()
 })
 
+test.each([true, false])('a project chat that ran in Manual goes on in it when it is connected again, or is held (possible=%s)', async possible => {
+  const { launch } = await throughManager('claude')
+  const mode = (currentValue: string) => ({
+    id: 'mode', name: 'Mode', category: 'mode', type: 'select' as const, currentValue,
+    options: [{ value: 'default', name: 'Manual' }, { value: 'auto', name: 'Auto' }],
+  })
+  const { root, submit, click, agents, view, manager } = await launch((client, index) => {
+    client.configOptions = [mode(index ? 'auto' : 'default')]
+    if (!index || !possible) client.setConfigOption = async () => client.events.onConfig?.(client.configOptions)
+  })
+  submit('start')
+  await flush()
+  click('Send now')
+  await flush()
+  agents[0].say('response')
+  agents[0].finish()
+  await flush()
+  expect(shownMode(root)).toBe('Manual')
+  agents[0].die()
+  await flush()
+  submit('second')
+  await flush()
+  expect(agents).toHaveLength(2)
+  expect(agents[1].sessions).toEqual(['session-1'])
+  expect(shownMode(root)).toBe(possible ? 'Manual' : 'Auto')
+  expect(agents[1].prompts).toHaveLength(possible ? 1 : 0)
+  if (!possible) {
+    expect(root.querySelector('[role=alert]')?.textContent).toContain('permissions started as Auto, not Manual')
+    click('Send now')
+    await flush()
+    expect(agents[1].prompts).toHaveLength(1)
+  }
+  await view.onClose()
+  manager.dispose()
+})
+
 test.each([['Auto', 'default'], ['default (fixed)', 'auto']])('an open project screen that shows %s follows what another new chat learns', async (shown, real) => {
   const { launch, mount, app } = await throughManager('claude')
   await app.vault.create(zeta, '')

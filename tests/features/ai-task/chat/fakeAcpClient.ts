@@ -1,8 +1,9 @@
 import type { ContentBlock, SessionConfigOption, SessionUpdate, StopReason } from '@agentclientprotocol/sdk'
 import type { QuotaStatusResponse } from '@agentclientprotocol/sdk/unstable'
 import { AcpExitError, type AcpClient, type AcpClientEvents, type AcpSignInMethod } from '@/features/ai-task/acp/AcpClient'
-import type { AcpLaunch } from '@/features/ai-task/acp/acpAgents'
+import { defaultChatSessionArgs, type AcpLaunch } from '@/features/ai-task/acp/acpAgents'
 import type { AcpSetupItem } from '@/features/ai-task/acp/acpSetup'
+import { chatLaunchSettings } from '@/features/ai-task/chat/chatLaunchSettings'
 import { ChatConversation, type ChatConversationDeps } from '@/features/ai-task/chat/ChatConversation'
 
 export const READY: AcpSetupItem[] = [
@@ -21,7 +22,7 @@ export class FakeAcpClient {
   signInMethods: AcpSignInMethod[] = []
   auth: 'authenticated' | 'unauthenticated' | 'unknown' = 'authenticated'
   configOptions: SessionConfigOption[] = []
-  /** As Claude Code and Codex do, a new chat says which permission it is in; undefined for an agent that does not. */
+  /** As Claude Code and Codex do, a chat says which permission it is in when it opens; undefined for an agent that does not. */
   startingMode: string | undefined
   /** What is left of the plan; undefined when the agent cannot say so. */
   quota: QuotaStatusResponse | undefined
@@ -54,17 +55,22 @@ export class FakeAcpClient {
   async newSession(): Promise<string> {
     if (this.failSession) throw this.failSession
     this.sessions.push('new')
+    this.sayMode()
+    return 'session-1'
+  }
+
+  private sayMode(): void {
     const { startingMode: mode } = this
     if (mode && !this.configOptions.some(({ category }) => category === 'mode')) {
       this.configOptions = [...this.configOptions, { id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: mode, options: [{ value: mode, name: mode }] }]
     }
     this.events.onConfig?.(this.configOptions)
-    return 'session-1'
   }
 
   async resumeSession(id: string): Promise<{ replayed: boolean }> {
     if (this.failSession) throw this.failSession
     this.sessions.push(id)
+    this.sayMode()
     if (this.replayed) this.history.forEach((update) => this.events.onUpdate(update))
     return { replayed: this.replayed }
   }
@@ -157,9 +163,10 @@ export class FakeAcpClient {
   }
 }
 
-/** The permission a new chat of no task asks for, which its agent then says it is in. */
-export function startingModeOf({ settings, env }: Pick<ChatConversationDeps, 'settings' | 'env'>): string | undefined {
-  return Object.keys(env ?? {}).length ? undefined : settings?.mode
+/** The permission a chat of no task asks for when it is new, and is still in when it is opened again. Its agent says so. */
+export function startingModeOf({ settings, env, host, sessionId }: Pick<ChatConversationDeps, 'settings' | 'env' | 'host' | 'sessionId'>): string | undefined {
+  if (Object.keys(env ?? {}).length) return undefined
+  return settings?.mode ?? (sessionId ? chatLaunchSettings(host, defaultChatSessionArgs(host)).mode : undefined)
 }
 
 export function fakeConversation(

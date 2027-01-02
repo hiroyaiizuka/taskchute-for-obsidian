@@ -4543,6 +4543,74 @@ describe.each(['sidebar', 'project', 'bot'])('a message written in a new %s chat
       expect(manager.getRuns()).toHaveLength(count + 1)
     })
 
+  /** A chat that runs in Manual, and loses its connection with a message that reached its agent. */
+  const loseInManual = async (sent: string, end: string, picked?: string) => {
+    const { view, peers, chat } = await openNew({
+      signIn: { ready: true }, ignoreMode: true, loadInAuto: true, askPermissionOnPrompt: end === 'cut off' || undefined,
+    })
+    const { peerConfig } = harnesses[harnesses.length - 1]
+    await write(view, 'First')
+    await settle(100)
+    const last = sent === 'after "Send now"' ? 'First' : 'Second'
+    peers[0].requireSignIn = end === 'signed out' && last === 'First'
+    view.contentEl.querySelector<HTMLButtonElement>('.ai-chat__queue-send button')!.click()
+    await settle(100)
+    if (last === 'Second') {
+      const ask = chat().items.find(({ kind }) => kind === 'permission')
+      if (ask) chat().answer(ask.id, 'allow')
+      await settle(100)
+      peers[0].ignoreMode = false
+      if (picked) await chat().setOption('mode', picked)
+      peers[0].requireSignIn = end === 'signed out'
+      await write(view, 'Second')
+      await settle(100)
+    }
+    expect(said(peers[0]).slice(-1)).toEqual([[picked ?? 'default', last]])
+    const again = async () => {
+      if (end === 'cut off') {
+        peers[0].disconnect()
+        await settle(100)
+        press(view, 'Continue')
+      } else {
+        const { phase } = chat()
+        if (phase.kind !== 'signIn') throw new Error(phase.kind)
+        await chat().signIn(phase.methods[0])
+      }
+      await settle(100)
+      expect(peers).toHaveLength(2)
+    }
+    return { view, peers, chat, peerConfig, again, next: end === 'cut off' ? 'Continue' : last }
+  }
+
+  test.each([
+    ['after "Send now"', 'signed out'], ['second', 'signed out'], ['after "Send now"', 'cut off'], ['second', 'cut off'],
+  ])('goes on in Manual, where it ran, when its chat is connected again (%s, %s)', async (sent, end) => {
+    const { view, peers, peerConfig, again, next } = await loseInManual(sent, end)
+    peerConfig.ignoreMode = false
+    await again()
+    expect(said(peers[1])).toEqual([['default', next]])
+    expect(pickerLabels(view)).toContain('Manual')
+  })
+
+  test.each(['signed out', 'cut off'])('is held, with the real permission shown, when Manual cannot be had again (%s)', async (end) => {
+    const { view, peers, chat, again, next } = await loseInManual('second', end)
+    await again()
+    expect(peers[1].prompts).toEqual([])
+    expect(pickerLabels(view)).toContain('Auto')
+    expect(view.contentEl.textContent).toContain('permissions started as Auto, not Manual')
+    expect(chat().queue).toContainEqual(expect.objectContaining({ text: next, isHeld: true }))
+    const row = Array.from(view.contentEl.querySelectorAll('.ai-chat__queue .ai-chat__item, .ai-chat__queued')).find(each => each.textContent?.includes(next))
+    expect(row).toBeDefined()
+  })
+
+  test.each(['signed out', 'cut off'])('goes on in Auto when the person picked it in a chat that ran in Manual (%s)', async (end) => {
+    const { view, peers, peerConfig, again, next } = await loseInManual('second', end, 'auto')
+    peerConfig.ignoreMode = false
+    await again()
+    expect(said(peers[1])).toEqual([['auto', next]])
+    expect(pickerLabels(view)).toContain('Auto')
+  })
+
   test('still waits, with its reason, after the screen is closed and opened again', async () => {
     const { view, peers } = await openNew({ ignoreMode: true })
     const { manager, openView } = harnesses[harnesses.length - 1]

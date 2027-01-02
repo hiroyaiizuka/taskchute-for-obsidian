@@ -273,8 +273,6 @@ export class ChatConversation {
     injected: QueuedDraft[]; stopped?: true; failed?: true; isHeld?: true; noContinuation?: true
     received?: () => void
     userReceipt?: (attempt: Delivery) => void
-    /** Holds again for a message that is given anew after a sign-in. */
-    promisedMode?: ChatChoice
   } = { injected: [] }
   private commands_: readonly AvailableCommand[] | null = null
   private commandSession?: string
@@ -587,9 +585,21 @@ export class ChatConversation {
     return choicesOf(mode).find(({ value }) => value === current) ?? { value: current, name: current }
   }
 
-  /** The permission what is waiting was written under. A new session of a blank chat can start in another. */
-  get shownMode(): ChatChoice | undefined {
-    return this.promisedMode ?? (this.isBlank && !this.openingMode?.explicit ? this.modeNow : undefined)
+  /**
+   * For an agent that is connected again: goes on in the permission `from` ran in, and hands nothing over in another.
+   * A choice that is still to be applied wins.
+   */
+  private keepMode(from: ChatConversation = this): void {
+    this.promisedMode ??= from.promisedMode
+    // A task that asks for no permission leaves it to its agent.
+    if (this.deps.env?.[RUN_ID_ENV] && this.deps.settings?.mode === undefined) return
+    if (this.promisedMode || this.deps.isReplyOnly || this.openingMode || this.modeUnconfirmed || !from.launchSettingsApplied) return
+    const ran = from.modeNow
+    this.promisedMode = ran
+    // Full access is given by the person each time.
+    if (ran && !from.options_.includes(MANUAL_MODE_OPTION) && ran.value !== getAcpAgent(this.host).modes?.['skip-permissions']) {
+      this.wantedSettings = { ...this.wantedSettings, mode: ran.value }
+    }
   }
 
   /** Why what was written under the promised permission waits: the agent is not in it. */
@@ -866,14 +876,19 @@ export class ChatConversation {
   /** Called only for a replacement of the same project run, before its session opens. */
   resumeCoordinatorSettings(previous: ChatConversation): void {
     if (!this.deps.coordinatorCurrent || !previous.deps.coordinatorCurrent || this.host !== previous.host ||
-        this.deps.cwd !== previous.deps.cwd || this.sessionId !== previous.sessionId || !previous.coordinatorChoices) return
+        this.deps.cwd !== previous.deps.cwd || this.sessionId !== previous.sessionId) return
+    if (previous.coordinatorChoices) this.takeCoordinatorChoices(previous, previous.coordinatorChoices)
+    this.keepMode(previous)
+  }
+
+  private takeCoordinatorChoices(previous: ChatConversation, choices: NonNullable<ChatConversation['coordinatorChoices']>): void {
     this.coordinatorChoices = new Map()
     const pending = previous.permissionChange
-    const mismatch = pending?.kind === 'pending' && pending.value !== previous.coordinatorChoices.get('mode')?.value
+    const mismatch = pending?.kind === 'pending' && pending.value !== choices.get('mode')?.value
     if (previous.modeUnconfirmed || mismatch) this.requireModeSelection()
     const pick = previous.modelPending?.modelSource === 'explicit'
       ? previous.recoverySelection(previous.modelPending.model ?? '') : undefined
-    for (const [category, choice] of previous.coordinatorChoices) {
+    for (const [category, choice] of choices) {
       if (category === 'mode' && (mismatch || (previous.modeUnconfirmed && pending?.kind !== 'pending'))) continue
       if (category === 'thought_level' && pick) continue
       const { value } = choice
@@ -1436,7 +1451,7 @@ export class ChatConversation {
     }
     if (option?.category === 'mode') {
       this.modeSelection++
-      this.promisedMode = this.turn.promisedMode = undefined
+      this.promisedMode = undefined
       delete this.turn.approvedMode
       this.modeForTask = undefined
       this.manualRefusal = value === 'plan' && this.notifiedPlan() ? 'checking' : undefined
@@ -1731,8 +1746,8 @@ export class ChatConversation {
 
   private async open({ checkingSignIn = false, reopening = false } = {}): Promise<void> {
     if (this.ended) return
-    this.promisedMode = this.shownMode
     this.leaveClient()
+    this.keepMode()
     const generation = this.generation
     const current = (): boolean => this.generation === generation && !this.ended
     if (reopening) this.reopeningGeneration = generation
@@ -2145,7 +2160,6 @@ export class ChatConversation {
 
   private askSignIn(error: AcpAuthRequiredError, stillSignedOut: boolean): void {
     this.given = null
-    this.promisedMode ??= this.turn.promisedMode
     if (this.deps.coordinatorCurrent) this.unsent = null
     // Only the first message of the turn is given again.
     this.holdInjected()
@@ -2247,8 +2261,10 @@ export class ChatConversation {
       const { brokenPromise } = this
       if (brokenPromise) {
         this.transcript.add({ kind: 'notice', tone: 'info', text: brokenPromise })
+        // "Continue" waits with the others, for the person to send it.
+        if (draft === this.continuation) this.continuation = undefined
         this.holdQueue()
-      } else this.turn.promisedMode = this.promisedMode
+      }
       this.promisedMode = undefined
       // Preparing attachments or instructions can yield to another permission choice.
       if (this.changingMode || this.modeUnconfirmed || this.turn.isHeld) {
