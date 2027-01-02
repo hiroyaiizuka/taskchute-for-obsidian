@@ -2201,6 +2201,7 @@ export const en = {
       effortUnavailable: "The selected effort is unavailable. Choose another effort.",
       thought_level: "The chosen effort is not available. The default one is used.",
       mode: "The permissions you chose are not available. Check the current permissions below the message box.",
+      startedIn: "\"{wanted}\" is not available, so it started in \"{startedIn}\".",
     },
   },
   aiSetup: {

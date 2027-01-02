@@ -38,8 +38,11 @@ async function send(pane: Pane, text: string) {
   await pass()
 }
 
+/** The agent of a task says its permission, as Claude Code does. */
+let saysMode = false
+
 function offer(client: AgentProcess) {
-  client.startingMode = undefined
+  if (!saysMode) client.startingMode = undefined
   client.configOptions = [
     { type: 'select', name: 'Model', category: 'model', id: 'model', currentValue: 'sonnet', options: [{ name: 'Sonnet', value: 'sonnet' }, { name: 'Opus', value: 'opus' }, { name: 'Haiku', value: 'haiku' }] },
     { type: 'select', name: 'Effort', category: 'thought_level', id: 'thought_level', currentValue: 'low', options: [{ name: 'Low', value: 'low' }, { name: 'High', value: 'high' }] },
@@ -50,6 +53,7 @@ function offer(client: AgentProcess) {
 beforeEach(() => {
   jest.useFakeTimers()
   calls.length = 0
+  saysMode = false
   world = new World()
   world.canRead = true
   const start = AgentProcess.prototype.newSession
@@ -69,7 +73,7 @@ beforeEach(() => {
   })
   const prompt = AgentProcess.prototype.prompt
   jest.spyOn(AgentProcess.prototype, 'prompt').mockImplementation(function (this: AgentProcess, ...args) {
-    calls.push('prompt ' + this.configOptions.map(option => option.currentValue).join('/'))
+    calls.push('prompt ' + this.configOptions.flatMap(option => saysMode && option.category === 'mode' ? [] : option.currentValue).join('/'))
     return prompt.apply(this, args)
   })
 })
@@ -84,6 +88,7 @@ afterEach(() => {
 const expected = ['model=opus', 'thought_level=high', 'prompt opus/high']
 
 async function stoppedTask(early: boolean, noteModel?: string) {
+  saysMode = true
   const note = Object.assign(new TFile(), { path: 'Tasks/T.md', basename: 'T', stat: { mtime: 10, size: 20, ctime: 1 } })
   const manager = world.manager!
   const deps = manager['deps']

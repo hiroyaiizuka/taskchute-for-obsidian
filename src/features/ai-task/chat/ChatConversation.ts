@@ -33,6 +33,7 @@ import type { AiRunExitOutcome, AiRunProcessHandle } from '../services/dispatche
 import { ChatTranscript, addEvents, type ChatAttachment, type ChatItem } from './ChatTranscript'
 import { choicesOf, missingSettings, nextSetting, type ChatChoice, type ChatLaunchSettings, type ChatSettingCategory } from './chatLaunchSettings'
 import { agentText, heldForPermission } from './chatWording'
+import { isWithin, unlistedModeName } from './startPermission'
 import { unseen } from './unseen'
 import { getCurrentLocale, t } from '@/i18n'
 
@@ -160,6 +161,8 @@ export type ChatNotice =
   | 'modelUnchanged'
   | 'effortUnavailable'
   | { missing: ChatSettingCategory }
+  /** It is in a narrower permission than the chosen one, and goes on. */
+  | { startedIn: string; wanted: string }
 
 export interface ChatConversationDeps {
   commandStore?: ChatCommandStore
@@ -304,6 +307,11 @@ export class ChatConversation {
   private modeUnconfirmed = false
   /** The permission shown before there was an agent to ask. What was written under it is not handed over in another. */
   promisedMode?: ChatChoice
+  /** The permission that was chosen, or the one the person was told of since. '' when the agent did not say; undefined when it is left to the agent. */
+  private chosenMode?: string
+  /** Something was handed over on this connection, or is about to be written with its permission in sight. */
+  private modeChecked = false
+  private heldNotice?: number
   /** Answers of the questions that are open, by the item that shows them. */
   private readonly questions = new Map<number, (outcome: RequestPermissionOutcome) => void>()
   /** The history is on screen already while a conversation is opened again. */
@@ -340,6 +348,7 @@ export class ChatConversation {
     this.sessionId_ = deps.sessionId
     const mode = deps.isReplyOnly ? getAcpAgent(deps.host).replyOnly?.mode : undefined
     this.wantedSettings = { ...deps.settings, ...(mode ? { mode } : {}) }
+    if (!deps.isReplyOnly) this.chosenMode = deps.settings?.mode
     this.owesInstructions = deps.instructions !== undefined
   }
 
@@ -629,6 +638,31 @@ export class ChatConversation {
     // Empty: the chat showed that the permission is not known.
     return (modeNow?.value ?? '') === promised.value ? undefined
       : heldForPermission(promised.value && promised.name, modeNow && agentText(modeNow.name))
+  }
+
+  private get isIdle(): boolean {
+    return this.phase_.kind === 'idle'
+  }
+
+  /** Why nothing is handed over now. The one place that decides it, for whatever is sent in whatever way. */
+  get heldReason(): string | undefined {
+    const { chosenMode: chosen, modeNow } = this
+    // What was on screen as it was written is what the person agreed to, and takes no other, not even a narrower one.
+    if (this.promisedMode) return this.brokenPromise
+    if (this.modeChecked || chosen === undefined || this.changingMode || this.modeUnconfirmed) return undefined
+    return isWithin(this.host, chosen, modeNow?.value) ? undefined
+      : heldForPermission(chosen && this.modeName(chosen), modeNow && agentText(modeNow.name))
+  }
+
+  private modeName(value: string | undefined): string {
+    const mode = this.options_.find(({ category }) => category === 'mode')
+    const listed = mode && choicesOf(mode).find((choice) => choice.value === value)
+    return listed ? agentText(listed.name) : unlistedModeName(this.host, value)
+  }
+
+  /** What was told or is on screen is what the person goes on with. */
+  private tookMode(): void {
+    if (this.chosenMode !== undefined) this.chosenMode = this.modeNow?.value ?? ''
   }
 
   get allowsEverything(): boolean {
@@ -1471,6 +1505,7 @@ export class ChatConversation {
     if (option?.category === 'mode') {
       this.modeSelection++
       this.promisedMode = undefined
+      this.chosenMode = value
       delete this.turn.approvedMode
       this.modeForTask = undefined
       this.manualRefusal = value === 'plan' && this.notifiedPlan() ? 'checking' : undefined
@@ -1766,7 +1801,12 @@ export class ChatConversation {
   private async open({ checkingSignIn = false, reopening = false } = {}): Promise<void> {
     if (this.ended) return
     this.leaveClient()
-    this.keepMode()
+    // Where nothing was handed over yet, the agent ran in no permission that the person agreed to.
+    if (this.modeChecked || this.chosenMode === undefined) this.keepMode()
+    if (this.modeChecked && !this.promisedMode) {
+      this.chosenMode = this.openingSettings.mode ?? this.chosenMode
+      this.modeChecked = false
+    }
     const generation = this.generation
     const current = (): boolean => this.generation === generation && !this.ended
     if (reopening) this.reopeningGeneration = generation
@@ -1830,7 +1870,15 @@ export class ChatConversation {
     else {
       this.setPhase({ kind: 'idle' })
       // With nothing waiting, what is written next is written under the real permission.
-      if (!this.queue_.some(({ isHeld }) => !isHeld)) this.promisedMode = undefined
+      if (!this.queue_.some(({ isHeld }) => !isHeld)) {
+        // Hearing that it is open, a listener may have sent something already: `run` still has to look at that.
+        if (this.isIdle) {
+          if (!this.queue_.length) this.tookMode()
+          else if (this.chosenMode !== undefined && this.promisedMode) this.chosenMode = this.promisedMode.value
+          this.modeChecked = !this.queue_.length
+        }
+        this.promisedMode = undefined
+      }
       this.sendNext()
     }
   }
@@ -2175,7 +2223,19 @@ export class ChatConversation {
       this.openingMode = undefined
     }
     if (this.deps.isReplyOnly && missing.has('mode')) throw new Error('The agent cannot be kept from changing files')
-    for (const category of missing) this.addNotice({ missing: category })
+    const { mode: wantedMode } = this.openingSettings
+    const startedIn = this.modeNow?.value
+    // An agent may also keep its own without a word.
+    if (wantedMode !== undefined && !this.modeUnconfirmed && !this.deps.isReplyOnly) {
+      if (startedIn === wantedMode) missing.delete('mode')
+      else missing.add('mode')
+    }
+    const goesOut = !!this.unsent || this.queue_.some(({ isHeld }) => !isHeld)
+    for (const category of missing) {
+      // Where it is held, `run` says so together with why.
+      if (category !== 'mode' || wantedMode === undefined || !goesOut || this.modeUnconfirmed) this.addNotice({ missing: category })
+      else if (!this.heldReason) this.addNotice({ startedIn: this.modeName(startedIn), wanted: this.modeName(wantedMode) })
+    }
     // Said once, not each time the agent is started again.
     this.wantedSettings = Object.fromEntries(
       Object.entries(this.wantedSettings).filter(([category]) => !missing.has(category as ChatSettingCategory)),
@@ -2249,6 +2309,9 @@ export class ChatConversation {
     if (prior?.evidence === 'authRefused' && prior.intent === 'active') {
       this.record(draft, { attempt: prior.attempt + 1, handed: false, evidence: 'queued' })
     }
+    if (prior?.intent === 'stopped' && !prior.handed && this.isOwnRequest(draft)) {
+      this.record(draft, { attempt: prior.attempt + 1, evidence: 'queued', intent: 'active' })
+    }
     this.unsent = draft
     this.given = null
     this.transcript.endText()
@@ -2283,9 +2346,13 @@ export class ChatConversation {
         this.setPhase({ kind: 'idle' })
         return
       }
-      const { brokenPromise } = this
-      if (brokenPromise) {
-        this.transcript.add({ kind: 'notice', tone: 'info', text: brokenPromise })
+      const { heldReason } = this
+      if (heldReason) {
+        this.transcript.remove(this.heldNotice)
+        this.heldNotice = this.transcript.add({ kind: 'notice', tone: 'info', text: heldReason })
+        this.tookMode()
+        // Not asked by itself either when Obsidian is opened again.
+        if (this.isOwnRequest(draft)) this.record(draft, { evidence: 'notDelivered', intent: 'stopped' })
         // "Continue" waits with the others, for the person to send it.
         if (draft === this.continuation) this.continuation = undefined
         this.holdQueue()
@@ -2297,6 +2364,7 @@ export class ChatConversation {
         this.setPhase({ kind: 'idle' })
         return
       }
+      this.modeChecked = true
       if (owed) {
         // After the user's words, which the agents name the conversation after.
         if (instructions) prompt.push({ type: 'text', text: unseen(instructions) })

@@ -136,6 +136,10 @@ export class ChatTranscript {
     return id
   }
 
+  remove(id: number | undefined): void {
+    this.list = this.list.filter((item) => item.id !== id)
+  }
+
   /** Text that arrives after this starts a new item. */
   endText(): void {
     this.open = null

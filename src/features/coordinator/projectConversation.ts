@@ -693,7 +693,7 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
           ? 'aiChat.unsent.interruptedDelivery' : 'aiChat.interrupted.cause') })
         if (link && !readOnly && threads().length) offerChoice(status, link)
       }
-      const notice = phase.kind === 'idle' && row ? chat.brokenPromise : undefined
+      const notice = phase.kind === 'idle' && row ? chat.heldReason : undefined
       if (notice) showWarning(notice)
       else if (phase.kind === 'idle' && row && view && !readOnly && current() && ready(row) && settingsReady(chat, row)) {
         void deliver(chat, row, store.prepare(view, row, images.has(row)))
