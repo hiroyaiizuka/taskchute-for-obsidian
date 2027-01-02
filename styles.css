@@ -16664,31 +16664,56 @@ body:not(.is-mobile) .tc-bot-item-row:is(.is-needs_you, .is-in_progress) > .tc-b
     display: none;
   }
 
-  /* A long draft scrolls in itself: what is left under the last messages is all the input can take. */
+  /* What is under the messages shrinks in one order, each scrolling in itself: the draft to one line, the
+     attachments and the waiting messages to one row, then the messages, then the rest. The row with the send
+     button, and that line, never do. */
   .bot-view .ai-chat__body {
+    --ai-chat-line: calc(var(--font-text-size) * var(--line-height-normal) + 2 * var(--size-2-2));
+
     container: bot-chat / size;
   }
 
-  .bot-view .ai-chat__messages {
-    flex: 1 1 0;
-    min-height: clamp(0px, 100cqh - 150px, 72px);
+  .bot-view .ai-chat__bottom:not(:only-child) {
+    flex-shrink: 1000000;
+    /* The padding of the messages is what is left of them. */
+    min-height: min(
+      100cqh - var(--ai-chat-messages-edge, 3.5 * var(--ai-chat-space)),
+      var(--ai-chat-composer-fixed, 52px) + var(--ai-chat-line) + var(--ai-chat-bottom-rest, 0px)
+    );
   }
 
-  /* Here the header is in the same box. */
-  .bot-view .project-conversation > .ai-chat__messages {
-    min-height: clamp(0px, 100cqh - 175px, 72px);
-  }
-
-  .bot-view .ai-chat__bottom,
-  .bot-view .ai-chat__composer {
-    flex-shrink: 1;
+  .bot-view .ai-chat__bottom:not(:only-child) > * {
     min-height: 0;
+    overflow-y: auto;
+  }
+
+  .bot-view .ai-chat__messages {
+    flex: 1 1000 72px;
+  }
+
+  .bot-view .ai-chat__body .ai-chat__composer {
+    flex-shrink: 1000000;
+    min-height: calc(var(--ai-chat-composer-fixed, 52px) + var(--ai-chat-line));
+    overflow: visible;
+  }
+
+  .bot-view .ai-chat__composer > * {
+    flex-shrink: 0;
+  }
+
+  .bot-view .ai-chat__composer > textarea.ai-chat__input {
+    flex-shrink: 1000000;
+    min-height: var(--ai-chat-line);
+  }
+
+  .bot-view .ai-chat__composer > .ai-chat__attachments {
+    flex-shrink: 1;
+    overflow-y: auto;
   }
 
   .bot-view .ai-chat__bottom > .ai-chat__queue:not(:empty) {
-    flex-shrink: 9999;
-    min-height: 34px;
-    overflow-y: auto;
+    flex-shrink: 1000000;
+    min-height: clamp(0px, 100cqh - var(--ai-chat-composer-fixed, 52px) - var(--ai-chat-line) - 100px, 34px);
   }
 
   .bot-view .ai-chat__bottom > .ai-chat__queue > * {
@@ -16732,11 +16757,22 @@ body:not(.is-mobile) .tc-bot-item-row:is(.is-needs_you, .is-in_progress) > .tc-b
       width: 32px;
       height: 32px;
     }
+
+    /* What a project says between the messages and the input. */
+    .bot-view .project-conversation > .ai-chat__messages ~ :not(.ai-chat__composer) {
+      min-height: 0;
+      overflow-y: auto;
+    }
   }
 
   @container bot-chat (max-height: 250px) {
-    .bot-view .ai-chat__body > .ai-chat__messages {
+    .bot-view .ai-chat__body > .ai-chat__messages,
+    .bot-view .bot-view__main.has-threads .project-conversation > .ai-chat__messages {
       padding-block: var(--size-4-2);
+    }
+
+    .bot-view .ai-chat__body > .ai-chat__bottom {
+      --ai-chat-messages-edge: calc(2 * var(--size-4-2));
     }
   }
 }

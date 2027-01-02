@@ -299,5 +299,26 @@ test('a menu over the input knows how much room the main part of the Bot screen 
   resized()
   expect(room()).toBe('152px')
   expect(box.classList.contains('has-low-menu')).toBe(true)
+
+  // What the box needs beside the draft: the padding and the buttons, and one row of the attachments (LEV-854).
+  const fixed = () => parent.style.getPropertyValue('--ai-chat-composer-fixed')
+  const height = (selector: string, px: number) => {
+    const el = box.querySelector<HTMLElement>(selector)!
+    Object.defineProperty(el, 'offsetHeight', { configurable: true, value: px })
+    Object.defineProperty(el, 'scrollHeight', { configurable: true, value: px })
+  }
+  let tools = 340
+  jest.spyOn(box.querySelector('.ai-chat__composer-tools')!, 'getBoundingClientRect').mockImplementation(() => ({ bottom: tools }) as DOMRect)
+  height('textarea', 32)
+  resized()
+  expect(fixed()).toBe('48px')
+  height('textarea', 180)
+  tools += 148
+  resized()
+  expect(fixed()).toBe('48px')
+  height('.ai-chat__attachments', 120)
+  tools += 120
+  resized()
+  expect(fixed()).toBe('82px')
   composer.destroy()
 })
