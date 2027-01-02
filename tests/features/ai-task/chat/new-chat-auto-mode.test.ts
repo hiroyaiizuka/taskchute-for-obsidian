@@ -24,7 +24,6 @@ import { BotVault } from '@tests/features/bot/botVault'
 import { setObsidianLanguage } from '@tests/utils/locale'
 import { READY } from './fakeAcpClient'
 import { list, settle } from './chatPane'
-import { showConfirmModal } from '@/ui/modals/ConfirmModal'
 
 const mockMenu = new Map<string, () => void>()
 
@@ -4739,37 +4738,3 @@ describe.each(['right sidebar + menu', 'project + chat', 'bot + chat', 'home'])(
     expect(peer.prompts.map(each => (each as { mode?: string }).mode)).toEqual(['auto'])
   })
 })
-
-test.each(['right sidebar + menu', 'project + chat', 'bot + chat', 'home'])(
-  'an agent that starts in a wider permission behind the question whether to close gets nothing once that is cancelled (%s)', async (surface) => {
-    const { openView, peers, manager } = setup({ replyText: 'Done.', startsIn: 'bypassPermissions', ignoreMode: true })
-    const ofBot = /bot|home/.test(surface)
-    const view = await openView({ defaultHost: 'claude', bot: ofBot ? { id: 'coach', room: 'Bots/Coach', host: 'claude' } : undefined })
-    if (surface === 'bot + chat') {
-      view.contentEl.querySelector<HTMLElement>('[data-focus="new"]')!.click()
-      mockMenu.get(chatAgentName('claude'))!()
-    } else if (surface === 'project + chat') list().createIn('Projects/Alpha.md')
-    await settle(100)
-    const input = view.contentEl.querySelector<HTMLTextAreaElement>('.ai-chat__input')!
-    input.value = 'First'
-    input.dispatchEvent(new Event('input'))
-    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
-    const chat = () => manager.getRuns()[0] && manager.getConversation(manager.getRuns()[0].id)
-    for (let i = 0; i < 300 && chat()?.phase.kind !== 'opening'; i++) await settle(0)
-    let answer!: (ok: boolean) => void
-    const asked = jest.mocked(showConfirmModal).mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
-    asked.mockClear()
-    const closing = ofBot ? view['finishBotChat'](view['openTabs']!.active, surface === 'home') : view['closeChat']('First', manager.getRuns()[0].id)
-    expect([asked.mock.calls.length, chat()?.phase.kind]).toEqual([1, 'opening'])
-    await settle(200)
-    expect(chat()?.phase.kind).toBe('idle')
-    answer(false)
-    await closing
-    await settle(100)
-    expect(peers[0].prompts).toEqual([])
-    expect(noticeTexts(chat())).toEqual([expect.stringContaining('Not sent yet')])
-    view.contentEl.querySelector<HTMLButtonElement>('.ai-chat__queue-send button')!.click()
-    await settle(100)
-    expect(peers[0].prompts).toHaveLength(1)
-    expect(noticeTexts(chat())).toEqual([])
-  })

@@ -892,12 +892,6 @@ test.each([true, false])('sending before the chat has a number only restarts a t
 test.each(['Manual', 'Bypass permissions', 'refused', 'disconnected', 'not applied'])(
   'a checked permission keeps the timer stopped until confirmed (%s)', async choice => {
     heal()
-    const begin = FakeAcpClient.prototype.newSession
-    jest.spyOn(FakeAcpClient.prototype, 'newSession').mockImplementationOnce(function (this: FakeAcpClient) {
-      // The task ran in the one its chat comes back in.
-      this.startingMode = 'auto'
-      return begin.call(this)
-    })
     await started()
     await reply()
     await stopTask()

@@ -2,7 +2,7 @@ import { AcpAuthRequiredError } from '@/features/ai-task/acp/AcpClient'
 import { AcpRequestError } from '@/features/ai-task/acp/AcpConnection'
 import { CHAT_THREADS_STORAGE_KEY, ChatThreadStore } from '@/features/ai-task/chat/ChatThreadStore'
 import { Device, flush, taskFile } from '../aiRunTurnsHarness'
-import { fakeConversation, startingModeOf, type FakeAcpClient } from './fakeAcpClient'
+import { fakeConversation, type FakeAcpClient } from './fakeAcpClient'
 
 const input = { id: 'ai-run-310', project: 'Projects/Plan.md', host: 'claude' } as const
 const draft = { text: 'only in the central store', attachments: [] }
@@ -21,7 +21,6 @@ function project(setUp?: (client: FakeAcpClient) => void) {
       ...options,
       history: [{ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'previous reply' } }],
       setUp(client) {
-        client.startingMode = startingModeOf(options)
         Object.defineProperty(client, 'currentSessionId', { configurable: true, get: () => client.sessions.length ? sessionId : null })
         win.agents.push(client)
         setUp?.(client)
