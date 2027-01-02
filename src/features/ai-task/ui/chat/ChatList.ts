@@ -554,7 +554,6 @@ export class ChatList {
     this.kinds.toggleClass('is-hidden', searching)
     const populated = SHOWN_ORDER.filter(id => this.sections[id].rowsEl.querySelector('.ai-chat__group:not(.is-hidden)'))
     const sessions = populated.includes('sessions') || !!this.sections.sessions.mark.textContent
-    this.kinds.toggleClass('has-sessions', sessions)
     const selection = this.selection
     const previous = selection.displayed
     if (requested) selection.chosen = requested

@@ -12962,19 +12962,40 @@ body.is-mobile .ai-chat__list {
   }
 }
 
+/* All in one row, or one under another when they do not fit. The box is as wide as all of them in a row, also where
+   that is more than the list has; then each button asks for the whole width of the list, and gets a row of its own. */
 .ai-chat__kinds {
+  --kinds-room: calc(100cqi - 2 * var(--size-4-2) - 4px);
+
+  position: relative;
+  z-index: 0;
   display: flex;
   flex: none;
-  margin: var(--size-4-2) var(--size-4-2) 0;
-  padding: 2px;
-  border-radius: var(--radius-m);
-  background-color: var(--background-modifier-hover);
   flex-wrap: wrap;
   gap: 2px;
+  width: max-content;
+  min-width: calc(var(--kinds-room) + 4px);
+  margin: var(--size-4-2) var(--size-4-2) 0;
+  padding: 2px;
+}
+
+/* The box can be wider than the list, so what is seen of it is drawn here. */
+.ai-chat__kinds::before {
+  position: absolute;
+  z-index: -1;
+  inset-block: 0;
+  inset-inline-start: 0;
+  width: calc(var(--kinds-room) + 4px);
+  border-radius: var(--radius-m);
+  background-color: var(--background-modifier-hover);
+  content: "";
 }
 
 .ai-chat__kinds > button {
   flex: 1 0 auto;
+  min-width: min(var(--kinds-room), (100% - var(--kinds-room)) * 99999);
+  max-width: var(--kinds-room);
+  margin-inline-end: max(0px, 100% - var(--kinds-room));
   padding: 0 3px;
   border-radius: var(--radius-s);
   font-size: 12px;
@@ -13245,10 +13266,6 @@ body:not(.is-mobile) .ai-chat__row > .ai-chat__row-self {
   .ai-chat__elsewhere-tag::before {
     content: "↗";
     font-size: 11px;
-  }
-
-  .ai-chat__kinds.has-sessions > button {
-    flex-basis: 48%;
   }
 }
 
