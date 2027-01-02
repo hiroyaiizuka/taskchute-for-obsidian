@@ -127,6 +127,35 @@ describe('TaskChuteViewController activateView', () => {
     expect(setActiveLeaf).toHaveBeenCalledWith(newLeaf, { focus: true })
   })
 
+  // LEV-757: the rows are read while the tab opens. The user may have gone to
+  // another screen by then, and today's list must not come back over it.
+  test('a screen opened while the list is still loading stays in front', async () => {
+    let front: unknown = null
+    let finishLoading = (): void => undefined
+    const newLeaf: MockLeaf = {
+      setViewState: jest.fn<Promise<void>, [unknown]>(() => new Promise((resolve) => { finishLoading = resolve })),
+    }
+    const plugin = {
+      app: {
+        workspace: {
+          getLeavesOfType: jest.fn(() => []),
+          getLeaf: jest.fn(() => newLeaf),
+          revealLeaf: jest.fn(async (leaf: unknown) => { front = leaf }),
+          setActiveLeaf: jest.fn((leaf: unknown) => { front = leaf }),
+        },
+      },
+    } as unknown as TaskChutePluginLike
+
+    const opening = new TaskChuteViewController(plugin).activateView()
+    await new Promise((resolve) => window.setTimeout(resolve, 0))
+    const otherScreen = {}
+    front = otherScreen
+    finishLoading()
+    await opening
+
+    expect(front).toBe(otherScreen)
+  })
+
   test('background mode leaves the current leaf alone', async () => {
     const taskChuteLeaf: MockLeaf = {
       view: { getViewType: () => VIEW_TYPE_TASKCHUTE },
