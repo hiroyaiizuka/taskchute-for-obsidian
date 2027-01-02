@@ -10,6 +10,7 @@ export const FOLDER_NAME_PAIRS = {
   review: { singular: 'Review', plural: 'Reviews' },
   project: { singular: 'Project', plural: 'Projects' },
   goal: { singular: 'Goal', plural: 'Goals' },
+  issue: { singular: 'Issue', plural: 'Issues' },
 } as const
 
 export type FolderKind = keyof typeof FOLDER_NAME_PAIRS
