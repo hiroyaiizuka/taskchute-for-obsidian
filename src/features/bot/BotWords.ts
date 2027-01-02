@@ -1,6 +1,7 @@
 import type { App } from 'obsidian'
 import type { ChatDraft } from '@/features/ai-task/chat/ChatConversation'
 import type { ChatAttachment } from '@/features/ai-task/chat/ChatTranscript'
+import type { BotWordBefore, BotWordsBefore } from './botWordsBefore'
 import { isBotWord, withoutOwner, type BotWord, type BotWordChat, type BotWordState } from './botWord'
 
 export const BOT_WORDS_STORAGE_KEY = 'taskchute-plus.bot-words.v1'
@@ -239,10 +240,44 @@ export class BotWords {
     return word?.state.kind === 'done' && this.change(new Map([[id, {}]]))
   }
 
-  private blank(chat: BotWordChat, state: BotWordState, bot?: BotWord['bot']): BotWord {
+  /**
+   * Takes what a release before this one left, each message once, and leaves it there as well. The person may have gone
+   * back to that release in between: what it does not have any more may have been sent there, and is never offered as
+   * unsent. It also gives several messages back as one text, which then stands for them.
+   */
+  takeOver({ words, has }: BotWordsBefore): boolean {
+    const saved = this.read()
+    if (!saved) return false
+    const known = new Map(this.all().map((word) => [word.id, word]))
+    const taken = new Map<string, BotWordBefore>()
+    for (const word of words) {
+      if (!known.has(word.id) && !saved.raw.some((each) => (each as { id?: unknown } | null)?.id === word.id)) taken.set(word.id, word)
+    }
+    const changes = new Map<string, Change>()
+    const keep = (now?: BotWord): Change => ({ now, otherwise: now })
+    for (const word of known.values()) {
+      const { from, state, chat, text } = word
+      if (!from) continue
+      const isOver = state.kind === 'done'
+      const all = text ? words.find((each) => each.from.kind === 'undelivered' && each.id !== word.id &&
+        (each.from.runId === from.runId || each.chat.id === chat.id) && `\n${each.text}\n`.includes(`\n${text}\n`)) : undefined
+      const fresh = all && taken.get(all.id)
+      if (fresh && (isOver || state.kind === 'unconfirmed')) taken.set(fresh.id, { ...fresh, state: { kind: 'unconfirmed' } })
+      if (has(from)) continue
+      changes.set(word.id, isOver || all ? keep() : keep({ ...word, from: undefined, state: { kind: 'unconfirmed' } }))
+    }
+    const order = this.lastOrder()
+    for (const word of taken.values()) changes.set(word.id, keep({ ...word, rev: 1, writer: this.start, order: order + changes.size + 1 }))
+    return !changes.size || this.change(changes)
+  }
+
+  private lastOrder(): number {
     // Also behind those that are gone here while this device still has them.
-    const order = Math.max(0, ...[...this.all(), ...(this.read()?.words.values() ?? [])].map((word) => word.order)) + 1
-    return { id: window.crypto.randomUUID(), rev: 1, writer: this.start, order, chat, ...(bot ? { bot } : {}), text: '', attempt: 0, state }
+    return Math.max(0, ...[...this.all(), ...(this.read()?.words.values() ?? [])].map((word) => word.order))
+  }
+
+  private blank(chat: BotWordChat, state: BotWordState, bot?: BotWord['bot']): BotWord {
+    return { id: window.crypto.randomUUID(), rev: 1, writer: this.start, order: this.lastOrder() + 1, chat, ...(bot ? { bot } : {}), text: '', attempt: 0, state }
   }
 
   /** It is so on screen, whether this device takes it or not. */
