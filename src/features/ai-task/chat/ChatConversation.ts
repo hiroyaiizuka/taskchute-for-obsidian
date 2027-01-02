@@ -650,11 +650,11 @@ export class ChatConversation {
    */
   private keepMode(from: ChatConversation = this): void {
     this.promisedMode ??= from.promisedMode
-    // A task that asks for no permission leaves it to its agent.
-    if (this.deps.env?.[RUN_ID_ENV] && this.deps.settings?.mode === undefined) return
     if (this.promisedMode || this.deps.isReplyOnly || this.openingMode || this.modeUnconfirmed || !from.launchSettingsApplied) return
     const ran = from.modeNow
     this.promisedMode = ran
+    // A task that asks for no permission leaves it to its agent.
+    if (this.deps.env?.[RUN_ID_ENV] && this.deps.settings?.mode === undefined) return
     // Full access is given by the person each time.
     if (ran && !from.options_.includes(MANUAL_MODE_OPTION) && ran.value !== getAcpAgent(this.host).modes?.['skip-permissions']) {
       this.wantedSettings = { ...this.wantedSettings, mode: ran.value }
@@ -1511,9 +1511,14 @@ export class ChatConversation {
       return
     }
     if (!this.canSendNow(draft)) return
+    const under = this.nameOf(draft)?.value
+    const alike = this.queue.filter(item => this.nameOf(item)?.value === under)
     // Pressed again, it goes along in the permission the turn is in.
     const reason = this.isOtherName(draft) && this.holdWritten(draft)
     if (reason) {
+      // All that waits under that name was told of with it: none of it goes out by itself once the turn ends.
+      for (const { [messageKey]: message } of alike as Tracked[]) if (message) this.heldBack.add(message)
+      this.queue_ = this.queue_.map(item => alike.includes(item) ? { ...item, isHeld: true } : item)
       this.sayHeld(reason)
       this.changed()
       return
