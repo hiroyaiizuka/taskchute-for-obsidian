@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: e66b502e56cabc048dbc9679e90d601723080e39
+  PRODUCT_SHA: 09c8e201e05121e7b089f3fef6c59b844f451575
 jobs:
   full:
     name: shots-${{ matrix.side }}
@@ -61,7 +61,7 @@ jobs:
           import fs from "node:fs"
           import type { Page, TestInfo } from "@playwright/test"
           import { expect, test } from "../../fixtures"
-          import { enableAiTasks } from "../../helpers/aiTask"
+          import { PLUGIN_ID, enableAiTasks } from "../../helpers/aiTask"
           import { PROJECT, botView, makeBot } from "../../helpers/bots"
           import { writeFakeAgent } from "../../helpers/fakeAgent"
           import { createNotes } from "../../helpers/vault"
@@ -165,20 +165,16 @@ jobs:
             test.setTimeout(180_000)
             await enableAiTasks(page, writeFakeAgent(home!, { readable: true }).cli)
             await page.setViewportSize({ width: 1200, height: 800 })
-            await page.evaluate(async () => {
-              const workspace = window.app.workspace as unknown as {
-                rightSplit: { expand(): void; setSize(width: number): void }
-                getRightLeaf(split: boolean): { setViewState(state: object): Promise<void> }
-                revealLeaf(leaf: object): Promise<void>
-              }
-              workspace.rightSplit.expand()
-              workspace.rightSplit.setSize(320)
-              const leaf = workspace.getRightLeaf(false)
-              await leaf.setViewState({ type: "taskchute-ai-chat", active: true })
-              await workspace.revealLeaf(leaf)
-            })
+            // 開いたばかりの欄は会話の画面になる事がある。このコマンドは、いつも一覧を表に出す。
+            await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-session-history`)
             // プロジェクトに属さない会話が1つあると、「セッション」が4つ目に出る。
             const pane = page.locator(".mod-right-split .ai-chat")
+            await expect(pane.locator(".ai-chat__list")).toBeVisible()
+            await page.evaluate(() => {
+              const workspace = window.app.workspace as unknown as { rightSplit: { setSize(width: number): void } }
+              workspace.rightSplit.setSize(320)
+            })
+            await expect(pane).not.toHaveClass(/is-wide/)
             await pane.locator(".ai-chat__list-nav-button").first().click()
             const input = pane.locator("textarea.ai-chat__input")
             await input.fill("今週を振り返る")
@@ -187,14 +183,32 @@ jobs:
             await pane.locator(".ai-chat__back").click()
             const list = pane.locator(".ai-chat__list")
             await expect(list.locator('.ai-chat__kinds [data-kind="sessions"]')).toBeVisible()
-            for (const width of [180, 240, 300]) {
+            const isNew = await list.locator(".ai-chat__kind-icon").count() > 0
+            const marked = (marks: string) => list.evaluate((el, text) => {
+              el.querySelectorAll(".ai-chat__kind-mark").forEach((mark) => { mark.textContent = text })
+              return Array.from(el.querySelectorAll<HTMLElement>(".ai-chat__kinds > button, .ai-chat__list-rows")).filter((part) => part.offsetParent).map((part) => {
+                const box = part.getBoundingClientRect()
+                return { x: box.x, y: box.y, width: box.width }
+              })
+            }, marks)
+            // 260px までが縦の4つ、261px からが横の1行。印は、会話の状態によらず全部に付けて撮る。
+            const measured: Record<string, unknown> = {}
+            for (const width of [200, 260, 261, 300]) {
               // サイドバーの下限に関わらず、一覧をこの幅にする。
               await list.evaluate((el, px) => { el.style.width = `${px}px` }, width)
-              for (const color of ["dark", "light"] as const) {
-                await theme(page, color)
-                await list.screenshot({ path: testInfo.outputPath(`3-kinds-${width}-${color}.png`), animations: "disabled" })
+              const plain = await marked("")
+              for (const [name, marks] of [["plain", ""], ["marks", "?!…"]] as const) {
+                for (const color of ["dark", "light"] as const) {
+                  await theme(page, color)
+                  const places = await marked(marks)
+                  measured[`${width}-${name}`] = places
+                  if (isNew) expect(places).toEqual(plain)
+                  await list.screenshot({ path: testInfo.outputPath(`3-kinds-${width}-${name}-${color}.png`), animations: "disabled" })
+                }
               }
+              if (isNew) expect(new Set(plain.slice(0, -1).map((box) => box.y)).size).toBe(width > 260 ? 1 : plain.length - 1)
             }
+            fs.writeFileSync(testInfo.outputPath("layout.json"), JSON.stringify(measured, null, 2))
           })
 
           test("a project taken off the list", async ({ obsidian: { page }, home }, testInfo) => {
@@ -216,21 +230,13 @@ jobs:
                 await page.keyboard.press("Escape")
                 continue
               }
-              // 知らせは8秒で消えるので、1枚ずつ外して撮る。
-              for (const color of ["dark", "light"] as const) {
-                await page.keyboard.press("Escape")
-                await theme(page, color)
-                await menuOf(HIDDEN)
-                await item.click()
-                const undo = page.locator(".taskchute-undo-notice button")
-                await expect(undo).toBeVisible()
-                await page.screenshot({ path: testInfo.outputPath(`4-notice-${width}-${color}.png`), animations: "disabled" })
-                await undo.click()
-                await expect(rowOf(page, HIDDEN)).toBeVisible()
-              }
-              await menuOf(HIDDEN)
               await item.click()
-              await expect(page.locator(".taskchute-undo-notice")).toHaveCount(0, { timeout: 15_000 })
+              const confirm = page.locator(".taskchute-confirm-modal")
+              await expect(confirm).toBeVisible()
+              await bothThemes(page, testInfo, `4-confirm-${width}`)
+              await confirm.getByRole("button", { name: "外す", exact: true }).click()
+              await expect(confirm).toHaveCount(0)
+              await bothThemes(page, testInfo, `4-hidden-${width}`)
               const heading = view.locator(".bot-view__hidden-projects")
               await heading.scrollIntoViewIfNeeded()
               await bothThemes(page, testInfo, `4-folded-${width}`)
@@ -246,6 +252,32 @@ jobs:
               await view.locator(".bot-view__search input").fill("")
               await expect(heading).toHaveCount(0)
             }
+          })
+
+          test("the list over a narrow screen", async ({ obsidian: { page }, home }, testInfo) => {
+            test.setTimeout(240_000)
+            await openCenter(page, home!)
+            // 一覧が上限より長くなるだけの数。
+            await createNotes(page, Object.fromEntries(
+              Array.from({ length: 12 }, (_, index) => [`Projects/講座の準備 ${index + 1}.md`, "---\nstatus: todo\n---\n"]),
+            ))
+            const view = botView(page)
+            const measured: Record<string, unknown> = {}
+            for (const screen of ["bot", "project"] as const) {
+              await page.setViewportSize({ width: 1200, height: 800 })
+              if (screen === "bot") await view.locator(".bot-view__row[data-bot] .bot-view__open").first().click()
+              else await openProject(page, PROJECT)
+              for (const width of [600, 420]) for (const height of [800, 600]) {
+                await page.setViewportSize({ width, height })
+                await expect(view.locator(".bot-view__body")).toHaveCSS("flex-direction", "column")
+                await view.locator(".bot-view__list").evaluate((el) => { el.scrollTop = 0 })
+                await bothThemes(page, testInfo, `5-${screen}-${width}x${height}`)
+                measured[`${screen}-${width}x${height}`] = {
+                  list: await view.locator(".bot-view__list").boundingBox(), main: await view.locator(".bot-view__main").boundingBox(),
+                }
+              }
+            }
+            fs.writeFileSync(testInfo.outputPath("layout.json"), JSON.stringify(measured, null, 2))
           })
           SPEC
           true

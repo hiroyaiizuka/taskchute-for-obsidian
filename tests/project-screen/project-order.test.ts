@@ -8,6 +8,7 @@ import { PathService } from '@/services/PathService'
 import { projectCandidateSection } from '@/settings/sections/projectCandidate'
 import type { SectionContext } from '@/settings/types'
 import type { TaskChutePluginLike } from '@/types'
+import * as confirmations from '@/ui/modals/ConfirmModal'
 
 jest.mock('obsidian', () => ({
   ...jest.requireActual('obsidian'),
@@ -1321,11 +1322,9 @@ test('conflicting TaskChute/Project and TaskChute/Projects keep saved order unto
 async function openHiding(f: Fixture) {
   const ui = await open(f)
   const root = ui.view.contentEl
-  const notice = document.body.createDiv()
-  jest.mocked(Notice).mockImplementation(() => {
-    notice.empty()
-    return { messageEl: notice, hide: () => notice.empty() } as unknown as Notice
-  })
+  let reply: (confirmed: boolean) => void = () => undefined
+  const confirm = jest.spyOn(confirmations, 'showConfirmModal')
+    .mockImplementation(() => new Promise((resolve) => { reply = resolve }))
   const row = (name: string) => root.querySelector<HTMLElement>(`[data-project="${path(name)}"]`)!
   const heading = () => root.querySelector<HTMLElement>('.bot-view__hidden-projects')
   const choose = async (name: string, icon: string) => {
@@ -1333,15 +1332,19 @@ async function openHiding(f: Fixture) {
     document.querySelector<HTMLElement>(`.menu-item[data-icon="${icon}"]`)!.click()
     await f.settle()
   }
+  const answer = async (confirmed: boolean) => {
+    reply(confirmed)
+    await f.settle()
+  }
   const settings = f.settings as typeof f.settings & { hiddenProjects?: string[] }
   return {
-    ...ui, root, row, heading, settings,
-    hide: (name: string) => choose(name, 'eye-off'),
-    show: (name: string) => choose(name, 'eye'),
-    undo: async () => {
-      notice.querySelector('button')!.click()
-      await f.settle()
+    ...ui, root, row, heading, settings, confirm, answer,
+    ask: (name: string) => choose(name, 'eye-off'),
+    hide: async (name: string) => {
+      await choose(name, 'eye-off')
+      await answer(true)
     },
+    show: (name: string) => choose(name, 'eye'),
     focused: () => document.activeElement?.closest<HTMLElement>('[data-project]')?.dataset.project,
   }
 }
@@ -1363,11 +1366,12 @@ test('a project taken off the list keeps its pin and its place, and no note is w
   ui.key('center', 'Q', 'ArrowUp')
   expect(ui.snapshot().center).toEqual(['Q', 'A'])
 
-  await ui.undo()
-  expect(ui.focused()).toBe(path('B'))
-  expect(ui.snapshot().center).toEqual(['Q', 'B', 'A'])
   ui.heading()!.click()
+  await ui.show('B')
+  expect(ui.focused()).toBe(path('B'))
+  expect(ui.snapshot().center).toEqual(['Q', 'B', 'A', 'P'])
   await ui.show('P')
+  expect(ui.confirm).toHaveBeenCalledTimes(2)
   expect(ui.focused()).toBe(path('P'))
   expect(ui.snapshot()).toMatchObject({ center: ['P', 'Q', 'B', 'A'], pinned: ['P'] })
   expect(ui.heading()).toBeNull()
@@ -1427,4 +1431,41 @@ test('a project stays off the list after a reload, and the mark follows its note
   jest.advanceTimersByTime(300)
   expect(again.snapshot().center).toEqual(['Z', 'A', 'B', 'Q'])
   await again.close()
+})
+
+test('a project is taken off the list only after the answer', async () => {
+  const f = fixture(inOrder(['A', 'B', 'P', 'Q', 'R']))
+  const ui = await openHiding(f)
+  const before = ui.snapshot()
+  jest.mocked(Notice).mockClear()
+  await ui.ask('B')
+  expect(ui.confirm).toHaveBeenCalledTimes(1)
+  expect(ui.confirm.mock.calls[0][1].title).toContain('B')
+  expect(ui.confirm.mock.calls[0][1].destructive).toBeFalsy()
+  expect(ui.settings.hiddenProjects ?? []).toEqual([])
+  expect(ui.snapshot()).toEqual(before)
+
+  await ui.answer(false)
+  expect(ui.settings.hiddenProjects ?? []).toEqual([])
+  expect(ui.snapshot()).toEqual(before)
+  expect(ui.focused()).toBe(path('B'))
+  expect(f.writes).toEqual([])
+
+  await ui.ask('B')
+  await ui.answer(true)
+  expect(ui.settings.hiddenProjects).toEqual([path('B')])
+  expect(Notice).not.toHaveBeenCalled()
+  await ui.close()
+})
+
+test.each(['deleted', 'renamed', 'plugin off'])('an answer that comes after the project is %s takes nothing off the list', async (change) => {
+  const f = fixture(inOrder(['A', 'B', 'P', 'Q', 'R']))
+  const ui = await openHiding(f)
+  await ui.ask('P')
+  if (change === 'deleted') f.removeFile(f.p)
+  if (change === 'renamed') f.renameP()
+  if (change === 'plugin off') Object.assign(f.plugin, { aiTaskLifecycleActive: false })
+  await ui.answer(true)
+  expect(ui.settings.hiddenProjects ?? []).toEqual([])
+  await ui.close()
 })

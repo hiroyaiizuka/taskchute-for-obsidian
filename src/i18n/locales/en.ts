@@ -1101,7 +1101,9 @@ export const en = {
       unpin: "Unpin",
       hide: "Hide from the list",
       unhide: "Back to the list",
-      hidden: "\"{name}\" is hidden from the list",
+      hideTitle: "Hide \"{name}\" from the list?",
+      hideAbout: "The note and its tasks stay as they are.",
+      hideConfirm: "Hide",
     },
     rulesMemory: {
       rulesTitle: "Rules",

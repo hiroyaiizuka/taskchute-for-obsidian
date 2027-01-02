@@ -400,20 +400,23 @@ export class BotView extends ItemView {
   }
 
   /** Off the list, or back where it was. The note, its tasks and its chats stay as they are. */
-  private hideProject(file: TFile, name: string): void {
+  private async hideProject(file: TFile, name: string, current: () => boolean): Promise<void> {
+    const confirmed = await showConfirmModal(this.app, {
+      title: t('projectScreen.menu.hideTitle', 'Hide "{name}" from the list?', { name }),
+      message: t('projectScreen.menu.hideAbout', 'The note and its tasks stay as they are.'),
+      confirmText: t('projectScreen.menu.hideConfirm', 'Hide'),
+      cancelText: t('common.cancel', 'Cancel'),
+    })
+    if (!confirmed || !current()) {
+      this.focusProject(file.path)
+      return
+    }
     const rows = Array.from(this.rowsEl.querySelectorAll<HTMLElement>('[data-order-path]'))
     const index = rows.findIndex((row) => row.dataset.project === file.path)
     const beside = (rows[index + 1] ?? rows[index - 1])?.dataset.project
     setProjectHidden(this.plugin, file.path, true)
     if (beside) this.focusProject(beside)
     else this.rowsEl.querySelector<HTMLElement>('.bot-view__hidden-projects')?.focus()
-    showUndoNotice(t('projectScreen.menu.hidden', '"{name}" is hidden from the list', { name }), () => this.unhideProject(file))
-  }
-
-  private unhideProject(file: TFile): void {
-    if (this.plugin.aiTaskLifecycleActive === false || this.app.vault.getFileByPath(file.path) !== file) return
-    setProjectHidden(this.plugin, file.path, false)
-    this.focusProject(file.path)
   }
 
   private focusProject(path: string): void {
@@ -468,9 +471,14 @@ export class BotView extends ItemView {
           .setTitle(hidden ? t('projectScreen.menu.unhide', 'Back to the list') : t('projectScreen.menu.hide', 'Hide from the list'))
           .setIcon(hidden ? 'eye' : 'eye-off')
           .onClick(() => {
-            if (!active() || this.app.vault.getFileByPath(path) !== file) return
-            if (hidden) this.unhideProject(file)
-            else this.hideProject(file, name)
+            const current = () => active() && this.app.vault.getFileByPath(path) === file
+            if (!current()) return
+            if (!hidden) {
+              void this.hideProject(file, name, current)
+              return
+            }
+            setProjectHidden(this.plugin, path, false)
+            this.focusProject(path)
           }),
       )
     }
