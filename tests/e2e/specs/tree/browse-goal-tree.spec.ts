@@ -522,7 +522,7 @@ test("a hundred goals open without a wait", async ({ obsidian }) => {
 test("the tree opens in the phone layout too", async ({ obsidian }) => {
   const { page } = obsidian
   await turnOnMobileLayout(page)
-  await page.waitForFunction(() => document.body.classList.contains("is-mobile"))
+  await page.waitForFunction(() => document.body?.classList.contains("is-mobile"))
   await page.waitForFunction(
     (id) => !!(window.app?.plugins?.plugins?.[id] as { settings?: unknown } | undefined)?.settings,
     PLUGIN_ID,
