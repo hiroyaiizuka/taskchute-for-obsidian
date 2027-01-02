@@ -7,7 +7,6 @@ import { AgentSessionHistory } from '@/features/ai-task/sessions/AgentSessionHis
 import type { AgentSessionSource } from '@/features/ai-task/sessions/AgentSessionTypes'
 import { claudeSessions } from '@/features/ai-task/sessions/claudeSessions'
 import { createCodexSessions } from '@/features/ai-task/sessions/codexSessions'
-import { GAP } from '@/features/ai-task/sessions/conversationRecords'
 import { cursorSessions } from '@/features/ai-task/sessions/cursorSessions'
 import { SessionArchiveStore } from '@/features/ai-task/sessions/SessionArchiveStore'
 import type { AiTaskHost } from '@/features/ai-task/types'
@@ -170,45 +169,36 @@ describe('what was made in a chat is known from its file as from its agent', () 
   })
 })
 
-describe('a file with something the reader does not know', () => {
+describe('a file with something the reader does not know is left to the agent', () => {
   it('is read without that', async () => {
     expect((await open('claude', jsonl(...talk)).record())?.updates).toHaveLength(2)
     expect((await open('codex', jsonl(meta(), item({ type: 'ContextCompaction' }))).record())?.updates).toHaveLength(1)
   })
 
-  const said = (sessionUpdate: string, text: string) => ({ sessionUpdate, content: { type: 'text', text } })
-  const asked = said('user_message_chunk', '品書きを直して')
-  const answered = said('agent_message_chunk', '直しました。')
-
-  it.each<[string, unknown[], unknown[]]>([
-    ['a new kind of line', [...talk, { type: 'brand-new' }], [asked, answered]],
-    ['a new kind of system line', [...talk, { type: 'system', subtype: 'brand_new', uuid: 'c', parentUuid: 'b' }], [asked, answered]],
-    ['a new kind of attachment', [...talk, { type: 'attachment', attachment: { type: 'brand_new' }, uuid: 'c', parentUuid: 'b' }], [asked, answered]],
-    ['a new kind of block', [...talk, user('c', 'b', [{ type: 'brand_new' }])], [asked, answered, GAP]],
-    ['a new kind of block in a reply', [question, reply('b', 'a', { type: 'brand_new' })], [asked, GAP]],
-    ['a task made in words it does not know', [
-      question,
-      reply('b', 'a', { type: 'tool_use', id: 't', name: 'TaskCreate', input: {} }),
-      user('c', 'b', [{ type: 'tool_result', tool_use_id: 't', content: 'ok' }]),
-    ], [asked, GAP]],
-  ])('Claude Code: %s is read around', async (_name, lines, updates) => {
-    expect((await open('claude', jsonl(...lines)).record())?.updates).toEqual(updates)
-  })
-
-  it('Claude Code: a last line that is not whole is read up to there', async () => {
-    expect((await open('claude', `${jsonl(...talk)}{"type":"user","uu`).record())?.updates).toEqual([asked, answered])
-  })
-
   it.each<[string, unknown[]]>([
+    ['a new kind of line', [...talk, { type: 'brand-new' }]],
+    ['a new kind of system line', [...talk, { type: 'system', subtype: 'brand_new', uuid: 'c', parentUuid: 'b' }]],
+    ['a new kind of attachment', [...talk, { type: 'attachment', attachment: { type: 'brand_new' }, uuid: 'c', parentUuid: 'b' }]],
+    ['a new kind of block', [...talk, user('c', 'b', [{ type: 'brand_new' }])]],
+    ['a new kind of block in a reply', [question, reply('b', 'a', { type: 'brand_new' })]],
     ['a line whose parent is missing', [...talk, user('c', 'nowhere', 'もう一度')]],
     ['a message newer than the branch that is shown', [
       ...talk, user('c', 'b', 'もう一度'), { type: 'system', subtype: 'turn_duration', uuid: 'd', parentUuid: 'b' },
     ]],
-  ])('Claude Code: %s is left to the agent', async (_name, lines) => {
+    ['a task made in words it does not know', [
+      question,
+      reply('b', 'a', { type: 'tool_use', id: 't', name: 'TaskCreate', input: {} }),
+      user('c', 'b', [{ type: 'tool_result', tool_use_id: 't', content: 'ok' }]),
+    ]],
+  ])('Claude Code: %s', async (_name, lines) => {
     expect(await open('claude', jsonl(...lines)).record()).toMatchObject({ updates: null })
   })
 
-  it('Claude Code: a session that was rewound is left to the agent', async () => {
+  it('Claude Code: a line that is not whole', async () => {
+    expect(await open('claude', `${jsonl(...talk)}{"type":"user","uu`).record()).toMatchObject({ updates: null })
+  })
+
+  it('Claude Code: a session that was rewound', async () => {
     const rewind = { [PATHS.claude.replace('.jsonl', '/rewind.json')]: { content: '{}' } }
     expect(await open('claude', jsonl(...talk), rewind).record()).toMatchObject({ updates: null })
   })
@@ -216,20 +206,15 @@ describe('a file with something the reader does not know', () => {
   it.each<[string, unknown[]]>([
     ['the history before the paginated one', [meta({ history_mode: undefined })]],
     ['a session that began in another', [meta({ forked_from_id: ID })]],
+    ['a new kind of line', [meta(), { type: 'brand_new', payload: {} }]],
+    ['a new kind of event', [meta(), { type: 'event_msg', payload: { type: 'brand_new' } }]],
     ['a new kind of item', [meta(), item({ type: 'CollabAgentToolCall' })]],
     ['a new kind of change', [meta(), item({ type: 'FileChange', status: 'completed', changes: { '/a.md': { type: 'brand_new', content: '' } } })]],
     ['a web page that was opened', [meta(), item({ type: 'WebSearch', query: 'x', action: { type: 'open_page', url: 'https://example.com' } })]],
     ['commands given to a shell it does not know', [meta(), command(['powershell.exe', '-Command', 'ls; ls'], [])]],
     ['commands given to a shell in another form', [meta(), command(['/bin/bash', '-lc', 'ls; ls', 'more'], [])]],
-  ])('Codex: %s, with nothing else to show, is left to the agent', async (_name, lines) => {
+    ['the same item twice', [meta(), item({ type: 'ContextCompaction' }), item({ type: 'ContextCompaction' })]],
+  ])('Codex: %s', async (_name, lines) => {
     expect(await open('codex', jsonl(...lines)).record()).toMatchObject({ updates: null })
-  })
-
-  it.each<[string, unknown]>([
-    ['a new kind of line', { type: 'brand_new', payload: {} }],
-    ['a new kind of event', { type: 'event_msg', payload: { type: 'brand_new' } }],
-    ['the same item twice', item({ type: 'ContextCompaction' })],
-  ])('Codex: %s is read around', async (_name, line) => {
-    expect((await open('codex', jsonl(meta(), item({ type: 'ContextCompaction' }), line)).record())?.updates).toHaveLength(1)
   })
 })

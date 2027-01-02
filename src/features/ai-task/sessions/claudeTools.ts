@@ -241,31 +241,11 @@ export function claudeResult(call: ClaudeCall, result: JsonRecord): { title?: st
   }
 }
 
-/** Around the report of a subagent: what the model is told of it, and that the agent stopped early. */
-const HAND_BACK = /(?:^|\n)\[Subagent hand-back\] [^\n]* The report follows:\n/u
-const STOPPED_EARLY = /^(?: {2})?NOTE: this agent stopped at its \d+-turn limit before finishing\./u
-const STOPPED_LABEL = '[Agent stopped at its turn limit — the output below is partial]'
-
-/** The report of a subagent, without what the model is told around it. */
+/** The report of a subagent, without the lines about its run after it. */
 function agentReport(text: string): string {
-  const report = withoutFrame(withoutTrailer(text))
-  if (!STOPPED_EARLY.test(report)) return report
-  const end = report.indexOf('\n\n')
-  const said = end < 0 ? '' : report.slice(end + 2).trimStart()
-  return said ? `${STOPPED_LABEL}\n\n${said}` : STOPPED_LABEL
-}
-
-function withoutFrame(text: string): string {
-  const frame = HAND_BACK.exec(text)
-  if (!frame) return text
-  const outdented = (part: string) => part.replace(/^ {2}/gmu, '')
-  const notes = outdented(text.slice(0, frame.index)).trimEnd()
-  const report = outdented(text.slice(frame.index + frame[0].length))
-  return notes ? `${notes}\n\n${report}` : report
-}
-
-/** Without the lines about its run after it. */
-function withoutTrailer(text: string): string {
+  if (text.includes('[Subagent hand-back]') || text.includes('NOTE: this agent stopped at its')) {
+    return unknownForm('subagent report')
+  }
   let report = text
   const body = report.trimEnd()
   if (body.endsWith('</usage>')) {
