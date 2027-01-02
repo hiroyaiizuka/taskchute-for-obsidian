@@ -82,6 +82,7 @@ export class GoalTreePointerDrag {
   attach(row: HTMLElement, path: string, grip?: HTMLElement): void {
     this.paths.set(row, path)
     row.addEventListener('pointerdown', (event) => {
+      this.swallowClickOn = null
       if (!event.isPrimary || event.button !== 0 || this.session) return
       const node = event.target as Node | null
       const target = node?.instanceOf(Element) ? node : null
@@ -153,7 +154,11 @@ export class GoalTreePointerDrag {
     const onPress = (e: PointerEvent): void => {
       if (e.isPrimary && e.pointerType === this.session?.pointerType) this.abandon()
     }
-    const onLeave = (): void => this.abandon()
+    const onLeave = (): void => {
+      // The button may still be down: let go back on this row, it makes a click.
+      if (this.session?.started) this.swallowClickOn = row
+      this.abandon()
+    }
     const win = doc.defaultView
     doc.addEventListener('pointermove', onMove)
     doc.addEventListener('pointerup', onUp)

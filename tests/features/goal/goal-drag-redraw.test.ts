@@ -15,7 +15,7 @@ const basenameOf = (path: string) => path.replace(/^.*\/|\.md$/g, '')
 
 /** Notes that say when they change, as Obsidian's do. */
 class Notes {
-  private readonly folders = ['Goals', 'Projects'].map((path) => ({ folder: Object.assign(new TFolder(), { path }), files: [] as TFile[] }))
+  private readonly folders = ['Goals', 'Projects', 'Tasks'].map((path) => ({ folder: Object.assign(new TFolder(), { path }), files: [] as TFile[] }))
   private readonly frontmatter = new Map<TFile, Frontmatter>()
   private readonly listeners: Array<() => void> = []
   /** The notes the plugin wrote to. */
@@ -107,7 +107,9 @@ async function open(screen: keyof typeof SCREENS, notes: Notes) {
   const View = SCREENS[screen]
   const view = new View({ app } as never, plugin as never)
   const root = document.body.createDiv()
-  Object.assign(view, { app, containerEl: root, contentEl: root.createDiv(), registerEvent: jest.fn(), registerDomEvent: jest.fn() })
+  Object.assign(view, {
+    app, containerEl: root, contentEl: root.createDiv(), registerEvent: jest.fn(), registerDomEvent: jest.fn(), loadTaskStates: jest.fn(),
+  })
   await View.prototype.onOpen.call(view)
   await settle()
   return { close: () => View.prototype.onClose.call(view) }
@@ -136,6 +138,8 @@ const letGo = () => point(document, 'pointerup', 0, { buttons: 0 })
 
 const order = (notes: Notes, ...goals: string[]) => goals.map((name) => notes.read(`Goals/${name}.md`).order)
 
+const four = () =>
+  new Notes({ 'Goals/Alpha.md': { order: 1 }, 'Goals/Bravo.md': { order: 2 }, 'Goals/Charlie.md': { order: 3 }, 'Goals/Delta.md': { order: 4 } })
 const three = () => new Notes({ 'Goals/Alpha.md': { order: 1 }, 'Goals/Bravo.md': { order: 2 }, 'Goals/Charlie.md': { order: 3 } })
 
 describe.each(Object.keys(SCREENS) as Array<keyof typeof SCREENS>)('a note changes while a goal is held on %s', (screen) => {
@@ -197,12 +201,7 @@ describe.each(Object.keys(SCREENS) as Array<keyof typeof SCREENS>)('a note chang
   })
 
   test('an order changed elsewhere is not written back', async () => {
-    const notes = new Notes({
-      'Goals/Alpha.md': { order: 1 },
-      'Goals/Bravo.md': { order: 2 },
-      'Goals/Charlie.md': { order: 3 },
-      'Goals/Delta.md': { order: 4 },
-    })
+    const notes = four()
     await open(screen, notes)
     hold('Delta', 'Alpha', 0.1)
     notes.edit('Goals/Bravo.md', { order: 3 })
@@ -247,6 +246,86 @@ describe.each(Object.keys(SCREENS) as Array<keyof typeof SCREENS>)('a note chang
     await wait(REDRAW_MS)
     expect(names()).toEqual(['Charlie', 'Bravo', 'Alpha'])
     expect(order(notes, 'Charlie', 'Bravo', 'Alpha')).toEqual([1, 2, 3])
+  })
+
+  // The line was drawn at the top, above Alpha. Alpha is the last one by now.
+  test('a goal is not put beside one that was moved among its siblings meanwhile, away from where the line was', async () => {
+    const notes = four()
+    await open(screen, notes)
+    hold('Alpha', 'Delta', 0.9)
+    letGo()
+    await settle()
+    expect(order(notes, 'Bravo', 'Charlie', 'Delta', 'Alpha')).toEqual([1, 2, 3, 4])
+    notes.written.length = 0
+
+    hold('Charlie', 'Bravo', 0.5)
+    await wait(REDRAW_MS)
+    expect(names()).toEqual(['Alpha', 'Bravo', 'Charlie', 'Delta'])
+    point(document, 'pointermove', heightOf('Alpha', 0.1))
+    letGo()
+    await settle()
+    expect(notes.written).toEqual([])
+    expect(Notice).toHaveBeenCalledTimes(1)
+    await wait(REDRAW_MS)
+    expect(names()).toEqual(['Bravo', 'Charlie', 'Delta', 'Alpha'])
+  })
+
+  test('between two goals that changed places meanwhile there is no place left to land', async () => {
+    const notes = three()
+    await open(screen, notes)
+    hold('Alpha', 'Bravo', 0.9)
+    letGo()
+    await settle()
+    notes.written.length = 0
+    hold('Charlie', 'Alpha', 0.5)
+    await wait(REDRAW_MS)
+    point(document, 'pointermove', heightOf('Bravo', 0.1))
+    letGo()
+    await settle()
+    expect(notes.written).toEqual([])
+    expect(Notice).toHaveBeenCalledTimes(1)
+  })
+
+  test.each<[string, string, string, number, string[]]>([
+    ['beside one that stayed', 'Bravo', 'Charlie', 0.9, ['Charlie', 'Bravo', 'Delta', 'Alpha']],
+    ['after the last one shown, which another went behind', 'Bravo', 'Delta', 0.9, ['Charlie', 'Delta', 'Bravo', 'Alpha']],
+    ['back to where the same goal was', 'Alpha', 'Bravo', 0.1, ['Alpha', 'Bravo', 'Charlie', 'Delta']],
+  ])('right after Alpha went to the end, a goal still lands %s', async (_where, name, onto, at, expected) => {
+    const notes = four()
+    await open(screen, notes)
+    hold('Alpha', 'Delta', 0.9)
+    letGo()
+    await settle()
+    hold(name, 'Charlie', 0.5)
+    await wait(REDRAW_MS)
+    point(document, 'pointermove', heightOf(onto, at))
+    letGo()
+    await settle()
+    await wait(REDRAW_MS)
+    expect(names()).toEqual(expected)
+    expect(Notice).not.toHaveBeenCalled()
+  })
+
+  test('back in the window, letting go on the same row is not a click; the next press is', async () => {
+    const notes = three()
+    await open(screen, notes)
+    const held = hold('Alpha', 'Charlie', 0.9)
+    const clicked = jest.fn()
+    held.addEventListener('click', clicked)
+    const click = () => held.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+
+    window.dispatchEvent(new Event('blur'))
+    letGo()
+    click()
+    expect(clicked).not.toHaveBeenCalled()
+
+    // Let go in the other window this time: no click came of it.
+    hold('Alpha', 'Charlie', 0.9)
+    window.dispatchEvent(new Event('blur'))
+    point(held, 'pointerdown', heightOf('Alpha', 0.5))
+    letGo()
+    click()
+    expect(clicked).toHaveBeenCalledTimes(1)
   })
 
   test('a goal dropped inside one that went elsewhere goes with it', async () => {
@@ -311,6 +390,38 @@ describe.each(Object.keys(SCREENS) as Array<keyof typeof SCREENS>)('a note chang
   })
 
   if (screen === 'the tree') {
+    const under = (folder: string) =>
+      new Notes({
+        'Goals/Goal.md': { order: 1 },
+        ...Object.fromEntries(['One', 'Two', 'Three', 'Four'].map((name, at) => [`${folder}/${name}.md`, { goal: '[[Goal]]', goal_order: at + 1 }])),
+      })
+
+    test.each(['Projects', 'Tasks'])('%s land where they are dropped, and an order changed elsewhere stays', async (folder) => {
+      const notes = under(folder)
+      await open(screen, notes)
+      expect(names()).toEqual(['Goal', 'One', 'Two', 'Three', 'Four'])
+      hold('Four', 'One', 0.1)
+      notes.edit(`${folder}/Two.md`, { goal_order: 3 })
+      notes.edit(`${folder}/Three.md`, { goal_order: 2 })
+      await wait(REDRAW_MS)
+      letGo()
+      await settle()
+      await wait(REDRAW_MS)
+      expect(names()).toEqual(['Goal', 'Four', 'One', 'Three', 'Two'])
+      expect(['Four', 'One', 'Three', 'Two'].map((name) => notes.read(`${folder}/${name}.md`).goal_order)).toEqual([1, 2, 3, 4])
+    })
+
+    test.each(['Projects', 'Tasks'])('%s are not put beside one that was moved among its siblings meanwhile', async (folder) => {
+      const notes = under(folder)
+      await open(screen, notes)
+      hold('Three', 'One', 0.1)
+      notes.edit(`${folder}/One.md`, { goal_order: 5 })
+      letGo()
+      await settle()
+      expect(notes.written).toEqual([])
+      expect(Notice).toHaveBeenCalledTimes(1)
+    })
+
     test('a project that went to another goal meanwhile stays there', async () => {
       const notes = new Notes({
         'Goals/Alpha.md': { order: 1 },
