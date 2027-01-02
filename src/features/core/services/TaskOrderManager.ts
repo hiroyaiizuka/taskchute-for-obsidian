@@ -25,6 +25,8 @@ interface EnsureOptions {
 export class TaskOrderManager {
   /** The numbers rows got here while the list missed tasks, which would have been numbered among them. */
   private readonly provisional = new WeakMap<TaskInstance, number>();
+  /** The same by key: the row of a note just read takes the number its place was given. */
+  private readonly provisionalByKey = new Map<string, number>();
 
   constructor(private readonly options: TaskOrderManagerOptions) {}
 
@@ -71,13 +73,38 @@ export class TaskOrderManager {
       return;
     }
     const savedOrders = this.loadSavedOrders();
+    const isWhole = this.isListWhole();
+    if (isWhole) this.forgetProvisional(instances);
     this.applySavedOrders(instances, savedOrders);
-    const before = this.isListWhole() ? undefined : instances.map(({ order }) => order);
+    if (!isWhole) this.takeProvisional(instances);
+    const before = isWhole ? undefined : instances.map(({ order }) => order);
     this.ensureOrdersAcrossSlots(instances, { forceDone: true });
     before?.forEach((order, i) => {
       const inst = instances[i];
-      if (typeof inst.order === 'number' && inst.order !== order) this.provisional.set(inst, inst.order);
+      if (typeof inst.order !== 'number' || inst.order === order) return;
+      this.provisional.set(inst, inst.order);
+      const key = this.options.getOrderKey(inst);
+      if (key) this.provisionalByKey.set(key, inst.order);
     });
+  }
+
+  /** With every task there, they are numbered as if they had all come at once. */
+  private forgetProvisional(instances: TaskInstance[]): void {
+    for (const inst of instances) {
+      if (inst.order !== undefined && inst.order === this.provisional.get(inst)) inst.order = undefined;
+      this.provisional.delete(inst);
+    }
+    this.provisionalByKey.clear();
+  }
+
+  private takeProvisional(instances: TaskInstance[]): void {
+    for (const inst of instances) {
+      const key = inst.order === undefined ? this.options.getOrderKey(inst) : null;
+      const order = key ? this.provisionalByKey.get(key) : undefined;
+      if (order === undefined) continue;
+      inst.order = order;
+      this.provisional.set(inst, order);
+    }
   }
 
   loadSavedOrders(): Record<string, number> {

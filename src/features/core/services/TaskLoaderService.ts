@@ -2,7 +2,7 @@ import { ambiguousSlot, settleOwner, unverifiedRun, keepPathSlot, slotPathForDay
 import { Notice, TFile, TAbstractFile } from 'obsidian'
 import type { App, CachedMetadata } from 'obsidian'
 import { parseFrontmatterFromContent, readTaskFrontmatter } from '@/utils/taskFrontmatter'
-import { DayListReading, LoadAbandonedError } from './DayListReading'
+import { DayListReading, LoadAbandonedError, type UnreadNote } from './DayListReading'
 import { NoteReads } from './NoteReads'
 import { copyTaskProject, taskProjectFields, type TaskProjectContext } from '@/features/project/taskProject'
 import RoutineService from '@/features/routine/services/RoutineService'
@@ -104,6 +104,9 @@ export interface TaskLoaderHost {
   taskInstances: TaskInstance[]
   /** What the list misses of its day; see DayListReading. */
   listReading?: DayListReading
+  noteReads?: NoteReads
+  /** The log and the day are read, or one more note is. `moves`: nothing held the place of its rows. */
+  onNoteRead?: (moves: boolean) => void
   /** Non-due linked AI routines kept out of the visible daily list. */
   linkedAiTaskCandidates?: TaskInstance[]
   renderTaskList: () => void
@@ -296,8 +299,9 @@ export async function loadTasksForContext(context: TaskLoaderHost): Promise<void
 
   const dateKey = context.getCurrentDateString()
   const reading = context.listReading ??= new DayListReading()
-  reading.begin(dateKey)
-  const reads = new NoteReads((file) => context.app.vault.read(file))
+  if (!reading.isReadingOf(dateKey)) reading.begin(dateKey)
+  const reads = context.noteReads ??= new NoteReads((file) => context.app.vault.read(file))
+  reads.begin()
 
   try {
     const executions = await loadTodayExecutions(context, dateKey, reading)
@@ -314,25 +318,44 @@ export async function loadTasksForContext(context: TaskLoaderHost): Promise<void
       else groups.set(key, [execution])
     }
 
-    const { duplicatedInstances, deletedInstances } = await reading.until(ensureDayState(context, dateKey))
+    const dayState = await reading.until(ensureDayState(context, dateKey))
+    const { deletedInstances } = dayState
+    const records = (Array.isArray(dayState.duplicatedInstances) ? dayState.duplicatedInstances : []) as DuplicatedRecord[]
     // The original may be saved among its copies, under the id it was given before any rename.
     const originalSuffix = baseInstanceId('', dateKey)
-    const copies = new Set(duplicatedInstances
+    const copies = new Set(records
       .map(({ instanceId }) => instanceId)
       .filter((instanceId) => !instanceId?.endsWith(originalSuffix)))
-    reads.ahead([...groups.values()].flatMap(([{ taskPath }]) => filesByPath.get(taskPath) ?? []))
-    for (const group of groups.values()) {
-      const { taskPath, taskTitle, taskId } = group[0]
+    const areCopies = (group: NormalizedExecution[]) =>
+      group.every(({ instanceId }) => instanceId && copies.has(instanceId))
+
+    // Notes come in in any order. The rows keep their seats: the runs, then the notes, then the copies.
+    const seats = new WeakMap<object, number>()
+    const seated = async <T>(seat: number, make: () => Promise<T>): Promise<T> => {
+      const lists = [context.tasks, context.taskInstances, context.linkedAiTaskCandidates ?? []]
+      const lengths = lists.map((list) => list.length)
+      const made = await make()
+      lists.forEach((list, i) => list.slice(lengths[i]).forEach((item) => {
+        if (!seats.has(item)) seats.set(item, seat)
+      }))
+      return made
+    }
+    const inSeats = (a: object, b: object) =>
+      (seats.get(a) ?? Number.MAX_SAFE_INTEGER) - (seats.get(b) ?? Number.MAX_SAFE_INTEGER)
+    const noteSeats = new Map(taskFiles.map((file, i) => [file, groups.size + i]))
+    const copySeat = (record: DuplicatedRecord) => groups.size + taskFiles.length + records.indexOf(record)
+
+    const addRuns = async (group: NormalizedExecution[], note: TFile | null): Promise<void> => {
+      const { taskPath, taskId } = group[0]
       const local = !taskId && linkedRun(context.app, taskPath, dateKey, group[0].instanceId)
       const unverified = !local && unverifiedRun(context.app, taskId)
       const owner = local || !taskPath ? 'own' : await reading.until(settleOwner(context.app, taskPath, taskId, !unverified))
-      const matchedFile = owner === 'other' ? null : filesByPath.get(taskPath) ??
-        (taskId && taskPath ? null : taskFiles.find(file => file.basename === taskTitle) ?? null)
+      const matchedFile = owner === 'other' ? null : note
       const hadVisibleInstance = await createTaskFromExecutions(context, group, matchedFile, dateKey, (file) => fieldsOf(context, file, reading, reads))
       // Even if the path has been reused, another base row for that path
       // would share the completed instanceId and overwrite its execution.
       // Runs of its copies leave the base row to do; an unknown run may be its own.
-      const onlyCopies = group.every(({ instanceId }) => instanceId && copies.has(instanceId))
+      const onlyCopies = areCopies(group)
       if (hadVisibleInstance && matchedFile && !onlyCopies) {
         processedPaths.add(matchedFile.path)
       } else if (hadVisibleInstance && unverified && !onlyCopies) {
@@ -345,10 +368,10 @@ export async function loadTasksForContext(context: TaskLoaderHost): Promise<void
         const base = other && paths.peekGroupFolderPath?.('log')
         const currentId = resolveTaskId(metadata)
         if (other && base && other.paths === paths && other.id === currentId &&
-            context.app.vault.getAbstractFileByPath(base) === other.folder) continue
-        if (!file || !currentId || ambiguousSlot(context.app, taskPath, file)) continue
+            context.app.vault.getAbstractFileByPath(base) === other.folder) return
+        if (!file || !currentId || ambiguousSlot(context.app, taskPath, file)) return
         const past = dateKey < formatDate(new Date())
-        if (metadata?.isRoutine && !past) continue
+        if (metadata?.isRoutine && !past) return
         // An explicit restore identifies a separate base row, never the owner of the run.
         let maxDeletedAt = 0
         let maxRestoredAt = 0
@@ -368,17 +391,38 @@ export async function loadTasksForContext(context: TaskLoaderHost): Promise<void
       }
     }
 
+    const runs = new Map<TFile, Array<[seat: number, group: NormalizedExecution[]]>>()
+    for (const [seat, group] of [...groups.values()].entries()) {
+      const { taskPath, taskTitle, taskId } = group[0]
+      const note = filesByPath.get(taskPath) ??
+        (taskId && taskPath ? null : taskFiles.find(file => file.basename === taskTitle) ?? null)
+      if (note) runs.set(note, [...(runs.get(note) ?? []), [seat, group]])
+      else await seated(seat, () => addRuns(group, null))
+    }
+
     // What the cache knows settles most notes: only those with a row, or unknown to it, are read.
+    const placeOf = async (file: TFile): Promise<Place | undefined> => {
+      const cached = getFrontmatter(context, file)
+      return cached && isTaskFile('', cached) ? placeOnDay(context, file, cached, dateKey) : undefined
+    }
     const places = new Map<TFile, Place | undefined>()
     for (const file of taskFiles) {
       if (processedPaths.has(file.path)) continue
-      const cached = getFrontmatter(context, file)
-      const place = cached && isTaskFile('', cached) ? await placeOnDay(context, file, cached, dateKey) : undefined
+      // A run most likely leaves no other row, which shows once its note is read.
+      if (runs.get(file)?.some(([, group]) => !areCopies(group))) continue
+      const place = await placeOf(file)
       if (place !== 'none') places.set(file, place)
     }
-    reads.ahead(places.keys())
+    const runNotes = new Map([...runs].flatMap(([file, groups]) =>
+      groups.flatMap(([, group]) => group.map(({ instanceId }) => [instanceId, file] as const))))
+    const copiesOf = new Map<TFile, DuplicatedRecord[]>()
+    for (const record of records) {
+      const file = record.originalPath ? context.app.vault.getAbstractFileByPath(record.originalPath) : null
+      const run = runNotes.get(record.instanceId)
+      if (file instanceof TFile && (!run || run === file)) copiesOf.set(file, [...(copiesOf.get(file) ?? []), record])
+    }
 
-    for (const [file, known] of places) {
+    const addNote = async (file: TFile, known: Place | undefined): Promise<'missed' | 'done'> => {
       let content: string
       try {
         content = await reading.until(reads.text(file))
@@ -388,30 +432,74 @@ export async function loadTasksForContext(context: TaskLoaderHost): Promise<void
         const cached = getFrontmatter(context, file)
         const taskId = resolveTaskId(cached)
         const place = known ?? (cached ? await placeOnDay(context, file, cached, dateKey) : 'row')
-        if (place === 'row' &&
-            isVisibleInstance(context, freeBaseId(context, file.path, dateKey, taskId), file.path, dateKey, taskId)) {
-          reading.miss(file.path, cached)
-        }
-        continue
+        return place === 'row' &&
+          isVisibleInstance(context, freeBaseId(context, file.path, dateKey, taskId), file.path, dateKey, taskId)
+          ? 'missed' : 'done'
       }
       const cached = getFrontmatter(context, file)
       const frontmatter = cached ?? parseFrontmatterFromContent(content)
-      if (!isTaskFile(content, frontmatter)) continue
+      if (!isTaskFile(content, frontmatter)) return 'done'
 
       const place = known ?? await placeOnDay(context, file, frontmatter, dateKey)
-      if (place === 'none') continue
+      if (place === 'none') return 'done'
       const note = cached ? parseFrontmatterFromContent(content) : frontmatter
       if (frontmatter && isActiveRoutine(frontmatter)) {
         await createRoutineTask(context, file, frontmatter, dateKey, { candidateOnly: place === 'candidate', note })
       } else {
         await createNonRoutineTask(context, file, frontmatter, dateKey, { note })
       }
+      return 'done'
     }
 
-    await addDuplicatedInstances(context, dateKey, executions, reading, reads)
+    const awaited = new Map<TFile, UnreadNote>()
+    for (const file of new Set([...runs.keys(), ...places.keys(), ...copiesOf.keys()])) {
+      const frontmatter = getFrontmatter(context, file)
+      const unknown = places.has(file) && places.get(file) === undefined
+      awaited.set(file, {
+        frontmatter,
+        rows: unknown ? undefined : () => unreadRows(context, file, dateKey, {
+          runs: (runs.get(file) ?? []).flatMap(([, group]) => group),
+          isListed: places.get(file) === 'row',
+          copies: copiesOf.get(file) ?? [],
+          since: reading.startedAt,
+        }),
+      })
+    }
+    reading.expect([...awaited].map(([file, note]) => [file.path, note]))
+    context.onNoteRead?.(false)
+
+    const next = reads.arrivals(awaited.keys())
+    const copied = new Set<DuplicatedRecord>()
+    for (let left = awaited.size; left > 0; left--) {
+      const file = await reading.until(next())
+      const before = context.taskInstances.length
+      for (const [seat, group] of runs.get(file) ?? []) await seated(seat, () => addRuns(group, file))
+      let known = places.get(file)
+      let isListed = places.has(file) && !processedPaths.has(file.path)
+      if (!isListed && runs.has(file) && !processedPaths.has(file.path)) {
+        known = await placeOf(file)
+        isListed = known !== 'none'
+      }
+      const outcome = isListed ? await seated(noteSeats.get(file) ?? 0, () => addNote(file, known)) : 'done'
+      let missed = outcome === 'missed'
+      for (const record of copiesOf.get(file) ?? []) {
+        copied.add(record)
+        missed = !await seated(copySeat(record), () => addDuplicatedInstance(context, dateKey, record, executions, reading, reads)) || missed
+      }
+      if (missed) reading.miss(file.path)
+      else reading.arrive(file.path, context.taskInstances.slice(before))
+      context.onNoteRead?.(awaited.get(file)?.rows === undefined)
+    }
+    for (const record of records) {
+      if (copied.has(record)) continue
+      await seated(copySeat(record), () => addDuplicatedInstance(context, dateKey, record, executions, reading, reads))
+    }
+    context.tasks.sort(inSeats)
+    context.taskInstances.sort(inSeats)
+    context.linkedAiTaskCandidates?.sort(inSeats)
     reading.end()
     context.renderTaskList()
-    if (!reading.isWhole(dateKey)) notifyLoadFailed()
+    if (reading.misses(dateKey, '')) notifyLoadFailed()
   } catch (error) {
     reads.stop()
     if (error instanceof LoadAbandonedError) throw error
@@ -1177,120 +1265,170 @@ async function shouldShowNonRoutineTask(
   return createdKey === dateKey
 }
 
-async function addDuplicatedInstances(
+/** Tasks made for a copy, which are no template for another one. */
+const copyTasks = new WeakSet<TaskData>()
+
+/** Lists a copy kept in the day state. False when its original could not be read. */
+async function addDuplicatedInstance(
   context: TaskLoaderHost,
   dateKey: string,
+  record: DuplicatedRecord,
   executions: NormalizedExecution[],
   reading: DayListReading,
   reads: NoteReads,
-): Promise<void> {
+): Promise<boolean> {
   try {
-    const dayState = await ensureDayState(context, dateKey)
-    const records = Array.isArray(dayState.duplicatedInstances)
-      ? (dayState.duplicatedInstances as DuplicatedRecord[])
-      : []
-    const originalTasksByPath = new Map<string, TaskData>(
-      context.tasks.map((task) => [task.path, task]),
-    )
-
-    for (const record of records) {
-      const { instanceId, originalPath, slotKey } = record
-      if (!instanceId || !originalPath) continue
-      const existingInstance = context.taskInstances.find((instance) => instance.instanceId === instanceId)
-      if (existingInstance) {
-        existingInstance.isDuplicate = true
-        const duplicateTaskData = applyDuplicatedRecordOverrides(existingInstance.task, record)
-        if (duplicateTaskData !== existingInstance.task) {
-          existingInstance.task = duplicateTaskData
-          if (!context.tasks.includes(duplicateTaskData)) {
-            context.tasks.push(duplicateTaskData)
-          }
-        }
-        if (!existingInstance.originalSlotKey && record.originalSlotKey) {
-          existingInstance.originalSlotKey = record.originalSlotKey
-        }
-        if (!existingInstance.createdMillis && (record.createdMillis ?? record.timestamp)) {
-          existingInstance.createdMillis = record.createdMillis ?? record.timestamp
-        }
-        if (!existingInstance.task.taskId && record.originalTaskId) {
-          existingInstance.task.taskId = record.originalTaskId
-        }
-        continue
-      }
-
-      const createdMillis = record.createdMillis ?? record.timestamp ?? Date.now()
-
-      const linked = await reading.until(settleOwner(context.app, originalPath, record.originalTaskId, true)) !== 'other'
-      let taskData = linked ? originalTasksByPath.get(originalPath) : undefined
-      if (linked && (!taskData || (record.originalTaskId && record.originalTaskId !== taskData.taskId))) {
-        const file = context.app.vault.getAbstractFileByPath(originalPath)
-        const note = file instanceof TFile ? await fieldsOf(context, file, reading, reads) : undefined
-        taskData = file instanceof TFile ? loadRecordedTask(context, file, note, record.originalTaskId) : undefined
-        if (taskData) originalTasksByPath.set(originalPath, taskData)
-        else if (file instanceof TFile && reads.hasFailed(file)) {
-          // Not the copy of a lost note: nobody knows yet what it is a copy of.
-          reading.miss(originalPath)
-          continue
+    const { instanceId, originalPath, slotKey } = record
+    if (!instanceId || !originalPath) return true
+    const existingInstance = context.taskInstances.find((instance) => instance.instanceId === instanceId)
+    if (existingInstance) {
+      existingInstance.isDuplicate = true
+      const duplicateTaskData = applyDuplicatedRecordOverrides(existingInstance.task, record)
+      if (duplicateTaskData !== existingInstance.task) {
+        existingInstance.task = duplicateTaskData
+        copyTasks.add(duplicateTaskData)
+        if (!context.tasks.includes(duplicateTaskData)) {
+          context.tasks.push(duplicateTaskData)
         }
       }
-
-      if (!taskData) {
-        const fallbackName = originalPath.split('/').pop()?.replace(/\.md$/u, '') ?? originalPath
-        taskData = {
-          file: null,
-          frontmatter: {},
-          path: originalPath,
-          name: fallbackName,
-          displayTitle: deriveDisplayTitle(null, undefined, fallbackName),
-          isRoutine: false,
-          taskId: record.originalTaskId,
-        }
+      if (!existingInstance.originalSlotKey && record.originalSlotKey) {
+        existingInstance.originalSlotKey = record.originalSlotKey
       }
-
-      const duplicateTaskData = applyDuplicatedRecordOverrides(taskData, record)
-      context.tasks.push(duplicateTaskData)
-
-      const matchedExecution = executions.find((e) => e.instanceId === instanceId)
-      const instance: TaskInstance = {
-        task: duplicateTaskData,
-        instanceId,
-        state: matchedExecution ? 'done' : 'idle',
-        slotKey: slotKey
-          ?? (matchedExecution?.slotKey)
-          ?? context.getSectionConfig().calculateSlotKeyFromTime(duplicateTaskData.scheduledTime)
-          ?? DEFAULT_SLOT_KEY,
-        date: dateKey,
-        createdMillis,
-        isDuplicate: true,
-        ...(matchedExecution ? {
-          startTime: parseDateTime(matchedExecution.startTime, dateKey),
-          stopTime: parseDateTime(matchedExecution.stopTime, dateKey),
-          executedTitle: matchedExecution.taskTitle,
-          ...(matchedExecution.executionComment !== undefined ? { comment: matchedExecution.executionComment } : {}),
-          ...(matchedExecution.focusLevel !== undefined ? { focusLevel: matchedExecution.focusLevel } : {}),
-          ...(matchedExecution.energyLevel !== undefined ? { energyLevel: matchedExecution.energyLevel } : {}),
-          ...(matchedExecution.estimatedMinutes !== undefined ? { estimatedMinutes: matchedExecution.estimatedMinutes } : {}),
-        } : {}),
+      if (!existingInstance.createdMillis && (record.createdMillis ?? record.timestamp)) {
+        existingInstance.createdMillis = record.createdMillis ?? record.timestamp
       }
-
-      if (
-        isVisibleInstance(
-          context,
-          instance.instanceId,
-          duplicateTaskData.path,
-          dateKey,
-          duplicateTaskData.taskId,
-          { ignorePathHidden: true },
-        )
-      ) {
-        context.taskInstances.push(instance)
+      if (!existingInstance.task.taskId && record.originalTaskId) {
+        existingInstance.task.taskId = record.originalTaskId
       }
+      return true
+    }
+
+    // Copies saved without a time keep the order of their records, whenever their notes come in.
+    const createdMillis = record.createdMillis ?? record.timestamp ?? reading.startedAt
+
+    const linked = await reading.until(settleOwner(context.app, originalPath, record.originalTaskId, true)) !== 'other'
+    let taskData = linked
+      ? context.tasks.filter((task) => task.path === originalPath && !copyTasks.has(task)).at(-1)
+      : undefined
+    if (linked && (!taskData || (record.originalTaskId && record.originalTaskId !== taskData.taskId))) {
+      const file = context.app.vault.getAbstractFileByPath(originalPath)
+      const note = file instanceof TFile ? await fieldsOf(context, file, reading, reads) : undefined
+      taskData = file instanceof TFile ? loadRecordedTask(context, file, note, record.originalTaskId) : undefined
+      // Not the copy of a lost note: nobody knows yet what it is a copy of.
+      if (!taskData && file instanceof TFile && reads.hasFailed(file)) return false
+    }
+
+    if (!taskData) {
+      const fallbackName = originalPath.split('/').pop()?.replace(/\.md$/u, '') ?? originalPath
+      taskData = {
+        file: null,
+        frontmatter: {},
+        path: originalPath,
+        name: fallbackName,
+        displayTitle: deriveDisplayTitle(null, undefined, fallbackName),
+        isRoutine: false,
+        taskId: record.originalTaskId,
+      }
+    }
+
+    const duplicateTaskData = applyDuplicatedRecordOverrides(taskData, record)
+    if (duplicateTaskData !== taskData) copyTasks.add(duplicateTaskData)
+    context.tasks.push(duplicateTaskData)
+
+    const matchedExecution = executions.find((e) => e.instanceId === instanceId)
+    const instance: TaskInstance = {
+      task: duplicateTaskData,
+      instanceId,
+      state: matchedExecution ? 'done' : 'idle',
+      slotKey: slotKey
+        ?? (matchedExecution?.slotKey)
+        ?? context.getSectionConfig().calculateSlotKeyFromTime(duplicateTaskData.scheduledTime)
+        ?? DEFAULT_SLOT_KEY,
+      date: dateKey,
+      createdMillis,
+      isDuplicate: true,
+      ...(matchedExecution ? {
+        startTime: parseDateTime(matchedExecution.startTime, dateKey),
+        stopTime: parseDateTime(matchedExecution.stopTime, dateKey),
+        executedTitle: matchedExecution.taskTitle,
+        ...(matchedExecution.executionComment !== undefined ? { comment: matchedExecution.executionComment } : {}),
+        ...(matchedExecution.focusLevel !== undefined ? { focusLevel: matchedExecution.focusLevel } : {}),
+        ...(matchedExecution.energyLevel !== undefined ? { energyLevel: matchedExecution.energyLevel } : {}),
+        ...(matchedExecution.estimatedMinutes !== undefined ? { estimatedMinutes: matchedExecution.estimatedMinutes } : {}),
+      } : {}),
+    }
+
+    if (
+      isVisibleInstance(
+        context,
+        instance.instanceId,
+        duplicateTaskData.path,
+        dateKey,
+        duplicateTaskData.taskId,
+        { ignorePathHidden: true },
+      )
+    ) {
+      context.taskInstances.push(instance)
     }
   } catch (error) {
     if (error instanceof LoadAbandonedError) throw error
     reading.fail()
     console.error('Failed to restore duplicated instances', error)
   }
+  return true
+}
+
+/** The rows a note most likely has once it is read: nothing is written or settled by them. */
+function unreadRows(
+  context: TaskLoaderHost,
+  file: TFile,
+  dateKey: string,
+  known: { runs: NormalizedExecution[]; isListed: boolean; copies: DuplicatedRecord[]; since: number },
+): TaskInstance[] {
+  const metadata = getFrontmatter(context, file)
+  const task = taskDataFromNote(context, file, metadata)
+  const { taskId, createdMillis } = task
+  const rows: TaskInstance[] = known.runs.map((run) => ({
+    task: { ...task, displayTitle: run.taskTitle || task.displayTitle },
+    instanceId: run.instanceId ?? '',
+    state: 'done',
+    slotKey: run.slotKey,
+    date: dateKey,
+    startTime: parseDateTime(run.startTime, dateKey),
+    stopTime: parseDateTime(run.stopTime, dateKey),
+    createdMillis,
+  }))
+  const sections = context.getSectionConfig()
+  const scheduled = sections.calculateSlotKeyFromTime(getScheduledTime(metadata) || undefined) ?? DEFAULT_SLOT_KEY
+  if (known.isListed) {
+    const overrides = context.dayStateManager?.getStateFor?.(dateKey)?.slotOverrides ?? {}
+    const slotPath = slotPathForDay(context.app, context.plugin.pathManager, dateKey, file.path)
+    const stored = (taskId && overrides[taskId]) ||
+      overrides[slotPath] || context.plugin.settings.slotKeys?.[taskId ?? slotPath]
+    rows.push({
+      task,
+      instanceId: freeBaseId(context, file.path, dateKey, taskId),
+      state: 'idle',
+      slotKey: stored && sections.isValidSlotKey(stored) ? stored : scheduled,
+      date: dateKey,
+      createdMillis,
+    })
+  }
+  const shown = new Set(rows.map(({ instanceId }) => instanceId))
+  const copies = known.copies.flatMap((record): TaskInstance[] => shown.has(record.instanceId ?? '') ? [] : [{
+    task,
+    instanceId: record.instanceId ?? '',
+    state: 'idle',
+    slotKey: record.slotKey ?? scheduled,
+    date: dateKey,
+    createdMillis: record.createdMillis ?? record.timestamp ?? known.since,
+    isDuplicate: true,
+  }])
+  return [
+    ...rows.filter(({ instanceId }) => isVisibleInstance(context, instanceId, file.path, dateKey, taskId)),
+    ...copies.filter(({ instanceId }) =>
+      isVisibleInstance(context, instanceId, file.path, dateKey, taskId, { ignorePathHidden: true })),
+  ]
 }
 
 export function applyDuplicatedRecordOverrides(

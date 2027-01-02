@@ -123,6 +123,38 @@ describe('The notes the list of the day reads', () => {
     }
   })
 
+  test.each(['A', 'B', 'C'])('leave the copies in the same places when that of %s comes last', async (last) => {
+    const vault = new NoteVault()
+    for (const name of ['A', 'B', 'C']) {
+      vault.note(note(name), { tags: ['task'], taskId: `tc-${name}`, target_date: TODAY, slotKey: 'none' })
+    }
+    const copy = (name: string, number: number) =>
+      ({ instanceId: `copy-${name}${number}`, originalPath: note(name), originalTaskId: `tc-${name}`, slotKey: 'none' })
+    vault.write('TaskChute/Log/2026-12-state.json', JSON.stringify({
+      days: {
+        [TODAY]: {
+          hiddenRoutines: [], deletedInstances: [], slotOverrides: {},
+          // The second copy of A was moved up; the others have no saved place.
+          orders: { 'copy-A2::none': 50, 'tc-A::none': 100, 'tc-B::none': 200, 'tc-C::none': 300 },
+          duplicatedInstances: [copy('A', 1), copy('C', 1), copy('A', 2), copy('B', 1)],
+        },
+      },
+      metadata: { version: '1.0', lastUpdated: '' },
+    }))
+    await open(vault, (path) => path === note(last) ? 5 * SECOND : 0)
+    const places = (view as TaskChuteView).taskInstances
+      .map(({ task, instanceId, order }) => [order, instanceId.startsWith('copy-') ? instanceId : task.path.slice(-4, -3)])
+      .sort(([a], [b]) => Number(a) - Number(b))
+    expect(places).toEqual([
+      [-250, 'copy-C1'], [-150, 'copy-B1'], [-50, 'copy-A1'], [50, 'copy-A2'], [100, 'A'], [200, 'B'], [300, 'C'],
+    ])
+    expect(drawnRows(view as TaskChuteView).map(({ name }) => name)).toEqual(['C', 'B', 'A', 'A', 'A', 'B', 'C'])
+    const saved = JSON.parse(vault.files.get('TaskChute/Log/2026-12-state.json')?.text ?? '') as
+      { days: Record<string, { orders: Record<string, number> }> }
+    expect(saved.days[TODAY].orders)
+      .toEqual({ 'copy-A2::none': 50, 'tc-A::none': 100, 'tc-B::none': 200, 'tc-C::none': 300 })
+  })
+
   test('are only those of the day, as far as is known', async () => {
     const vault = new NoteVault()
     vault.note(note('Today'), { tags: ['task'], taskId: 'tc-1', target_date: TODAY })

@@ -100,7 +100,8 @@ describe('A list that misses tasks', () => {
     for (const name of ['A', 'B', 'C', 'D']) task(name)
     broken.add(note('B'))
     await open()
-    expect(names().sort()).toEqual(['A', 'C', 'D'])
+    expect(view.taskInstances.map(({ task: { name } }) => name)).toEqual(['A', 'C', 'D'])
+    expect(names()).toEqual(expect.arrayContaining(['A', 'C', 'D']))
   })
 
   test('keeps the saved place of a task it misses', async () => {

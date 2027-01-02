@@ -23,7 +23,7 @@ interface TaskReloadCoordinatorHost {
   getSectionConfig: () => SectionConfigService
   /** Whether the list holds every task of its day; see DayListReading. */
   isListWhole?: () => boolean
-  /** Ends the load under way when it is no longer of the day to show. */
+  /** Ends the load under way when it is no longer of the day to show, or has come to a standstill. */
   abandonOldLoad?: () => void
 }
 
@@ -36,6 +36,9 @@ interface ReloadOptions {
 export class TaskReloadCoordinator {
   private reloadPromise: Promise<void> | null = null
   private pendingOptions: ReloadOptions | null = null
+  /** The rows read so far are on screen and stay, though the load goes on. */
+  private rowsStand = false
+  private waiters: Array<() => void> = []
   /** A boundary passed while the list missed tasks: they all move together once it is whole. */
   private boundaryPassed = false
 
@@ -75,9 +78,25 @@ export class TaskReloadCoordinator {
     }
   }
 
-  /** Resolves once no reload is under way: until then the rows are being replaced. */
+  /** Resolves once the rows on the list stay: no reload is under way, or only notes still to be read keep it. */
   async settled(): Promise<void> {
-    while (this.reloadPromise) await this.reloadPromise.catch(() => undefined)
+    while (this.reloadPromise && !this.rowsStand) {
+      await Promise.race([
+        this.reloadPromise.catch(() => undefined),
+        new Promise<void>((resolve) => this.waiters.push(resolve)),
+      ])
+    }
+  }
+
+  /** The rows read so far are on screen with their timers. */
+  letRowsStand(): void {
+    this.rowsStand = true
+    for (const resolve of this.waiters.splice(0)) resolve()
+  }
+
+  /** Whether another reload waits for the one under way. */
+  get isAsked(): boolean {
+    return this.pendingOptions !== null
   }
 
   private async runReloadCycle(options: ReloadOptions): Promise<void> {
@@ -95,6 +114,7 @@ export class TaskReloadCoordinator {
   }
 
   private async executeReload(options: ReloadOptions): Promise<void> {
+    this.rowsStand = false
     try {
       await this.view.loadTasks({ clearDayStateCache: options.clearDayStateCache })
       await this.view.restoreRunningTaskState()
