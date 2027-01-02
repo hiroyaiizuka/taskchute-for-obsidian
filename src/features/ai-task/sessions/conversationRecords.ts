@@ -19,7 +19,7 @@ export function unknownForm(what: string): never {
 
 /** Stands where something of the conversation could not be read. Known by being this object. */
 export const GAP: SessionUpdate = { sessionUpdate: 'session_info_update' }
-/** What comes next is a message of its own, also when the same one said what is before it. */
+/** Stands before and after what the user sent while the agent worked, which is a message of its own. */
 export const NEXT_MESSAGE: SessionUpdate = { sessionUpdate: 'session_info_update' }
 
 /** What `read` gives; `instead` and a gap when it finds a form it does not know. */

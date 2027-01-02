@@ -4,14 +4,12 @@
  * the same. The agent is only started for one that is neither.
  */
 
-import type { SessionUpdate } from '@agentclientprotocol/sdk'
-import { t } from '@/i18n'
 import type { AgentSessionHistory } from '../sessions/AgentSessionHistory'
 import type { AgentSessionSummary } from '../sessions/AgentSessionTypes'
-import { GAP, NEXT_MESSAGE } from '../sessions/conversationRecords'
+import { GAP } from '../sessions/conversationRecords'
 import type { ChatConversation, ChatConversationDeps } from './ChatConversation'
 import { threadKey } from './ChatThreadStore'
-import { ChatTranscript, type ChatItem } from './ChatTranscript'
+import { pastItems, type ChatItem } from './ChatTranscript'
 
 export type PastSession = Pick<AgentSessionSummary, 'host' | 'id' | 'path' | 'cwd'>
 
@@ -24,19 +22,6 @@ export interface PastRecord {
   isPartial?: true
   /** What its agent said of it before the file changed, when `items` is null. */
   before?: readonly ChatItem[]
-}
-
-/** What is shown of `updates`, with a line where something could not be read. */
-function itemsOf(updates: readonly SessionUpdate[]): readonly ChatItem[] {
-  const transcript = new ChatTranscript()
-  const text = t('aiChat.pastGap', 'Part of this conversation could not be shown. Nothing was deleted from it.')
-  for (const update of updates) {
-    if (update === NEXT_MESSAGE) transcript.endText()
-    else if (update !== GAP) transcript.apply(update)
-    else if (transcript.items[transcript.items.length - 1]?.kind !== 'notice') transcript.add({ kind: 'notice', tone: 'error', text })
-  }
-  transcript.failOpenTools()
-  return transcript.items
 }
 
 /** Conversations kept in memory: only those of which the file cannot be read. */
@@ -55,10 +40,10 @@ export class PastChats {
     if (!record) return null
     const { version, updates } = record
     const isPartial = updates?.includes(GAP)
-    if (updates && !isPartial) return { session, version, items: itemsOf(updates) }
+    if (updates && !isPartial) return { session, version, items: pastItems(updates) }
     const kept = this.kept.get(threadKey(session.host, session.id))
     if (kept?.version === version) return { session, version, items: kept.items }
-    if (updates) return { session, version, items: itemsOf(updates), isPartial: true }
+    if (updates) return { session, version, items: pastItems(updates), isPartial: true }
     return { session, version, items: null, ...(kept && { before: kept.items }) }
   }
 

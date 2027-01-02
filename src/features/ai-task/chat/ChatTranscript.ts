@@ -13,6 +13,8 @@ import type {
   ToolCallUpdate,
   ToolKind,
 } from '@agentclientprotocol/sdk'
+import { t } from '@/i18n'
+import { GAP, NEXT_MESSAGE } from '../sessions/conversationRecords'
 import type { AiStreamEvent } from '../types'
 import { withoutUnseen } from './unseen'
 
@@ -26,7 +28,14 @@ export type ChatAttachment =
 export type ChatToolStatus = 'pending' | 'in_progress' | 'completed' | 'failed'
 
 export type ChatItem =
-  | { kind: 'user'; id: number; text: string; attachments: readonly ChatAttachment[] }
+  | {
+      kind: 'user'
+      id: number
+      text: string
+      attachments: readonly ChatAttachment[]
+      /** Sent while the agent worked: what it was at goes on. Only known of what was read from its file. */
+      isMeanwhile?: true
+    }
   | { kind: 'reply'; id: number; text: string }
   | { kind: 'image'; id: number; mimeType: string; data: string }
   | { kind: 'thought'; id: number; text: string }
@@ -77,6 +86,7 @@ export class ChatTranscript {
   private open: number | null = null
   private planId: number | null = null
   private replaying = false
+  private isMeanwhile = false
 
   constructor(shown: readonly ChatItem[] = []) {
     // A question of the process before can no longer be answered.
@@ -130,6 +140,12 @@ export class ChatTranscript {
   endText(): void {
     this.open = null
     this.replaying = false
+  }
+
+  /** Before and after a message that was sent while the agent worked: it is an item of its own. */
+  turnMeanwhile(): void {
+    this.open = null
+    this.isMeanwhile = !this.isMeanwhile
   }
 
   /** The next plan is a new one instead of the last one's next state. */
@@ -229,7 +245,7 @@ export class ChatTranscript {
       })
       return true
     }
-    const id = this.add(kind === 'user' ? { kind, text, attachments: [] } : { kind, text })
+    const id = this.add(kind === 'user' ? { kind, text, attachments: [], ...(this.isMeanwhile && { isMeanwhile: true }) } : { kind, text })
     const added = this.list[this.list.length - 1]
     if (idle) idleReplies.add(added)
     if (this.replaying && kind === 'reply') pastReplies.add(added)
@@ -284,10 +300,15 @@ export class ChatTranscript {
   }
 }
 
-/** What is shown of a conversation that is over, from everything the agent says of it. */
+/** What is shown of a conversation that is over, from everything the agent says of it, with a line where something could not be read. */
 export function pastItems(updates: readonly SessionUpdate[]): readonly ChatItem[] {
   const transcript = new ChatTranscript().startOver()
-  for (const update of updates) transcript.apply(update)
+  const text = t('aiChat.pastGap', 'Part of this conversation could not be shown. Nothing was deleted from it.')
+  for (const update of updates) {
+    if (update === NEXT_MESSAGE) transcript.turnMeanwhile()
+    else if (update !== GAP) transcript.apply(update)
+    else if (transcript.items[transcript.items.length - 1]?.kind !== 'notice') transcript.add({ kind: 'notice', tone: 'error', text })
+  }
   transcript.failOpenTools()
   return transcript.items
 }
