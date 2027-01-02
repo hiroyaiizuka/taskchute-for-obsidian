@@ -532,7 +532,8 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     const settings = !chat || chat.phase.kind === 'ended' ? (chat ?? local).pendingSettings : undefined
     pending = rowId
     off?.()
-    if (!previous && !target.sessionId) promiseMode(app, chat ?? local, next)
+    // A retry is held for what the chat before it was: the person saw no other permission since.
+    if (next !== chat) promiseMode(app, chat ?? local, next)
     chat = next
     if (previous && previous !== next) next.resumeCoordinatorSettings(previous)
     else if (settings?.model !== undefined || settings?.thought_level !== undefined) next.setWantedSettings(settings)

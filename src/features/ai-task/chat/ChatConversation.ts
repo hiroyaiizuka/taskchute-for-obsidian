@@ -587,6 +587,11 @@ export class ChatConversation {
     return choicesOf(mode).find(({ value }) => value === current) ?? { value: current, name: current }
   }
 
+  /** The permission what is waiting was written under. A new session of a blank chat can start in another. */
+  get shownMode(): ChatChoice | undefined {
+    return this.promisedMode ?? (this.isBlank && !this.openingMode?.explicit ? this.modeNow : undefined)
+  }
+
   /** Why what was written under the promised permission waits: the agent is not in it. */
   get brokenPromise(): string | undefined {
     const promised = this.promisedMode
@@ -1726,6 +1731,7 @@ export class ChatConversation {
 
   private async open({ checkingSignIn = false, reopening = false } = {}): Promise<void> {
     if (this.ended) return
+    this.promisedMode = this.shownMode
     this.leaveClient()
     const generation = this.generation
     const current = (): boolean => this.generation === generation && !this.ended

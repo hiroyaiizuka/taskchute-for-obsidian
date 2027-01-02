@@ -6,6 +6,7 @@ import { ChatModelPicker, type ChatModelPickerOptions } from './ChatModelPicker'
 import type { ChatDraft } from '@/features/ai-task/chat/ChatConversation'
 import type { ChatAttachment } from '@/features/ai-task/chat/ChatTranscript'
 import { ChatModePicker, modeState } from './ChatModePicker'
+import { onStartedMode } from './chatModeText'
 import { chatAgentName } from '@/features/ai-task/chat/chatWording'
 import { ChatMentionMenu } from './ChatMentionMenu'
 import { ChatSlashMenu } from './ChatSlashMenu'
@@ -60,6 +61,8 @@ export class ChatComposer {
   private readonly slash: ChatSlashMenu
   private readonly mention: ChatMentionMenu
   private readonly stopClearance: () => void
+  private readonly unfollowModes: () => void
+  private showsStartingMode = false
   private readonly cssChange?: EventRef
   private readonly resizing: ResizeObserver
   private attachments: ChatAttachment[] = []
@@ -166,6 +169,8 @@ export class ChatComposer {
     this.resizing.observe(this.boxEl)
     this.cssChange = options.app.workspace?.on?.('css-change', refit)
     this.stopClearance = observeClearance(this.boxEl, options.app, onResize)
+    // Only a chat with no agent yet shows it. Any other may have its menu open.
+    this.unfollowModes = onStartedMode(options.app, () => { if (this.showsStartingMode) this.renderPickers() })
     this.render()
   }
 
@@ -177,6 +182,7 @@ export class ChatComposer {
     this.resizing.disconnect()
     if (this.cssChange) this.options.app.workspace?.offref(this.cssChange)
     this.stopClearance()
+    this.unfollowModes()
   }
 
   focus(): void {
@@ -445,6 +451,9 @@ export class ChatComposer {
     this.modelPicker.update(this.options)
     const { conversation } = this.options
     const mode = modeState(conversation, this.options.connection ?? { kind: 'connected' }, this.options.app)
+    // What is written from here on is meant for the permission now on screen.
+    this.showsStartingMode = 'next' in mode
+    if ('next' in mode) conversation.promisedMode = mode.next
     this.signInHint.hidden = mode.kind !== 'signIn'
     this.modePicker.update(conversation, mode)
   }

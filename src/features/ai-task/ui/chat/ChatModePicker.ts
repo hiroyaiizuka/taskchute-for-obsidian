@@ -4,7 +4,7 @@ import type { ChatConnectionState } from '@/features/ai-task/chat/ChatCommandSto
 import type { ChatConversation } from '@/features/ai-task/chat/ChatConversation'
 import { getAcpAgent, MANUAL_MODE_OPTION } from '@/features/ai-task/acp/acpAgents'
 import { agentText } from '@/features/ai-task/chat/chatWording'
-import { choicesOf } from '@/features/ai-task/chat/chatLaunchSettings'
+import { choicesOf, type ChatChoice } from '@/features/ai-task/chat/chatLaunchSettings'
 import { pickerButton } from './chatPicker'
 import { modeChoice, modeText, startingMode } from './chatModeText'
 import { iconButton, textButton } from './chatDom'
@@ -13,7 +13,7 @@ export type ChatModeState = (
   | { kind: 'hidden' | 'disconnected' | 'failed' | 'connecting' | 'signIn' | 'current' | 'unconfirmed' | 'fixedFullAccess' }
   | { kind: 'unavailable'; explain: () => string }
   | { kind: 'pending'; value: string }
-) & { previous?: boolean; connect?: () => void; next?: string }
+) & { previous?: boolean; connect?: () => void; next?: ChatChoice }
 
 export function modeState(chat: ChatConversation, connection: ChatConnectionState, app?: object): ChatModeState {
   const change = chat.permissionChange
@@ -37,7 +37,7 @@ export function modeState(chat: ChatConversation, connection: ChatConnectionStat
   if (change) return { ...change, previous, connect }
   // Only a chat that never had an agent is opening without one.
   const isNew = connection.kind === 'disconnected' && chat.phase.kind === 'opening'
-  return { kind: connection.kind, previous, connect, next: isNew ? startingMode(app, chat)?.name : undefined }
+  return { kind: connection.kind, previous, connect, ...(isNew && { next: startingMode(app, chat) }) }
 }
 
 type Choice = ReturnType<typeof modeChoice>
@@ -91,7 +91,7 @@ function drawChoices(list: HTMLElement, choices: Choice[], current: Choice | und
 }
 
 function triggerLabel(state: ChatModeState, choices: Choice[], current?: Choice): string {
-  if (state.next) return state.next
+  if (state.next) return state.next.name
   if (state.kind === 'disconnected' || state.kind === 'unavailable') return modeText('disconnected', 'Permissions: Not connected')
   if (state.kind === 'failed') return modeText('failed', 'Permissions: Connection failed')
   if (state.kind === 'connecting') return modeText('connecting', 'Permissions: Connecting…')

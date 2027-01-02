@@ -2282,6 +2282,77 @@ test('a project row stopped by its permission waits through a reload, and the ne
   next.manager.dispose()
 })
 
+const shownMode = (root: HTMLElement) => root.querySelector('.ai-chat-mode__trigger')?.textContent
+
+test.each(['dies', 'is refused'])('a project row keeps the permission it was written under when the first start %s', async how => {
+  const { launch } = await throughManager('claude')
+  const { root, submit, click, agents, view, manager } = await launch((client, index) => {
+    if (index === 0 && how === 'dies') client.failStart = new AcpExitError('out of memory', 1)
+    if (index === 0 && how === 'is refused') client.failSession = new AcpRequestError(-32603, 'Internal error')
+    client.startingMode = 'default'
+  })
+  expect(shownMode(root)).toBe('Auto')
+  submit('first')
+  await flush()
+  click('Send now')
+  await flush()
+  expect(agents.map(({ prompts }) => prompts.length)).toEqual([0, 0])
+  expect(root.querySelector('.ai-chat__end .ai-chat__item')?.textContent).toContain('first')
+  expect(root.querySelector('[role=alert]')?.textContent).toContain('permissions started as default, not Auto')
+  click('Send now')
+  await flush()
+  expect(agents[1].prompts).toHaveLength(1)
+  await view.onClose()
+  manager.dispose()
+})
+
+test('a project row keeps the permission of a chat that ended before anything was said in it', async () => {
+  const { launch } = await throughManager('claude')
+  const { root, submit, agents, view, manager } = await launch((client, index) => {
+    client.startingMode = index ? 'default' : 'auto'
+  })
+  root.querySelector<HTMLButtonElement>('.ai-chat-mode__trigger')!.click()
+  document.querySelector<HTMLButtonElement>('.ai-chat-mode__actions .mod-cta')!.click()
+  await flush()
+  expect(agents).toHaveLength(1)
+  expect(shownMode(root)).toContain('auto')
+  agents[0].die()
+  await flush()
+  submit('first')
+  await flush()
+  expect(agents.map(({ prompts }) => prompts.length)).toEqual([0, 0])
+  expect(root.querySelector('[role=alert]')?.textContent).toContain('permissions started as default, not auto')
+  await view.onClose()
+  manager.dispose()
+})
+
+test.each([['Auto', 'default'], ['default (fixed)', 'auto']])('an open project screen that shows %s follows what another new chat learns', async (shown, real) => {
+  const { launch, mount, app } = await throughManager('claude')
+  await app.vault.create(zeta, '')
+  await app.vault.create('Projects/Third.md', '')
+  let mode = 'default'
+  const first = await launch(client => { client.startingMode = mode })
+  const teach = async (screen: Pick<typeof first, 'submit'>) => {
+    screen.submit('teach')
+    await flush()
+  }
+  if (real === 'auto') await teach(first)
+  const other = await mount(zeta)
+  expect(shownMode(other.root)).toBe(shown)
+  mode = real
+  const third = real === 'auto' ? await mount('Projects/Third.md') : first
+  await teach(third)
+  expect(shownMode(other.root)).toContain(real)
+  const count = first.agents.length
+  other.submit('second')
+  await flush()
+  expect(first.agents[count].lastPrompt).toBe('second')
+  await other.view.onClose()
+  if (third !== first) await third.view.onClose()
+  await first.view.onClose()
+  first.manager.dispose()
+})
+
 test('a stale permission cannot approve a changed request, run or unknown operation', async () => {
   const { launch } = await throughManager('codex')
   const first = await launch()

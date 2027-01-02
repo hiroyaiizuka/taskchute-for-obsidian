@@ -14,6 +14,14 @@ const STARTING_MODES: Readonly<Record<string, string>> = { auto: 'Auto', agent: 
 
 /** What the last new chat of an AI and a model really started in, while Obsidian is open. */
 const startedModes = new WeakMap<object, Map<string, ChatChoice>>()
+const followers = new WeakMap<object, Set<() => void>>()
+
+/** Calls `redraw` when another new chat starts in a permission that was not known. */
+export function onStartedMode(app: object, redraw: () => void): () => void {
+  const all = followers.get(app) ?? new Set()
+  followers.set(app, all.add(redraw))
+  return () => void all.delete(redraw)
+}
 
 /** The permission a new chat will start in; undefined for an agent that tells its own only once connected. */
 export function startingMode(app: object | undefined, { host, pendingSettings }: ChatConversation): ChatChoice | undefined {
@@ -30,11 +38,11 @@ function modeLabel(chat: ChatConversation, { name }: ChatChoice): string {
   return isOnly ? modeText('fixed', '{name} (fixed)', { name: agentText(name) }) : agentText(name)
 }
 
-/** Holds what was written in `asked` for the permission it showed, and learns the one its agent starts `chat` in. */
+/** Holds what was written in `asked` for the permission it showed, never one looked up anew, and learns the one its agent starts `chat` in. */
 export function promiseMode(app: object, asked: ChatConversation, chat: ChatConversation): void {
   const { host } = chat
   let model = asked.pendingSettings?.model
-  const promised = startingMode(app, asked)
+  const promised = asked.shownMode
   if (!promised) return
   chat.promisedMode = promised
   const learn = () => {
@@ -51,6 +59,7 @@ export function promiseMode(app: object, asked: ChatConversation, chat: ChatConv
     // One that did not say is shown as not connected, and still held should it say another time.
     startedModes.set(app, started.set(`${host} ${model ?? ''}`, modeNow
       ? { value: modeNow.value, name: modeLabel(chat, modeNow) } : { value: '', name: modeText('disconnected', 'Permissions: Not connected') }))
+    followers.get(app)?.forEach(redraw => redraw())
   }
   const off = chat.onChange(learn)
   learn()

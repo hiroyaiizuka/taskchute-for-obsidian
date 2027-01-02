@@ -114,6 +114,7 @@ interface AcpPeerOptions {
   currentModelId?: string
   history?: string[]
   refuseFirstLoad?: boolean
+  refuseNew?: boolean
   modeByModel?: Record<string, string>
   holdReopen?: 'initialize' | 'session/load'
   effort?: boolean
@@ -228,6 +229,10 @@ class FakeAcpPeer {
         case 'session/load':
           this.opened.push(method)
           this.meta = params._meta
+          if (method === 'session/new' && this.config.refuseNew) {
+            this.config.refuseNew = false
+            return this.send({ id, error: { code: -32603, message: 'Internal error' } })
+          }
           if (method === 'session/load' && this.config.refuseFirstLoad) {
             this.config.refuseFirstLoad = false
             return this.send({ id, error: { code: -32602, message: 'Load refused' } })
@@ -4389,6 +4394,154 @@ describe.each(['sidebar', 'project', 'bot'])('a message written in a new %s chat
       await again(view)
     }
   })
+
+  const press = (view: ChatView, label: string) => {
+    const button = Array.from(view.contentEl.querySelectorAll('button')).find(each => each.textContent === label)
+    if (!button) throw new Error(`No "${label}": ${view.contentEl.textContent}`)
+    button.click()
+  }
+
+  test.each(['Continue', 'its connection'])('is still held for Auto when its first start was refused and %s starts it again', async (how) => {
+    const { view, peers, chat } = await openNew({ refuseNew: true })
+    const { peerConfig } = harnesses[harnesses.length - 1]
+    await write(view, 'First')
+    await settle(100)
+    expect(chat().phase.kind).toBe('interrupted')
+    Object.assign(peerConfig, { refuseNew: false, ignoreMode: true })
+    if (how === 'Continue') press(view, 'Continue')
+    else chat().retryConnection()
+    await settle(100)
+    expect(peers[peers.length - 1].prompts).toEqual([])
+    expect(chat().queue).toEqual([expect.objectContaining({ text: 'First', isHeld: true })])
+  })
+
+  test.each([['Auto', 'Manual'], ['Manual', 'Auto']])(
+    'is held for %s, shown when it was sent, though another new chat learns %s before its own has started', async (shown, real) => {
+      const { view, peers } = await openNew({ ignoreMode: true })
+      const { manager, peerConfig, openView } = harnesses[harnesses.length - 1]
+      const other = await openView({ defaultHost: 'claude' })
+      const teach = async () => {
+        other.contentEl.querySelector<HTMLElement>('.ai-chat__new')!.click()
+        mockMenu.get(chatAgentName('claude'))!()
+        await settle(100)
+        await write(other, 'Teach')
+        await settle(100)
+      }
+      if (shown === 'Manual') {
+        await teach()
+        peerConfig.ignoreMode = false
+      }
+      expect(pickerLabels(view)).toContain(shown)
+      const start = manager.startAgentSession.bind(manager)
+      let release!: () => void
+      jest.spyOn(manager, 'startAgentSession').mockImplementationOnce(async (options) => {
+        await new Promise<void>(resolve => { release = resolve })
+        return start(options)
+      })
+      await write(view, 'First')
+      await settle(100)
+      await teach()
+      const count = peers.length
+      release()
+      await settle(100)
+      expect(peers).toHaveLength(count + 1)
+      expect(peers[count].prompts).toEqual([])
+      expect(view.contentEl.textContent).toContain(`permissions started as ${real}, not ${shown}`)
+    })
+
+  test('is still held for Auto when its chat could not be made, and another one learns Manual before it is sent again', async () => {
+    const { view, peers } = await openNew({ ignoreMode: true })
+    const { manager, openView } = harnesses[harnesses.length - 1]
+    jest.spyOn(manager, 'startAgentSession').mockRejectedValueOnce(new Error('no process'))
+    await write(view, 'First')
+    await settle(100)
+    expect(peers).toHaveLength(0)
+    expect(pickerLabels(view)).toContain('Permissions: Connection failed')
+    const other = await openView({ defaultHost: 'claude' })
+    other.contentEl.querySelector<HTMLElement>('.ai-chat__new')!.click()
+    mockMenu.get(chatAgentName('claude'))!()
+    await settle(100)
+    await write(other, 'Teach')
+    await settle(100)
+    const input = view.contentEl.querySelector<HTMLTextAreaElement>('.ai-chat__input')!
+    expect(input.value).toBe('First')
+    await write(view, 'First')
+    await settle(100)
+    expect(peers).toHaveLength(2)
+    expect(peers[1].prompts).toEqual([])
+    expect(view.contentEl.textContent).toContain('permissions started as Manual, not Auto')
+  })
+
+  test.each(['Continue', 'a sign-in'])('is held for the permission of the blank chat it was written in when %s opens another', async (how) => {
+    const { view, peers, chat } = await openNew(how === 'a sign-in' ? { signIn: { ready: true }, expireFirstPrompt: true } : {})
+    const { peerConfig } = harnesses[harnesses.length - 1]
+    view['startInput'](view['chatTab']!)
+    await settle(100)
+    expect(pickerLabels(view)).toContain('Auto')
+    peerConfig.ignoreMode = true
+    if (how === 'Continue') {
+      peers[0].disconnect()
+      await settle(100)
+      await write(view, 'First')
+      await settle(100)
+      press(view, 'Continue')
+    } else {
+      await write(view, 'First')
+      await settle(100)
+      const { phase } = chat()
+      if (phase.kind !== 'signIn') throw new Error(phase.kind)
+      await chat().signIn(phase.methods[0])
+    }
+    await settle(100)
+    expect(peers).toHaveLength(2)
+    expect(peers[1].prompts).toEqual([])
+    expect(chat().queue).toEqual([expect.objectContaining({ text: 'First', isHeld: true })])
+    expect(view.contentEl.textContent).toContain('permissions started as Manual, not Auto')
+    view.contentEl.querySelector<HTMLButtonElement>('.ai-chat__queue-send button')!.click()
+    await settle(100)
+    expect(said(peers[1])).toEqual([['default', 'First']])
+  })
+
+  test('goes out in the permission picked after a blank chat ended, not held for the one before', async () => {
+    const { view, peers, chat } = await openNew({})
+    view['startInput'](view['chatTab']!)
+    await settle(100)
+    peers[0].disconnect()
+    await settle(100)
+    await chat().setOption('mode', 'default')
+    await write(view, 'First')
+    await settle(100)
+    press(view, 'Continue')
+    await settle(100)
+    expect(said(peers[1])).toEqual([['default', 'First']])
+    expect(noticeTexts(chat()).filter(notice => notice.startsWith('Not sent yet'))).toEqual([])
+  })
+
+  test.each([[false, 'Auto', 'Manual', 'default'], [true, 'Manual', 'Auto', 'auto']] as const)(
+    'an open screen follows what another new chat learns (learned before=%s)', async (learned, before, after, mode) => {
+      const { view, peers } = await openNew({ ignoreMode: true })
+      const { manager, peerConfig, openView } = harnesses[harnesses.length - 1]
+      const other = await openView({ defaultHost: 'claude' })
+      const teach = async () => {
+        other.contentEl.querySelector<HTMLElement>('.ai-chat__new')!.click()
+        mockMenu.get(chatAgentName('claude'))!()
+        await settle(100)
+        await write(other, 'Teach')
+        await settle(100)
+      }
+      if (learned) {
+        await teach()
+        peerConfig.ignoreMode = false
+      }
+      expect(pickerLabels(view)).toContain(before)
+      await teach()
+      expect(pickerLabels(view)).toContain(after)
+      const count = peers.length
+      await write(view, 'First')
+      await settle(100)
+      expect(said(peers[count])).toEqual([[mode, 'First']])
+      expect(manager.getRuns()).toHaveLength(count + 1)
+    })
 
   test('still waits, with its reason, after the screen is closed and opened again', async () => {
     const { view, peers } = await openNew({ ignoreMode: true })
