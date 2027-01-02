@@ -163,9 +163,9 @@ export class FakeAcpClient {
   }
 }
 
-/** The permission a chat of no task asks for when it is new, and is still in when it is opened again. Its agent says so. */
+/** The permission a chat asks for when it is new, and is still in when it is opened again. Its agent says so. A new run of a task is not asked here. */
 export function startingModeOf({ settings, env, host, sessionId }: Pick<ChatConversationDeps, 'settings' | 'env' | 'host' | 'sessionId'>): string | undefined {
-  if (Object.keys(env ?? {}).length) return undefined
+  if (!sessionId && Object.keys(env ?? {}).length) return undefined
   return settings?.mode ?? (sessionId ? chatLaunchSettings(host, defaultChatSessionArgs(host)).mode : undefined)
 }
 

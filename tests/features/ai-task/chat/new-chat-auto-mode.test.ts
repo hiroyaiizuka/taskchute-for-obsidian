@@ -4629,6 +4629,25 @@ describe.each(['sidebar', 'project', 'bot'])('a message written in a new %s chat
   })
 })
 
+test('a chat that was cut off before its permission was set asks for it again, and does not keep the one it was still in', async () => {
+  const { peers, manager } = setup({ firstConfig: 'hold', ignoreMode: true, replyText: 'Done.' })
+  const run = await manager.startAgentSession({ host: 'claude', cwd: '/vault', name: 'Tidy up', prompt: '', extraArgs: defaultChatSessionArgs('claude') })
+  await settle(100)
+  expect([peers[0].mode, peers[0].setConfigCalls]).toEqual(['default', [{ configId: 'mode', value: 'auto' }]])
+  const { peerConfig } = harnesses[harnesses.length - 1]
+  Object.assign(peerConfig, { firstConfig: undefined, ignoreMode: false })
+  peers[0].disconnect()
+  await settle(100)
+  const chat = manager.getConversation(run.id)!
+  chat.retryConnection()
+  await settle(100)
+  chat.send({ text: 'Close finished tasks', attachments: [] })
+  await settle(100)
+  expect(peers).toHaveLength(2)
+  expect(peers[1].prompts).toEqual([expect.objectContaining({ mode: 'auto' })])
+  expect(chat.queue).toEqual([])
+})
+
 test.each([false, true])('a chat nobody wrote in, as a schedule starts it, is not stopped by its permission (on screen=%s)', async (isShown) => {
   const { openView, peers, manager } = setup({ ignoreMode: true, replyText: 'Done.' })
   const view = await openView({ defaultHost: 'claude', bot: { id: 'coach', room: 'Bots/Coach', host: 'claude' } })
