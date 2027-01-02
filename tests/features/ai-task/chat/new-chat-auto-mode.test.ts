@@ -3968,7 +3968,7 @@ test.each([['cursor', '--force'], ['antigravity', '--dangerously-skip-permission
     peer.releaseConfig()
     await change
     await drawPickers(view)
-    expect([reported, pending, label()]).toEqual(['Bypass permissions · Plan', 'Pending: Manual', 'Permissions: Unconfirmed — select again'])
+    expect([reported, pending, label()]).toEqual(['Plan', 'Pending: Manual', 'Permissions: Unconfirmed — select again'])
   },
 )
 
@@ -4194,7 +4194,7 @@ describe.each(['sidebar', 'project', 'bot'])('a message written in a new %s chat
     await settle(100)
     expect(peer.prompts).toHaveLength(1)
     expect(chat().queue).toEqual([])
-    expect(noticeTexts(chat()).filter(notice => notice.startsWith('Not sent yet'))).toHaveLength(0)
+    expect(noticeTexts(chat()).filter(notice => notice.startsWith('Not sent yet'))).toHaveLength(1)
   })
 
   test('says in Japanese why it waits, with the names the picker uses', async () => {

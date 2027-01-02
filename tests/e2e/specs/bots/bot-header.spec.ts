@@ -42,7 +42,7 @@ test("chat tabs start at the top of the selected Bot", async ({ obsidian, home }
   await side.click()
   const drawer = view.locator(".bot-view__side")
   await expect(drawer).toBeVisible()
-  await drawer.getByRole("button", { name: "Close the right column" }).press("Escape")
+  await drawer.getByRole("button", { name: "Close", exact: true }).press("Escape")
   await expect(drawer).toBeHidden()
   await expect(side).toBeFocused()
   await open.click()

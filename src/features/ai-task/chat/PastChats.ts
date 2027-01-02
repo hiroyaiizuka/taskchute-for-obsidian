@@ -61,16 +61,6 @@ export class PastChats {
     this.keepOnceShown(conversation, found)
   }
 
-  /** Adds what its file says to a chat that Obsidian was closed on; what is on screen stays when that cannot be read. */
-  async addTo(conversation: ChatConversation, session: PastSession, isCurrent: () => boolean): Promise<void> {
-    const before = this.sources.get(conversation)
-    if (before && (await this.history()?.recordVersion(session).catch(() => null)) === before.version) return
-    const found = await this.read(session)
-    if (!found?.items?.length || !isCurrent()) return
-    this.sources.set(conversation, found)
-    conversation.showRecord(found.items)
-  }
-
   /** Whether `found` is no other than what `conversation` shows, or is about to. */
   isShown(conversation: ChatConversation, found: PastRecord | null): boolean {
     const source = this.sources.get(conversation)
