@@ -6,11 +6,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: verify-320-upd20
+  group: verify-320-waits
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: 8959ba31f4ce52b9de2e2864c8659997ff5203e7
+  PRODUCT_SHA: 6ef9cc350e9555ab5532ff4e10ee8f80e6f844d4
 jobs:
   full:
     name: probe-${{ matrix.name }}
@@ -77,7 +77,7 @@ jobs:
           code=0
           [[ -z "$VER" ]] || export TASKCHUTE_E2E_OBSIDIAN_VERSION="$VER"
           show=(env); [[ "$RUNNER_OS" != Linux ]] || show=(xvfb-run -a -s "-screen 0 1800x1100x24")
-          "${show[@]}" npm run test:e2e -- specs/upgrade/zz-update-from-beta20.spec.ts --repeat-each=3 --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
+          "${show[@]}" npm run test:e2e -- specs/projects/project-screen.spec.ts specs/recipes/reorder-steps.spec.ts specs/today/write-comments.spec.ts specs/goals/create-goal.spec.ts specs/settings/upgrade-to-pro.spec.ts specs/today/link-task-to-goal.spec.ts specs/tree/browse-goal-tree.spec.ts specs/tree/filter-tree.spec.ts -g phone --repeat-each=20 --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
           find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
             d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
           done || true

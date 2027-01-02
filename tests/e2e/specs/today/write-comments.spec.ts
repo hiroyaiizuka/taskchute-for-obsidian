@@ -361,7 +361,7 @@ test("on a phone a done task's empty comment button is unseen but still opens th
   await turnOnMobileLayout(page)
   await page.waitForFunction(() => document.body.classList.contains("is-phone"), undefined, { timeout: 15_000 })
   // Turning the emulation on reloads the plugins.
-  await page.waitForFunction((id) => !!window.app.plugins.plugins[id], PLUGIN_ID, { timeout: 15_000 })
+  await page.waitForFunction((id) => !!window.app?.plugins?.plugins?.[id], PLUGIN_ID, { timeout: 15_000 })
   // Obsidian's emulation leaves `(hover: none)` false; touch emulation is what turns it on.
   const cdp = await page.context().newCDPSession(page)
   await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 })

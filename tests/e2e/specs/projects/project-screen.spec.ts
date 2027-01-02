@@ -453,7 +453,7 @@ test("on a phone a card moves by its grip, held with a finger", async ({ obsidia
   await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 })
   await turnOnMobileLayout(page)
   await expect(page.locator("body")).toHaveClass(/is-phone/)
-  await page.waitForFunction((id) => window.app.workspace.layoutReady && !!window.app.plugins.plugins[id], PLUGIN_ID)
+  await page.waitForFunction((id) => window.app?.workspace?.layoutReady && !!window.app.plugins?.plugins?.[id], PLUGIN_ID)
   await openScreen(page)
 
   // The columns are one under another; the grip is always there.
