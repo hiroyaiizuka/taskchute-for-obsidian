@@ -10,19 +10,18 @@ concurrency:
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: b8984cf1c05aac472331bb3628641efb5e6000ad
+  PRODUCT_SHA: 5cd0e2f3a5277f25cf102b0c8ec553d4c9df71a9
 jobs:
   full:
-    name: probe-${{ matrix.part }}
+    name: shots-${{ matrix.side }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3]
+        side: [after]
     env:
-      SIDE: after
-      PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ github.workspace }}/proof/results.json
+      SIDE: ${{ matrix.side }}
       BEFORE_SHA: 0000000000000000000000000000000000000000
       TZ: Asia/Tokyo
     steps:
@@ -54,11 +53,205 @@ jobs:
           npm run build
           export TASKCHUTE_E2E_SKIP_BUILD=1
           sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
+          cat > tests/e2e/specs/docs/look-at-issues.spec.ts <<'SPEC'
+          import type { Page } from "@playwright/test"
+          import { expect, test } from "../../fixtures"
+          import { PLUGIN_ID, openTaskChute } from "../../helpers/aiTask"
+          import { closeMenu } from "../../helpers/menu"
+
+          // LEV-757: pictures of the issue screen, to compare with the sketch. Not a
+          // test to keep: put it into tests/e2e/specs/docs/ for one run.
+          //   npm run test:e2e -- specs/docs/look-at-issues.spec.ts
+          // The pictures are in e2e-results/output/**/*.png. Every note is made up.
+
+          interface Sketch {
+            id: string
+            title: string
+            parent?: string
+            status?: string
+            link?: string
+            tasks?: number
+            lines?: string[]
+            body?: string[]
+          }
+
+          const ISSUES: Sketch[] = [
+            { id: "q1", title: "登録した人は、なぜ講座まで来ないのか", link: 'project: "[[Project - 机のメール講座]]"' },
+            {
+              id: "q2",
+              title: "メールを、最後まで読んでいないのか",
+              parent: "q1",
+              lines: ["aim: 3通目を読む人 45%", "due: 2027-01-31"],
+              body: ["## 背景", "", "1通目は半分の人が開く。3通目で2割に減る。", "", "## 答え", ""],
+            },
+            { id: "h1", title: "件名に相手の悩みを入れると、開く人が増える", parent: "q2", status: "won", lines: ["aim: 30", "result: 41"] },
+            { id: "h2", title: "毎日送ると、読む人が増える", parent: "q2", status: "lost" },
+            {
+              id: "h3",
+              title: "ほかの人の机の写真を入れると、返信が増える",
+              parent: "q2",
+              status: "testing",
+              tasks: 3,
+              lines: ["aim: 返信 20通", "due: 2027-01-15", "result: 12"],
+              body: [
+                "## なぜそう思うか",
+                "",
+                "自分の机も見せたくなるから",
+                "",
+                "## 何を試すか",
+                "",
+                "2通目に、3人の机の写真を入れる",
+                "",
+                "## 学び",
+                "",
+              ],
+            },
+            { id: "h4", title: "1通目に5分の宿題を入れると、続きを読む人が増える", parent: "q2", status: "prototype", tasks: 1 },
+            { id: "q3", title: "読んでも、申し込む理由がないのか", parent: "q1" },
+            { id: "h5", title: "最後の1通で7日後の机を見せると、申し込みが増える", parent: "q3", status: "idea" },
+            { id: "q4", title: "申し込みページで、なぜやめてしまうのか", link: 'project: "[[Project - 片づけ講座]]"' },
+            { id: "h6", title: "見出しを悩みの言葉にすると、読む人が増える", parent: "q4", status: "won" },
+            { id: "h7", title: "書いてもらう欄を3つに減らすと、最後まで進む人が増える", parent: "q4", status: "testing", tasks: 2 },
+            { id: "h8", title: "値段の理由を書くと、申し込みが増える", parent: "q4", status: "unclear" },
+            { id: "q5", title: "動画で学びたい人は、どこでつまずくのか", link: 'project: "[[Project - 動画で学ぶ片づけ講座]]"' },
+            { id: "q6", title: "講座の事を、まだ知らない人が多いのか", link: 'goal: "[[Goal - 講座に来る人を増やす]]"' },
+            { id: "h9", title: "受けた人に話してもらうと、申し込みが増える", parent: "q6", status: "idea" },
+            { id: "q7", title: "朝のレビューは、なぜ続かないのか" },
+            { id: "h10", title: "質問を3つだけにすると、毎朝書ける", parent: "q7", status: "testing", tasks: 2 },
+            { id: "h11", title: "前の夜に書くと、朝は読むだけで済む", parent: "q7", status: "idea" },
+            { id: "q8", title: "片づけた後に、元に戻ってしまうのはなぜか" },
+            { id: "h12", title: "置き場所に名前を貼ると、戻す人が増える", parent: "q8", status: "idea" },
+          ]
+
+          const nameOf = ({ status, title }: Sketch) => `${status ? "Hypothesis" : "Issue"} - ${title}`
+
+          function vault(): Record<string, string> {
+            const notes: Record<string, string> = {
+              "Goals/Goal - 講座に来る人を増やす.md": "---\nstatus: in-progress\n---\n",
+            }
+            for (const project of ["机のメール講座", "片づけ講座", "動画で学ぶ片づけ講座"]) {
+              notes[`Projects/Project - ${project}.md`] = '---\nstatus: in-progress\ngoal: "[[Goal - 講座に来る人を増やす]]"\n---\n'
+            }
+            ISSUES.forEach((issue, index) => {
+              const parent = ISSUES.find(({ id }) => id === issue.parent)
+              notes[`Issues/${nameOf(issue)}.md`] = [
+                "---",
+                `issue_type: ${issue.status ? "hypothesis" : "question"}`,
+                `status: ${issue.status ?? "open"}`,
+                `note_id: ${issue.id}`,
+                ...(parent ? [`parent_issue: "[[${nameOf(parent)}]]"`, `parent_issue_id: ${parent.id}`] : []),
+                ...(issue.link ? [issue.link] : []),
+                `order: ${index + 1}`,
+                ...(issue.lines ?? []),
+                "---",
+                ...(issue.body ?? []),
+                "",
+              ].join("\n")
+              for (let number = 1; number <= (issue.tasks ?? 0); number += 1) {
+                notes[`TaskChute/Tasks/${issue.id} の作業 ${number}.md`] =
+                  `---\ntags:\n  - task\nissue: "[[${nameOf(issue)}]]"\nissue_id: ${issue.id}\n---\n`
+              }
+            })
+            // Written by hand, so it is at the top and says why.
+            notes["Issues/Issue - 手で書いた問い.md"] = '---\nissue_type: question\nparent_issue: "[[Issue - 朝のレビューは、なぜ続かないのか]]"\norder: 99\n---\n'
+            return notes
+          }
+
+          test.use({ language: "ja", seedVault: vault() })
+
+          async function openIssues(page: Page): Promise<void> {
+            await page.evaluate((id) => {
+              const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
+              Object.assign(plugin.settings, {
+                goalFeatureEnabled: true,
+                goalsFolder: "Goals",
+                projectsFolder: "Projects",
+                issueFeatureEnabled: true,
+                issuesFolder: "Issues",
+              })
+              const { leftSplit, rightSplit } = window.app.workspace as unknown as Record<string, { collapse(): void }>
+              leftSplit.collapse()
+              rightSplit.collapse()
+            }, PLUGIN_ID)
+            await openTaskChute(page)
+            await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-issues`)
+            await expect(page.locator(".issues-view .issue-row")).toHaveCount(ISSUES.length + 1)
+          }
+
+          async function useTheme(page: Page, theme: "dark" | "light"): Promise<void> {
+            await page.evaluate((name) => {
+              document.body.classList.toggle("theme-dark", name === "dark")
+              document.body.classList.toggle("theme-light", name === "light")
+            }, theme)
+          }
+
+          test("the issue screen looks as in the sketch", async ({ obsidian }, testInfo) => {
+            const { page } = obsidian
+            const view = page.locator(".issues-view")
+            const shoot = (name: string) => page.screenshot({ path: testInfo.outputPath(`${name}.png`) })
+            const row = (title: string) => view.locator(".issue-row", { hasText: title })
+            const card = view.locator(".issue-card")
+            await page.setViewportSize({ width: 1200, height: 800 })
+            await openIssues(page)
+
+            for (const theme of ["dark", "light"] as const) {
+              await page.setViewportSize({ width: 1200, height: 800 })
+              await useTheme(page, theme)
+              await shoot(`${theme}-list`)
+
+              await view.locator(".goal-tree-filter__button").click()
+              await expect(view.locator(".issue-filter__panel")).toBeVisible()
+              await shoot(`${theme}-filter`)
+              await page.keyboard.press("Escape")
+              await expect(view.locator(".issue-filter__panel")).toHaveCount(0)
+
+              const review = view.locator(".issue-row--question", { hasText: "朝のレビューは、なぜ続かないのか" })
+              await review.click({ button: "right" })
+              await expect(page.locator(".menu")).toBeVisible()
+              await shoot(`${theme}-menu`)
+              await closeMenu(page)
+              await review.hover()
+              await review.locator(".goal-tree__add-child").click()
+              await page.locator(".menu .menu-item", { hasText: "仮説を足す" }).click()
+              await expect(view.locator(".issue-add__input")).toBeFocused()
+              await shoot(`${theme}-add-row`)
+              await view.locator(".issue-add__input").press("Escape")
+              await expect(view.locator(".issue-add__input")).toHaveCount(0)
+
+              await row("メールを、最後まで読んでいないのか").click()
+              await expect(card).toContainText("いつまでに、いくつ")
+              await shoot(`${theme}-question-card`)
+
+              await row("ほかの人の机の写真を入れると").click()
+              await expect(card).toContainText("学び")
+              await shoot(`${theme}-hypothesis-card`)
+
+              for (const width of [600, 420, 300]) {
+                await page.setViewportSize({ width, height: 800 })
+                await expect(view.locator(".issues-view__left")).toBeHidden()
+                await shoot(`${theme}-card-${width}`)
+                await card.locator(".issue-card__back").click()
+                await expect(card).toHaveCount(0)
+                await shoot(`${theme}-list-${width}`)
+                await view.locator(".goal-tree-filter__button").click()
+                await expect(view.locator(".issue-filter__panel")).toBeVisible()
+                await shoot(`${theme}-filter-${width}`)
+                await page.keyboard.press("Escape")
+                await expect(view.locator(".issue-filter__panel")).toHaveCount(0)
+                await row("ほかの人の机の写真を入れると").click()
+                await expect(card).toBeVisible()
+              }
+              await page.setViewportSize({ width: 1200, height: 800 })
+              await card.locator(".issue-card__close").click()
+              await expect(card).toHaveCount(0)
+            }
+          })
+          SPEC
           true
           mkdir -p proof
           [[ "$SIDE" == after ]] || export TC_BEFORE=1
           code=0
-          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- specs/upgrade/zz-probe-update-reload.spec.ts --repeat-each=4 --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
+          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- tests/e2e/specs/docs/look-at-issues.spec.ts $([[ "$SIDE" == after ]] && echo specs/issues/ask-try-and-learn.spec.ts) --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
           find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
             d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
           done || true
@@ -66,7 +259,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: probe-${{ matrix.part }}
+          name: shots-${{ matrix.side }}
           path: proof/
           retention-days: 14
           if-no-files-found: error
