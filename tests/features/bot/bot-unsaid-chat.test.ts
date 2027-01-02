@@ -2,6 +2,8 @@
  * A chat with a Bot whose AI was started for what the person began to write, and in which nothing was said when Obsidian
  * went away: the message can be sent in it afterwards, once, under the permission that was chosen for it.
  */
+import { AcpExitError } from '@/features/ai-task/acp/AcpClient'
+import { AcpRequestError } from '@/features/ai-task/acp/AcpConnection'
 import { CHAT_THREADS_STORAGE_KEY } from '@/features/ai-task/chat/ChatThreadStore'
 import { AI_RUN_SESSION_STATE_STORAGE_KEY } from '@/features/ai-task/services/AiRunSessionStateStore'
 import { BotView } from '@/features/bot/ui/BotView'
@@ -494,5 +496,182 @@ describe('Two panes with the same Bot', () => {
     expect(sent().slice(before)).toEqual(['From the left'])
     expect(left.shown).toBe(right.shown)
     expect(said(right)).toEqual(['From the left'])
+  })
+})
+
+/** What the AI is asked waits until it is let go: it has not answered when Obsidian closes. */
+function holdModes(): () => void {
+  const waits: (() => void)[] = []
+  let holds = true
+  const set = FakeAcpClient.prototype.setConfigOption
+  jest.spyOn(FakeAcpClient.prototype, 'setConfigOption').mockImplementation(async function (this: FakeAcpClient, ...given) {
+    if (holds && given[0] === 'mode') await new Promise<void>((resolve) => waits.push(resolve))
+    return set.apply(this, given)
+  })
+  return () => { holds = false; waits.splice(0).forEach((go) => go()) }
+}
+function choose(pane: Pane, value: string): void {
+  const chat = chatOf(pane)
+  void chat.setOption(chat.options.find(({ category }) => category === 'mode')!.id, value, 'picker').catch(() => undefined)
+}
+/** Nothing goes to an AI in Auto: it is sent in Manual, or it stays with the person. */
+async function expectNotWider(pane: Pane): Promise<void> {
+  await answered(pane, 'Ask me first')
+  for (const process of world.processes.filter(({ messages }) => messages.includes('Ask me first'))) expect(modeOf(process)).toBe('default')
+  if (!sent().includes('Ask me first')) expect(pane.el.textContent + pane.input!.value).toContain('Ask me first')
+}
+
+describe('A permission that the AI is not in yet', () => {
+  test.each(CASES)('%s, %s: chosen for the first time, it is the one that is kept', async (how, place) => {
+    let pane = await begun(place)
+    const release = holdModes()
+    choose(pane, 'default')
+    await world.pass(200)
+    pane = await restart(how)
+    release()
+    expect(permission(pane)).toContain('default')
+    await expectNotWider(pane)
+    expect(sent()).toContain('Ask me first')
+  })
+
+  test.each(CASES)('%s, %s: taken over from before, it stays when Obsidian closes while the AI is asked for it', async (how, place) => {
+    let pane = await begun(place)
+    await pick(pane, 'mode', 'default')
+    pane = await restart(how)
+    const release = holdModes()
+    type(pane, 'Half')
+    await world.pass(1000)
+    pane = await restart(how)
+    release()
+    expect(permission(pane)).toContain('default')
+    await expectNotWider(pane)
+    expect(sent()).toContain('Ask me first')
+  })
+
+  test.each(CASES)('%s, %s: stays when its AI is gone before it answered', async (how, place) => {
+    let pane = await begun(place)
+    const release = holdModes()
+    choose(pane, 'default')
+    await world.pass(200)
+    const process = world.processes.at(-1)!
+    process.isRunning = false
+    process.events.onExit?.(new AcpExitError('It has ended', null))
+    await world.pass(200)
+    pane = await restart(how)
+    release()
+    expect(JSON.stringify(marks())).not.toContain('"auto"')
+    await expectNotWider(pane)
+  })
+
+  test.each(LEAVES)('%s: refused by the AI, the chat is not opened in the one from before', async (how) => {
+    let pane = await begun('Home')
+    jest.spyOn(FakeAcpClient.prototype, 'setConfigOption').mockRejectedValueOnce(new AcpRequestError(-32603, 'No'))
+    choose(pane, 'default')
+    await world.pass(500)
+    expect(marks()).toEqual({})
+    pane = await restart(how)
+    await expectNotWider(pane)
+  })
+
+  test.each(CASES)('%s, %s: a model that the AI is not on yet is the one that is kept', async (how, place) => {
+    let pane = await begun(place)
+    const set = FakeAcpClient.prototype.setConfigOption
+    const waits = jest.spyOn(FakeAcpClient.prototype, 'setConfigOption').mockImplementation(() => new Promise(() => undefined))
+    const chat = chatOf(pane)
+    void chat.setOption('model', 'opus', 'picker')
+    ;(chat as unknown as { setWantedSettings(pick: object, picked: boolean): void }).setWantedSettings({ model: 'opus', modelSource: 'explicit' }, true)
+    await world.pass(200)
+    pane = await restart(how)
+    waits.mockImplementation(function (this: FakeAcpClient, ...given) { return set.apply(this, given) })
+    await answered(pane, 'With the big one')
+    expect(modelOf(world.processes.at(-1)!)).toBe('opus')
+  })
+
+  test.each(LEAVES)('%s: an AI that is signed out changes nothing', async (how) => {
+    let pane = await begun('Home')
+    await pick(pane, 'mode', 'default')
+    const chat = chatOf(pane) as unknown as { setPhase(phase: object): void; options_: Option[] }
+    chat.options_ = chat.options_.map((option) => (option.category === 'mode' ? { ...option, currentValue: 'auto' } : option))
+    chat.setPhase({ kind: 'signIn', methods: [], state: 'choosing' })
+    await world.pass(200)
+    pane = await restart(how)
+    expect(permission(pane)).toContain('default')
+    await expectNotWider(pane)
+  })
+
+  test.each(LEAVES)('%s: a Bot that is renamed meanwhile keeps it', async (how) => {
+    let pane = await begun('Home')
+    await pick(pane, 'mode', 'default')
+    world.bot.room = 'Bots/Mentor'
+    world.rename({ path: 'Bots/Mentor' }, BOT)
+    for (const update of world.botUpdates) update()
+    await world.pass(500)
+    pane = await restart(how)
+    expect(permission(pane)).toContain('default')
+    expect(JSON.stringify(marks())).not.toMatch(/Mentor|Coach/u)
+    await expectNotWider(pane)
+  })
+
+  test('AI turned off and on again: it stays', async () => {
+    const pane = await begun('Home')
+    await pick(pane, 'mode', 'default')
+    world.turnOff()
+    await world.pass(500)
+    expect(JSON.stringify(marks())).toContain('"default"')
+    await world.turnOn()
+    await world.pass(1000)
+    await expectNotWider(world.pane!)
+  })
+})
+
+describe('Another window with the same Bot', () => {
+  const LEFT = ['closed', 'on another tab', 'there'] as const
+  const WINDOWS = LEAVES.flatMap((how) => LEFT.map((left) => [how, left] as const))
+  /** The second window has the chat open before its AI runs; the first one begins it and goes away. */
+  async function takenOver(left: (typeof LEFT)[number]): Promise<Pane> {
+    const first = await open()
+    await add(first)
+    await toTab(first, first.tabs[0].id)
+    world.openPane(true)
+    await world.pass(500)
+    const second = world.pane!
+    expect(second.shown).toBe(first.shown)
+    type(first, 'Half')
+    await world.pass(3000)
+    expect(second.shown).toBe(first.shown)
+    if (left === 'on another tab') await toTab(first, first.tabs[1].id)
+    if (left === 'closed') {
+      world.panes.splice(world.panes.indexOf(first), 1)
+      first.close()
+      await world.pass(500)
+    }
+    return second
+  }
+
+  test.each(WINDOWS)('%s, the first one %s: what is chosen there is kept', async (how, left) => {
+    const second = await takenOver(left)
+    await pick(second, 'mode', 'default')
+    expect(marks()).toEqual({ [second.shown]: expect.objectContaining({ mode: { value: 'default', name: 'default' } }) as unknown })
+    const pane = await restart(how)
+    await toTab(pane, pane.tabs[0].id)
+    expect(permission(pane)).toContain('default')
+    await expectNotWider(pane)
+    expect(sent()).toContain('Ask me first')
+  })
+
+  test.each(WINDOWS)('%s, the first one %s: what is sent there makes it a chat to go on with', async (how, left) => {
+    const second = await takenOver(left)
+    const atHand: unknown[] = []
+    const prompt = AgentProcess.prototype.prompt
+    jest.spyOn(AgentProcess.prototype, 'prompt').mockImplementation(function (this: AgentProcess, ...given) {
+      atHand.push(marks())
+      return prompt.apply(this, given)
+    })
+    await answered(second, 'From the second')
+    expect(atHand).toEqual([{}])
+    const pane = await restart(how)
+    await toTab(pane, pane.tabs[0].id)
+    expect(said(pane)).toEqual(['From the second'])
+    expect(marks()).toEqual({})
   })
 })

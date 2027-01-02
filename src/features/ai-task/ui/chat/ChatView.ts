@@ -36,7 +36,7 @@ import { ChatQuota } from './ChatQuota'
 import { AcpSetupModal } from '../setup/AcpSetupModal'
 import { FoldedProjects } from './foldedProjects'
 import { interruptedCard, setupCard, signInCard, unreadCard, type ChatCardHost } from './ChatCards'
-import { choicesOf, type ChatChoice } from '@/features/ai-task/chat/chatLaunchSettings'
+import { chatLaunchSettings, choicesOf, type ChatChoice } from '@/features/ai-task/chat/chatLaunchSettings'
 import { promiseMode, startingMode } from './chatModeText'
 import { localChat, type LocalChat } from './LocalChat'
 import { ChatComposer } from './ChatComposer'
@@ -244,8 +244,8 @@ interface PaneChat {
   local?: LocalChat
   /** Only a new sidebar chat, until its first message. */
   blank?: BlankChat
-  /** Only of a chat with a Bot, while nothing was said in it: as it is kept on the device. */
-  unsaid?: BlankChat
+  /** Of a chat with a Bot. What it would start with is kept on the device until something is said, and is read there: another pane may have changed it. */
+  unsaid?: 'kept' | 'lost' | 'over'
   replaces?: PaneChat
   /** The picker opened another tab instead of switching the current one. */
   independent?: boolean
@@ -1711,43 +1711,50 @@ export class ChatView extends ItemView {
     return false
   }
 
-  /** Until something is said, what this chat would start with is kept as it is now. */
+  /**
+   * Until something is said, what this chat would start with is kept. Its permission only changes as the person chose. When
+   * the AI is in another one, or it is not known, nothing is kept until the person chooses again.
+   */
   private keepUnsaid(tab: PaneChat, chat: ChatConversation): void {
-    const { unsaid } = tab
-    if (!unsaid) return
+    if (!this.openTabs || !tab.runId || tab.unsaid === 'over' || chat.phase.kind === 'ended') return
     if (hasMessages(chat) || chat.undelivered) return this.forgetUnsaid(tab)
-    const change = chat.permissionChange
-    if (change?.kind === 'unconfirmed') {
-      // Kept again once it is known.
-      tab.unsaid = {}
-      this.openTabs?.forgetUnsaid(tab.id)
-      return
+    const unsaid = this.openTabs.unsaid(tab.id)
+    if (unsaid) tab.unsaid = 'kept'
+    const known = chat.knownMode
+    if (!tab.unsaid || (!unsaid && known?.by !== 'person')) return
+    let mode = unsaid?.mode
+    if (known && (known.by === 'person' || !mode || known.value !== mode.value)) {
+      if (known.by === 'nobody' || (known.by === 'agent' && mode)) {
+        tab.unsaid = 'lost'
+        this.openTabs.forgetUnsaid(tab.id)
+        return
+      }
+      const { value } = known
+      const name = chat.options.filter(({ category }) => category === 'mode').flatMap(choicesOf).find((choice) => choice.value === value)?.name
+      // Full access is given by the person each time.
+      mode = value === undefined || value === getAcpAgent(chat.host).modes?.['skip-permissions'] ? undefined : { value, name: name ?? value }
     }
-    const mode = change?.kind === 'pending'
-      ? chat.options.filter(({ category }) => category === 'mode').flatMap(choicesOf).find(({ value }) => value === change.value)
-      : chat.modeNow ?? unsaid.mode
     const current = (category: string) => chat.options.find((option) => option.category === category)?.currentValue
     const model = chat.pendingSettings?.model ?? current('model')
     const effort = chat.pendingSettings?.thought_level ?? current('thought_level')
     const next: BlankChat = {
       unsaid: true,
-      // Full access is given by the person each time.
-      mode: mode && mode.value !== getAcpAgent(chat.host).modes?.['skip-permissions'] ? { value: mode.value, name: mode.name } : undefined,
-      selection: !chat.hasPickedSettings ? unsaid.selection : {
+      mode,
+      selection: !chat.hasPickedSettings ? unsaid?.selection : {
         ...(typeof model === 'string' && { model, modelSource: 'saved' }),
         ...(typeof effort === 'string' && { thought_level: effort, effortSource: 'saved' }),
       },
     }
     if (JSON.stringify(next) === JSON.stringify(unsaid)) return
     // One that is not true any more is worse than none.
-    if (this.openTabs?.keepUnsaid(tab.id, next)) tab.unsaid = next
-    else this.forgetUnsaid(tab)
+    if (!this.openTabs.keepUnsaid(tab.id, next)) this.openTabs.forgetUnsaid(tab.id)
   }
 
+  /** Also when it was begun in another pane. */
   private forgetUnsaid(tab: PaneChat): void {
-    if (!tab.unsaid) return
-    tab.unsaid = undefined
-    this.openTabs?.forgetUnsaid(tab.id)
+    if (!this.openTabs || tab.unsaid === 'over') return
+    tab.unsaid = 'over'
+    this.openTabs.forgetUnsaid(tab.id)
   }
 
   private async openPastTab(id: string, replay: boolean): Promise<void> {
@@ -2520,7 +2527,10 @@ export class ChatView extends ItemView {
     if (pane.chatTab === tab) pane.fill(tab, { kind: 'run', runId: record.id, record }, chat)
     promiseMode(this.host.app, local, chat)
     if (pane.onlyBot && !local.submitted.length) {
-      tab.unsaid = { mode: local.startsIn }
+      // Until the AI says so, the one on screen, unless that is where every new chat starts.
+      const shown = local.startsIn ?? local.promisedMode
+      const first = chatLaunchSettings(tab.host, defaultChatSessionArgs(tab.host)).mode
+      pane.openTabs?.keepUnsaid(tab.id, { mode: local.startsIn ?? (shown?.value && shown.value !== first ? shown : undefined) })
       pane.keepUnsaid(tab, chat)
     }
     // With nothing waiting, what is written next is written under the permission now shown.
@@ -4124,7 +4134,6 @@ export class ChatView extends ItemView {
       this.keepUnsaid(tab, conversation)
       this.scheduleDraw()
     }
-    if (shown.kind === 'run') tab.unsaid ??= this.openTabs?.unsaid(tab.id)
     if (this.chatTab === tab && (this.shown?.kind === 'new' || tab.checking === 'pending') && shown.kind === 'run' && this.screen) {
       // Keep the textarea, IME composition, pending file reads and selection intact.
       this.unwatchConversation?.()
