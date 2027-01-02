@@ -78,7 +78,7 @@ export function fillSection(content: string, heading: string, value: string): st
 /**
  * Replaces the text of the first section headed by one of `names` (any
  * level, case ignored) with `value`, up to the next heading of the same or a
- * higher level. Without such a section, a `## fallback` one is added at the end.
+ * higher level. Adds a missing section at the end unless a fence hides it or its new heading.
  */
 export function replaceSection(content: string, names: readonly string[], fallback: string, value: string): string {
   const text = sectionText(value)
@@ -86,9 +86,18 @@ export function replaceSection(content: string, names: readonly string[], fallba
   const lines = content.split('\n')
   const headings = headingLines(lines)
   const start = headings.find((heading) => wanted.includes(heading.text.toLowerCase()))
+  const end = start && headings.find((heading) => heading.index > start.index && heading.level <= start.level)
+  const to = end?.index ?? lines.length
+  const section = start ? lines.slice(start.index + 1, to) : []
+  const unclear = endsInOpenFence(section, true)
+  const boundary = ({ level }: { level: number }) => start && (level === start.level || (unclear && level < start.level))
+  // Earlier inline code can shift the legacy fence pairing, so check the section on its own too.
+  const ambiguous = headingLines(lines, 'legacy').some(h => !start || h.index < start.index
+    ? wanted.includes(h.text.toLowerCase())
+    : h.index > start.index && h.index < to && boundary(h)) || headingLines(section, 'legacy').some(boundary)
+  if (ambiguous || (!start && endsInOpenFence(lines))) throw new Error('Ambiguous goal section boundary')
   if (!start) return `${content.replace(/\n*$/, '\n')}\n## ${fallback}\n\n${text}\n`
-  const end = headings.find((heading) => heading.index > start.index && heading.level <= start.level)
-  lines.splice(start.index + 1, (end?.index ?? lines.length) - start.index - 1, '', text, '')
+  lines.splice(start.index + 1, to - start.index - 1, '', text, '')
   return lines.join('\n')
 }
 

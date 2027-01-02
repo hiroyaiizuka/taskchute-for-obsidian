@@ -179,6 +179,19 @@ describe('applyAiProposal', () => {
     expect(vault.note(goal).content.endsWith('\n- 2026-12-04 対象は初心者に 絞る\n')).toBe(true)
   })
 
+  test('an ambiguous fence fails the proposed purpose update without changing the goal', async () => {
+    const vault = createVault()
+    const original = '## Purpose\n\n```js\na\n```js\n\n## Success line\n\nOne demo\n'
+    const goal = vault.add('Goals/Map.md', original)
+    const result = await applyAiProposal(deps(vault), {
+      version: 1, target: { kind: 'goal', name: 'Map' }, update: { purpose: 'Preview' },
+      tasks: [], goals: [], log: [],
+    }, goal)
+    expect(result.failed).toMatchObject([{ kind: 'target', name: 'Map' }])
+    expect(result.updated).toBe(0)
+    expect(vault.note(goal).content).toBe(original)
+  })
+
   test('one failed task does not stop the rest', async () => {
     const vault = createVault()
     const project = vault.add('Projects/p.md', '')

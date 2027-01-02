@@ -117,6 +117,121 @@ test("the menu's Goals lists every goal, nested, and shows the chosen one's fiel
   await expect(parentGoalInput(page.locator(".goals-view__detail-body"))).toHaveValue("Launch the course")
 })
 
+test("editing the purpose preserves every section after code on one line", async ({ obsidian }) => {
+  const { page } = obsidian
+  await setGoals(page)
+  const path = `${GOALS}/Map.md`
+  const original = "Atlas needs a map.\n```npm run dev```"
+  const note = (purpose: string) => [
+    "---", "status: todo", "---",
+    "## Purpose", "", purpose, "",
+    "## Success line", "", "Three trails marked", "",
+    "## Notes", "", "Start at the bridge", "",
+    "## References", "", "Trail guide", "",
+  ]
+  await createNotes(page, {
+    [path]: note(original),
+    [`${GOALS}/Compass.md`]: ["---", "status: todo", "---", ""],
+  })
+  await openGoalScreen(page)
+  const map = page.locator(".goals-view__item", { hasText: "Map" })
+  await map.click()
+  const detail = page.locator(`.goals-view__detail-body[data-goal-path="${path}"]`)
+  const purpose = detail.locator(".goals-view__text--purpose")
+  const success = detail.locator(".goals-view__text--successLine")
+  const check = expect.configure({ soft: true, timeout: 3000 })
+  const checkFields = async (text: string) => {
+    await check(purpose).toHaveValue(text)
+    await check(success).toHaveValue("Three trails marked")
+    await check(detail.locator(".goals-view__text--notes")).toHaveValue("Start at the bridge")
+  }
+  await checkFields(original)
+
+  await purpose.selectText()
+  await purpose.press("ArrowLeft")
+  await purpose.pressSequentially("Team ")
+  await success.click()
+  await check.poll(() => readNote(page, path)).toBe(note("Team " + original).join("\n"))
+
+  const replacement = "Mark the path to the lake."
+  await purpose.fill(replacement)
+  await success.click()
+  await expect.poll(() => readNote(page, path)).toBe(note(replacement).join("\n"))
+
+  await page.locator(".goals-view__item", { hasText: "Compass" }).click()
+  await expect(page.locator(".goals-view__name")).toHaveValue("Compass")
+  await map.click()
+  await checkFields(replacement)
+})
+
+function takeExpectedErrors(errors: string[], expected: RegExp): void {
+  expect(errors).toEqual([expect.stringMatching(expected)])
+  errors.splice(0)
+}
+
+test("editing a purpose keeps later sections or warns when the fence has no clear end", async ({ obsidian }) => {
+  const { page } = obsidian
+  await setGoals(page)
+  const guide = `${GOALS}/Guide.md`
+  const draft = `${GOALS}/Draft.md`
+  const note = (purpose: string, notes = "Meet at the lake", successLine = "Two routes") => [
+    "---", "status: todo", "---",
+    "## Purpose", "", purpose, "",
+    "## Success line", "", successLine, "",
+    "## Notes", "", notes, "",
+  ]
+  const editable = [
+    [guide, "```\n```sh\n```\n```npm run dev```", "Meet at the lake"],
+    [`${GOALS}/Trail.md`, "```x```\n```\n# c\n```", "```"],
+  ]
+  const ambiguous = [
+    { path: draft, field: "purpose", lines: note("```\nnpm run dev\n``` ここまで") },
+    { path: `${GOALS}/Sketch.md`, field: "purpose", lines: note("```\n```x```\n## c\n```") },
+    { path: `${GOALS}/Route.md`, field: "successLine", lines: note("```npm run dev```", "Friday", "```\nrun\n``` ここまで") },
+  ]
+  const goals: Record<string, string[]> = {}
+  for (const [path, text, notes] of editable) goals[path] = note(text, notes)
+  for (const { path, lines } of ambiguous) goals[path] = lines
+  await createNotes(page, goals)
+  await openGoalScreen(page)
+  const open = async (path: string) => {
+    await page.locator(`.goals-view__item[data-goal-path="${path}"]`).click()
+    await expect(page.locator(`.goals-view__detail-body[data-goal-path="${path}"]`)).toBeVisible()
+  }
+  const purpose = page.locator(".goals-view__text--purpose")
+  const check = expect.configure({ soft: true, timeout: 3000 })
+  const failure = page.locator(".notice", { hasText: "Could not save the goal." })
+  for (const [path, , notes] of editable) {
+    await open(path)
+    await purpose.fill("Draw a map")
+    await purpose.blur()
+    await check.poll(() => readNote(page, path)).toBe(note("Draw a map", notes).join("\n"))
+    await check(failure).toHaveCount(0)
+    await open(draft)
+    await open(path)
+    await check(purpose).toHaveValue("Draw a map")
+    await check(page.locator(".goals-view__text--successLine")).toHaveValue("Two routes")
+    await check(page.locator(".goals-view__text--notes")).toHaveValue(notes)
+  }
+
+  for (const { path, field, lines } of ambiguous) {
+    await open(path)
+    await expect(failure).toHaveCount(0, { timeout: 15000 })
+    expect(obsidian.errors).toEqual([])
+    const input = page.locator(`.goals-view__text--${field}`)
+    await input.fill("Trace a path")
+    await input.blur()
+    await check(failure).toHaveCount(1)
+    await check(failure).toBeVisible()
+    takeExpectedErrors(obsidian.errors, /^\[error\] \[Goals\] Could not save the goal(?:\s|$)/)
+    const original = lines.join("\n")
+    check(await readNote(page, path)).toBe(original)
+    await open(guide)
+    await open(path)
+    check(await readNote(page, path)).toBe(original)
+  }
+})
+
 test("changing a field writes the goal note; renaming goes through Obsidian's rename, links included", async ({ obsidian }) => {
   const { page } = obsidian
   await setGoals(page)
