@@ -2,7 +2,7 @@
 import { setIcon } from 'obsidian'
 import { t } from '@/i18n'
 import type { IssueType } from '../IssueConfig'
-import type { IssueNote } from '../IssueNoteReader'
+import type { SeenIssue } from '../IssueRefs'
 import { onEnter } from './enterKey'
 import { TYPE_EMOJI } from './issueLabels'
 
@@ -10,7 +10,7 @@ import { TYPE_EMOJI } from './issueLabels'
 export interface AddingIssue {
   type: IssueType
   /** The issue it goes under, as it was shown when the row was opened; null for the top. */
-  parent: IssueNote | null
+  parent: SeenIssue | null
   text: string
   /** Words are being converted: the input must not be taken away meanwhile. */
   isConverting: boolean

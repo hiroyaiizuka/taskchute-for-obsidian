@@ -194,11 +194,14 @@ export class IssuesView extends ItemView {
     return { data, repository, actions }
   }
 
-  /** A note that got a new file when another app renamed it is the same one, for the open card and for what was typed. */
+  /** A note that got a new file when another app renamed it is the same one: for the open card, for what was typed, and for what is added under it. */
   private followMoved(): boolean {
     const { shown, editor } = this
     if (!shown) return false
     this.drafts.follow((seen) => shown.repository.findMoved(seen))
+    const { adding } = this
+    const under = adding?.parent && shown.repository.findMoved(adding.parent)
+    if (adding?.parent && under) adding.parent = { ...adding.parent, file: under }
     const file = editor && shown.repository.findMoved(editor.note)
     if (!file) return false
     if (this.selected === editor.file) this.selected = file
@@ -386,7 +389,10 @@ export class IssuesView extends ItemView {
     // Under no row when the filter hides its issue, or it is gone: what was typed stays.
     const item = adding.parent && this.itemAt(list, adding.parent.file.path)
     renderAddRow(list, item, adding, {
-      add: (title) => void this.add(adding, title),
+      add: (title) => {
+        this.followMoved()
+        void this.add(adding, title)
+      },
       cancel: () => {
         this.adding = null
         this.drawList()

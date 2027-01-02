@@ -116,6 +116,42 @@ describe('adding under an issue', () => {
     expect(screen.addInput?.value).toBe('大事な考え')
   })
 
+  describe('with the parent renamed by another app', () => {
+    const RENAMED = 'Issues/Issue - 外で変えた名前.md'
+    const renameOutside = (vault: IssueVault) => {
+      const text = vault.text(seedPath('n2'))
+      vault.remove(seedPath('n2'))
+      vault.add(RENAMED, text)
+    }
+
+    test.each([true, false])('Enter adds under it (pressed after the screen knows: %s)', async (isLate) => {
+      const { vault } = await open()
+      await screen.choose(...START)
+      screen.type(screen.addInput!, '足す題')
+      renameOutside(vault)
+      if (isLate) await screen.settle()
+      await screen.press(screen.addInput!, 'Enter')
+      expect(vault.fields('Issues/Hypothesis - 足す題.md')).toMatchObject({
+        parent_issue: '[[Issue - 外で変えた名前]]',
+        parent_issue_id: 'n2',
+      })
+      expect([screen.addInput?.value, notices()]).toEqual(['', []])
+      expect(screen.addInput?.closest('.taskchute-tree__children')?.parentElement?.dataset.treeId).toBe(RENAMED)
+    })
+
+    test('and copied, nothing is added and the title stays', async () => {
+      const { vault } = await open()
+      await screen.choose(...START)
+      screen.type(screen.addInput!, '足す題')
+      renameOutside(vault)
+      vault.add('Issues/Issue - 写し.md', vault.text(RENAMED))
+      const before = vault.snapshot()
+      await screen.settle()
+      await screen.press(screen.addInput!, 'Enter')
+      expect([screen.addInput?.value, vault.snapshot()]).toEqual(['足す題', before])
+    })
+  })
+
   test('what was made stays in sight though the filter would hide it', async () => {
     await open(seedVault(), { issueTreeFilter: { statuses: ['won'], link: 'all', hideAnswered: false, showValues: false } })
     await screen.choose(WHY_NOT_WANTED, '💡 仮説を足す', '.goal-tree__add-child')
