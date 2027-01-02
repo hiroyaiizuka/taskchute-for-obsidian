@@ -61,6 +61,9 @@ export async function forEachJsonLine(
   }
 }
 
+/** For what an older line must not answer: a message with pictures is read whole, however long. */
+export const WHOLE_LINES = [undefined, Infinity] as const
+
 /** Bytes read first from the end of a file when looking for its newest line; doubles while there are more to read. */
 const LAST_LINE_CHUNK_BYTES = 64 * 1024
 const LAST_LINE_MAX_CHUNK_BYTES = 4 * 1024 * 1024
@@ -69,6 +72,7 @@ const LAST_LINE_MAX_CHUNK_BYTES = 4 * 1024 * 1024
  * What `pick` makes of the newest JSON line of the file that `accept` lets
  * through and `pick` does not turn down, reading backwards from the end as far
  * as it takes (to the start of the file at most); undefined when no line has it.
+ * A line longer than `maxChunkBytes` is passed by.
  */
 export async function lastJsonLine<T>(
   fs: SessionFileSystem,
@@ -77,6 +81,7 @@ export async function lastJsonLine<T>(
   accept: (rawLine: string) => boolean,
   pick: (record: JsonRecord) => T | undefined,
   chunkBytes = LAST_LINE_CHUNK_BYTES,
+  maxChunkBytes = LAST_LINE_MAX_CHUNK_BYTES,
 ): Promise<T | undefined> {
   let end = size
   let length = chunkBytes
@@ -89,8 +94,8 @@ export async function lastJsonLine<T>(
     // Unless the read starts the file, its first line may be cut: it is read whole next time.
     const cut = start > 0 ? text.indexOf('\n') : -1
     if (start > 0 && cut < 0) {
-      if (length < LAST_LINE_MAX_CHUNK_BYTES && !skipping) {
-        length = Math.min(length * 2, LAST_LINE_MAX_CHUNK_BYTES)
+      if (length < maxChunkBytes && !skipping) {
+        length = Math.min(length * 2, maxChunkBytes)
       } else {
         // A line longer than the cap (a large tool output or image): not
         // worth reading whole, so step back past it.
@@ -117,7 +122,7 @@ export async function lastJsonLine<T>(
     }
     if (start === 0) return undefined
     end -= leastBytes(text.slice(cut))
-    length = Math.min(length * 2, LAST_LINE_MAX_CHUNK_BYTES)
+    length = Math.min(length * 2, maxChunkBytes)
   }
   return undefined
 }

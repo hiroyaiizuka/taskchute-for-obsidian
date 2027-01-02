@@ -38,6 +38,9 @@ async function send(pane: Pane, text: string) {
   await pass()
 }
 
+/** A chat that is opened again says which permission it is in. Not where a test offers permissions of its own, which are listed in `calls`. */
+let saysMode = true
+
 function offer(client: AgentProcess) {
   client.startingMode = undefined
   client.configOptions = [
@@ -50,6 +53,7 @@ function offer(client: AgentProcess) {
 beforeEach(() => {
   jest.useFakeTimers()
   calls.length = 0
+  saysMode = true
   world = new World()
   world.canRead = true
   const start = AgentProcess.prototype.newSession
@@ -59,7 +63,9 @@ beforeEach(() => {
   })
   const resume = AgentProcess.prototype.resumeSession
   jest.spyOn(AgentProcess.prototype, 'resumeSession').mockImplementation(function (this: AgentProcess, id) {
+    const mode = this.startingMode
     offer(this)
+    if (saysMode) this.startingMode = mode
     return resume.call(this, id)
   })
   const set = FakeAcpClient.prototype.setConfigOption
@@ -69,7 +75,7 @@ beforeEach(() => {
   })
   const prompt = AgentProcess.prototype.prompt
   jest.spyOn(AgentProcess.prototype, 'prompt').mockImplementation(function (this: AgentProcess, ...args) {
-    calls.push('prompt ' + this.configOptions.map(option => option.currentValue).join('/'))
+    calls.push('prompt ' + this.configOptions.filter(option => !saysMode || option.category !== 'mode').map(option => option.currentValue).join('/'))
     return prompt.apply(this, args)
   })
 })
@@ -816,6 +822,7 @@ test.each(['denied', 'agent failed', 'model refused'])('a task that cannot resum
 })
 
 test.each(['plan', 'bypassPermissions'])('the checked permission %s is verified before a task send', async mode => {
+  saysMode = false
   const { pane, manager, file } = await namedTask()
   const resume = FakeAcpClient.prototype.resumeSession
   jest.spyOn(FakeAcpClient.prototype, 'resumeSession').mockImplementation(async function (this: FakeAcpClient, id) {
@@ -1004,6 +1011,7 @@ test.each(['missing', 'replaced', 'no longer an AI task'])('an unavailable task 
 })
 
 test.each(['history', 'bot'])('permission and slash buttons share one connection and send nothing on %s', async source => {
+  saysMode = false
   world.openPane(source === 'bot')
   await pass()
   const pane = world.pane!
@@ -1016,7 +1024,7 @@ test.each(['history', 'bot'])('permission and slash buttons share one connection
   await pass()
   const slash = checkButton(pane)!
   const mode = pane.find<HTMLButtonElement>('.ai-chat-mode__trigger')
-  expect(mode?.textContent).toBe(source === 'bot' ? 'Auto' : 'Permissions: Not connected')
+  expect(mode?.textContent).toBe('Auto')
   mode!.click()
   expect(world.processes).toHaveLength(0)
   const connect = document.querySelector<HTMLButtonElement>('.ai-chat-mode__actions button')!
@@ -1032,6 +1040,7 @@ test.each(['history', 'bot'])('permission and slash buttons share one connection
 })
 
 test('checking permissions shows retry and sign-in guidance without covering the card or submitting a draft', async () => {
+  saysMode = false
   world.isNarrow = true
   const pane = await open()
   await history(pane, 'row:a')
@@ -1068,6 +1077,7 @@ test('checking permissions shows retry and sign-in guidance without covering the
 })
 
 test('a full-access confirmation belongs to the open tab and cannot grant permissions in a second pane', async () => {
+  saysMode = false
   const first = await open()
   await history(first, 'row:a')
   const second = await open()
@@ -1116,7 +1126,7 @@ test('a past chat without a live agent never offers a permission change through 
     expect(Array.from(pane.view.contentEl.querySelectorAll('.ai-chat__slash-row'), row => row.textContent)).not.toContain('Mode')
     writeCommand(pane, '')
     const button = pane.find<HTMLButtonElement>('.ai-chat-mode__trigger')!
-    expect(button.textContent).toBe('Permissions: ' + status)
+    expect(button.textContent).toBe(status)
     button.click()
     expect(document.querySelectorAll('.ai-chat-mode__row')).toHaveLength(0)
     const connect = document.querySelector<HTMLButtonElement>('.ai-chat-mode__actions button')
@@ -1124,16 +1134,16 @@ test('a past chat without a live agent never offers a permission change through 
     connect?.click()
   }
   world.holding = 'connect'
-  check('Not connected', true)
+  check('Auto', true)
   await pass()
-  check('Connecting…', false)
+  check('Permissions: Connecting…', false)
   world.holding = null
   world.waits.find(wait => wait.what === 'start')!.answer(false)
   await pass()
   jest.spyOn(FakeAcpClient.prototype, 'authState').mockResolvedValueOnce('unauthenticated')
-  check('Connection failed', true)
+  check('Permissions: Connection failed', true)
   await pass()
-  check('Waiting for sign-in', false)
+  check('Permissions: Waiting for sign-in', false)
   expect(calls).toEqual([])
 })
 
@@ -1251,6 +1261,7 @@ async function choosePermission(pane: Pane, value: string) {
 }
 
 async function checkedPermission(value = fullAccess) {
+  saysMode = false
   const task = await namedTask()
   const load = FakeAcpClient.prototype.resumeSession
   jest.spyOn(FakeAcpClient.prototype, 'resumeSession').mockImplementation(async function (this: FakeAcpClient, id) {

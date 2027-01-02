@@ -31,8 +31,8 @@ import type { AiStreamEvent, AiTaskHost, Waiting } from '../types'
 import { RUN_ID_ENV } from '../services/AiRunEnv'
 import type { AiRunExitOutcome, AiRunProcessHandle } from '../services/dispatchers/Dispatcher'
 import { ChatTranscript, addEvents, type ChatAttachment, type ChatItem } from './ChatTranscript'
-import { choicesOf, missingSettings, nextSetting, type ChatChoice, type ChatLaunchSettings, type ChatSettingCategory } from './chatLaunchSettings'
-import { agentText, heldForPermission } from './chatWording'
+import { choicesOf, isNarrowerMode, missingSettings, nextSetting, type ChatChoice, type ChatLaunchSettings, type ChatSettingCategory, type NextMode } from './chatLaunchSettings'
+import { agentText, heldForPermission, modeWithoutRecord } from './chatWording'
 import { unseen } from './unseen'
 import { getCurrentLocale, t } from '@/i18n'
 
@@ -187,6 +187,8 @@ export interface ChatConversationDeps {
   instructions?(): Promise<string | undefined>
   /** The conversation to go on with, by the agent's own id. */
   sessionId?: string
+  /** The permission that conversation goes on in, as it was shown. */
+  mode?: NextMode
   /** What is on screen of it already, when it goes on from another process. */
   shown?: readonly ChatItem[]
   /**
@@ -303,7 +305,9 @@ export class ChatConversation {
   private needsModeCheck = false
   private modeUnconfirmed = false
   /** The permission shown before there was an agent to ask. What was written under it is not handed over in another. */
-  promisedMode?: ChatChoice
+  promisedMode?: NextMode
+  /** A past chat of an agent that has no other permission, and tells of none. */
+  private asksAlways = false
   /** Answers of the questions that are open, by the item that shows them. */
   private readonly questions = new Map<number, (outcome: RequestPermissionOutcome) => void>()
   /** The history is on screen already while a conversation is opened again. */
@@ -341,6 +345,7 @@ export class ChatConversation {
     const mode = deps.isReplyOnly ? getAcpAgent(deps.host).replyOnly?.mode : undefined
     this.wantedSettings = { ...deps.settings, ...(mode ? { mode } : {}) }
     this.owesInstructions = deps.instructions !== undefined
+    if (deps.mode) this.takeMode(deps.mode)
   }
 
   get host(): AiTaskHost {
@@ -621,14 +626,49 @@ export class ChatConversation {
     }
   }
 
+  /** The permission this chat goes on in when it is opened again; undefined when only its record can tell. */
+  get nextMode(): NextMode | undefined {
+    const { promisedMode, modeNow, host } = this
+    if (this.deps.isReplyOnly) return undefined
+    if (!getAcpAgent(host).modes) return modeWithoutRecord(host, false)
+    if (promisedMode?.value) return { ...promisedMode, name: agentText(promisedMode.name) }
+    return modeNow && !this.modeUnconfirmed ? { value: modeNow.value, name: agentText(modeNow.name) } : undefined
+  }
+
+  /** For a past chat that is not connected: goes on in `next`, and hands nothing over in another. */
+  goOnIn(next: NextMode): void {
+    this.takeMode(next)
+    this.changed()
+  }
+
+  private takeMode(next: NextMode): void {
+    if (!getAcpAgent(this.host).modes) {
+      this.asksAlways = true
+      return
+    }
+    this.promisedMode = next
+    this.wantedSettings = { ...this.wantedSettings, mode: next.value }
+    // It was given in this chat, and is on screen as such.
+    if (next.value === getAcpAgent(this.host).modes?.['skip-permissions']) this.chooseForCoordinator('mode', next.value)
+  }
+
+  /** Another window can have changed the permission since it was shown: the agent is put in that one, which holds what was written. */
+  private async recheckMode(): Promise<void> {
+    const promised = this.promisedMode
+    const now = await promised?.recheck?.().catch(() => undefined)
+    if (now?.value && this.promisedMode === promised) this.wantedSettings = { ...this.wantedSettings, mode: now.value }
+  }
+
   /** Why what was written under the promised permission waits: the agent is not in it. */
   get brokenPromise(): string | undefined {
     const promised = this.promisedMode
     if (!promised || this.changingMode || this.modeUnconfirmed) return undefined
     const { modeNow } = this
+    // It may have been narrowed since the change was refused.
+    if (promised.isRefused && modeNow && !isNarrowerMode(promised.value, modeNow.value)) return undefined
     // Empty: the chat showed that the permission is not known.
     return (modeNow?.value ?? '') === promised.value ? undefined
-      : heldForPermission(promised.value && promised.name, modeNow && agentText(modeNow.name))
+      : heldForPermission(promised.value && agentText(promised.name), modeNow && agentText(modeNow.name), promised.isRefused)
   }
 
   get allowsEverything(): boolean {
@@ -1560,6 +1600,11 @@ export class ChatConversation {
       if (this.changingMode !== pick) return
       const choice = this.coordinatorChoices?.get('mode')
       if (choice) choice.refused = true
+      const { modeNow } = this
+      if (!this.deps.coordinatorCurrent && !rechecking && modeNow && isNarrowerMode(value, modeNow.value)) {
+        const asked = this.options_.filter(option => option.id === id).flatMap(choicesOf).find(each => each.value === value)
+        this.promisedMode = { value, name: agentText(asked?.name ?? value), isRefused: true }
+      }
       if (refused && this.host === 'claude' && value === 'default' && this.openingMode === pick && !rechecking) {
         this.manualRefusal = 'refused'
       }
@@ -1829,8 +1874,12 @@ export class ChatConversation {
     if (this.unsent) void this.run(this.unsent)
     else {
       this.setPhase({ kind: 'idle' })
+      const promised = this.brokenPromise && !this.isBlank ? this.promisedMode : undefined
+      const isWidened = promised?.value && (!this.modeNow || isNarrowerMode(promised.value, this.modeNow.value))
       // With nothing waiting, what is written next is written under the real permission.
       if (!this.queue_.some(({ isHeld }) => !isHeld)) this.promisedMode = undefined
+      // But a past chat that ended up in a wider one than its own still holds the next message once.
+      if (isWidened) this.promisedMode = promised
       this.sendNext()
     }
   }
@@ -1903,6 +1952,7 @@ export class ChatConversation {
       return
     }
     await this.recheckShown()
+    await this.recheckMode()
     if (this.client !== client) return
     // What is on screen already is not shown again.
     const known = !this.isOutdated && (this.isAnswered || !!this.turn.hasActed)
@@ -1910,7 +1960,7 @@ export class ChatConversation {
     this.muted = known
     this.replay = replay
     try {
-      const keepManualMode = this.deps.settings?.mode === undefined && this.options_.includes(MANUAL_MODE_OPTION)
+      const keepManualMode = this.deps.settings?.mode === undefined && (this.asksAlways || this.options_.includes(MANUAL_MODE_OPTION))
       const { replayed } = await client.resumeSession(this.sessionId_, meta, keepManualMode)
       if (this.client !== client) return
       this.mayStartAnew = undefined
@@ -2600,6 +2650,8 @@ export class ChatConversation {
   private leaveClient(): void {
     delete this.turn.approvedMode
     this.modeForTask = undefined
+    // What is written once it is connected again is written under the one it is really in.
+    if (this.promisedMode?.isRefused) this.promisedMode = undefined
     if (this.handing.size) {
       this.queue_ = this.queue_.map(draft => this.handing.get(draft.id) === 'pending'
         ? { ...draft, isHeld: true, deliveryWarning: deliveryWarning() } : draft)

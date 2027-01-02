@@ -39,7 +39,11 @@ export function modeState(chat: ChatConversation, connection: ChatConnectionStat
   // One that ends here keeps the permission its message was written under.
   const isNew = connection.kind === 'disconnected' &&
     (chat.phase.kind === 'opening' || (chat.phase.kind === 'ended' && !chat.sessionId && chat.isUntouched))
-  return { kind: connection.kind, previous, connect, ...(isNew && { next: startingMode(app, chat) }) }
+  // The chat of a task goes on with the settings of the task, which starts again.
+  const isPast = connection.kind === 'disconnected' && !!chat.sessionId && chat.phase.kind === 'ended' && !connection.isOfTask
+  const next = isNew ? startingMode(app, chat)
+    : isPast ? chat.nextMode ?? { value: '', name: modeText('checking', 'Permissions: Checking…') } : undefined
+  return { kind: connection.kind, previous, connect, next }
 }
 
 type Choice = ReturnType<typeof modeChoice>
@@ -164,7 +168,7 @@ export class ChatModePicker {
     const button = pickerButton(this.parent, label, `${title()} · ${label}`, enabled ? 'dialog' : undefined)
     this.trigger = button
     button.addClass('ai-chat-mode__trigger')
-    if (current?.full || state.kind === 'fixedFullAccess') button.addClass('is-danger')
+    if (current?.full || state.kind === 'fixedFullAccess' || (chat && state.next && modeChoice(chat.host, state.next).full)) button.addClass('is-danger')
     if (focused) button.focus()
     if (!enabled) return
     this.refresh?.(current?.value)

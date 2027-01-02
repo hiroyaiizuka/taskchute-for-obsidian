@@ -83,7 +83,7 @@ import { moveOrigin, threadKey, type ChatOrigin, type ChatThread, type PassedNot
 import type { ChatRecorder } from '../chat/chatRecorder'
 import { ChatOutputTurns, bound, finishedTurn, identified, learningClaims } from '../chat/ChatLearner'
 import { chatName } from '../chat/chatName'
-import { allowsEverything, chatLaunchSettings, type ChatChoice } from '../chat/chatLaunchSettings'
+import { allowsEverything, chatLaunchSettings, type ChatChoice, type NextMode } from '../chat/chatLaunchSettings'
 import type { FollowUpLogInfo } from './AiTaskLogWriter'
 import { readAiTaskConfig } from './AiTaskFrontmatterReader'
 import { getAiAgent } from '../agents'
@@ -492,7 +492,7 @@ export type ChatSetupCheck = (
 /** What a conversation is made from; the rest of its deps are the same for all. */
 export type ChatConversationOptions = Pick<
   ChatConversationDeps,
-  'host' | 'cwd' | 'env' | 'settings' | 'allowsEverything' | 'isReplyOnly' | 'isOnce' | 'instructions' | 'sessionId' | 'shown' | 'recheckShown' | 'onEvent' | 'onUsed' | 'onWaiting' | 'coordinatorCurrent' | 'onUserPrompt'
+  'host' | 'cwd' | 'env' | 'settings' | 'allowsEverything' | 'isReplyOnly' | 'isOnce' | 'instructions' | 'sessionId' | 'mode' | 'shown' | 'recheckShown' | 'onEvent' | 'onUsed' | 'onWaiting' | 'coordinatorCurrent' | 'onUserPrompt'
 >
 
 /**
@@ -621,6 +621,8 @@ export interface AiSessionResumeOptions {
   cwd: string
   /** The tab's name. */
   name: string
+  /** The permission it goes on in, as it was shown. */
+  mode?: NextMode
   cols?: number
   rows?: number
   /**
@@ -971,7 +973,10 @@ export class AiTaskManager {
   private disposeError: Error | null = null
   /** The past conversation a pane shows. */
   private viewed: ChatConversation | null = null
-  private readonly pastChats = new PastChats(() => this.deps.sessionHistory)
+  private readonly pastChats = new PastChats(
+    () => this.deps.sessionHistory,
+    ({ host, id }) => this.deps.chatThreads?.find(host, id)?.bot !== undefined,
+  )
   /** See ask. */
   private readonly asking = new Set<ChatConversation>()
   /** True only after the first broker shutdown attempt was unconfirmed. */
@@ -1810,11 +1815,11 @@ export class AiTaskManager {
   /** Opens the conversation of a run. It goes on until the run is stopped. */
   private startChat(
     internal: InternalRun,
-    options: { host: AiTaskHost; args: readonly string[]; prompt: string; sessionId?: string; withInstructions?: boolean; recoveringTimer?: boolean },
+    options: { host: AiTaskHost; args: readonly string[]; prompt: string; sessionId?: string; mode?: NextMode; withInstructions?: boolean; recoveringTimer?: boolean },
   ): void {
     const { chat } = this.deps
     if (!chat) throw new Error('Chats are not available')
-    const { host, args, prompt, sessionId, withInstructions } = options
+    const { host, args, prompt, sessionId, mode, withInstructions } = options
     const { origin, id } = internal.record
     const project = origin?.role === 'coordinator' && origin.project
       ? this.deps.app.vault.getAbstractFileByPath?.(origin.project) : undefined
@@ -1859,6 +1864,7 @@ export class AiTaskManager {
           }
         : undefined,
       sessionId,
+      mode,
       ...viewed,
       onEvent: (event) => {
         if (origin?.role === 'coordinator' && event.kind === 'user-text') {
@@ -3760,7 +3766,7 @@ export class AiTaskManager {
     // What it showed stays until its agent has said it again.
     const before = this.takeViewed(options.host, options.sessionId)
     this.viewed?.end()
-    this.viewed = chat.createConversation({ ...options, ...before })
+    this.viewed = chat.createConversation({ ...options, mode: found?.mode ?? this.pastChats.modeWithoutRecord({ host: options.host, id: options.sessionId }), ...before })
     this.pastChats.open(this.viewed, found)
     return this.viewed
   }
@@ -3768,6 +3774,11 @@ export class AiTaskManager {
   /** What viewConversation can show without starting the agent. */
   readPastChat(session: PastSession): Promise<PastRecord | null> {
     return this.pastChats.read(session)
+  }
+
+  /** The permission a past chat goes on in, for one that is on screen without its record. */
+  nextModeOf(session: Parameters<PastChats['modeOf']>[0]): Promise<NextMode> {
+    return this.pastChats.modeOf(session)
   }
 
   closeViewedConversation(viewed = this.viewed): void {
@@ -4139,6 +4150,7 @@ export class AiTaskManager {
         args: [],
         prompt: '',
         sessionId: options.sessionId,
+        mode: options.mode,
         // A Bot is told how things are now.
         ...(bot === undefined ? {} : { withInstructions: true, origin: { bot } }),
       })
@@ -4243,7 +4255,7 @@ export class AiTaskManager {
   /** A conversation tied to no task: no log note, no timer. */
   private launchChatSession(
     options: { host: AiTaskHost; cwd: string; name: string; isScheduled?: boolean },
-    { origin, ...chat }: { args: readonly string[]; prompt: string; sessionId?: string; withInstructions?: boolean; origin?: ChatOrigin },
+    { origin, ...chat }: { args: readonly string[]; prompt: string; sessionId?: string; mode?: NextMode; withInstructions?: boolean; origin?: ChatOrigin },
     coordinatorId?: string,
   ): AiRunRecord {
     const record: AiRunRecord = {

@@ -16,7 +16,7 @@ import { claudeUpdates } from './claudeConversation'
 import { readConversation } from './conversationRecords'
 import { isRecord, readJsonLineEnds, type JsonRecord } from './jsonLines'
 import { lastMessage, sessionSummary } from './sessionSummary'
-import { forEachJsonLine, joinMessages, lastJsonLine, lineTime } from './sessionText'
+import { forEachJsonLine, joinMessages, lastJsonLine, WHOLE_LINES, lineTime } from './sessionText'
 
 /** Text the user typed: a string, or text blocks (tool results and wrapped commands are not). */
 function userText(line: JsonRecord): string | undefined {
@@ -54,6 +54,11 @@ function assistantText(line: JsonRecord): string | undefined {
 /** A line that may hold a message; a user line that carries a tool result is tool output, often huge. */
 function mayBeMessage(raw: string): boolean {
   return raw.includes('"type":"assistant"') || (raw.includes('"type":"user"') && !raw.includes('"type":"tool_result"'))
+}
+
+/** As the adapter reads it when it resumes: the CLI's own `permission-mode` lines can disagree. */
+function mayTellMode(raw: string): boolean {
+  return raw.includes('"permissionMode"') || raw.includes('"plan_mode_exit"') || raw.includes('"human"')
 }
 
 function messageOf(line: JsonRecord): string | undefined {
@@ -131,6 +136,21 @@ export const claudeSessions: AgentSessionSource = {
 
   async conversationUpdates(fs, file, cwd) {
     return (await fs.stat(rewindPath(file.path))) ? null : readConversation(fs, file, (rows) => claudeUpdates(rows, cwd))
+  },
+
+  async lastMode(fs, file) {
+    let leftPlan = false
+    const mode = await lastJsonLine(fs, file.path, file.size, mayTellMode, (line) => {
+      if (line['isSidechain'] === true) return undefined
+      // Of leaving a plan only that it was left is written, not what came after.
+      if (isRecord(line['attachment']) && line['attachment']['type'] === 'plan_mode_exit') leftPlan = true
+      if (line['type'] !== 'user') return undefined
+      const own = line['permissionMode']
+      if (typeof own === 'string' && own.trim()) return own.trim()
+      // Each message of the person says it: an older one does not speak for this.
+      return isRecord(line['origin']) && line['origin']['kind'] === 'human' ? '' : undefined
+    }, ...WHOLE_LINES)
+    return mode && !(leftPlan && mode === 'plan') ? mode : undefined
   },
 
   besidePath: rewindPath,

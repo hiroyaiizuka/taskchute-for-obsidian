@@ -68,6 +68,8 @@ export interface RecordedConversation {
   updates: readonly SessionUpdate[] | null
   /** Its file was there and was read. */
   isThere?: true
+  /** The permission it was last talked in, when the file says so. */
+  mode?: string
 }
 
 const isGone = (error: unknown): boolean => (error as { code?: unknown } | null)?.code === 'ENOENT'
@@ -340,10 +342,19 @@ export class AgentSessionHistory {
     const version = await this.versionOf(session, stat)
     try {
       const updates = await source?.conversationUpdates?.(this.fs, file, session.cwd)
-      return updates === undefined ? { version, updates: null } : { version, updates, isThere: true }
+      if (updates === undefined) return { version, updates: null }
+      const mode = await source?.lastMode?.(this.fs, file).catch(() => undefined)
+      return { version, updates, isThere: true, ...(mode && { mode }) }
     } catch (error) {
       return isGone(error) ? null : { version, updates: null }
     }
+  }
+
+  /** The permission the session was last talked in; undefined when its file does not say so for certain. */
+  async modeOf({ host, id, path }: Pick<AgentSessionSummary, 'host' | 'id' | 'path'>): Promise<string | undefined> {
+    const stat = await this.fs.stat(path)
+    if (stat === null || stat.isDirectory) return undefined
+    return this.sources.get(host)?.lastMode?.(this.fs, { host, id, path, size: stat.size, mtimeMs: stat.mtimeMs })
   }
 
   /** The `version` recordOf gives now, without reading the file; null when it is gone. */

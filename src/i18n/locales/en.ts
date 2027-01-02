@@ -2098,6 +2098,7 @@ export const en = {
     permissions: {
       title: "Permissions for this chat",
       disconnected: "Permissions: Not connected",
+      checking: "Permissions: Checking…",
       signInHint: "Follow the sign-in instructions at the end of the chat.",
       previous: "Previous choices. They may change when connected.",
       explain: "Connect to see the current permissions and choices.",

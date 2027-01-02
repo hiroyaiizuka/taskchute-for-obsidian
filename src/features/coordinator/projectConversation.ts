@@ -5,10 +5,11 @@ import { showConfirmModal } from '@/ui/modals/ConfirmModal'
 import { projectDisplayName } from '@/features/project/instructions/openProjectInstructionsEditor'
 import { isAiTaskFeatureAvailable } from '@/features/ai-task/availability'
 import { replyOnlyHost, replyOnlyHosts } from '@/features/ai-task/acp/replyOnlyHost'
-import { choicesOf } from '@/features/ai-task/chat/chatLaunchSettings'
+import { choicesOf, type NextMode } from '@/features/ai-task/chat/chatLaunchSettings'
 import { agentText, permissionText, toolTitle } from '@/features/ai-task/chat/chatWording'
 import { deliveryWarning, type ChatConversation } from '@/features/ai-task/chat/ChatConversation'
 import { threadKey } from '@/features/ai-task/chat/ChatThreadStore'
+import type { PastRecord } from '@/features/ai-task/chat/PastChats'
 import type { ChatAttachment, ChatItem } from '@/features/ai-task/chat/ChatTranscript'
 import { ConversationStore, type ConversationResult } from '@/features/ai-task/chat/ConversationStore'
 import type { ConversationRecord, ConversationTarget } from '@/features/ai-task/chat/ConversationRecord'
@@ -114,17 +115,22 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     return { chatId, subjectId, host, role: 'coordinator', path: project, sessionId: thread?.sessionId ?? null,
       history: historyOf(source?.items ?? past) }
   }
-  async function historyFor(session: string | undefined, ai = host): Promise<readonly ChatItem[]> {
+  async function pastOf(session: string | undefined, ai = host): Promise<Partial<PastRecord>> {
     const source = manager?.getSessionHistory()
-    if (!source || !session) return []
+    if (!source || !session) return {}
     const { folder, history } = source
     try {
       await history.refresh()
       const { items } = await history.page({ folder, only: new Set([threadKey(ai, session)]), limit: 1, archived: false })
-      return items[0]?.host === ai && items[0].id === session ? (await manager?.readPastChat(items[0]))?.items ?? [] : []
-    } catch { return [] }
+      return (items[0]?.host === ai && items[0].id === session && await manager?.readPastChat(items[0])) || {}
+    } catch { return {} }
   }
-  if (link && !link.deleted && !chat?.items.length) past = await historyFor(resolve(link.id, undefined, 'read')?.sessionId ?? undefined)
+  let mode: NextMode | undefined
+  if (link && !link.deleted && !chat?.items.length) {
+    const found = await pastOf(resolve(link.id, undefined, 'read')?.sessionId ?? undefined)
+    past = found.items ?? []
+    mode = found.mode
+  }
   const store = new ConversationStore(app.vault, app, resolve, mounted)
   const containerEl = createDiv({ cls: 'ai-chat ai-chat__chat ai-chat__body project-conversation' })
   const header = containerEl.createDiv('project-conversation__header')
@@ -164,10 +170,27 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
   function disconnected() {
     const session = link && !link.deleted ? resolve(link.id, undefined, 'read')?.sessionId : undefined
     return localChat(host, undefined, session ?? undefined, {
-      cwd: manager?.getSessionHistory()?.folder ?? '', commandStore: new ChatCommandStore(app),
+      cwd: manager?.getSessionHistory()?.folder ?? '', commandStore: new ChatCommandStore(app), mode,
     })
   }
   let local = disconnected()
+  // One that is back after a restart is shown from its run, which has no permission.
+  /** Nothing is connected while the permission it goes on in is looked up. */
+  let learning: Promise<void> | undefined
+  function learn(work: Promise<void>) {
+    const own = learning = work.finally(() => { if (learning === own) learning = undefined })
+  }
+  function learnMode() {
+    const back = chat ?? local
+    const isUnknown = () => back.phase.kind === 'ended' && !back.nextMode && typeof back.goOnIn === 'function'
+    const { sessionId } = back
+    if (!sessionId || !manager?.nextModeOf || !isUnknown()) return
+    learn(pastOf(sessionId).then(async found => {
+      const known = found.mode ?? await manager.nextModeOf?.({ host, id: sessionId })
+      if (known && isUnknown()) back.goOnIn(known)
+    }))
+  }
+  learnMode()
   function connection(): ChatConnectionState {
     const phase = chat?.phase
     if (phase?.kind === 'opening' || (phase?.kind === 'setup' && phase.checking)) return { kind: 'connecting' }
@@ -272,7 +295,7 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
         const thread = matches?.length === 1 ? matches[0] : undefined
         const session = old.sessionId ?? (thread?.role === 'coordinator' && thread.project === old.path &&
           thread.host === old.host && !thread.bot && !thread.task && !thread.goal ? thread.sessionId : undefined)
-        void (items?.length ? Promise.resolve(items) : historyFor(session, old.host)).then(history => {
+        void (items?.length ? Promise.resolve(items) : pastOf(session, old.host).then(found => found.items ?? [])).then(history => {
           const { rows, lastReplies } = workGroups(withoutPlans(history), false)
           const folds = new WorkRows().render(rows.filter((item): item is Work => item.kind === 'work'))
           for (const item of rows) {
@@ -515,7 +538,14 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
   }
   function open(target: ConversationTarget, rowId?: string) {
     if (!link) return
+    if (learning) {
+      void learning.then(() => { if (!disposed && !readOnly && current()) open(target, rowId) })
+      return
+    }
     const previous = chat && manager?.getConversation(link.id) === chat ? chat : undefined
+    // One that ran since Obsidian was opened hands over its own.
+    const before = chat ?? local
+    const shown = before.isUntouched && before.sessionId && before.promisedMode ? before.nextMode : undefined
     let next: ChatConversation | undefined
     try { next = manager?.openCoordinator({ id: link.id, project: path, host, sessionId: target.sessionId ?? undefined }) }
     catch { next = undefined }
@@ -537,7 +567,10 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     if (previous && previous !== next) next.resumeCoordinatorSettings(previous)
     else if (settings?.model !== undefined || settings?.thought_level !== undefined) next.setWantedSettings(settings)
     // A retry is held for what the chat before it was: the person saw no other permission since.
-    if (next !== asked) promiseMode(app, asked, next)
+    if (next !== asked) {
+      if (shown && typeof next.goOnIn === 'function') next.goOnIn(shown)
+      else promiseMode(app, asked, next)
+    }
     off = next.onChange(draw)
     draw()
   }
@@ -694,8 +727,10 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
         if (link && !readOnly && threads().length) offerChoice(status, link)
       }
       const notice = phase.kind === 'idle' && row ? chat.brokenPromise : undefined
-      if (notice) showWarning(notice)
-      else if (phase.kind === 'idle' && row && view && !readOnly && current() && ready(row) && settingsReady(chat, row)) {
+      if (notice) {
+        showWarning(notice)
+        chat.promisedMode = undefined
+      } else if (phase.kind === 'idle' && row && view && !readOnly && current() && ready(row) && settingsReady(chat, row)) {
         void deliver(chat, row, store.prepare(view, row, images.has(row)))
       }
     }
@@ -784,6 +819,7 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     if (switched) {
       host = saved.host
       chat = active
+      mode = undefined
       local = disconnected()
       failed = false
       past = []
@@ -796,8 +832,15 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     if (latest.status === 'elsewhere') { images.clear(); notes.clear() }
     show(latest, unsaved)
     if (switched && !active?.items.length && saved.sessionId && resolve(chatId)) {
-      void historyFor(saved.sessionId).then(items => { if (link?.id === chatId) { past = items; draw() } })
-    }
+      learn(pastOf(saved.sessionId).then(found => {
+        if (link?.id !== chatId) return
+        past = found.items ?? []
+        mode = found.mode
+        if (mode && !chat) local.goOnIn(mode)
+        draw()
+        learnMode()
+      }))
+    } else if (switched) learnMode()
     if (switched || active !== chat) {
       off?.()
       chat = active

@@ -47,6 +47,23 @@ export interface ChatChoice {
   description?: string | null
 }
 
+/** The permission a past chat goes on in. */
+export interface NextMode extends ChatChoice {
+  /** Looks at its record again before the message goes: another window can have changed it since. */
+  recheck?(): Promise<ChatChoice | undefined>
+  /** Asked for while the chat ran, and refused: it is still in a wider one. */
+  isRefused?: true
+}
+
+/** How much is done without asking, from the least. Claude Code asks before each change in both of its first two. */
+const WIDTHS: Readonly<Record<string, number>> = {
+  'read-only': 0, plan: 1, default: 1, 'workspace-write': 1, acceptEdits: 2, auto: 3, agent: 3, bypassPermissions: 4, 'agent-full-access': 4,
+}
+
+export function isNarrowerMode(mode: string, than: string): boolean {
+  return WIDTHS[mode] < WIDTHS[than]
+}
+
 /** The choices of a setting, without the headings some agents group them under. */
 export function choicesOf(option: SessionConfigOption): ChatChoice[] {
   if (option.type !== 'select') return []

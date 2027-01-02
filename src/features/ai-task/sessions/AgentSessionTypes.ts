@@ -88,6 +88,11 @@ export interface AgentSessionSource {
    * file cannot be read, or does not say where the conversation is.
    */
   conversationUpdates?(fs: SessionFileSystem, file: AgentSessionFile, cwd: string): Promise<SessionUpdate[] | null>
+  /**
+   * The permission the session was last talked in, by the agent's own name for
+   * it; undefined when the file does not say so for certain.
+   */
+  lastMode?(fs: SessionFileSystem, file: AgentSessionFile): Promise<string | undefined>
   /** A file beside the session's own that changes what the agent says of the session. */
   besidePath?(path: string): string
   /** The CLI arguments that resume the session in a terminal. */

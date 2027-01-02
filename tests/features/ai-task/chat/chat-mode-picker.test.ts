@@ -52,10 +52,10 @@ async function opened(option = claude) {
   return { chat, client, set }
 }
 
-test('a disconnected history shows no inferred mode and reply-only has no control', () => {
+test('a disconnected history says its permission is looked up and reply-only has no control', () => {
   const past = localChat('codex', undefined, 'past')
-  picker.update(past, { kind: 'disconnected' })
-  expect(root.textContent).toBe('Permissions: Not connected')
+  picker.update(past, modeState(past, { kind: 'disconnected', connect: jest.fn() }))
+  expect(root.textContent).toBe('Permissions: Checking…')
   picker.update(fakeConversation({ isReplyOnly: true }).chat, { kind: 'hidden' })
   expect(root.querySelector('button')).toBeNull()
 })
@@ -323,13 +323,13 @@ test.each([['claude', 'Auto'], ['codex', 'Auto review']] as const)('a new %s cha
   expect(connect).toHaveBeenCalledTimes(1)
 })
 
-test.each(['claude', 'codex'] as const)('a past %s chat, a failed one and an AI that is off name no permission', host => {
+test.each(['claude', 'codex'] as const)('a past %s chat before its record is read, a failed one and an AI that is off name no permission', host => {
   const connect = jest.fn()
   const label = (...args: Parameters<typeof modeState>) => {
     picker.update(args[0], modeState(...args))
     return trigger().textContent
   }
-  expect(label(localChat(host, undefined, 'past'), { kind: 'disconnected', connect })).toBe('Permissions: Not connected')
+  expect(label(localChat(host, undefined, 'past'), { kind: 'disconnected', connect })).toBe('Permissions: Checking…')
   expect(label(localChat(host), { kind: 'failed', connect })).toBe('Permissions: Connection failed')
   expect(label(localChat(host), { kind: 'disconnected', reason: 'aiOff' })).toBe('Permissions: Not connected')
 })

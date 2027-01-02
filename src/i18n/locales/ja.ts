@@ -2091,6 +2091,7 @@ export const ja = {
     permissions: {
       title: "この会話の権限",
       disconnected: "権限：未接続",
+      checking: "権限：確認中…",
       signInHint: "会話の最後にあるログインの案内に従ってください。",
       previous: "前回の選択肢です。接続すると変わることがあります。",
       explain: "AI に接続すると、今の権限と選択肢が分かります。",
