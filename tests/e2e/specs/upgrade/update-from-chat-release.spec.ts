@@ -110,10 +110,10 @@ test.describe("Update from a release with AI chats while Obsidian is open", () =
     page.on("domcontentloaded", () => {
       reloads += 1
     })
-    await installAndReload(page, vaultDir, path.join(pluginArtifactsDir(), "main.js"))
-    // The settings are saved, but the stubbed license went with the old version. With
-    // the license back, this build finds the old manager and reloads the window, which
-    // may cut this call off. Wait for the reload either way.
+    // This build finds the old manager and reloads the window, at once or when the
+    // stubbed license is back, which cuts off the call it comes in. The count below
+    // says whether it came.
+    await installAndReload(page, vaultDir, path.join(pluginArtifactsDir(), "main.js")).catch(() => undefined)
     await activateProLicense(page).catch(() => undefined)
     await expect.poll(() => reloads, { timeout: 30_000 }).toBe(1)
     await page.waitForFunction(
