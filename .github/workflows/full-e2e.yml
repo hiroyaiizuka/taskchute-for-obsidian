@@ -6,11 +6,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: verify-320-two868
+  group: verify-320-set864
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: 59b70a479d8fdb0ae13c0baaa89f12175ba52700
+  PRODUCT_SHA: 63f1192425df5f99154a41ddfa0cb5a1186d1606
 jobs:
   full:
     name: probe-${{ matrix.name }}
@@ -20,8 +20,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: linux1137, os: ubuntu-24.04, side: after, ver: '1.13.7', who: '', times: 3 }
-          - { name: linux1162, os: ubuntu-24.04, side: after, ver: '1.16.2', who: '', times: 3 }
+          - { name: linux1137, os: ubuntu-24.04, side: after, ver: '1.13.7', who: '', times: 1 }
+          - { name: linux1162, os: ubuntu-24.04, side: after, ver: '1.16.2', who: '', times: 1 }
     env:
       SIDE: ${{ matrix.side }}
       PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ github.workspace }}/proof/results.json
@@ -76,7 +76,7 @@ jobs:
           code=0
           [[ -z "$VER" ]] || export TASKCHUTE_E2E_OBSIDIAN_VERSION="$VER"
           show=(env); [[ "$RUNNER_OS" != Linux ]] || show=(xvfb-run -a -s "-screen 0 1800x1100x24")
-          "${show[@]}" npm run test:e2e -- specs/today/keep-changes-of-two-lists.spec.ts specs/today/move-folder-of-tasks.spec.ts --repeat-each=${{ matrix.times }} --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
+          "${show[@]}" npm run test:e2e -- specs/upgrade/settings-file-probe.spec.ts --repeat-each=${{ matrix.times }} --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
           find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
             d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
           done || true
