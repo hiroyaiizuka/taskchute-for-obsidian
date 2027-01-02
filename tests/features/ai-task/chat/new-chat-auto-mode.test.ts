@@ -4683,3 +4683,58 @@ test.each(['refuse', 'ignore'] as const)('the home chat of a Bot says once why a
   expect(peer.prompts).toHaveLength(1)
   expect(noticeTexts(chat())).toEqual([])
 })
+
+describe.each(['right sidebar + menu', 'project + chat', 'bot + chat', 'home'])('Enter right after the permission on screen changed (%s)', (surface) => {
+  const MODES: Record<string, string> = { Manual: 'default', Auto: 'auto', 'Bypass permissions': 'bypassPermissions' }
+  const label = (view: ChatView) => view.contentEl.querySelector('.ai-chat-mode__trigger')!.textContent
+  const type = (view: ChatView, text: string) => {
+    const input = view.contentEl.querySelector<HTMLTextAreaElement>('.ai-chat__input')!
+    input.value = text
+    input.dispatchEvent(new Event('input'))
+    return () => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
+  }
+  /** Goes on a millisecond at a time, so that no draw that waits for its time comes in between. */
+  const until = async (isSo: () => boolean) => {
+    for (let i = 0; i < 300 && !isSo(); i++) await settle(1)
+    expect(isSo()).toBe(true)
+  }
+  const openNew = async (config: AcpPeerOptions) => {
+    const { openView, peers, manager } = setup({ replyText: 'Done.', ...config })
+    const view = await openView({ defaultHost: 'claude', bot: /bot|home/.test(surface) ? { id: 'coach', room: 'Bots/Coach', host: 'claude' } : undefined })
+    if (surface === 'bot + chat') {
+      view.contentEl.querySelector<HTMLElement>('[data-focus="new"]')!.click()
+      mockMenu.get(chatAgentName('claude'))!()
+    } else if (surface === 'project + chat') list().createIn('Projects/Alpha.md')
+    await settle(100)
+    return { view, peers, chat: () => manager.getRuns()[0] && manager.getConversation(manager.getRuns()[0].id) }
+  }
+
+  test('it has just connected: the message goes out in the permission that is shown', async () => {
+    const { view, peers, chat } = await openNew({ startsIn: 'bypassPermissions', ignoreMode: true })
+    const enter = type(view, 'First')
+    await until(() => chat()?.phase.kind === 'idle')
+    const shown = label(view)
+    enter()
+    await settle(100)
+    expect(peers[0].prompts.map(each => (each as { mode?: string }).mode)).toEqual([MODES[shown]])
+  })
+
+  test('the choice has just been refused: the message goes out in the permission that is shown', async () => {
+    const { view, peers, chat } = await openNew({})
+    type(view, 'First')
+    await settle(200)
+    expect(label(view)).toBe('Auto')
+    const [peer] = peers
+    peer.rejectNextConfig = true
+    void chat()!.setOption('mode', 'default').catch(() => undefined)
+    await settle(100)
+    expect(label(view)).toBe('Pending: Manual')
+    peer.releaseRejection()
+    await until(() => !chat()!.permissionChange)
+    const shown = label(view)
+    type(view, 'First')()
+    await settle(100)
+    expect(shown).toBe('Auto')
+    expect(peer.prompts.map(each => (each as { mode?: string }).mode)).toEqual(['auto'])
+  })
+})

@@ -298,6 +298,11 @@ const MIN_LIST_WIDTH = 180
 const MIN_CHAT_WIDTH = 320
 /** Agents send many small pieces: the screen follows them at this pace. */
 const DRAW_EVERY_MS = 60
+
+/** Differs whenever the composer has another permission to show. */
+function shownPermission({ phase, permissionChange, modeNow }: ChatConversation): string {
+  return JSON.stringify([phase.kind, phase.kind === 'signIn' && phase.state, permissionChange, modeNow])
+}
 const LIVE = new Set<AiRunRecord['status']>(['starting', 'running', 'stopping'])
 /** See ChatView.closed. By what all panes of the kind share: in the middle, the drafts of its Bot. */
 const closedTabs = new WeakMap<App | Map<string, ChatDraft>, Set<PaneChat>>()
@@ -4026,6 +4031,7 @@ export class ChatView extends ItemView {
 
   /** Puts the chat in the pane, also under a terminal or beside the list, which stay as they are. */
   private fill(tab: PaneChat, shown: Shown, conversation: ChatConversation): void {
+    let permission = shownPermission(conversation)
     const changed = () => {
       if (this.home?.id === tab.id && conversation.hasPickedSettings) {
         homeLaunch.set(this.drafts, { id: tab.id, host: tab.host, picked: true })
@@ -4036,6 +4042,12 @@ export class ChatView extends ItemView {
       }
       // A live pick can finish before the next scheduled draw.
       if (tab.blank) this.rememberChoice(tab, conversation)
+      const now = shownPermission(conversation)
+      if (permission !== now) {
+        permission = now
+        // Nothing may be sent under the name of another one while the draw waits for its time.
+        if (this.conversation === conversation) this.screen?.composer.setOptions(this.composerOptions(conversation))
+      }
       this.scheduleDraw()
     }
     if (this.chatTab === tab && (this.shown?.kind === 'new' || tab.checking === 'pending') && shown.kind === 'run' && this.screen) {
