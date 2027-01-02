@@ -579,14 +579,18 @@ export class ChatConversation {
     void this.open()
   }
 
+  /** The permission the agent says it is in. */
+  get modeNow(): ChatChoice | undefined {
+    const mode = this.options_.find(({ category }) => category === 'mode')
+    return mode && choicesOf(mode).find(({ value }) => value === mode.currentValue)
+  }
+
   /** Why what was written under the promised permission waits: the agent is not in it. */
   get brokenPromise(): string | undefined {
     const promised = this.promisedMode
     if (!promised || this.changingMode || this.modeUnconfirmed) return undefined
-    const mode = this.options_.find(({ category }) => category === 'mode')
-    if (mode?.currentValue === promised.value) return undefined
-    const actual = mode && choicesOf(mode).find(({ value }) => value === mode.currentValue)
-    return heldForPermission(promised.name, actual && agentText(actual.name))
+    const { modeNow } = this
+    return modeNow?.value === promised.value ? undefined : heldForPermission(promised.name, modeNow && agentText(modeNow.name))
   }
 
   get allowsEverything(): boolean {

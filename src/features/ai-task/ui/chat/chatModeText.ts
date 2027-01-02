@@ -1,7 +1,8 @@
 import { t, type ScopedKey, type Variables } from '@/i18n'
 import { defaultChatSessionArgs, getAcpAgent } from '@/features/ai-task/acp/acpAgents'
-import { chatLaunchSettings, type ChatChoice } from '@/features/ai-task/chat/chatLaunchSettings'
+import { chatLaunchSettings, choicesOf, type ChatChoice } from '@/features/ai-task/chat/chatLaunchSettings'
 import { agentText } from '@/features/ai-task/chat/chatWording'
+import type { ChatConversation } from '@/features/ai-task/chat/ChatConversation'
 import type { AiTaskHost } from '@/features/ai-task/types'
 
 export function modeText(key: ScopedKey<'aiChat.permissions'>, fallback: string, vars?: Variables): string {
@@ -11,11 +12,46 @@ export function modeText(key: ScopedKey<'aiChat.permissions'>, fallback: string,
 /** What the agents call the modes a new chat starts in. */
 const STARTING_MODES: Readonly<Record<string, string>> = { auto: 'Auto', agent: 'Auto review' }
 
-/** The permission a new chat will ask its agent for; undefined for an agent that tells its own only once connected. */
-export function startingMode(host: AiTaskHost): ChatChoice | undefined {
+/** What the last new chat of an AI and a model really started in, while Obsidian is open; null when its agent did not say. */
+const startedModes = new WeakMap<object, Map<string, ChatChoice | null>>()
+
+/** The permission a new chat will start in; undefined for an agent that tells its own only once connected. */
+export function startingMode(app: object | undefined, { host, pendingSettings }: ChatConversation): ChatChoice | undefined {
+  const known = app && startedModes.get(app)?.get(`${host} ${pendingSettings?.model ?? ''}`)
+  if (known !== undefined) return known ?? undefined
   const { mode } = chatLaunchSettings(host, defaultChatSessionArgs(host))
   const name = mode && STARTING_MODES[mode]
   return mode && name ? { value: mode, name: agentText(name) } : undefined
+}
+
+/** A permission as the picker shows it once connected. */
+function modeLabel(chat: ChatConversation, { name }: ChatChoice): string {
+  const isOnly = chat.options.some((option) => option.category === 'mode' && choicesOf(option).length === 1)
+  return isOnly ? modeText('fixed', '{name} (fixed)', { name: agentText(name) }) : agentText(name)
+}
+
+/** Holds what was written in `asked` for the permission it showed, and learns the one its agent starts `chat` in. */
+export function promiseMode(app: object, asked: ChatConversation, chat: ChatConversation): void {
+  const { host } = chat
+  let model = asked.pendingSettings?.model
+  const promised = startingMode(app, asked)
+  if (!promised) return
+  chat.promisedMode = promised
+  const learn = () => {
+    const { phase: { kind }, pendingSettings: picked, modeNow } = chat
+    if (picked?.modelSource === 'explicit') model = picked.model
+    const isOpen = kind === 'idle' || kind === 'working'
+    // Cleared by the person's own choice, which is for this chat alone.
+    const isKept = chat.promisedMode === promised
+    if (isKept && !isOpen && kind !== 'ended') return
+    off()
+    // Full access is never shown before the person chose it.
+    if (!isKept || !isOpen || (modeNow && modeNow.value === getAcpAgent(host).modes?.['skip-permissions'])) return
+    const started = startedModes.get(app) ?? new Map<string, ChatChoice | null>()
+    startedModes.set(app, started.set(`${host} ${model ?? ''}`, modeNow ? { value: modeNow.value, name: modeLabel(chat, modeNow) } : null))
+  }
+  const off = chat.onChange(learn)
+  learn()
 }
 
 function fallbackDescription(host: AiTaskHost, value: string): string {

@@ -168,6 +168,7 @@ describe('permission verification gate before first prompt send', () => {
     const { world: w, store, runner, bot } = await createHarness()
     jest.spyOn(AgentProcess.prototype, 'start').mockImplementation(async function (this: AgentProcess) {
       this.configOptions = (offeredModes.length > 0 ? MODES('bypassPermissions', offeredModes) : []) as never
+      this.startingMode = undefined
       this.isRunning = true
     })
     if (refusesSet) {

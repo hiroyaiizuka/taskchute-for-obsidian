@@ -15,7 +15,7 @@ export type ChatModeState = (
   | { kind: 'pending'; value: string }
 ) & { previous?: boolean; connect?: () => void; next?: string }
 
-export function modeState(chat: ChatConversation, connection: ChatConnectionState): ChatModeState {
+export function modeState(chat: ChatConversation, connection: ChatConnectionState, app?: object): ChatModeState {
   const change = chat.permissionChange
   if (change?.kind === 'hidden') return change
   if ('reason' in connection) {
@@ -37,7 +37,7 @@ export function modeState(chat: ChatConversation, connection: ChatConnectionStat
   if (change) return { ...change, previous, connect }
   // Only a chat that never had an agent is opening without one.
   const isNew = connection.kind === 'disconnected' && chat.phase.kind === 'opening'
-  return { kind: connection.kind, previous, connect, next: isNew ? startingMode(chat.host)?.name : undefined }
+  return { kind: connection.kind, previous, connect, next: isNew ? startingMode(app, chat)?.name : undefined }
 }
 
 type Choice = ReturnType<typeof modeChoice>

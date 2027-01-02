@@ -444,7 +444,7 @@ export class ChatComposer {
   private renderPickers(): void {
     this.modelPicker.update(this.options)
     const { conversation } = this.options
-    const mode = modeState(conversation, this.options.connection ?? { kind: 'connected' })
+    const mode = modeState(conversation, this.options.connection ?? { kind: 'connected' }, this.options.app)
     this.signInHint.hidden = mode.kind !== 'signIn'
     this.modePicker.update(conversation, mode)
   }

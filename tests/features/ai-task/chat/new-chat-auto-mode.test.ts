@@ -4,6 +4,7 @@ import { AcpAuthRequiredError, AcpClient } from '@/features/ai-task/acp/AcpClien
 import { resolveAcpLaunch } from '@/features/ai-task/acp/acpAgents'
 import { isSafeAiModelId } from '@/features/ai-task/config/AiTaskAdvancedOptions'
 import { decodeAiTaskArgs, leavesExecMode } from '@/features/ai-task/config/AiTaskArgsCodec'
+import { defaultChatSessionArgs } from '@/features/ai-task/acp/acpAgents'
 import { ChatConversation } from '@/features/ai-task/chat/ChatConversation'
 import { chatLaunchSettings } from '@/features/ai-task/chat/chatLaunchSettings'
 import { chatAgentName, chatNoticeText } from '@/features/ai-task/chat/chatWording'
@@ -104,6 +105,7 @@ interface AcpPeerOptions {
   noAuto?: boolean
   newWithoutMode?: boolean
   ignoreMode?: boolean
+  startsIn?: string
   images?: boolean
   note?: Promise<string>
   loadInAuto?: boolean
@@ -157,6 +159,7 @@ class FakeAcpPeer {
     }
     if (config.effort) this.options?.push(select('thought_level', 'low', { low: 'Low', high: 'High' }))
     const mode = this.options?.find((option) => option.category === 'mode')
+    if (mode?.type === 'select' && config.startsIn) mode.currentValue = config.startsIn
     if (config.newWithoutMode) this.options = this.options?.filter((option) => option !== mode)
     if (mode?.type === 'select' && config.noAuto) mode.options = [{ value: 'default', name: 'Manual' }]
   }
@@ -4268,4 +4271,131 @@ describe.each(['sidebar', 'project', 'bot'])('a message written in a new %s chat
     await settle(100)
     expect(said(peers[1])).toEqual([['default', 'First']])
   })
+
+  const again = async (view: ChatView) => {
+    if (surface === 'project') list().createIn('Projects/Alpha.md')
+    else {
+      view.contentEl.querySelector<HTMLElement>(surface === 'bot' ? '[data-focus="new"]' : '.ai-chat__new')!.click()
+      mockMenu.get(chatAgentName('claude'))!()
+    }
+    await settle(100)
+  }
+
+  test.each([
+    ['turns into another mode', { ignoreMode: true }, 'Manual', 'default'],
+    ['is not offered', { noAuto: true }, 'Manual (fixed)', 'default'],
+    ['is not reported', { newWithoutMode: true }, 'Permissions: Not connected', undefined],
+  ] as const)('stops once, not in the next chat, when Auto %s', async (_, config, label, mode) => {
+    const { view, peers } = await openNew(config)
+    await write(view, 'First')
+    await settle(100)
+    expect(peers[0].prompts).toEqual([])
+    await again(view)
+    expect(peers).toHaveLength(1)
+    expect(pickerLabels(view)).toContain(label)
+    await write(view, 'Second')
+    await settle(100)
+    expect(said(peers[1])).toEqual([[mode, 'Second']])
+    // What TaskChute asks for stays Auto.
+    if (!('newWithoutMode' in config) && !('noAuto' in config)) expect(peers[1].setConfigCalls).toEqual([{ configId: 'mode', value: 'auto' }])
+  })
+
+  test('stops again when a chat starts in another permission than the one remembered', async () => {
+    const { view, peers } = await openNew({ ignoreMode: true })
+    const { peerConfig } = harnesses[harnesses.length - 1]
+    await write(view, 'First')
+    await settle(100)
+    peerConfig.ignoreMode = false
+    await again(view)
+    expect(pickerLabels(view)).toContain('Manual')
+    await write(view, 'Second')
+    await settle(100)
+    expect(peers[1].prompts).toEqual([])
+    expect(view.contentEl.textContent).toContain('permissions started as Auto, not Manual')
+    await again(view)
+    expect(pickerLabels(view)).toContain('Auto')
+    await write(view, 'Third')
+    await settle(100)
+    expect(said(peers[2])).toEqual([['auto', 'Third']])
+  })
+
+  test.each(['default', 'bypassPermissions'])('does not remember %s, which the person picked for one chat', async (picked) => {
+    const { view, peers, chat } = await openNew({})
+    await write(view, 'First')
+    await settle(100)
+    await chat().setOption('mode', picked)
+    await settle(100)
+    expect(peers[0].mode).toBe(picked)
+    await again(view)
+    expect(pickerLabels(view)).toContain('Auto')
+    await write(view, 'Second')
+    await settle(100)
+    expect(said(peers[1])).toEqual([['auto', 'Second']])
+  })
+
+  test('does not remember full access that an agent starts in by itself', async () => {
+    const { view, peers } = await openNew({ startsIn: 'bypassPermissions', ignoreMode: true })
+    for (const words of ['First', 'Second']) {
+      expect(pickerLabels(view)).toContain('Auto')
+      await write(view, words)
+      await settle(100)
+      expect(peers[peers.length - 1].prompts).toEqual([])
+      await again(view)
+    }
+    expect(peers).toHaveLength(2)
+  })
+
+  test('remembers for each model on its own', async () => {
+    const { view, peers } = await openNew({ ignoreMode: true, modeByModel: { opus: 'edits' } })
+    const pick = async (model: string) => {
+      view['chatTab']!.local!.setWantedSettings({ model })
+      await settle(100)
+    }
+    for (const [model, before, after] of [
+      ['opus', 'Auto', 'Accept edits'],
+      ['sonnet', 'Auto', 'Manual'],
+      ['opus', 'Accept edits', 'Accept edits'],
+      ['sonnet', 'Manual', 'Manual'],
+    ]) {
+      const count = peers.length
+      await pick(model)
+      expect(pickerLabels(view)).toContain(before)
+      await write(view, model)
+      await settle(100)
+      expect(pickerLabels(view)).toContain(after)
+      expect(peers[count].prompts).toHaveLength(before === after ? 1 : 0)
+      await again(view)
+    }
+  })
+
+  test('still waits, with its reason, after the screen is closed and opened again', async () => {
+    const { view, peers } = await openNew({ ignoreMode: true })
+    const { manager, openView } = harnesses[harnesses.length - 1]
+    await write(view, 'First')
+    await settle(100)
+    const [run] = manager.getRuns()
+    await view.onClose()
+    await settle(100)
+    const next = await openView({ defaultHost: 'claude', bot: surface === 'bot' ? { id: 'coach', room: 'Bots/Coach', host: 'claude' } : undefined })
+    next['openRun'](run.id)
+    await settle(1000)
+    expect(peers).toHaveLength(1)
+    expect(peers[0].prompts).toEqual([])
+    expect(next.contentEl.querySelector('.ai-chat__queued-text')?.textContent).toBe('First')
+    expect(next.contentEl.textContent).toContain('permissions started as Manual, not Auto')
+  })
+})
+
+test.each([false, true])('a chat nobody wrote in, as a schedule starts it, is not stopped by its permission (on screen=%s)', async (isShown) => {
+  const { openView, peers, manager } = setup({ ignoreMode: true, replyText: 'Done.' })
+  const view = await openView({ defaultHost: 'claude', bot: { id: 'coach', room: 'Bots/Coach', host: 'claude' } })
+  const run = await manager.startAgentSession({
+    host: 'claude', cwd: '/vault', name: 'Tidy up', prompt: 'Close finished tasks', extraArgs: defaultChatSessionArgs('claude'), bot: 'Bots/Coach',
+  })
+  if (isShown) view['openRun'](run.id)
+  await settle(100)
+  expect(peers[0].prompts).toEqual([expect.objectContaining({ mode: 'default' })])
+  const chat = manager.getConversation(run.id)!
+  expect(chat.queue).toEqual([])
+  expect(noticeTexts(chat).filter(notice => notice.startsWith('Not sent yet'))).toEqual([])
 })

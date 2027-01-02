@@ -18,7 +18,7 @@ import { localChat } from '@/features/ai-task/ui/chat/LocalChat'
 import { withoutPlans, workGroups, type Work } from '@/features/ai-task/chat/workGroups'
 import { arrange, image, readingPosition, WorkReading, WorkRows } from '@/features/ai-task/ui/chat/WorkRows'
 import { drawChatGreeting, workingRow } from '@/features/ai-task/ui/chat/ChatMessages'
-import { startingMode } from '@/features/ai-task/ui/chat/chatModeText'
+import { promiseMode } from '@/features/ai-task/ui/chat/chatModeText'
 import { copyButton, textButton } from '@/features/ai-task/ui/chat/chatDom'
 import { removeMarks, safeMarkdown } from '@/features/ai-task/ui/chat/safeMarkdown'
 import { signInCard, setupCard } from '@/features/ai-task/ui/chat/ChatCards'
@@ -532,8 +532,8 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     const settings = !chat || chat.phase.kind === 'ended' ? (chat ?? local).pendingSettings : undefined
     pending = rowId
     off?.()
+    if (!previous && !target.sessionId) promiseMode(app, chat ?? local, next)
     chat = next
-    if (!previous && !target.sessionId) next.promisedMode = startingMode(host)
     if (previous && previous !== next) next.resumeCoordinatorSettings(previous)
     else if (settings?.model !== undefined || settings?.thought_level !== undefined) next.setWantedSettings(settings)
     off = next.onChange(draw)
