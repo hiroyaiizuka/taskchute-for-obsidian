@@ -73,7 +73,6 @@ export interface ChatListHost {
 /** The headings of all chats, in this order: each chat is below the first one that fits. */
 const SECTIONS = ['projects', 'goals', 'tasks', 'sessions'] as const
 const SHOWN_ORDER: readonly Section[] = ['goals', 'projects', 'tasks', 'sessions']
-const SECTION_ICONS: Record<Section, string> = { goals: 'target', projects: 'folder', tasks: 'square-check', sessions: 'message-circle' }
 type Section = (typeof SECTIONS)[number]
 
 interface KindSelection {
@@ -194,7 +193,6 @@ export class ChatList {
       const name = names[id]
       const button = this.kinds.createEl('button', { text: name, attr: { type: 'button', 'data-kind': id } })
       const mark = button.createSpan({ cls: 'ai-chat__kind-mark', attr: { 'aria-hidden': 'true' } })
-      createIconSpan(button, SECTION_ICONS[id], 'ai-chat__kind-icon').setAttr('aria-hidden', 'true')
       button.addEventListener('click', () => {
         this.stopFollowing()
         this.showSections(id)
@@ -556,6 +554,7 @@ export class ChatList {
     this.kinds.toggleClass('is-hidden', searching)
     const populated = SHOWN_ORDER.filter(id => this.sections[id].rowsEl.querySelector('.ai-chat__group:not(.is-hidden)'))
     const sessions = populated.includes('sessions') || !!this.sections.sessions.mark.textContent
+    this.kinds.toggleClass('has-sessions', sessions)
     const selection = this.selection
     const previous = selection.displayed
     if (requested) selection.chosen = requested
