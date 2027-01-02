@@ -80,7 +80,9 @@ describe('the count at the end of an E2E run', () => {
 
     expect(status).toBe(1)
     const start = lines.indexOf(`${HEADING}：405件`)
-    expect(lines.findIndex((line) => /\d+ passed/.test(line))).toBeLessThan(start)
+    const passed = lines.findIndex((line) => /\d+ passed/.test(line))
+    expect(passed).toBeGreaterThan(-1)
+    expect(passed).toBeLessThan(start)
     const named = ['- a.spec.ts › fails：1件', '- a.spec.ts › one：4件', '- b.spec.ts › two：200件', '- c.spec.ts › three：200件']
     expect(lines.slice(start + 1).sort()).toEqual(named)
     expect(fs.readFileSync(jobSummary, 'utf8')).toBe(`earlier\n${lines.slice(start).join('\n')}\n\n`)

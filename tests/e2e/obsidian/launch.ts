@@ -357,18 +357,22 @@ async function launchOnce(options: LaunchOptions, opened?: Directories): Promise
     const errors: string[] = []
     const consoleLines: string[] = []
     const closedWindows = watchClosedWindows(page.context())
-    const report = (source: ReportedError["source"], message: string, stack: string) => {
-      const error = { platform: process.platform, source, message, stack, at: performance.now(), closedWindows }
+    const report = (seen: Omit<ReportedError, "platform" | "at" | "closedWindows">) => {
+      const error = { ...seen, platform: process.platform, at: performance.now(), closedWindows }
       if (options.onIllegalAccess && isObsidiansIllegalAccess(error)) options.onIllegalAccess()
-      else errors.push(`[${source}] ${message}`)
+      else errors.push(`[${seen.source}] ${seen.message}`)
     }
     page.on("console", (message) => {
       consoleLines.push(`[${message.type()}] ${message.text()}`)
-      if (message.type() === "error") report("error", message.text(), "")
+      if (message.type() !== "error") return
+      report({ source: "error", message: message.text(), name: "", stack: "", location: { url: "", line: 0, column: 0 } })
     })
-    page.on("pageerror", (error) => {
-      consoleLines.push(`[pageerror] ${error.stack ?? error.message}`)
-      report("pageerror", error.message, error.stack ?? "")
+    // The page's "pageerror", which comes from the same event, does not tell where the error was thrown.
+    page.context().on("weberror", (webError) => {
+      if (webError.page() !== page) return
+      const { message, name, stack } = webError.error()
+      consoleLines.push(`[pageerror] ${stack ?? message}`)
+      report({ source: "pageerror", message, name, stack: stack ?? "", location: webError.location() })
     })
 
     await page.reload()

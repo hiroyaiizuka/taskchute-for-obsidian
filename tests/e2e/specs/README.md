@@ -52,7 +52,8 @@ its steps found. One error is counted instead: the "illegal access" Obsidian its
 on Linux as its settings window closes, with no plugin installed as well. It is counted
 only when it
 
-- is an uncaught error, on Linux, whose whole message is `illegal access`, with an empty stack;
+- is an uncaught error, on Linux, whose whole message is `illegal access`, with no name, no
+  stack and no origin (file, line and column);
 - comes 0 to 100 ms after a settings window closed in the same start of Obsidian. Another
   window, such as one with a note, does not count.
 

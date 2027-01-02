@@ -57,7 +57,9 @@ for a run that failed or was skipped; say which tests failed and why.
     everything the plugin wrote.
   - `e2e-results/report/` – HTML report (`npx playwright show-report e2e-results/report`).
 - Every test also fails if Obsidian logged a console error or an uncaught
-  exception while it ran. The console attachment shows which.
+  exception while it ran. The console attachment shows which. Only Obsidian's own
+  "illegal access" as its settings window closes on Linux is counted instead, and every
+  run ends with that count (`tests/e2e/specs/README.md`, "Errors while a test runs").
 - Obsidian 1.13 opens **settings in a popout window**; query settings through
   `window.app.setting`, not the main window's DOM.
 

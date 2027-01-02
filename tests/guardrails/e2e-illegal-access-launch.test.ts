@@ -7,7 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { chromium } from '@playwright/test'
 import { test as e2eTest } from '@tests/e2e/fixtures'
-import type { ObsidianSession } from '@tests/e2e/obsidian/launch'
+import { launchObsidian, type ObsidianSession } from '@tests/e2e/obsidian/launch'
 
 // Runs the real fixture and launcher over a stand-in Obsidian, to see whether what the page
 // reports fails the test or is only counted. No Obsidian and no browser starts.
@@ -23,6 +23,10 @@ const SETTINGS = '<div class="vertical-tab-content"><div class="setting-item"></
 const NOTE = '<div class="workspace"><div class="workspace-leaf"></div></div>'
 const TITLE = ['settings/close.spec.ts', 'Close the settings', 'nothing is lost']
 const NAME = TITLE.join(' › ')
+
+/** Where Playwright says an error came from when Chromium gives no trace, as for Obsidian's own. */
+const NOWHERE = { url: '', line: 0, column: 0 }
+const PLUGIN = { url: 'plugin:taskchute-plus', line: 0, column: 19 }
 
 const originalEnv = { ...process.env }
 const originalPlatform = process.platform
@@ -55,10 +59,16 @@ class FakePage extends EventEmitter {
   screenshot = () => Promise.resolve(Buffer.alloc(0))
 
   async open(html: string): Promise<FakeWindow> {
+    const opened = this.openUnseen(html)
+    await Promise.resolve()
+    await Promise.resolve()
+    return opened
+  }
+
+  /** What the window holds has not been looked at yet. */
+  openUnseen(html: string): FakeWindow {
     const opened = new FakeWindow(html)
     this.windows.emit('page', opened)
-    await Promise.resolve()
-    await Promise.resolve()
     return opened
   }
 
@@ -67,10 +77,12 @@ class FakePage extends EventEmitter {
     opened.emit('close')
   }
 
-  throws(message: string, stack = ''): void {
-    const error = new Error(message)
-    error.stack = stack
-    this.emit('pageerror', error)
+  /** Playwright tells the context first, then the page, in one go. */
+  throws(message: string, from: { stack?: string; name?: string; location?: typeof NOWHERE; page?: EventEmitter } = {}): void {
+    const { stack = '', name = '', location = NOWHERE, page = this } = from
+    const error = Object.assign(new Error(message), { stack, name })
+    this.windows.emit('weberror', { page: () => page, error: () => error, location: () => location })
+    page.emit('pageerror', error)
   }
 
   logs(type: string, text: string): void {
@@ -197,7 +209,27 @@ describe('"illegal access" fails the test and is not counted', () => {
     }],
     ['with a stack', '[pageerror] illegal access', async (page) => {
       await page.openAndClose(SETTINGS)
-      page.throws('illegal access', 'Error: illegal access\n    at plugin:taskchute-plus:1:1')
+      page.throws('illegal access', { stack: 'Error: illegal access\n    at plugin:taskchute-plus:1:1' })
+    }],
+    ['as a string thrown by the plugin', '[pageerror] illegal access', async (page) => {
+      await page.openAndClose(SETTINGS)
+      page.throws('illegal access', { location: PLUGIN })
+    }],
+    ['with a line only', '[pageerror] illegal access', async (page) => {
+      await page.openAndClose(SETTINGS)
+      page.throws('illegal access', { location: { ...NOWHERE, line: 3 } })
+    }],
+    ['with a column only', '[pageerror] illegal access', async (page) => {
+      await page.openAndClose(SETTINGS)
+      page.throws('illegal access', { location: { ...NOWHERE, column: 19 } })
+    }],
+    ['with a name before it', '[pageerror] illegal access', async (page) => {
+      await page.openAndClose(SETTINGS)
+      page.throws('illegal access', { name: 'TaskChute' })
+    }],
+    ['as a SecurityError', '[pageerror] illegal access', async (page) => {
+      await page.openAndClose(SETTINGS)
+      page.throws('illegal access', { name: 'SecurityError' })
     }],
     ['101 ms after the window closed', '[pageerror] illegal access', async (page) => {
       await page.openAndClose(SETTINGS)
@@ -218,6 +250,12 @@ describe('"illegal access" fails the test and is not counted', () => {
     }],
     ['after a note window that shows the settings closed', '[pageerror] illegal access', async (page) => {
       await page.openAndClose(NOTE + SETTINGS)
+      page.throws('illegal access')
+    }],
+    ['after a settings window closed before it was seen to be one', '[pageerror] illegal access', async (page) => {
+      page.openUnseen(SETTINGS).emit('close')
+      await Promise.resolve()
+      await Promise.resolve()
       page.throws('illegal access')
     }],
     ['after a restart, for a window closed before it', '[pageerror] illegal access', async (page, session) => {
@@ -244,5 +282,30 @@ describe('"illegal access" fails the test and is not counted', () => {
     })
     await expect(run).rejects.toThrow('boom')
     expect(counted()).toEqual([NAME])
+  })
+
+  test('where nobody is there to count it', async () => {
+    const home = path.join(root, 'home')
+    fs.mkdirSync(home)
+    const session = await launchObsidian({
+      workDir: path.join(root, 'output', 'run'),
+      language: 'en',
+      obsidianExecutable: path.join(root, 'obsidian'),
+      ldLibraryPath: '',
+      appAsar: '',
+      home,
+    })
+    await pages[0].openAndClose(SETTINGS)
+    pages[0].throws('illegal access')
+    expect(session.errors).toEqual(['[pageerror] illegal access'])
+    await session.close()
+  })
+})
+
+test('an error in another window is left alone, as before', async () => {
+  await runE2eTest((session, page) => {
+    page.throws('boom', { page: new FakeWindow(NOTE) })
+    expect(session.errors).toEqual([])
+    return Promise.resolve()
   })
 })
