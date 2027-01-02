@@ -257,6 +257,8 @@ export class ChatConversation {
   private readonly lines = new Map<symbol, number>()
   /** Those not handed over because of the permission the agent was in. */
   private readonly heldBack = new Set<symbol>()
+  /** The permission that was named on screen as a message was written, until it is kept or why it is not was said. Two panes can name two. */
+  private readonly writtenUnder = new Map<symbol, NextMode>()
   private restoredChoice?: symbol
   /** Those of the queue that are being handed over in the middle of a reply. */
   private readonly handing = new Map<number, 'preparing' | 'pending'>()
@@ -773,6 +775,30 @@ export class ChatConversation {
     return heldReason
   }
 
+  /** `holdOnce` for a message that may have been written in another pane, under another name than the promised one. */
+  private holdWritten(draft: ChatDraft): string | undefined {
+    const now = this.modeNow
+    const { promisedMode } = this
+    const isOther = this.isOtherName(draft)
+    const under = this.nameOf(draft)
+    const reason = !isOther ? this.holdOnce()
+      : under && under.value !== now?.value ? heldForPermission(agentText(under.name), now && agentText(now.name)) : undefined
+    // Each name is told of once, and one that was kept is not looked at again.
+    const done = !reason ? now?.value : isOther ? under?.value : promisedMode?.value
+    for (const [message, { value }] of this.writtenUnder) if (value === done) this.writtenUnder.delete(message)
+    return reason
+  }
+
+  private nameOf(draft: Tracked): NextMode | undefined {
+    const { [messageKey]: message } = draft
+    return message && this.writtenUnder.get(message)
+  }
+
+  private isOtherName(draft: ChatDraft): boolean {
+    const under = this.nameOf(draft)
+    return !!under && under.value !== this.promisedMode?.value
+  }
+
   /** Only a screen that is open right now may say it was seen. Without one, the next message waits. */
   private tellRefusal(): void {
     this.changingMode = undefined
@@ -858,6 +884,9 @@ export class ChatConversation {
     if (value) return { kind: 'pending', value } as const
     if (this.modeUnconfirmed || this.unapprovedCoordinatorAccess) return { kind: 'unconfirmed' } as const
   }
+
+  /** How many times a person picked a permission in it. One that is taken over from elsewhere does not count. */
+  modePicks = 0
 
   async whenOpened(): Promise<void> {
     if (this.phase.kind !== 'opening') return
@@ -1086,10 +1115,12 @@ export class ChatConversation {
   }
 
   /** Sends a message, or keeps it until the agent is free. */
-  send(draft: ChatDraft, source?: 'user'): void {
+  send(draft: ChatDraft, source?: 'user', under?: NextMode): void {
     if (this.deps.coordinatorCurrent) return
     if (this.ended || (draft.text.trim().length === 0 && draft.attachments.length === 0)) return
-    draft = this.accept(draft, undefined, source)
+    const message = Symbol()
+    draft = this.accept(draft, message, source)
+    if (under && getAcpAgent(this.host).modes && !this.deps.isReplyOnly) this.writtenUnder.set(message, under)
     this.deps.onUsed?.()
     if (this.recoveryModel === null || (this.modeUnconfirmed && !this.awaitingRestriction())) {
       this.queue_ = [...this.queue_, { ...draft, id: this.nextDraftId++, isHeld: true }]
@@ -1495,6 +1526,13 @@ export class ChatConversation {
       return
     }
     if (!this.canSendNow(draft)) return
+    // Pressed again, it goes along in the permission the turn is in.
+    const reason = this.isOtherName(draft) && this.holdWritten(draft)
+    if (reason) {
+      this.sayHeld(reason)
+      this.changed()
+      return
+    }
     this.deps.onUsed?.()
     const turn = this.turn
     if (this.isOwnRequest(draft)) this.record(draft, { intent: 'active' })
@@ -1722,6 +1760,10 @@ export class ChatConversation {
     if (option?.category === 'mode') {
       this.modeSelection++
       this.promisedMode = undefined
+      if (source !== 'handoff') {
+        this.modePicks++
+        this.writtenUnder.clear()
+      }
       this.unseenRefusal = undefined
       this.chosenMode = value
       delete this.turn.approvedMode
@@ -2579,7 +2621,7 @@ export class ChatConversation {
         this.setPhase({ kind: 'idle' })
         return
       }
-      const held = this.holdOnce()
+      const held = this.holdWritten(draft)
       if (held) {
         this.sayHeld(held)
         const { [messageKey]: message }: Tracked = draft
