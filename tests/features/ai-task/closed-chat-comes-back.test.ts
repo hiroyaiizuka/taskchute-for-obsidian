@@ -4174,3 +4174,71 @@ test.each(['a new chat', 'a new chat of a task'])('the other pane closes %s duri
     World.leave = original
   }
 })
+
+describe('what was closed before its AI was there is sent from the list', () => {
+  const closedEarly = async (kind: 'a new chat' | 'a task', real: string | undefined, again: boolean) => {
+    request = '## Prompt\nDo the thing'
+    share()
+    await openRight()
+    const starting = jest.spyOn(FakeAcpClient.prototype, 'start').mockImplementation(() => new Promise(() => undefined))
+    if (kind === 'a new chat') ACTIONS.new(w, w.pane!)
+    else {
+      const run = await w.manager!.startRun(note, { mode: 'chat' })
+      await w.pass(500)
+      w.pane!.view.openRun(run.id)
+    }
+    await w.pass(500)
+    await say('Keep')
+    await close()
+    if (again) await restart()
+    starting.mockRestore()
+    const open = FakeAcpClient.prototype.newSession
+    jest.spyOn(FakeAcpClient.prototype, 'newSession').mockImplementation(function (this: FakeAcpClient) {
+      this.startingMode = real
+      return open.call(this)
+    })
+    await openUnsent()
+    await press(button('Send now'), 'Send now')
+    await press(button('Send', w.confirm), 'the confirmation')
+    await w.pass(1000)
+  }
+  const openUnsent = () => press(copies().find((row) => row.textContent?.includes('Not sent'))?.querySelector<HTMLElement>('.ai-chat__row-self'), 'the row')
+  const notice = () => all('.ai-chat__notice').map((each) => each.textContent).filter(Boolean)
+  const sendFromList = async () => {
+    await press(button('Send now'), 'Send now')
+    await press(button('Send', w.confirm), 'the confirmation')
+    await w.pass(1000)
+  }
+
+  test.each((['a new chat', 'a task'] as const).flatMap((kind) => ['default', 'bypassPermissions'].flatMap((real) => [false, true].map((again) => [kind, real, again] as const))))(
+    '%s that starts in %s, not in Auto, keeps it for the person (Obsidian started again=%s)', async (kind, real, again) => {
+      await closedEarly(kind, real, again)
+      expect({ sent: sent(), rows: waiting(), copies: copies().length, notice: notice() }).toEqual({
+        sent: [], rows: ['Not sent: Keep'], copies: 1, notice: [`Not sent yet: permissions started as ${real}, not Auto. To go on like this, press "Send now".`] })
+      await sendFromList()
+      expect({ sent: sent(), rows: waiting() }).toEqual({ sent: ['Keep'], rows: [] })
+      ACTIONS.reply(w)
+      await w.pass(1000)
+      expect({ sent: sent(), copies: copies().length }).toEqual({ sent: ['Keep'], copies: 0 })
+    })
+
+  test.each(['it is closed', 'Obsidian is started again'] as const)('kept so, it can still be sent once %s', async (then) => {
+    await closedEarly('a new chat', 'default', false)
+    if (then === 'it is closed') await close()
+    else await restart()
+    expect({ sent: sent(), copies: copies().length }).toEqual({ sent: [], copies: 1 })
+    await openUnsent()
+    expect(waiting()).toEqual(['Not sent: Keep'])
+    await sendFromList()
+    if (!sent().length) await sendFromList()
+    expect(sent()).toEqual(['Keep'])
+  })
+
+  test.each(['a new chat', 'a task'] as const)('%s that starts in Auto gets it once', async (kind) => {
+    await closedEarly(kind, 'auto', false)
+    expect({ sent: sent(), notice: notice() }).toEqual({ sent: ['Keep'], notice: [] })
+    ACTIONS.reply(w)
+    await w.pass(1000)
+    expect({ sent: sent(), copies: copies().length }).toEqual({ sent: ['Keep'], copies: 0 })
+  })
+})

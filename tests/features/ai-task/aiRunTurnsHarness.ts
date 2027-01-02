@@ -20,7 +20,7 @@ import {
   type SpawnProcessRequest,
 } from '@/features/ai-task/services/NodeProcessGateway'
 import type { AiRunMode, AiRunRecord } from '@/features/ai-task/types'
-import { fakeConversation, READY, type FakeAcpClient } from './chat/fakeAcpClient'
+import { fakeConversation, READY, startingModeOf, type FakeAcpClient } from './chat/fakeAcpClient'
 
 export const LOGS = 'TaskChute/AI/Logs'
 export const STATE_KEY = 'taskchute-plus.ai-run-session-state.v1'
@@ -312,7 +312,10 @@ export class Window {
             chat: {
               quietFolder: () => '/tmp',
               createConversation: (options) =>
-                fakeConversation({ ...options, setUp: (client) => this.agents.push(client) }).chat,
+                fakeConversation({ ...options, setUp: (client) => {
+                  client.startingMode = startingModeOf(options)
+                  this.agents.push(client)
+                } }).chat,
               checkSetup: async () => READY,
               signIn: async () => undefined,
             },

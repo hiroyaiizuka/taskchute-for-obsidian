@@ -168,6 +168,7 @@ describe('permission verification gate before first prompt send', () => {
     const { world: w, store, runner, bot } = await createHarness()
     jest.spyOn(AgentProcess.prototype, 'start').mockImplementation(async function (this: AgentProcess) {
       this.configOptions = (offeredModes.length > 0 ? MODES('bypassPermissions', offeredModes) : []) as never
+      this.startingMode = undefined
       this.isRunning = true
     })
     if (refusesSet) {
@@ -416,6 +417,20 @@ describe('two windows of one vault', () => {
     expect(store.runs(bot.id).map(({ status }) => status)).toEqual(['running', 'failed'])
     expect(other.processes).toHaveLength(1)
   })
+})
+
+test('starts a time that is looked at again while it is about to start', async () => {
+  const { world: w, vault, store, runner, bot } = await createHarness(new Date(2027, 0, 4, 9, 5))
+  const job = await store.addJob(bot, TASK)
+  setHandledBefore(vault, bot.id, job.id, job.days, job.times, new Date(2027, 0, 4, 8, 0))
+
+  // The minute and the focus of the window can come at once, before the lock is given.
+  const now = store.bot(bot.id)!
+  await Promise.all([runner['tasks'].runDue(now), runner['tasks'].runDue(now)])
+  await w.pass(200)
+
+  expect(w.processes.map(({ messages }) => messages)).toEqual([[TASK.prompt]])
+  expect(store.runs(bot.id).map(({ status }) => status)).toEqual(['running'])
 })
 
 test('does not start a time again when this computer lost what it had in mind of it', async () => {

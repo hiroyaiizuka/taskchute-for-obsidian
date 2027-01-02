@@ -23,7 +23,7 @@ function endpoint(blockIssue:boolean) {
     writeStdin(line) {
       const { id, method, params } = JSON.parse(line)
       if (method === 'initialize') input({ id, result: { protocolVersion: 1, agentCapabilities: { promptCapabilities: { image: true } } } })
-      else if (method === 'session/new') { if (!blockIssue) input({ id, result: { sessionId: sid } }) }
+      else if (method === 'session/new') { if (!blockIssue) input({ id, result: { sessionId: sid, configOptions: [{ id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'auto', options: [{ value: 'auto', name: 'Auto' }] }] } }) }
       else if (method === 'session/resume' || method === 'session/load') {
         expect(params.sessionId).toBe(sid)
         expect(params.cwd==='/vault').toBe(true)

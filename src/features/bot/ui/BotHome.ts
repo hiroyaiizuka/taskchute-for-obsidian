@@ -2,6 +2,7 @@ import { Menu, Notice, Platform, type App } from 'obsidian'
 import { t } from '@/i18n'
 import { drawSectionHeading } from '@/ui/components/sectionHeading'
 import { createIconSpan } from '@/ui/icons'
+import { deliveryWarning } from '@/features/ai-task/chat/ChatConversation'
 import { iconButton, textButton } from '@/features/ai-task/ui/chat/chatDom'
 import { openMenuAt } from '@/features/ai-task/ui/chat/chatPicker'
 import { drawQuota } from '@/features/ai-task/ui/quotaRow'
@@ -77,6 +78,7 @@ function hasReport(run: BotRun): boolean {
 export class BotHome {
   /** Null for all of them. */
   private goal: string | null = null
+  private isAsking = false
   private selectedItemId: string | null = null
   private lastBot: Bot | null = null
   private readonly expandedSuggestions = new Set<string>()
@@ -497,7 +499,17 @@ export class BotHome {
       textButton(text, label, () => openChat(chatRunId), 'bot-run__open')
     }
     if (run.status !== 'failed' || !job || !runner.canRun || this.isBusy(bot, job)) return
-    iconTextButton(text, 'rotate-ccw', t('bot.runAgain', 'Run again'), () => void runner.run(bot, job))
+    iconTextButton(text, 'rotate-ccw', t('bot.runAgain', 'Run again'), () => void (chatRunId ? this.askRunAgain(bot, job) : runner.run(bot, job)))
+  }
+
+  /** Its AI had the message, so what it did may be done twice. */
+  private async askRunAgain(bot: Bot, job: BotJob | 'answer'): Promise<void> {
+    if (this.isAsking) return
+    this.isAsking = true
+    const title = t('bot.runAgain', 'Run again')
+    const confirmed = await showConfirmModal(this.host.app, { title, message: deliveryWarning(), confirmText: title, cancelText: t('common.cancel', 'Cancel') })
+    this.isAsking = false
+    if (confirmed && this.host.runner.canRun && !this.isBusy(bot, job)) void this.host.runner.run(bot, job)
   }
 
   /** `job` is what can be run again when this one failed. */

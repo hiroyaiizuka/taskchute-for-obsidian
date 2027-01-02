@@ -309,3 +309,27 @@ test('the queued slash confirmation cannot open on a different chat', async () =
   expect(first.set).not.toHaveBeenCalled()
   expect(second.set).not.toHaveBeenCalled()
 })
+
+test.each([['claude', 'Auto'], ['codex', 'Auto review']] as const)('a new %s chat names its permission and still connects only when asked', (host, name) => {
+  const chat = localChat(host)
+  const connect = jest.fn()
+  picker.update(chat, modeState(chat, { kind: 'disconnected', connect }))
+  expect(trigger().textContent).toBe(name)
+  trigger().click()
+  expect(dialog().textContent).toContain('No message will be sent.')
+  expect(rows()).toHaveLength(0)
+  expect(connect).not.toHaveBeenCalled()
+  action('Connect to check').click()
+  expect(connect).toHaveBeenCalledTimes(1)
+})
+
+test.each(['claude', 'codex'] as const)('a past %s chat, a failed one and an AI that is off name no permission', host => {
+  const connect = jest.fn()
+  const label = (...args: Parameters<typeof modeState>) => {
+    picker.update(args[0], modeState(...args))
+    return trigger().textContent
+  }
+  expect(label(localChat(host, undefined, 'past'), { kind: 'disconnected', connect })).toBe('Permissions: Not connected')
+  expect(label(localChat(host), { kind: 'failed', connect })).toBe('Permissions: Connection failed')
+  expect(label(localChat(host), { kind: 'disconnected', reason: 'aiOff' })).toBe('Permissions: Not connected')
+})

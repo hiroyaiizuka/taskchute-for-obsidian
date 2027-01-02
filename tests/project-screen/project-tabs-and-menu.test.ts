@@ -12,7 +12,7 @@ import { ConversationStore } from '@/features/ai-task/chat/ConversationStore'
 import { Device, flush } from '@tests/features/ai-task/aiRunTurnsHarness'
 import { AcpAuthRequiredError, AcpExitError } from '@/features/ai-task/acp/AcpClient'
 import { AcpRequestError } from '@/features/ai-task/acp/AcpConnection'
-import { fakeConversation, FakeAcpClient } from '@tests/features/ai-task/chat/fakeAcpClient'
+import { fakeConversation, FakeAcpClient, startingModeOf } from '@tests/features/ai-task/chat/fakeAcpClient'
 import { ChatThreadStore, type ChatThread } from '@/features/ai-task/chat/ChatThreadStore'
 import type { ChatItem } from '@/features/ai-task/chat/ChatTranscript'
 import { BotView } from '@/features/bot/ui/BotView'
@@ -1839,6 +1839,7 @@ async function throughManager(host: 'claude' | 'codex', instructions?: () => Pro
       ],
       setUp(client) {
         Object.defineProperty(client, 'currentSessionId', { get: () => client.sessions.length ? 'session-1' : null })
+        client.startingMode = startingModeOf(options)
         setUp?.(client, win.agents.length)
         win.agents.push(client)
       },
@@ -2228,6 +2229,253 @@ test.each(['Allow', 'Do not allow'])('only the project owner can answer a pendin
   expect(other.input().value).toBe('next')
   expect(other.root.querySelector('.ai-chat__end .ai-chat__item')).toBeNull()
   await other.view.onClose()
+  await first.view.onClose()
+  first.manager.dispose()
+})
+
+test.each([
+  ['claude', 'default', 'Auto', 'permissions started as default, not Auto'],
+  ['codex', 'read-only', 'Auto review', 'permissions started as read-only, not Auto review'],
+  ['claude', undefined, 'Auto', 'it could not be confirmed that permissions are Auto'],
+] as const)('a new %s project chat that starts in %s, not the permission shown, leaves the row to the person', async (host, real, shown, reason) => {
+  const { launch } = await throughManager(host)
+  const { root, submit, click, agents, view, manager } = await launch(client => { client.startingMode = real })
+  expect(root.querySelector('.ai-chat-mode__trigger')?.textContent).toBe(shown)
+  submit('first')
+  await flush()
+  expect(agents).toHaveLength(1)
+  expect(agents[0].prompts).toEqual([])
+  expect(root.querySelector('.ai-chat__end .ai-chat__item')?.textContent).toContain('first')
+  expect(root.querySelector('[role=alert]')?.textContent).toContain(reason)
+  click('Send now')
+  await flush()
+  expect(agents[0].prompts).toHaveLength(1)
+  expect(agents[0].lastPrompt).toBe('first')
+  agents[0].finish()
+  await flush()
+  expect(agents[0].prompts).toHaveLength(1)
+  expect(root.querySelector('.ai-chat__end .ai-chat__item')).toBeNull()
+  await view.onClose()
+  manager.dispose()
+})
+
+test('a project row stopped by its permission waits through a reload, and the next new project chat shows the real one', async () => {
+  const { launch, mount, app } = await throughManager('claude')
+  await app.vault.create(zeta, '')
+  const first = await launch(client => { client.startingMode = 'default' })
+  first.submit('first')
+  await flush()
+  expect(first.agents[0].prompts).toEqual([])
+  const other = await mount(zeta)
+  expect(other.root.querySelector('.ai-chat-mode__trigger')?.textContent).toBe('default (fixed)')
+  other.submit('second')
+  await flush()
+  expect(first.agents[1].lastPrompt).toBe('second')
+  await other.view.onClose()
+  await first.view.onClose()
+  first.manager.prepareForRendererReload()
+  const next = await launch()
+  await flush()
+  expect(next.root.querySelector('.ai-chat__end .ai-chat__item')?.textContent).toContain('first')
+  expect(next.agents).toHaveLength(0)
+  await next.view.onClose()
+  next.manager.dispose()
+})
+
+const shownMode = (root: HTMLElement) => root.querySelector('.ai-chat-mode__trigger')?.textContent
+
+test.each(['dies', 'is refused'])('a project row keeps the permission it was written under when the first start %s', async how => {
+  const { launch } = await throughManager('claude')
+  const { root, submit, click, agents, view, manager } = await launch((client, index) => {
+    if (index === 0 && how === 'dies') client.failStart = new AcpExitError('out of memory', 1)
+    if (index === 0 && how === 'is refused') client.failSession = new AcpRequestError(-32603, 'Internal error')
+    client.startingMode = 'default'
+  })
+  expect(shownMode(root)).toBe('Auto')
+  submit('first')
+  await flush()
+  click('Send now')
+  await flush()
+  expect(agents.map(({ prompts }) => prompts.length)).toEqual([0, 0])
+  expect(root.querySelector('.ai-chat__end .ai-chat__item')?.textContent).toContain('first')
+  expect(root.querySelector('[role=alert]')?.textContent).toContain('permissions started as default, not Auto')
+  click('Send now')
+  await flush()
+  expect(agents[1].prompts).toHaveLength(1)
+  await view.onClose()
+  manager.dispose()
+})
+
+test.each((['dies', 'is refused'] as const).flatMap(how => ([['Auto', 'default'], ['default (fixed)', 'auto']] as const).flatMap(([shown, real]) =>
+  [false, true].map(failsAgain => [how, shown, real, failsAgain] as const))))(
+  'a project row whose first start %s is held for %s, which it was written under, once another chat learned %s (cannot be opened the first time=%s)', async (how, shown, real, failsAgain) => {
+    const { launch, mount, app } = await throughManager('claude')
+    await app.vault.create(zeta, '')
+    await app.vault.create('Projects/Third.md', '')
+    let mode: string = 'default'
+    let fails = false
+    const first = await launch(client => {
+      if (fails && how === 'dies') client.failStart = new AcpExitError('out of memory', 1)
+      if (fails && how === 'is refused') client.failSession = new AcpRequestError(-32603, 'Internal error')
+      client.startingMode = mode
+    })
+    const teach = async (path: string, learned: string) => {
+      mode = learned
+      const other = await mount(path)
+      other.submit('teach')
+      await flush()
+      await other.view.onClose()
+    }
+    if (shown !== 'Auto') await teach('Projects/Third.md', 'default')
+    const { root, submit, click, view } = await mount()
+    expect(shownMode(root)).toBe(shown)
+    fails = true
+    submit('first')
+    await flush()
+    fails = false
+    await teach(zeta, real)
+    expect(shownMode(root)).toBe('Permissions: Connection failed')
+    if (failsAgain) {
+      jest.spyOn(first.manager, 'openCoordinator').mockImplementationOnce(({ id }) => {
+        first.manager.getConversation(id)!.end()
+        return undefined
+      })
+      click('Send now')
+      await flush()
+    }
+    const count = first.agents.length
+    click('Send now')
+    await flush()
+    expect(first.agents.slice(count).map(({ prompts }) => prompts.length)).toEqual([0])
+    expect(root.querySelector('.ai-chat__end .ai-chat__item')?.textContent).toContain('first')
+    expect(root.querySelector('[role=alert]')?.textContent).toContain(`permissions started as ${real}, not ${shown}`)
+    click('Send now')
+    await flush()
+    expect(first.agents[count].prompts).toHaveLength(1)
+    expect(first.agents[count].lastPrompt).toBe('first')
+    await view.onClose()
+    await first.view.onClose()
+    first.manager.dispose()
+  })
+
+test.each((['dies', 'is refused', 'waits for the person'] as const).flatMap(how => (['default', 'auto'] as const).map(real => [how, real] as const)))(
+  'a project row whose first start %s is sent after a reload only in the permission the screen shows then (started in %s)', async (how, real) => {
+    const { launch } = await throughManager('claude')
+    const first = await launch(client => {
+      if (how === 'dies') client.failStart = new AcpExitError('out of memory', 1)
+      if (how === 'is refused') client.failSession = new AcpRequestError(-32603, 'Internal error')
+      client.startingMode = 'default'
+    })
+    first.submit('first')
+    await flush()
+    expect(first.agents[0].prompts).toEqual([])
+    await first.view.onClose()
+    first.manager.prepareForRendererReload()
+    const { root, click, agents, view, manager } = await launch(client => { client.startingMode = real })
+    await flush()
+    // What the first one really started in is known for as long as the app is open.
+    const shown = how === 'waits for the person' ? 'default' : 'auto'
+    expect(shownMode(root)).toBe(shown === 'auto' ? 'Auto' : 'default (fixed)')
+    const rows = () => Array.from(root.querySelectorAll('.ai-chat__end .ai-chat__item')).map(row => row.textContent?.includes('first'))
+    expect(rows()).toEqual([true])
+    click('Send now')
+    await flush()
+    if (real !== shown) {
+      expect(agents.map(({ prompts }) => prompts.length)).toEqual([0])
+      expect(rows()).toEqual([true])
+      expect(root.querySelector('[role=alert]')?.textContent).toContain(`permissions started as ${real}, not ${shown === 'auto' ? 'Auto' : 'default'}`)
+      click('Send now')
+      await flush()
+    }
+    expect(agents.map(({ prompts }) => prompts.length)).toEqual([1])
+    expect(agents[0].lastPrompt).toBe('first')
+    agents[0].finish()
+    await flush()
+    expect(rows()).toEqual([])
+    expect(agents.map(({ prompts }) => prompts.length)).toEqual([1])
+    await view.onClose()
+    manager.dispose()
+  })
+
+test('a project row keeps the permission of a chat that ended before anything was said in it', async () => {
+  const { launch } = await throughManager('claude')
+  const { root, submit, agents, view, manager } = await launch((client, index) => {
+    client.startingMode = index ? 'default' : 'auto'
+  })
+  root.querySelector<HTMLButtonElement>('.ai-chat-mode__trigger')!.click()
+  document.querySelector<HTMLButtonElement>('.ai-chat-mode__actions .mod-cta')!.click()
+  await flush()
+  expect(agents).toHaveLength(1)
+  expect(shownMode(root)).toContain('auto')
+  agents[0].die()
+  await flush()
+  submit('first')
+  await flush()
+  expect(agents.map(({ prompts }) => prompts.length)).toEqual([0, 0])
+  expect(root.querySelector('[role=alert]')?.textContent).toContain('permissions started as default, not auto')
+  await view.onClose()
+  manager.dispose()
+})
+
+test.each([true, false])('a project chat that ran in Manual goes on in it when it is connected again, or is held (possible=%s)', async possible => {
+  const { launch } = await throughManager('claude')
+  const mode = (currentValue: string) => ({
+    id: 'mode', name: 'Mode', category: 'mode', type: 'select' as const, currentValue,
+    options: [{ value: 'default', name: 'Manual' }, { value: 'auto', name: 'Auto' }],
+  })
+  const { root, submit, click, agents, view, manager } = await launch((client, index) => {
+    client.configOptions = [mode(index ? 'auto' : 'default')]
+    if (!index || !possible) client.setConfigOption = async () => client.events.onConfig?.(client.configOptions)
+  })
+  submit('start')
+  await flush()
+  click('Send now')
+  await flush()
+  agents[0].say('response')
+  agents[0].finish()
+  await flush()
+  expect(shownMode(root)).toBe('Manual')
+  agents[0].die()
+  await flush()
+  submit('second')
+  await flush()
+  expect(agents).toHaveLength(2)
+  expect(agents[1].sessions).toEqual(['session-1'])
+  expect(shownMode(root)).toBe(possible ? 'Manual' : 'Auto')
+  expect(agents[1].prompts).toHaveLength(possible ? 1 : 0)
+  if (!possible) {
+    expect(root.querySelector('[role=alert]')?.textContent).toContain('permissions started as Auto, not Manual')
+    click('Send now')
+    await flush()
+    expect(agents[1].prompts).toHaveLength(1)
+  }
+  await view.onClose()
+  manager.dispose()
+})
+
+test.each([['Auto', 'default'], ['default (fixed)', 'auto']])('an open project screen that shows %s follows what another new chat learns', async (shown, real) => {
+  const { launch, mount, app } = await throughManager('claude')
+  await app.vault.create(zeta, '')
+  await app.vault.create('Projects/Third.md', '')
+  let mode = 'default'
+  const first = await launch(client => { client.startingMode = mode })
+  const teach = async (screen: Pick<typeof first, 'submit'>) => {
+    screen.submit('teach')
+    await flush()
+  }
+  if (real === 'auto') await teach(first)
+  const other = await mount(zeta)
+  expect(shownMode(other.root)).toBe(shown)
+  mode = real
+  const third = real === 'auto' ? await mount('Projects/Third.md') : first
+  await teach(third)
+  expect(shownMode(other.root)).toContain(real)
+  const count = first.agents.length
+  other.submit('second')
+  await flush()
+  expect(first.agents[count].lastPrompt).toBe('second')
+  await other.view.onClose()
+  if (third !== first) await third.view.onClose()
   await first.view.onClose()
   first.manager.dispose()
 })
@@ -3551,7 +3799,7 @@ describe('project composer', () => {
     const b = await mount(zeta)
     expect(b.input().value).toBe('')
     expect(b.root.querySelector('.ai-chat-model-picker__title')?.textContent).toBe('Claude')
-    expect(b.root.querySelector('.ai-chat-mode__trigger')?.textContent).toContain('Not connected')
+    expect(b.root.querySelector('.ai-chat-mode__trigger')?.textContent).toBe('Auto')
     expect(a.agents).toHaveLength(0)
     await a.view.onClose()
     await b.view.onClose()
@@ -3696,7 +3944,10 @@ describe('project settings across turns', () => {
 
   async function started(host: 'claude' | 'codex' = 'claude') {
     const { launch, plugin, app } = await throughManager(host)
-    const screen = await launch(configure)
+    const screen = await launch(client => {
+      configure(client)
+      if (host === 'codex') client.configOptions = JSON.parse(JSON.stringify(client.configOptions).replace(/"auto"/gu, '"agent"')) as typeof client.configOptions
+    })
     screen.submit('start')
     await flush()
     const client = screen.agents[0]

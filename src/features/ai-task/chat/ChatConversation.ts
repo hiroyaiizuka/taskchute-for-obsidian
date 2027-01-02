@@ -31,7 +31,8 @@ import type { AiStreamEvent, AiTaskHost, Waiting } from '../types'
 import { RUN_ID_ENV } from '../services/AiRunEnv'
 import type { AiRunExitOutcome, AiRunProcessHandle } from '../services/dispatchers/Dispatcher'
 import { ChatTranscript, addEvents, type ChatAttachment, type ChatItem } from './ChatTranscript'
-import { choicesOf, missingSettings, nextSetting, type ChatLaunchSettings, type ChatSettingCategory } from './chatLaunchSettings'
+import { choicesOf, missingSettings, nextSetting, type ChatChoice, type ChatLaunchSettings, type ChatSettingCategory } from './chatLaunchSettings'
+import { agentText, heldForPermission } from './chatWording'
 import { unseen } from './unseen'
 import { getCurrentLocale, t } from '@/i18n'
 
@@ -210,6 +211,15 @@ export interface ChatConversationDeps {
 
 const AUTH_REPLY = /please run \/login|not logged in|invalid api key|oauth token (?:has )?expired/iu
 const AUTH_REPLY_LENGTH = 200
+const isSignInNotice = (reply: string): boolean => reply.trim().length <= AUTH_REPLY_LENGTH && AUTH_REPLY.test(reply)
+/** The whole of what an agent says when it did nothing with the message. Said along with anything else, it may have begun. */
+const ONLY_NOTICE = /^(?:(?:not logged in|(?:session|login|oauth token)(?: has)? expired|invalid api key|failed to authenticate|(?:please )?run \/login(?: to sign in again)?)(?:[\s.:·]+|$))+$/iu
+/** What an agent answers when it has no such conversation (ACP: resource not found). */
+const NO_SUCH_SESSION = -32002
+/** What an agent also says of a conversation in which it does nothing. All else counts as work, drawn in the chat or not. */
+const IDLE_UPDATES: ReadonlySet<SessionUpdate['sessionUpdate']> = new Set([
+  'user_message_chunk', 'available_commands_update', 'current_mode_update', 'config_option_update', 'session_info_update', 'usage_update', 'notice',
+])
 // claude-agent-acp 0.119.0. Full access still requires the separate confirmation.
 const PLAN_APPROVALS = new Map([
   ['exit-plan-auto', 'auto'],
@@ -251,6 +261,8 @@ export class ChatConversation {
   private firstSessionGeneration?: number
   /** Opened here, and nothing was sent to the agent in it, which keeps no such conversation. */
   isBlank = false
+  /** Its first turn was cut off by a sign-in, and its agent may not have kept it. */
+  private mayStartAnew?: true
   /** Its agent does not know it, and it was never answered. */
   isUnknown = false
   /** It began here, and its agent may have ended before it put anything of it down. */
@@ -269,6 +281,9 @@ export class ChatConversation {
     approvedMode?: string
     /** Its message was taken back while it was prepared. */
     withdrawn?: true
+    /** What its agent did with it before a sign-in that ran out: anything but words, and its words. */
+    hasActed?: true
+    reply?: string
     injected: QueuedDraft[]; stopped?: true; failed?: true; isHeld?: true; noContinuation?: true
     received?: () => void
     userReceipt?: (attempt: Delivery) => void
@@ -287,6 +302,8 @@ export class ChatConversation {
   // A rejected replacement cannot settle an earlier conflict on this connection.
   private needsModeCheck = false
   private modeUnconfirmed = false
+  /** The permission shown before there was an agent to ask. What was written under it is not handed over in another. */
+  promisedMode?: ChatChoice
   /** Answers of the questions that are open, by the item that shows them. */
   private readonly questions = new Map<number, (outcome: RequestPermissionOutcome) => void>()
   /** The history is on screen already while a conversation is opened again. */
@@ -574,6 +591,46 @@ export class ChatConversation {
     void this.open()
   }
 
+  /** Only shown so far: no agent was started for it since Obsidian was opened, and nobody ended it. */
+  get isUntouched(): boolean {
+    return this.generation === 0
+  }
+
+  /** The permission the agent says it is in. */
+  get modeNow(): ChatChoice | undefined {
+    const mode = this.options_.find(({ category }) => category === 'mode')
+    if (!mode) return undefined
+    const current = String(mode.currentValue)
+    return choicesOf(mode).find(({ value }) => value === current) ?? { value: current, name: current }
+  }
+
+  /**
+   * For an agent that is connected again: goes on in the permission `from` ran in, and hands nothing over in another.
+   * A choice that is still to be applied wins.
+   */
+  private keepMode(from: ChatConversation = this): void {
+    this.promisedMode ??= from.promisedMode
+    // A task that asks for no permission leaves it to its agent.
+    if (this.deps.env?.[RUN_ID_ENV] && this.deps.settings?.mode === undefined) return
+    if (this.promisedMode || this.deps.isReplyOnly || this.openingMode || this.modeUnconfirmed || !from.launchSettingsApplied) return
+    const ran = from.modeNow
+    this.promisedMode = ran
+    // Full access is given by the person each time.
+    if (ran && !from.options_.includes(MANUAL_MODE_OPTION) && ran.value !== getAcpAgent(this.host).modes?.['skip-permissions']) {
+      this.wantedSettings = { ...this.wantedSettings, mode: ran.value }
+    }
+  }
+
+  /** Why what was written under the promised permission waits: the agent is not in it. */
+  get brokenPromise(): string | undefined {
+    const promised = this.promisedMode
+    if (!promised || this.changingMode || this.modeUnconfirmed) return undefined
+    const { modeNow } = this
+    // Empty: the chat showed that the permission is not known.
+    return (modeNow?.value ?? '') === promised.value ? undefined
+      : heldForPermission(promised.value && promised.name, modeNow && agentText(modeNow.name))
+  }
+
   get allowsEverything(): boolean {
     return !this.deps.isReplyOnly && this.deps.allowsEverything === true
   }
@@ -838,14 +895,19 @@ export class ChatConversation {
   /** Called only for a replacement of the same project run, before its session opens. */
   resumeCoordinatorSettings(previous: ChatConversation): void {
     if (!this.deps.coordinatorCurrent || !previous.deps.coordinatorCurrent || this.host !== previous.host ||
-        this.deps.cwd !== previous.deps.cwd || this.sessionId !== previous.sessionId || !previous.coordinatorChoices) return
+        this.deps.cwd !== previous.deps.cwd || this.sessionId !== previous.sessionId) return
+    if (previous.coordinatorChoices) this.takeCoordinatorChoices(previous, previous.coordinatorChoices)
+    this.keepMode(previous)
+  }
+
+  private takeCoordinatorChoices(previous: ChatConversation, choices: NonNullable<ChatConversation['coordinatorChoices']>): void {
     this.coordinatorChoices = new Map()
     const pending = previous.permissionChange
-    const mismatch = pending?.kind === 'pending' && pending.value !== previous.coordinatorChoices.get('mode')?.value
+    const mismatch = pending?.kind === 'pending' && pending.value !== choices.get('mode')?.value
     if (previous.modeUnconfirmed || mismatch) this.requireModeSelection()
     const pick = previous.modelPending?.modelSource === 'explicit'
       ? previous.recoverySelection(previous.modelPending.model ?? '') : undefined
-    for (const [category, choice] of previous.coordinatorChoices) {
+    for (const [category, choice] of choices) {
       if (category === 'mode' && (mismatch || (previous.modeUnconfirmed && pending?.kind !== 'pending'))) continue
       if (category === 'thought_level' && pick) continue
       const { value } = choice
@@ -1408,6 +1470,7 @@ export class ChatConversation {
     }
     if (option?.category === 'mode') {
       this.modeSelection++
+      this.promisedMode = undefined
       delete this.turn.approvedMode
       this.modeForTask = undefined
       this.manualRefusal = value === 'plan' && this.notifiedPlan() ? 'checking' : undefined
@@ -1703,6 +1766,7 @@ export class ChatConversation {
   private async open({ checkingSignIn = false, reopening = false } = {}): Promise<void> {
     if (this.ended) return
     this.leaveClient()
+    this.keepMode()
     const generation = this.generation
     const current = (): boolean => this.generation === generation && !this.ended
     if (reopening) this.reopeningGeneration = generation
@@ -1738,6 +1802,11 @@ export class ChatConversation {
       } else if (error instanceof AcpRequestError && this.client?.isRunning) {
         // The agent works but refused the conversation, such as one it does not know.
         this.addError(error)
+        if (this.mayStartAnew && error.code === NO_SUCH_SESSION) {
+          this.mayStartAnew = undefined
+          this.isBlank = true
+          return await this.open()
+        }
         this.isUnknown = !this.isBlank && !this.isAnswered
         this.leaveClient()
         this.setPhase({ kind: 'interrupted', message: '' })
@@ -1760,6 +1829,8 @@ export class ChatConversation {
     if (this.unsent) void this.run(this.unsent)
     else {
       this.setPhase({ kind: 'idle' })
+      // With nothing waiting, what is written next is written under the real permission.
+      if (!this.queue_.some(({ isHeld }) => !isHeld)) this.promisedMode = undefined
       this.sendNext()
     }
   }
@@ -1834,7 +1905,7 @@ export class ChatConversation {
     await this.recheckShown()
     if (this.client !== client) return
     // What is on screen already is not shown again.
-    const known = !this.isOutdated && this.transcript.items.some((item) => item.kind === 'reply' || item.kind === 'tool')
+    const known = !this.isOutdated && (this.isAnswered || !!this.turn.hasActed)
     const replay = known ? null : this.transcript.startOver()
     this.muted = known
     this.replay = replay
@@ -1842,6 +1913,7 @@ export class ChatConversation {
       const keepManualMode = this.deps.settings?.mode === undefined && this.options_.includes(MANUAL_MODE_OPTION)
       const { replayed } = await client.resumeSession(this.sessionId_, meta, keepManualMode)
       if (this.client !== client) return
+      this.mayStartAnew = undefined
       if (replay && (!this.deps.coordinatorCurrent || replay.items.length)) {
         this.transcript = replay
         this.isOutdated = false
@@ -2211,6 +2283,14 @@ export class ChatConversation {
         this.setPhase({ kind: 'idle' })
         return
       }
+      const { brokenPromise } = this
+      if (brokenPromise) {
+        this.transcript.add({ kind: 'notice', tone: 'info', text: brokenPromise })
+        // "Continue" waits with the others, for the person to send it.
+        if (draft === this.continuation) this.continuation = undefined
+        this.holdQueue()
+      }
+      this.promisedMode = undefined
       // Preparing attachments or instructions can yield to another permission choice.
       if (this.changingMode || this.modeUnconfirmed || this.turn.isHeld) {
         if (this.unsent === draft) this.deferShown(draft, this.modeUnconfirmed || !!this.turn.isHeld)
@@ -2260,16 +2340,18 @@ export class ChatConversation {
       if (error instanceof AcpAuthRequiredError) {
         if (this.entry(draft)?.view.evidence === 'received') this.unsent = null
         else {
-          const uncertain = retry?.uncertain || !error.refused
+          const { hasBegun } = this
+          const uncertain = retry?.uncertain || !error.refused || hasBegun
           this.record(draft, { evidence: uncertain ? 'unknown' : 'authRefused' })
-          if (uncertain) this.signInHold = { draft, delivery: true }
-          this.isBlank = wasBlank && (!this.deps.coordinatorCurrent || (!uncertain && !this.turn.stopped && !this.isAnswered &&
+          if (uncertain) this.holdUnconfirmed(draft)
+          if (wasBlank && hasBegun && !this.deps.coordinatorCurrent) this.mayStartAnew = true
+          this.isBlank = wasBlank && !hasBegun && (!this.deps.coordinatorCurrent || (!uncertain && !this.turn.stopped && !this.isAnswered &&
             this.given === draft && client.currentSessionId === this.sessionId && this.deps.coordinatorCurrent('refused')))
           this.owesInstructions ||= owed
           if (retry) {
             this.stopRequests()
             if (this.unsent) this.deferShown(draft, true)
-          } else if (this.turn.stopped) this.deferShown(draft, true)
+          } else if (this.turn.stopped || hasBegun) this.deferShown(draft, true)
         }
         this.askSignIn(error, false)
         return
@@ -2290,9 +2372,10 @@ export class ChatConversation {
     // Some agents answer that nobody is signed in instead of failing.
     if (await this.saysSignedOut(client)) {
       if (this.client !== client) return
-      this.signInHold = { draft, delivery: true }
       this.transcript.takeLastReply()
       this.replyText = ''
+      this.holdUnconfirmed(draft)
+      if (this.hasBegun) this.deferShown(draft, true)
       this.askSignIn(new AcpAuthRequiredError('', client.signInMethods), false)
       return
     }
@@ -2320,9 +2403,26 @@ export class ChatConversation {
     this.sendNext()
   }
 
+  /** The agent did something with the message of this turn: given again, it could be done twice. */
+  private get hasBegun(): boolean {
+    const { hasActed, reply = '' } = this.turn
+    return !!hasActed || (reply.trim() !== '' && !(isSignInNotice(reply) && ONLY_NOTICE.test(reply.trim())))
+  }
+
+  /** Nobody is signed in any more, and the message may have arrived. */
+  private holdUnconfirmed(draft: ChatDraft): void {
+    this.signInHold = { draft, delivery: true }
+    // What waits was written before anyone knew that the work was cut off.
+    if (this.hasBegun) this.queue_ = this.queue_.map(queued => ({ ...queued, isHeld: true }))
+  }
+
+  /** Nobody is waited for to sign in. What may have arrived is said to be so, and not given back as unsent. */
+  giveUpSignIn(): void {
+    if (this.unsent && this.signInHold?.delivery) this.deferShown(this.unsent, true)
+  }
+
   private mayBeSignInNotice(): boolean {
-    const reply = this.transcript.lastReply()?.trim() ?? ''
-    return reply.length <= AUTH_REPLY_LENGTH && AUTH_REPLY.test(reply)
+    return isSignInNotice(this.transcript.lastReply() ?? '')
   }
 
   /** Whether the reply only says that nobody is signed in; one that mentions it is an answer like any other. */
@@ -2373,6 +2473,10 @@ export class ChatConversation {
 
   private receive(client: AcpClient, update: SessionUpdate): void {
     if (this.client !== client) return
+    if (this.phase_.kind === 'working' && this.given && !IDLE_UPDATES.has(update.sessionUpdate)) {
+      if (update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text') this.turn.reply = (this.turn.reply ?? '') + update.content.text
+      else this.turn.hasActed = true
+    }
     if (this.phase_.kind === 'working' && client.currentSessionId !== undefined && client.currentSessionId !== this.sessionId) return
     if (update.sessionUpdate === 'config_option_update' && this.manualRefusal && this.manualRefusal !== 'checking') {
       const mode = update.configOptions.find((item) => item.category === 'mode')
@@ -2422,6 +2526,7 @@ export class ChatConversation {
     signal: AbortSignal,
   ): Promise<RequestPermissionOutcome> {
     if (this.client !== client) return { outcome: 'cancelled' }
+    this.turn.hasActed = true
     this.finishReply()
     const { toolCall, options } = request
     const known = this.items.find((item) => item.kind === 'tool' && item.callId === toolCall.toolCallId)

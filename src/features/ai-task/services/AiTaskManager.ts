@@ -83,7 +83,7 @@ import { moveOrigin, threadKey, type ChatOrigin, type ChatThread, type PassedNot
 import type { ChatRecorder } from '../chat/chatRecorder'
 import { ChatOutputTurns, bound, finishedTurn, identified, learningClaims } from '../chat/ChatLearner'
 import { chatName } from '../chat/chatName'
-import { allowsEverything, chatLaunchSettings } from '../chat/chatLaunchSettings'
+import { allowsEverything, chatLaunchSettings, type ChatChoice } from '../chat/chatLaunchSettings'
 import type { FollowUpLogInfo } from './AiTaskLogWriter'
 import { readAiTaskConfig } from './AiTaskFrontmatterReader'
 import { getAiAgent } from '../agents'
@@ -1882,7 +1882,11 @@ export class AiTaskManager {
           ![...this.runs.values()].some(other => other !== internal && !other.exited &&
             other.chat?.host === host && other.chat.sessionId === thread.sessionId))
       },
-      onWaiting: () => this.keepWaiting(internal),
+      onWaiting: () => {
+        // Nobody may be there when the AI of a schedule was given its message: Obsidian can end before the AI says anything.
+        if (this.scheduledRuns.has(internal.record)) this.keepThread(internal.record, conversation, sessionId === undefined)
+        return this.keepWaiting(internal)
+      },
     })
     if (sessionId !== undefined) internal.record.sessionId = sessionId
     internal.chat = conversation
@@ -1985,11 +1989,19 @@ export class AiTaskManager {
   private keepThread(record: AiRunRecord, conversation: ChatConversation, isNew: boolean): ChatThread | undefined {
     const { chatThreads } = this.deps
     const { host, sessionId, items } = conversation
-    if (!chatThreads || sessionId === undefined || chatThreads.find(host, sessionId)) return
-    if (!items.some(({ kind }) => kind === 'user')) return
+    if (!chatThreads || sessionId === undefined) return
+    const known = chatThreads.find(host, sessionId)
     // A schedule can still be held back while its message is prepared, and then leaves no chat. What the user wrote meanwhile is not to be lost with it.
     if (this.scheduledRuns.has(record) && conversation.queue.length === 0 &&
-        !conversation.deliveries.some(({ handed, evidence }) => handed && evidence !== 'authRefused')) return
+        !conversation.deliveries.some(({ handed, evidence }) => handed && evidence !== 'authRefused')) {
+      // It was written when the message was given, which the AI turned down without a word.
+      if (conversation.isBlank && known?.id === record.id) chatThreads.forget(known)
+      return
+    }
+    if (known || !items.some(({ kind }) => kind === 'user')) return
+    // Its agent knows nothing of the conversation this chat began with: what goes on now takes its place.
+    const first = record.origin?.role === 'coordinator' ? undefined : chatThreads.list().find(({ id }) => id === record.id)
+    if (first) chatThreads.forget(first)
     const thread: ChatThread = {
       ...record.origin,
       id: record.id,
@@ -2428,7 +2440,7 @@ export class AiTaskManager {
       picked = {value:chosen,snapshot:JSON.stringify(chosen),generation,rows:chosen.rows.slice()}
       return chosen
     }
-    const prepareFirst = (value: BeforeFirst, obj: object, row: BeforeFirst['rows'][number]) => {
+    const prepareFirst = (value: BeforeFirst, obj: object, row: BeforeFirst['rows'][number], shown?: ChatChoice) => {
       invalidate?.()
       const selection = picked
       const store = this.deps.sessionState
@@ -2474,7 +2486,7 @@ export class AiTaskManager {
       const send = async () => {
         if (used || !owns()) return
         used = true
-        try { await start() } finally { giveBack() }
+        try { return await start() } finally { giveBack() }
       }
       const start = async () => {
         const reserved:BeforeFirst = {...value,revision:value.revision + 1,rows:value.rows.map(r=>r === row ?
@@ -2551,6 +2563,13 @@ export class AiTaskManager {
         const session = target.sessionId
         if (!session || target.phase.kind !== 'idle' || !currentRun() || !owns() ||
             this.deps.chatThreads?.find(host,session) || !store.absentThread?.({...owner,sessionId:session})) return
+        // Compared before the copy is tied to this chat: until then it can say again that nothing was sent.
+        target.promisedMode = shown
+        const reason = target.brokenPromise
+        if (reason) {
+          this.stopRun(record.id)
+          return { reason, started: target.modeNow ?? { value: '', name: '' } }
+        }
         const linked:BeforeFirst = {...reserved,revision:reserved.revision + 1,targetRun:record.id}
         if (!store.changeBeforeFirst?.(reserved,linked)) return
         giveBack = () => {}

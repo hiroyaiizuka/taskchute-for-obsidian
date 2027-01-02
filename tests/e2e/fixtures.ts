@@ -1,5 +1,6 @@
 import fs from "node:fs"
 import { test as base, expect } from "@playwright/test"
+import { noteIllegalAccess } from "./obsidian/illegalAccessSummary"
 import { type ObsidianLanguage, type ObsidianSession, launchObsidian } from "./obsidian/launch"
 
 export { expect }
@@ -48,6 +49,7 @@ export const test = base.extend<Fixtures>({
       home,
       processPath,
       seedVault,
+      onIllegalAccess: () => noteIllegalAccess(testInfo.titlePath),
     })
     try {
       await use(session)

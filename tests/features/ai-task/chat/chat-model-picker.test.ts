@@ -88,9 +88,9 @@ describe('ChatModelPicker (LEV-818)', () => {
         { value: 'medium', name: 'Medium' },
         { value: 'high', name: 'High' },
       ]),
-      selectOption('mode', 'mode', 'auto', [
+      selectOption('mode', 'mode', host === 'codex' ? 'agent' : 'auto', [
         { value: 'default', name: 'Manual' },
-        { value: 'auto', name: 'Auto' },
+        host === 'codex' ? { value: 'agent', name: 'Auto review' } : { value: 'auto', name: 'Auto' },
       ]),
     ]
   }
@@ -1054,6 +1054,7 @@ describe('ChatModelPicker (LEV-818)', () => {
     nextConfigOptions = (agent) => [
       defaultOptionsFor(agent)[0],
       selectOption('effort', 'thought_level', 'low', [{ value: 'low', name: 'Low' }, { value: 'max', name: 'Max' }]),
+      defaultOptionsFor(agent)[2],
     ]
     const { trigger, pane } = await startChat()
     trigger.click()

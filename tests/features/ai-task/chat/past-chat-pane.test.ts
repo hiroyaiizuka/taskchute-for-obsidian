@@ -14,7 +14,7 @@ import type { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
 import { jsonl, memorySessionFs } from '@tests/features/ai-task/sessions/memorySessionFs'
 import { Device } from '../aiRunTurnsHarness'
 import { ChatPane, list, settle } from './chatPane'
-import { fakeConversation, type FakeAcpClient } from './fakeAcpClient'
+import { fakeConversation, startingModeOf, type FakeAcpClient } from './fakeAcpClient'
 
 jest.mock('obsidian', () =>
   jest.requireActual<typeof import('./chatPane')>('./chatPane').fakeObsidian(jest.requireActual<Record<string, unknown>>('../../../../__mocks__/obsidian.js')),
@@ -68,7 +68,10 @@ class RealPane extends ChatPane {
       await this.waits.of('read')
       return read(session)
     }
-    if (deps.chat) deps.chat.createConversation = (options) => fakeConversation({ ...options, readNote: () => this.waits.of('note').then(() => 'text'), setUp: (client) => this.setUp(client) }).chat
+    if (deps.chat) deps.chat.createConversation = (options) => fakeConversation({ ...options, readNote: () => this.waits.of('note').then(() => 'text'), setUp: (client) => {
+      client.startingMode = startingModeOf(options)
+      this.setUp(client)
+    } }).chat
     return manager
   }
 
@@ -217,7 +220,7 @@ describe('messages to a past chat are each in one place, in their order, whateve
       async begin() {
         const load = pane.waits.hold('load')
         await pane.openPast('A')
-        pane.files.append(chats.A.path, jsonl({ type: 'brand-new' }), 2)
+        pane.files.append(chats.A.path, jsonl({ type: 'user' }), 2)
         return { well: () => load(), badly: () => load(new AcpExitError('out of memory', 1)) }
       },
     },

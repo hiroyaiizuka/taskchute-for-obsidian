@@ -39,6 +39,7 @@ async function send(pane: Pane, text: string) {
 }
 
 function offer(client: AgentProcess) {
+  client.startingMode = undefined
   client.configOptions = [
     { type: 'select', name: 'Model', category: 'model', id: 'model', currentValue: 'sonnet', options: [{ name: 'Sonnet', value: 'sonnet' }, { name: 'Opus', value: 'opus' }, { name: 'Haiku', value: 'haiku' }] },
     { type: 'select', name: 'Effort', category: 'thought_level', id: 'thought_level', currentValue: 'low', options: [{ name: 'Low', value: 'low' }, { name: 'High', value: 'high' }] },
@@ -883,17 +884,15 @@ test('a reply leaves the scrolled list and its close button in place until the c
   expect(menuText(pane)).not.toContain('command-1')
 })
 
-test('Back to the list in a restored Bot chat without a transcript opens the Bot history without starting the AI', async () => {
+test('a restored Bot chat without a transcript offers to read it again, with no list to go back to, without starting the AI', async () => {
   world.canRead = false
   world.reopenBotThread()
   world.openPane(true)
   await pass()
   const pane = world.pane!
-  const history = jest.spyOn(pane.view, 'choosePast')
-  const back = Array.from(pane.el.querySelectorAll('button')).find(button => button.textContent === 'Back to the list')
-  back!.click()
-  await pass()
-  expect(history).toHaveBeenCalledTimes(1)
+  const buttons = Array.from(pane.el.querySelectorAll('button')).map(button => button.textContent)
+  expect(buttons).toContain('Read again')
+  expect(buttons).not.toContain('Back to the list')
   expect(world.processes).toHaveLength(0)
 })
 
@@ -1017,7 +1016,7 @@ test.each(['history', 'bot'])('permission and slash buttons share one connection
   await pass()
   const slash = checkButton(pane)!
   const mode = pane.find<HTMLButtonElement>('.ai-chat-mode__trigger')
-  expect(mode?.textContent).toBe('Permissions: Not connected')
+  expect(mode?.textContent).toBe(source === 'bot' ? 'Auto' : 'Permissions: Not connected')
   mode!.click()
   expect(world.processes).toHaveLength(0)
   const connect = document.querySelector<HTMLButtonElement>('.ai-chat-mode__actions button')!

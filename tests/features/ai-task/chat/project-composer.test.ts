@@ -144,14 +144,15 @@ test('the composer clears only the overlapping part of the status bar and releas
     ({ left, top, width, height, right: left + width, bottom: top + height } as DOMRect)
   jest.spyOn(bar, 'getBoundingClientRect').mockImplementation(() => rect(left, 570, 200, 30))
   jest.spyOn(box, 'getBoundingClientRect').mockImplementation(() =>
-    rect(100, 520 - (parseInt(clearance() || '12') - 12), 300, 68))
+    rect(100, 515 - (parseInt(clearance() || '17') - 17), 300, 68))
+  jest.spyOn(parent, 'getBoundingClientRect').mockReturnValue(rect(100, 520, 300, 80))
   resize()
   expect(clearance()).toBe('')
   left = 390
   resize()
-  expect(clearance()).toBe('30px')
+  expect(clearance()).toBe('35px')
   resize()
-  expect(clearance()).toBe('30px')
+  expect(clearance()).toBe('35px')
   left = 410
   resize()
   expect(clearance()).toBe('')
@@ -232,10 +233,10 @@ test('clearance changes notify onResize and also protect bottom panes without a 
   jest.spyOn(box, 'getBoundingClientRect').mockImplementation(() =>
     box.classList.contains('is-hidden')
       ? rect(0, 0, 0, 0)
-      : rect(100, 520 - (parseInt(clearance() || '12') - 12), 300, 68))
+      : rect(100, 515 - (parseInt(clearance() || '17') - 17), 300, 68))
   jest.spyOn(parent, 'getBoundingClientRect').mockImplementation(() => rect(100, 540, 300, 60))
   window.dispatchEvent(new Event('resize'))
-  expect(clearance()).toBe('26px')
+  expect(clearance()).toBe('31px')
   expect(onResize).toHaveBeenCalledTimes(1)
   window.dispatchEvent(new Event('resize'))
   expect(onResize).toHaveBeenCalledTimes(1)
@@ -244,7 +245,7 @@ test('clearance changes notify onResize and also protect bottom panes without a 
   parent.style.removeProperty('--ai-chat-clearance')
   composer.setOptions({ ...options, isOver: true })
   window.dispatchEvent(new Event('resize'))
-  expect(clearance()).toBe('26px')
+  expect(clearance()).toBe('31px')
   composer.destroy()
 
   // 3. Shared chat from another device clears the status bar and cleans up.
@@ -257,9 +258,149 @@ test('clearance changes notify onResize and also protect bottom panes without a 
   const sharedCard = pane.querySelector<HTMLElement>('.ai-chat__card')!
   const sharedBottom = pane.querySelector<HTMLElement>('.ai-chat__bottom')!
   jest.spyOn(sharedCard, 'getBoundingClientRect').mockImplementation(() =>
-    rect(100, 520 - (parseInt(sharedBottom.style.getPropertyValue('--ai-chat-clearance') || '12') - 12), 300, 68))
+    rect(100, 515 - (parseInt(sharedBottom.style.getPropertyValue('--ai-chat-clearance') || '17') - 17), 300, 68))
+  jest.spyOn(sharedBottom, 'getBoundingClientRect').mockReturnValue(rect(100, 520, 300, 80))
   window.dispatchEvent(new Event('resize'))
-  expect(sharedBottom.style.getPropertyValue('--ai-chat-clearance')).toBe('26px')
+  expect(sharedBottom.style.getPropertyValue('--ai-chat-clearance')).toBe('31px')
   stop()
   expect(sharedBottom.style.getPropertyValue('--ai-chat-clearance')).toBe('')
+})
+
+test('a menu over the input knows how much room the main part of the Bot screen leaves it (LEV-854)', () => {
+  const observers: Array<() => void> = []
+  const mocked = window.ResizeObserver
+  window.ResizeObserver = class {
+    constructor(callback: ResizeObserverCallback) {
+      observers.push(() => callback([], this))
+    }
+    observe = jest.fn()
+    unobserve = jest.fn()
+    disconnect = jest.fn()
+  }
+  const { composer, parent } = mount()
+  window.ResizeObserver = mocked
+  const box = parent.querySelector<HTMLElement>('.ai-chat__composer')!
+  const room = () => box.style.getPropertyValue('--ai-chat-menu-room')
+  let top = 420
+  jest.spyOn(box, 'getBoundingClientRect').mockImplementation(() => ({ top, bottom: top + 90 }) as DOMRect)
+  const resized = () => observers.forEach(run => run())
+
+  // The right sidebar and other places keep the height they had.
+  resized()
+  expect(room()).toBe('')
+
+  const main = document.body.createDiv('bot-view__main')
+  main.appendChild(parent)
+  jest.spyOn(main, 'getBoundingClientRect').mockReturnValue({ top: 100 } as DOMRect)
+  resized()
+  expect(room()).toBe('312px')
+  expect(box.classList.contains('has-low-menu')).toBe(false)
+
+  // A long draft or a lower window takes the room.
+  top = 260
+  resized()
+  expect(room()).toBe('152px')
+  expect(box.classList.contains('has-low-menu')).toBe(true)
+
+  // What the box needs beside the draft: the padding and the buttons, and one row of the attachments (LEV-854).
+  const fixed = () => parent.style.getPropertyValue('--ai-chat-composer-fixed')
+  const height = (selector: string, px: number) => {
+    const el = box.querySelector<HTMLElement>(selector)!
+    jest.spyOn(el, 'getBoundingClientRect').mockReturnValue({ height: px } as DOMRect)
+    Object.defineProperty(el, 'scrollHeight', { configurable: true, value: px })
+  }
+  let tools = 340
+  jest.spyOn(box.querySelector('.ai-chat__composer-tools')!, 'getBoundingClientRect').mockImplementation(() => ({ bottom: tools }) as DOMRect)
+  height('textarea', 32)
+  resized()
+  expect(fixed()).toBe('48px')
+  height('textarea', 180)
+  tools += 148
+  resized()
+  expect(fixed()).toBe('48px')
+  height('.ai-chat__attachments', 120)
+  tools += 120
+  resized()
+  expect(fixed()).toBe('82px')
+  composer.destroy()
+})
+
+test('measuring the draft leaves the messages where they were (LEV-854)', () => {
+  const { composer, input, parent } = mount()
+  parent.addClass('ai-chat__body')
+  const messages = parent.createDiv('ai-chat__messages')
+  // With the height let go the messages are higher for a moment, and the browser moves them up from their end.
+  const set = input.style.setProperty.bind(input.style)
+  jest.spyOn(input.style, 'setProperty').mockImplementation((name, value) => {
+    if (value === 'auto') messages.scrollTop = Math.min(messages.scrollTop, 452)
+    set(name, value)
+  })
+  for (const at of [500, 120]) {
+    messages.scrollTop = at
+    input.value += 'one more line\n'
+    input.dispatchEvent(new Event('input'))
+    expect(messages.scrollTop).toBe(at)
+  }
+  composer.destroy()
+})
+
+test('the chat of the Bot screen asks the list for a row of each part and of its messages, and shares what is left (LEV-854)', () => {
+  const observers: Array<() => void> = []
+  const mocked = window.ResizeObserver
+  window.ResizeObserver = class {
+    constructor(callback: ResizeObserverCallback) {
+      observers.push(() => callback([], this))
+    }
+    observe = jest.fn()
+    unobserve = jest.fn()
+    disconnect = jest.fn()
+  }
+  const main = document.body.createDiv('bot-view__main')
+  const body = main.createDiv('ai-chat__body')
+  const messages = body.createDiv('ai-chat__messages')
+  const bottom = body.createDiv('ai-chat__bottom')
+  const queue = bottom.createDiv('ai-chat__queue')
+  const { chat } = fakeConversation()
+  const mounted = new ChatComposer(bottom, {
+    conversation: chat, app: {} as App, recordsFolder: () => '', isOver: false, hosts: ['claude'],
+    settings: {} as TaskChuteSettings, onOpenNewTab: jest.fn(), onSend: jest.fn(),
+  })
+  window.ResizeObserver = mocked
+  const box = bottom.querySelector<HTMLElement>('.ai-chat__composer')!
+  const attachments = box.querySelector<HTMLElement>('.ai-chat__attachments')!
+  const hint = box.querySelector<HTMLElement>('.ai-chat-mode__hint')!
+  const place = (el: HTMLElement, top: number, height: number) => {
+    Object.defineProperty(el, 'scrollHeight', { configurable: true, value: height })
+    jest.spyOn(el, 'getBoundingClientRect').mockReturnValue({ top, height, bottom: top + height } as DOMRect)
+  }
+  jest.spyOn(box, 'getClientRects').mockReturnValue([{}] as unknown as DOMRectList)
+  // 60px over the chat, 74px in the box beside the draft of 32px, and 4px between the rows that wait and the box.
+  const low = (height: number) => {
+    place(main, 0, height + 60)
+    place(body, 60, height)
+  }
+  place(messages, 60, 20)
+  place(bottom, 80, 400)
+  place(queue, 80, 120)
+  place(box, 204, 274)
+  place(attachments, 212, 128)
+  place(hint, 340, 40)
+  place(box.querySelector<HTMLElement>('textarea')!, 380, 32)
+  place(box.querySelector<HTMLElement>('.ai-chat__composer-tools')!, 412, 66)
+  const part = (el: HTMLElement) => el.style.getPropertyValue('--ai-chat-part')
+  const need = () => main.style.getPropertyValue('--bot-main-chat-need')
+
+  low(400)
+  observers.forEach(run => run())
+  expect([queue, attachments, hint].map(part)).toEqual(['34px', '34px', '34px'])
+  expect(need()).toBe(`${60 + 74 + 4 + 3 * 34 + 74}px`)
+
+  // The list has no more to give. What waits keeps a button in sight, and the others share the rest of 142 - 78.
+  low(142)
+  observers.forEach(run => run())
+  expect([queue, attachments, hint].map(part)).toEqual(['26px', '19px', '19px'])
+  expect(need()).toBe(`${60 + 74 + 4 + 3 * 34 + 74}px`)
+
+  mounted.destroy()
+  expect(need()).toBe('')
 })
