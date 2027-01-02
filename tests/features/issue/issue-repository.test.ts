@@ -27,6 +27,8 @@ const newIssue = (title: string, more: Partial<CreateIssueInput> = {}) =>
 const newHypothesis = (title: string, more: Partial<CreateIssueInput>) =>
   ({ type: 'hypothesis', title, headings: { reason: 'Why', plan: 'What', learning: 'Learnings' }, ...more }) as CreateIssueInput
 
+const MARK = expect.stringMatching(/^[0-9a-f-]{36}$/) as unknown
+
 /** Every kind of thing the plugin has no field of its own for, and must not lose. */
 const HAND_WRITTEN = `---
 issue_type: hypothesis
@@ -66,13 +68,13 @@ tags:
 describe('IssueRepository.list and read', () => {
   test('keeps every note, with each link as written and where it leads', () => {
     const { vault, issues } = open({
-      [ISSUE]: '',
-      [HYPOTHESIS]: '---\nissue_type: hypothesis\nparent_issue: "[[Issue - 続かないのはなぜ]]"\n---\n',
-      'Issues/Issue - broken.md': '---\nparent_issue: "[[どこにもない]]"\nproject: "[[ない]]"\n---\n',
-      'Issues/Issue - under a hypothesis.md': '---\nparent_issue: "[[Hypothesis - 朝なら続く]]"\n---\n',
-      'Issues/Issue - outside.md': '---\nparent_issue: "[[Memo]]"\n---\n',
-      'Issues/sub/手書き.md': '---\nparent_issue: Issues/sub/手書き.md\n---\n',
-      'Memo.md': '',
+      [ISSUE]: '---\nnote_id: q\n---\n',
+      [HYPOTHESIS]: '---\nissue_type: hypothesis\nnote_id: h\nparent_issue: "[[Issue - 続かないのはなぜ]]"\nparent_issue_id: q\n---\n',
+      'Issues/Issue - broken.md': '---\nparent_issue: "[[どこにもない]]"\nparent_issue_id: x\nproject: "[[ない]]"\n---\n',
+      'Issues/Issue - under a hypothesis.md': '---\nparent_issue: "[[Hypothesis - 朝なら続く]]"\nparent_issue_id: h\n---\n',
+      'Issues/Issue - outside.md': '---\nparent_issue: "[[Memo]]"\nparent_issue_id: m\n---\n',
+      'Issues/sub/手書き.md': '---\nnote_id: s\nparent_issue: Issues/sub/手書き.md\nparent_issue_id: s\n---\n',
+      'Memo.md': '---\nnote_id: m\n---\n',
       'Issues/picture.png': '',
     })
     const parents = Object.fromEntries(
@@ -83,7 +85,7 @@ describe('IssueRepository.list and read', () => {
       朝なら続く: ['Issue - 続かないのはなぜ', ISSUE],
       broken: ['どこにもない', null],
       'under a hypothesis': ['Hypothesis - 朝なら続く', HYPOTHESIS],
-      outside: ['Memo', 'Memo.md'],
+      outside: ['Memo', null],
       手書き: ['Issues/sub/手書き.md', 'Issues/sub/手書き.md'],
     })
     expect(issues.read(vault.file('Issues/Issue - broken.md'))).toMatchObject({ project: { link: 'ない', file: null }, link: null })
@@ -137,23 +139,29 @@ describe('IssueRepository.create', () => {
     expect(vault.has('Issues')).toBe(false)
     const file = await issues.create(newIssue('続かないのはなぜ？', { target: { kind: 'goal', file: vault.file('Goals/Goal - 講座.md') } }))
     expect(file.path).toBe('Issues/Issue - 続かないのはなぜ？.md')
-    expect(vault.text(file.path)).toBe(
-      '---\nissue_type: question\nstatus: open\ngoal: "[[Goal - 講座]]"\n---\n## 背景\n\n\n## 答え\n\n',
+    expect(vault.fields(file.path)).toMatchObject({ note_id: MARK })
+    expect(vault.text(file.path).replace(/note_id: .*/, 'note_id: …')).toBe(
+      '---\nissue_type: question\nstatus: open\nnote_id: …\ngoal: "[[Goal - 講座]]"\n---\n## 背景\n\n\n## 答え\n\n',
     )
   })
 
   test('a hypothesis starts as an idea under its issue, with the fields given', async () => {
-    const { vault, issues } = open({ [ISSUE]: '' })
+    const { vault, issues } = open({ [ISSUE]: '本文\n' })
     const file = await issues.create(
       newHypothesis('朝なら続く', { parent: vault.file(ISSUE), fields: { aim: 30, due: '2026-12-31' } }),
     )
     expect(vault.fields(file.path)).toEqual({
       issue_type: 'hypothesis',
       status: 'idea',
+      note_id: MARK,
       parent_issue: '[[Issue - 続かないのはなぜ]]',
+      parent_issue_id: vault.fields(ISSUE)?.note_id,
       aim: 30,
       due: '2026-12-31',
     })
+    // The issue had no mark, and got one; nothing else in it changed.
+    expect(vault.fields(ISSUE)).toEqual({ note_id: MARK })
+    expect(vault.text(ISSUE).endsWith('---\n本文\n')).toBe(true)
     expect(vault.text(file.path)).toContain('## Why\n\n\n## What\n\n\n## Learnings\n')
   })
 

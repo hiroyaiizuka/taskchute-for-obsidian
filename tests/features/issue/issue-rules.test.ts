@@ -47,6 +47,128 @@ describe('a new issue with the title of an old one does not get its notes', () =
   })
 })
 
+describe('a note that names a parent and is not under it says why', () => {
+  const C = 'Issues/Issue - C.md'
+  const MARKED = '---\nnote_id: a\n---\n'
+  const childOf = (link: string, id: string | null = 'a') => `---\nparent_issue: ${link}\n${id === null ? '' : `parent_issue_id: ${id}\n`}---\n`
+  const problemOf = ({ issues }: ReturnType<typeof open>, path = B) => issues.readTree().byPath.get(path)?.problem
+
+  test('a parent renamed while Obsidian does not update links: its name of today', async () => {
+    const opened = open({ [A]: MARKED, [B]: childOf('"[[Issue - A]]"') })
+    const { vault, issues, parentOf } = opened
+    vault.updatesLinks = false
+    await issues.rename(vault.file(A), 'C')
+    expect(vault.text(B)).toBe(childOf('"[[Issue - A]]"'))
+    expect(parentOf(B)).toBeNull()
+    expect(problemOf(opened)).toEqual({ reason: 'renamed', path: C })
+    // The same with another note at its old name; and put under it once more, it is there again.
+    await opened.make('A')
+    expect(problemOf(opened)).toEqual({ reason: 'renamed', path: C })
+    await issues.move({ path: B, fromParentPath: null, parentPath: C, siblingPaths: [B] })
+    expect(parentOf(B)).toBe(C)
+    expect(vault.fields(B)).toMatchObject({ parent_issue: '[[Issue - C]]', parent_issue_id: 'a' })
+  })
+
+  test('with that on, the note goes with it, and nothing is to be said', async () => {
+    const opened = open({ [A]: MARKED, [B]: childOf('"[[Issue - A]]"') })
+    await opened.issues.rename(opened.vault.file(A), 'C')
+    expect(opened.parentOf(B)).toBe(C)
+    expect(problemOf(opened)).toBeNull()
+  })
+
+  test.each([
+    ['written by hand, with no mark', { [A]: MARKED, [B]: childOf('"[[Issue - A]]"', null) }, { reason: 'unconfirmed' }],
+    ['a link without quotes, which is a list', { [A]: MARKED, [B]: childOf('[[Issue - A]]') }, { reason: 'unreadable' }],
+    ['gone', { [B]: childOf('"[[Issue - A]]"') }, { reason: 'missing' }],
+    ['another note of its name', { [A]: '---\nnote_id: other\n---\n', [B]: childOf('"[[Issue - A]]"') }, { reason: 'missing' }],
+    ['there twice, with its name and mark', { [A]: MARKED, 'Issues/下/Issue - A.md': MARKED, [B]: childOf('"[[Issue - A]]"') }, { reason: 'ambiguous' }],
+    ['a hypothesis', { [A]: '---\nissue_type: hypothesis\nnote_id: a\n---\n', [B]: childOf('"[[Issue - A]]"') }, { reason: 'hypothesis' }],
+    ['the note itself', { [B]: '---\nnote_id: b\nparent_issue: "[[Issue - B]]"\nparent_issue_id: b\n---\n' }, { reason: 'loop' }],
+    ['not named', { [A]: MARKED, [B]: 'parent_issue: "[[Issue - A]]"\n' }, null],
+    ['an empty field', { [A]: MARKED, [B]: childOf('') }, null],
+  ])('a parent that is %s', (_name, notes, problem) => {
+    const opened = open(notes)
+    expect(opened.parentOf(B)).toBeNull()
+    expect(problemOf(opened)).toEqual(problem)
+  })
+
+  test.each([
+    ['in another folder', { [A]: '', 'Issues/下/Issue - A.md': MARKED }, 'Issues/下/Issue - A.md', '"[[Issue - A]]"'],
+    ['cut at a # as its link is', { 'Issues/Issue - C# か.md': MARKED }, 'Issues/Issue - C# か.md', '"[[Issue - C# か]]"'],
+    ['in other letters', { [A]: MARKED }, A, '"[[issue - a]]"'],
+    ['by a mark that is a number', { [A]: '---\nnote_id: 12\n---\n' }, A, '"[[Issue - A]]"', '"12"'],
+  ])('the one note with both the name and the mark is the parent: %s', (_name, notes, parent, link, id = 'a') => {
+    expect(open({ ...notes, [B]: childOf(link, id) }).parentOf(B)).toBe(parent)
+  })
+})
+
+describe('putting a note under an issue gives both their fields, and takes nothing away', () => {
+  const headings = { reason: '', plan: '', learning: '' }
+
+  test.each([
+    ['shared', { [A]: '---\nnote_id: a\n---\n', 'Issues/下/Issue - A.md': '---\nnote_id: a\n---\n' }],
+    ['unreadable', { [A]: '---\nnote_id:\n  - mine\n---\n' }],
+  ])('not under one whose mark is %s, with nothing written', async (reason, notes) => {
+    const { vault, issues } = open({ ...notes, [B]: '', 'Tasks/t.md': '' })
+    const before = vault.snapshot()
+    const plan = { path: B, fromParentPath: null, parentPath: A, siblingPaths: [B] }
+    for (const press of [
+      () => issues.create({ type: 'hypothesis', title: 'h', parent: vault.file(A), headings }),
+      () => issues.move(plan),
+      () => issues.linkTask(vault.file('Tasks/t.md'), vault.file(A)),
+    ]) {
+      await expect(press()).rejects.toMatchObject({ name: 'IssueMarkError', path: A, reason })
+    }
+    expect(vault.snapshot()).toEqual(before)
+  })
+
+  test('a note that does not fit leaves the issue above it as it was', async () => {
+    const { vault, issues } = open({ [A]: '本文\n' })
+    const input = { type: 'hypothesis' as const, title: 'h', parent: vault.file(A), headings, fields: { due: 'soon' } }
+    await expect(issues.create(input)).rejects.toMatchObject({ name: 'IssueFieldError' })
+    expect(vault.snapshot()).toEqual({ [A]: '本文\n' })
+  })
+
+  test('confirming a link written by hand keeps its alias; one Obsidian would not update is written anew', async () => {
+    const { vault, issues, parentOf } = open({ [A]: '', [B]: '---\nparent_issue: "[[Issue - A|上]]"\n---\n', 'Issues/Issue - D.md': '---\nparent_issue: Issue - A\n---\n' })
+    for (const path of [B, 'Issues/Issue - D.md']) {
+      await issues.move({ path, fromParentPath: null, parentPath: A, siblingPaths: [path] })
+      expect(parentOf(path)).toBe(A)
+    }
+    expect(vault.fields(B)).toMatchObject({ parent_issue: '[[Issue - A|上]]' })
+    expect(vault.fields('Issues/Issue - D.md')).toMatchObject({ parent_issue: '[[Issue - A]]' })
+  })
+})
+
+describe('the issue a task is for', () => {
+  test('is written with its mark, follows a rename, says when it is gone, and can be taken out', async () => {
+    const task = 'Tasks/t.md'
+    const { vault, issues, make } = open({ [A]: '', [task]: '---\nestimate: 5\n---\nメモ\n' })
+    const read = () => {
+      const found = issues.readTaskIssue(vault.file(task))
+      return found && { link: found.link, path: found.file?.path ?? null, problem: found.problem }
+    }
+    expect(read()).toBeNull()
+    await issues.linkTask(vault.file(task), vault.file(A))
+    expect(vault.fields(task)).toEqual({ estimate: 5, issue: '[[Issue - A]]', issue_id: vault.fields(A)?.note_id })
+    await issues.rename(vault.file(A), 'C')
+    expect(read()).toEqual({ link: 'Issue - C', path: 'Issues/Issue - C.md', problem: null })
+
+    const linked = vault.text(task)
+    await issues.trash([vault.file('Issues/Issue - C.md')], 'Tasks')
+    await make('C')
+    expect(vault.text(task)).toBe(linked)
+    expect(read()).toEqual({ link: 'Issue - C', path: null, problem: { reason: 'missing' } })
+    await issues.linkTask(vault.file(task), null)
+    expect(vault.text(task)).toBe('---\nestimate: 5\n---\nメモ\n')
+  })
+
+  test('is not one that only has the name in a link written by hand', () => {
+    const { vault, issues } = open({ [A]: '---\nnote_id: a\n---\n', 'Tasks/t.md': '---\nissue: "[[Issue - A]]"\n---\n' })
+    expect(issues.readTaskIssue(vault.file('Tasks/t.md'))).toEqual({ link: 'Issue - A', file: null, problem: { reason: 'unconfirmed' } })
+  })
+})
+
 describe('a note that took one save takes the next', () => {
   test('with fields only, and no line break after them', async () => {
     const fields = '---\nissue_type: question\nkept: 4\n---'

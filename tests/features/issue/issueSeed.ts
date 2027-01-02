@@ -71,6 +71,8 @@ const SEED_IDS = [...SEED_PLACES.goals, ...SEED_PLACES.projects, ...SEED_ISSUES,
 
 const link = (key: string, id: string | undefined) =>
   id ? [`${key}: "[[${seedPath(id).replace(/^.*\//, '').replace(/\.md$/, '')}]]"`] : []
+/** A link with the mark of its note beside it: the id of an issue here is its mark too. */
+const ref = (key: string, idKey: string, id: string | undefined) => [...link(key, id), ...(id ? [`${idKey}: ${id}`] : [])]
 const note = (lines: string[]) => (lines.length > 0 ? `---\n${lines.join('\n')}\n---\n` : '')
 
 export function seedVault(): IssueVault {
@@ -84,13 +86,14 @@ export function seedVault(): IssueVault {
       note([
         `issue_type: ${status ? 'hypothesis' : 'question'}`,
         `status: ${status ?? 'open'}`,
-        ...link('parent_issue', parent),
+        `note_id: ${id}`,
+        ...ref('parent_issue', 'parent_issue_id', parent),
         ...link('goal', goal),
         ...link('project', project),
         `order: ${(index + 1) * 10}`,
       ]),
     )
   }
-  for (const [id, { issue }] of Object.entries(TASKS)) vault.add(seedPath(id), note(link('issue', issue)))
+  for (const [id, { issue }] of Object.entries(TASKS)) vault.add(seedPath(id), note(ref('issue', 'issue_id', issue)))
   return vault
 }

@@ -4,6 +4,10 @@ import { parse, stringify } from 'yaml'
 type Fields = Record<string, unknown>
 export type VaultCall = 'read' | 'create' | 'createFolder' | 'process' | 'processFrontMatter' | 'trash' | 'rename'
 
+/** Up to its alias or heading, which stay as they are. */
+const WIKILINK = /\[\[([^\]|#]+)/g
+
+const nameKey = (path: string) => path.normalize('NFC').toLowerCase()
 const parentPath = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf('/')))
 
 /**
@@ -20,6 +24,8 @@ export class IssueVault {
   indexing = true
   /** Whether the disk takes names that differ only in case, or in composed letters, as one. */
   foldsNames = true
+  /** Obsidian's own setting: a rename takes the links to the note along, unless a person said no. */
+  updatesLinks = true
 
   readonly app = {
     vault: {
@@ -47,7 +53,6 @@ export class IssueVault {
     metadataCache: {
       getFileCache: (file: TFile) => (this.indexed.has(file.path) ? { frontmatter: this.indexed.get(file.path) } : null),
       getFirstLinkpathDest: (link: string) => this.resolve(link),
-      resolvedLinks: {} as Record<string, Record<string, number>>,
       fileToLinktext: (file: TFile) =>
         this.files().filter((other) => other.basename === file.basename).length > 1
           ? file.path.replace(/\.md$/, '')
@@ -68,33 +73,31 @@ export class IssueVault {
           const taken = this.onDisk(path)
           if (taken !== undefined && taken !== file.path) throw new Error('Destination file already exists!')
           const text = this.text(file.path)
+          const links = this.linksTo(file)
           this.remove(file.path)
           this.place(file, path)
           this.write(path, text)
+          if (this.updatesLinks) this.relink(links, file)
         }),
       trashFile: async (file: TFile) => this.during('trash', file.path, () => this.remove(file.path)),
     },
   } as unknown as App
 
-  /** Of the fields as indexed: a plain path is no link to Obsidian. */
-  private links(): Record<string, Record<string, number>> {
-    return Object.fromEntries(
-      [...this.indexed].map(([path, fields]) => [
-        path,
-        Object.fromEntries(
-          Object.values(fields ?? {})
-            .map((value) => (typeof value === 'string' ? /^\[\[([^\]|]+)/.exec(value)?.[1] : undefined))
-            .map((link) => (link ? this.resolve(link)?.path : undefined))
-            .filter((target) => target !== undefined)
-            .map((target) => [target, 1]),
-        ),
-      ]),
-    )
+  /** The link path of every `[[ ]]` to the note: a plain path is no link to Obsidian. */
+  private linksTo(file: TFile): Set<string> {
+    const links = [...this.disk.values()].flatMap((text) => [...text.matchAll(WIKILINK)].map(([, link]) => link))
+    return new Set(links.filter((link) => this.resolve(link) === file))
+  }
+
+  private relink(links: ReadonlySet<string>, file: TFile): void {
+    for (const [path, text] of [...this.disk]) {
+      const now = text.replace(WIKILINK, (all, link: string) => (links.has(link) ? `[[${this.app.metadataCache.fileToLinktext(file, path)}` : all))
+      if (now !== text) this.write(path, now)
+    }
   }
 
   constructor(notes: Record<string, string> = {}) {
     for (const [path, text] of Object.entries(notes)) this.add(path, text)
-    Object.defineProperty(this.app.metadataCache, 'resolvedLinks', { get: () => this.links() })
   }
 
   /** Puts a note there, as another app or a person would. */
@@ -199,7 +202,7 @@ export class IssueVault {
   }
 
   private onDisk(path: string): string | undefined {
-    const key = (each: string) => (this.foldsNames ? each.normalize('NFC').toLowerCase() : each)
+    const key = (each: string) => (this.foldsNames ? nameKey(each) : each)
     return [...this.disk.keys()].find((each) => key(each) === key(path))
   }
 
@@ -207,13 +210,12 @@ export class IssueVault {
     return [...this.entries.values()].filter((entry): entry is TFile => entry instanceof TFile)
   }
 
+  /** As Obsidian does, whatever the case: a path first, and then a name in any folder. */
   private resolve(link: string): TFile | null {
-    const files = this.files()
-    return (
-      files.find((file) => file.path === link || file.path === `${link}.md`) ??
-      files.find((file) => file.path.endsWith(`/${link}`) || file.path.endsWith(`/${link}.md`)) ??
-      null
-    )
+    const files = this.files().map((file) => ({ file, path: nameKey(file.path) }))
+    const wanted = [nameKey(link), nameKey(`${link}.md`)]
+    const found = files.find(({ path }) => wanted.includes(path)) ?? files.find(({ path }) => wanted.some((name) => path.endsWith(`/${name}`)))
+    return found?.file ?? null
   }
 
   private folder(path: string): TFolder {

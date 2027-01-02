@@ -4,7 +4,7 @@ import { buildIssueTree, subtree, type IssueNode, type TreeIssue } from '@/featu
 import { planIssueMove } from '@/features/issue/IssueTreeMove'
 
 const question = (path: string, parentPath: string | null = null, more: Partial<TreeIssue> = {}) =>
-  ({ type: 'question', status: 'open', path, title: path, parentPath, link: null, order: null, aim: null, due: null, ...more }) as TreeIssue
+  ({ type: 'question', status: 'open', path, title: path, parentPath, parentProblem: null, link: null, order: null, aim: null, due: null, ...more }) as TreeIssue
 const hypothesis = (path: string, parentPath: string | null, more: Partial<TreeIssue> = {}) =>
   question(path, parentPath, { type: 'hypothesis', status: 'idea', result: null, ...more } as Partial<TreeIssue>)
 

@@ -4,7 +4,9 @@
  *
  *   issue_type: hypothesis           # question, anything else, or nothing: an issue
  *   status: testing                  # see QUESTION_STATUSES / HYPOTHESIS_STATUSES
- *   parent_issue: "[[Issue - …]]"    # the issue it is under
+ *   note_id: 1f0c…                   # its mark: stays the same whatever the note is called
+ *   parent_issue: "[[Issue - …]]"    # the issue it is under, and the mark of that one:
+ *   parent_issue_id: 8a2e…           # see IssueRefs for how the two are read
  *   project: "[[…]]"                 # or goal: "[[…]]"; the project wins when it is there
  *   order: 3                         # optional: place among its siblings
  *   aim: 30                          # optional: text or a number
@@ -21,7 +23,9 @@ import { readWikilinkPath } from '@/utils/wikilink'
 
 export const ISSUE_TYPE_KEY = 'issue_type'
 export const ISSUE_STATUS_KEY = 'status'
+export const ISSUE_ID_KEY = 'note_id'
 export const ISSUE_PARENT_KEY = 'parent_issue'
+export const ISSUE_PARENT_ID_KEY = 'parent_issue_id'
 export const ISSUE_GOAL_KEY = 'goal'
 export const ISSUE_PROJECT_KEY = 'project'
 export const ISSUE_ORDER_KEY = 'order'
@@ -29,8 +33,9 @@ export const ISSUE_AIM_KEY = 'aim'
 export const ISSUE_RESULT_KEY = 'result'
 export const ISSUE_DUE_KEY = 'due'
 
-/** On a task: the issue or hypothesis it is for. */
+/** On a task: the issue or hypothesis it is for, and the mark of that one. */
 export const TASK_ISSUE_KEY = 'issue'
+export const TASK_ISSUE_ID_KEY = 'issue_id'
 
 export type IssueType = 'question' | 'hypothesis'
 

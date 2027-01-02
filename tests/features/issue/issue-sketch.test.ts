@@ -113,14 +113,16 @@ describe('the checks of the sketch', () => {
     expect(filter({ hideAnswered: true })).toEqual({ visible: ['n11', 'n12', 'n13', 'n14', 'n15'], hidden: 10 })
   })
 
-  test('13: what is under a note goes with it; its tasks stay, without the link', async () => {
+  test('13: what is under a note goes with it; its tasks stay, and say that it is gone', async () => {
     const { vault, issues, file, node } = open()
+    const before = vault.snapshot()
     const gone = ids(subtree(node('n2')))
     expect(gone.sort()).toEqual(['n2', 'n3', 'n4'])
     await issues.trash(gone.map(file), 'Tasks')
     expect(ids([...issues.readTree().byPath.values()])).toHaveLength(12)
-    expect(vault.text(seedPath('t2'))).toBe('')
-    expect(vault.fields(seedPath('t5'))).toHaveProperty('issue')
+    expect(issues.readTaskIssue(file('t2'))).toMatchObject({ file: null, problem: { reason: 'missing' } })
+    expect(issues.readTaskIssue(file('t5'))).toMatchObject({ file: file('n6'), problem: null })
+    expect({ ...before, ...vault.snapshot() }).toEqual(before)
   })
 
   test('16: on the goal screen, issues of its projects are nested as in the tree', () => {

@@ -5,13 +5,16 @@
 import { compareOrder } from '@/features/goal/GoalConfig'
 import type { IssueFields } from './IssueConfig'
 import type { OwnLink } from './IssueLinks'
+import type { RefProblem } from './IssueRefs'
 
 type InTree<Fields> = Fields extends IssueFields
   ? Omit<Fields, 'parentLink' | 'goalLink' | 'projectLink'> & {
       path: string
       title: string
-      /** The note `parent_issue` leads to, whatever it is, or null. */
+      /** The note it says it is under, whatever that is, or null. */
       parentPath: string | null
+      /** Why what it says leads to no note; null when it does, or says nothing. */
+      parentProblem: RefProblem | null
       /** Its own link; see `effectiveLink` for the one it has from above. */
       link: OwnLink | null
     }
@@ -19,8 +22,13 @@ type InTree<Fields> = Fields extends IssueFields
 
 export type TreeIssue = InTree<IssueFields>
 
+/** Why a note that names a parent is at the top. */
+export type ParentProblem = RefProblem | { reason: 'hypothesis' | 'loop' }
+
 export interface IssueNode {
   issue: TreeIssue
+  /** Null for a note under its parent, and for one that names none. */
+  problem: ParentProblem | null
   parent: IssueNode | null
   children: IssueNode[]
 }
@@ -44,19 +52,20 @@ export function compareIssues(
 
 /**
  * Every note is in the tree. One with no parent, or with one that cannot be
- * (gone, outside the folder, itself, a hypothesis), is a root, and so is each
+ * (not known for sure, gone, itself, a hypothesis), is a root, and so is each
  * note of a loop; what hangs from a loop stays under its parent.
  */
 export function buildIssueTree(issues: readonly TreeIssue[]): IssueTree {
   const byPath = new Map<string, IssueNode>()
-  for (const issue of issues) byPath.set(issue.path, { issue, parent: null, children: [] })
+  for (const issue of issues) byPath.set(issue.path, { issue, problem: null, parent: null, children: [] })
   const roots: IssueNode[] = []
   for (const node of byPath.values()) {
-    const [parent] = savedAncestors(byPath, node)
-    if (parent && !savedAncestors(byPath, node).includes(node)) {
-      node.parent = parent
-      parent.children.push(node)
+    const above = savedAncestors(byPath, node)
+    if (above.length > 0 && !above.includes(node)) {
+      node.parent = above[0]
+      above[0].children.push(node)
     } else {
+      node.problem = problemOf(byPath, node.issue)
       roots.push(node)
     }
   }
@@ -66,6 +75,13 @@ export function buildIssueTree(issues: readonly TreeIssue[]): IssueTree {
   }
   sort(roots)
   return { roots, byPath }
+}
+
+function problemOf(byPath: IssueTree['byPath'], { parentPath, parentProblem }: TreeIssue): ParentProblem | null {
+  if (parentPath === null) return parentProblem
+  const parent = byPath.get(parentPath)
+  if (!parent) return { reason: 'missing' }
+  return { reason: parent.issue.type === 'hypothesis' ? 'hypothesis' : 'loop' }
 }
 
 /**

@@ -7,7 +7,7 @@ import {
   ISSUE_AIM_KEY,
   ISSUE_DUE_KEY,
   ISSUE_GOAL_KEY,
-  ISSUE_PARENT_KEY,
+  ISSUE_ID_KEY,
   ISSUE_PROJECT_KEY,
   ISSUE_RESULT_KEY,
   QUESTION_STATUSES,
@@ -31,10 +31,11 @@ import {
   isAlreadyThere,
   isNameTaken,
   linkTo,
-  readFreshFields,
+  listIssueFiles,
+  readFreshFrontmatter,
   type IssueApp,
 } from './IssueNoteFiles'
-import { listIssueFiles, readIssueNote, type IssueNote } from './IssueNoteReader'
+import { readIssueNote, type IssueNote } from './IssueNoteReader'
 import {
   asReadBack,
   fieldsProblem,
@@ -46,6 +47,8 @@ import {
   type SectionKey,
   type TypeAndHeadings,
 } from './IssueNoteSections'
+import { cachedIds, newId, newRef, PARENT_REF, writeRef } from './IssueRefs'
+import { linkTask, readTaskIssue, type TaskIssue } from './IssueTasks'
 import { restoreIssues, trashIssues, type IssueRestoreResult, type IssueTrashBackup } from './IssueTrash'
 import { buildIssueTree, compareIssues, type IssueTree } from './IssueTreeModel'
 import type { IssueMovePlan } from './IssueTreeMove'
@@ -117,8 +120,9 @@ export class IssueRepository {
 
   /** Every note in the folder, also one whose links lead nowhere or to a wrong place. */
   list(): IssueNote[] {
+    const ids = cachedIds(this.app, this.folder)
     return listIssueFiles(this.app, this.folder)
-      .map((file) => this.read(file))
+      .map((file) => this.read(file, undefined, ids))
       .sort(compareIssues)
   }
 
@@ -127,8 +131,12 @@ export class IssueRepository {
     return buildIssueTree(this.list())
   }
 
-  read(file: TFile, frontmatter: Record<string, unknown> | undefined = this.app.metadataCache.getFileCache(file)?.frontmatter): IssueNote {
-    return readIssueNote(this.app, this.folder, file, frontmatter)
+  read(
+    file: TFile,
+    frontmatter: Record<string, unknown> | undefined = this.app.metadataCache.getFileCache(file)?.frontmatter,
+    ids = cachedIds(this.app, this.folder),
+  ): IssueNote {
+    return readIssueNote(this.app, this.folder, file, frontmatter, ids)
   }
 
   isIssue(file: TFile): boolean {
@@ -137,7 +145,8 @@ export class IssueRepository {
 
   /**
    * Fields and headings go in with one write, so a failure leaves no half a
-   * note. Waits for a trash that is under way: its parent may be in it.
+   * note. The issue it goes under gets a mark first when it has none. Waits for
+   * a trash that is under way: its parent may be in it.
    */
   async create(input: CreateIssueInput): Promise<TFile> {
     const nameOf = (number?: number) => issueFileName(titlePrefix(input.type), input.title, number)
@@ -147,10 +156,11 @@ export class IssueRepository {
       const frontmatter: Record<string, unknown> = {
         [ISSUE_TYPE_KEY]: input.type,
         [ISSUE_STATUS_KEY]: input.type === 'question' ? QUESTION_STATUSES[0] : HYPOTHESIS_STATUSES[0],
+        [ISSUE_ID_KEY]: newId(),
       }
-      if (input.parent) frontmatter[ISSUE_PARENT_KEY] = linkTo(this.app, input.parent, path)
       if (input.target) frontmatter[input.target.kind] = linkTo(this.app, input.target.file, path)
       applyChanges(frontmatter, input.fields ?? {})
+      if (input.parent) writeRef(this.app, frontmatter, PARENT_REF, await newRef(this.app, this.folder, input.parent), path)
       const content = `---\n${stringifyYaml(frontmatter).trimEnd()}\n---\n${sectionsTemplate(input)}`
       return createNumbered(this.app, this.folder, nameOf, content)
     })
@@ -236,7 +246,17 @@ export class IssueRepository {
     return moveIssue(this.app, this.folder, plan)
   }
 
-  /** See {@link trashIssues}. */
+  /** See {@link readTaskIssue}. */
+  readTaskIssue(task: TFile, frontmatter: Record<string, unknown> | undefined = this.app.metadataCache.getFileCache(task)?.frontmatter): TaskIssue | null {
+    return readTaskIssue(this.app, this.folder, frontmatter)
+  }
+
+  /** See {@link linkTask}. */
+  linkTask(task: TFile, issue: TFile | null): Promise<void> {
+    return linkTask(this.app, this.folder, task, issue)
+  }
+
+  /** See {@link trashIssues}. `taskFolder` is where a restore looks for the tasks of a note that gets another name. */
   trash(files: readonly TFile[], taskFolder: string): Promise<IssueTrashBackup> {
     return trashIssues(this.app, { issues: this.folder, tasks: taskFolder }, files)
   }
@@ -249,7 +269,7 @@ export class IssueRepository {
   private async checkParent(type: IssueType, parent: TFile | null): Promise<void> {
     if (!parent && type === 'question') return
     const there = parent && this.app.vault.getAbstractFileByPath(parent.path) === parent
-    if (!there || !this.isIssue(parent) || (await readFreshFields(this.app, parent)).type !== 'question') {
+    if (!there || !this.isIssue(parent) || readIssueFields(await readFreshFrontmatter(this.app, parent)).type !== 'question') {
       throw new IssueParentError()
     }
   }

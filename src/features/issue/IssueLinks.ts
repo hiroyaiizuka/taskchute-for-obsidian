@@ -55,7 +55,7 @@ export function forestOfGoal(tree: IssueTree, goalPath: string, goalOf: GoalOfPr
 function pickForest(tree: IssueTree, keep: (node: IssueNode) => boolean): IssueNode[] {
   const tops: IssueNode[] = []
   const walk = (node: IssueNode, above: IssueNode | null): void => {
-    const copy: IssueNode | null = keep(node) ? { issue: node.issue, parent: above, children: [] } : null
+    const copy: IssueNode | null = keep(node) ? { ...node, parent: above, children: [] } : null
     if (copy) (above?.children ?? tops).push(copy)
     node.children.forEach((child) => walk(child, copy))
   }

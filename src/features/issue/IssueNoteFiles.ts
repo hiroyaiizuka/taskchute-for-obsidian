@@ -1,13 +1,17 @@
 /** What making, renaming, trashing and restoring issue notes share. */
 import { normalizePath, TFile, TFolder, type App } from 'obsidian'
 import { parseFrontmatterFromContent } from '@/utils/taskFrontmatter'
-import { readIssueFields, type IssueFields } from './IssueConfig'
+import { listFilesInFolder } from '@/utils/vaultFiles'
 
 export type IssueApp = Pick<App, 'vault' | 'metadataCache' | 'fileManager'>
 
+export function listIssueFiles(app: IssueApp, folder: string): TFile[] {
+  return listFilesInFolder(app, folder, { markdownOnly: true })
+}
+
 /** The fields as the note has them now; the metadata cache learns of a write only a moment later. */
-export async function readFreshFields(app: IssueApp, file: TFile): Promise<IssueFields> {
-  return readIssueFields(parseFrontmatterFromContent(await app.vault.read(file)))
+export async function readFreshFrontmatter(app: IssueApp, file: TFile): Promise<Record<string, unknown> | undefined> {
+  return parseFrontmatterFromContent(await app.vault.read(file))
 }
 
 /** The last piece of work of each vault that writes to several notes, whichever repository started it. */
@@ -28,6 +32,11 @@ export function resolveLink(app: IssueApp, link: string | null, sourcePath: stri
 /** A wikilink Obsidian keeps up to date when `target` is renamed. */
 export function linkTo(app: IssueApp, target: TFile, sourcePath: string): string {
   return `[[${app.metadataCache.fileToLinktext(target, sourcePath, true)}]]`
+}
+
+export function fileAt(app: IssueApp, path: string | null): TFile | null {
+  const file = path === null ? null : app.vault.getAbstractFileByPath(path)
+  return file instanceof TFile ? file : null
 }
 
 export function folderOf(path: string): string {
