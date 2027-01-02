@@ -17,8 +17,16 @@ export function agentLabel(host: AiTaskHost): string {
   return t(`taskChuteView.${label.key}`, label.fallback)
 }
 
+/** Its agent was connected to, and has no such conversation. */
+export function notFoundText(host: AiTaskHost): string {
+  return t('aiChat.unread.notFound', '{agent} was asked too, and did not find it.', { agent: chatAgentName(host) })
+}
+
 export function chatNoticeText(host: AiTaskHost, notice: ChatNotice): string {
   const agent = chatAgentName(host)
+  if (typeof notice === 'object' && 'startedIn' in notice) {
+    return t('aiChat.notice.startedIn', '"{wanted}" is not available, so it started in "{startedIn}".', { ...notice })
+  }
   if (typeof notice === 'object') {
     return t(`aiChat.notice.${notice.missing}`, 'A chosen setting is not available.', { agent })
   }

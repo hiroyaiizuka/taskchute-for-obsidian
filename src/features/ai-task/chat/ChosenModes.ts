@@ -8,9 +8,11 @@
 import type { App } from 'obsidian'
 import type { AiTaskHost } from '../types'
 import type { LastMode } from '../sessions/AgentSessionTypes'
-import { isNarrowerMode, type NextMode } from './chatLaunchSettings'
+import { getAcpAgent } from '../acp/acpAgents'
+import type { NextMode } from './chatLaunchSettings'
 import { modeNamed } from './chatWording'
 import { threadKey } from './ChatThreadStore'
+import { isWithin } from './startPermission'
 
 export const CHOSEN_MODES_STORAGE_KEY = 'taskchute-plus.ai-chat-modes.v1'
 const KEPT = 1000
@@ -30,7 +32,11 @@ function isChosenMode(value: unknown): value is ChosenMode {
   return isRecord(value) && typeof value['mode'] === 'string' && Number.isFinite(value['at'])
 }
 
-const narrower = (one: string, other: string): string => (isNarrowerMode(other, one) ? other : one)
+/** The one that does less by itself. Of two that cannot be compared neither is: then it asks. */
+function narrower(host: AiTaskHost, one: string, other: string): string {
+  if (isWithin(host, one, other)) return other
+  return isWithin(host, other, one) ? one : (getAcpAgent(host).modes?.manual ?? one)
+}
 
 export class ChosenModes {
   constructor(private readonly storage: ChosenModeStorage) {}
@@ -60,7 +66,7 @@ export class ChosenModes {
     const chats = this.load()
     const chosen = chats?.get(threadKey(host, sessionId))
     if (chats && chosen === undefined) return last?.mode
-    if (!isChosenMode(chosen) || !modeNamed(host, chosen.mode)) return narrower(last?.mode ?? first, first)
+    if (!isChosenMode(chosen) || !modeNamed(host, chosen.mode)) return narrower(host, last?.mode ?? first, first)
     const { mode, at } = chosen
     if (at <= Date.now()) {
       if (!last) return mode
@@ -71,7 +77,7 @@ export class ChosenModes {
         return last.mode
       }
     }
-    return narrower(mode, last?.mode ?? first)
+    return narrower(host, mode, last?.mode ?? first)
   }
 
   /** For whoever shows the choice as it is now: the one made since, in another window. */

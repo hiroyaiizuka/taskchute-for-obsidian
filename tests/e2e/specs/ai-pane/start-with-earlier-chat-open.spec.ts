@@ -89,7 +89,7 @@ test.describe("Start a daily AI task whose chat of the day before is still open"
     await start.click()
     await expect(page.locator(".ai-chat__reply")).toHaveText("Three things today.", { timeout: 20_000 })
     await expect.poll(days.timedDays).toEqual([days.firstDay])
-    await page.locator(".ai-chat__back").click()
+    await page.locator(".ai-chat__toggle-list").click()
     await expect(page.locator(".ai-chat__reply")).toBeHidden()
 
     await days.nextDay()

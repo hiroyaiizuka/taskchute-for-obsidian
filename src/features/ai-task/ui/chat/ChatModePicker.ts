@@ -165,14 +165,17 @@ export class ChatModePicker {
     const choices = chat ? offered.map(choice => modeChoice(chat.host, choice)) : []
     const chosen = next ? next.value : state.kind === 'current' ? option?.currentValue : undefined
     const current = choices.find(choice => choice.value === chosen)
+    // Its modes are not about asking: TaskChute answers what it asks in each of them.
+    const allowsAll = !next && !!current && !!chat?.allowsEverything
+    const named = triggerLabel(state, choices, current)
     const label = state.kind === 'current' && option && !choices.length
       ? modeText('empty', 'Permissions: No choices')
-      : triggerLabel(state, choices, current)
+      : allowsAll ? `${agentText('Bypass permissions')} · ${named}` : named
     const enabled = !!connect || !!this.explain || (choices.length > 0 && !(current && choices.length === 1))
     const button = pickerButton(this.parent, label, `${title()} · ${label}`, enabled ? 'dialog' : undefined)
     this.trigger = button
     button.addClass('ai-chat-mode__trigger')
-    if (current?.full || state.kind === 'fixedFullAccess') button.addClass('is-danger')
+    if (current?.full || allowsAll || state.kind === 'fixedFullAccess') button.addClass('is-danger')
     if (focused) button.focus()
     if (!enabled) return
     this.refresh?.(current?.value)

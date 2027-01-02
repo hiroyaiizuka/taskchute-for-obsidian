@@ -211,7 +211,10 @@ export class ChatPane {
   }
 
   async showList(): Promise<void> {
-    this.view.contentEl.querySelector<HTMLElement>('.ai-chat__back')?.click()
+    const { contentEl } = this.view
+    // In a wide pane, and over the list itself, only the command "Open AI chats" leads to it.
+    if (contentEl.matches('.is-chat:not(.is-wide)')) contentEl.querySelector<HTMLElement>('.ai-chat__toggle-list')?.click()
+    else this.view.showList()
     await settle()
   }
 

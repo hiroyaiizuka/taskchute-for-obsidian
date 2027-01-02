@@ -38,11 +38,11 @@ async function send(pane: Pane, text: string) {
   await pass()
 }
 
-/** A chat that is opened again says which permission it is in. Not where a test offers permissions of its own, which are listed in `calls`. */
+/** A chat says which permission it is in, as Claude Code does. Not where a test offers permissions of its own, which are listed in `calls`. */
 let saysMode = true
 
 function offer(client: AgentProcess) {
-  client.startingMode = undefined
+  if (!saysMode) client.startingMode = undefined
   client.configOptions = [
     { type: 'select', name: 'Model', category: 'model', id: 'model', currentValue: 'sonnet', options: [{ name: 'Sonnet', value: 'sonnet' }, { name: 'Opus', value: 'opus' }, { name: 'Haiku', value: 'haiku' }] },
     { type: 'select', name: 'Effort', category: 'thought_level', id: 'thought_level', currentValue: 'low', options: [{ name: 'Low', value: 'low' }, { name: 'High', value: 'high' }] },
@@ -90,6 +90,7 @@ afterEach(() => {
 const expected = ['model=opus', 'thought_level=high', 'prompt opus/high']
 
 async function stoppedTask(early: boolean, noteModel?: string) {
+  saysMode = true
   const note = Object.assign(new TFile(), { path: 'Tasks/T.md', basename: 'T', stat: { mtime: 10, size: 20, ctime: 1 } })
   const manager = world.manager!
   const deps = manager['deps']
