@@ -140,6 +140,25 @@ export class IssueVault {
     this.indexed.delete(path)
   }
 
+  /** Another app renames the note: Obsidian knows neither of the new file nor that the old one is gone. */
+  renameOnDisk(from: string, to: string): void {
+    this.disk.set(to, this.text(from))
+    this.disk.delete(from)
+  }
+
+  /** Obsidian finds a note that is on the disk, and has not read it yet. */
+  find(path: string): void {
+    const { indexing } = this
+    this.indexing = false
+    this.add(path, this.text(path))
+    this.indexing = indexing
+  }
+
+  /** Obsidian has read the note. */
+  readIn(path: string): void {
+    this.index(path)
+  }
+
   removeFolder(path: string): void {
     for (const each of [...this.entries.keys()]) if (each.startsWith(`${path}/`)) this.remove(each)
     this.remove(path)

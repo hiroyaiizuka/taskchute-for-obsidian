@@ -133,6 +133,8 @@ export class IssuesView extends ItemView {
       if (event.key === 'Escape') this.openFilter(false)
     })
     this.redraw()
+    // For the copies that are there already.
+    this.redrawLater()
     await Promise.resolve()
   }
 
@@ -165,11 +167,16 @@ export class IssuesView extends ItemView {
     // A write can end after the screen was closed.
     if (!this.bodyEl) return
     window.clearTimeout(this.redrawTimer)
-    this.redrawTimer = window.setTimeout(() => this.redraw(), REDRAW_MS)
+    this.redrawTimer = window.setTimeout(() => {
+      const folder = getIssueFolderPath(this.plugin.settings)
+      // Not before the wait: a note that is being renamed is there under both names for a moment.
+      if (folder) rememberCopies(this.app, folder)
+      this.redraw()
+    }, REDRAW_MS)
   }
 
+  /** At once. One that waits still comes: it looks for copies too. */
   private redraw(): void {
-    window.clearTimeout(this.redrawTimer)
     if (!this.bodyEl) return
     this.shown = this.read()
     this.followMoved()
@@ -183,7 +190,6 @@ export class IssuesView extends ItemView {
     const folder = isIssueFeatureEnabled(settings) ? getIssueFolderPath(settings) : null
     if (!folder) return null
     const repository = new IssueRepository(this.app, folder)
-    rememberCopies(this.app, folder)
     const data = readIssueScreen(this.plugin, folder, repository)
     const actions = new IssueActions({
       plugin: this.plugin,

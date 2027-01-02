@@ -412,3 +412,122 @@ describe('the other fields of a card whose note goes or gets a new name', () => 
     expect(document.querySelector('.issue-gone')?.textContent?.match(/保存していません/g)).toHaveLength(1)
   })
 })
+
+describe('a rename on the disk, of which Obsidian tells piece by piece', () => {
+  const LEAVING: Record<string, () => unknown> = {
+    'the field': leaveField,
+    'for another card': () => screen.row(OTHER).click(),
+    'for another card by a command': () => screen.showNow(OTHER_PATH),
+    'for the list': () => screen.button('一覧').click(),
+    'the screen': () => screen.closeNow(),
+  }
+  const PIECES = {
+    'new file seen': () => vault.find(RENAMED),
+    'new file read': () => {
+      vault.readIn(RENAMED)
+      screen.tell()
+    },
+    'old file gone': () => {
+      vault.remove(QUESTION)
+      screen.tell()
+    },
+  }
+
+  /** Where the text is for each way to leave its field, once `run` has made the rename known. */
+  async function whereItIs(expected: 'saved' | 'shown', run: (leave: () => unknown) => Promise<void>): Promise<Record<string, string>> {
+    const found: Record<string, string> = {}
+    for (const [name, leave] of Object.entries(LEAVING)) {
+      await screen.close()
+      vault = seedVault()
+      screen = new IssueScreen(vault)
+      await screen.open()
+      await typeIn()
+      const before: Record<string, string> = { ...vault.snapshot(), [RENAMED]: '' }
+      delete before[QUESTION]
+      vault.renameOnDisk(QUESTION, RENAMED)
+      await run(leave)
+      await screen.settle()
+      if (name === 'the screen' && expected === 'shown') await screen.open()
+      found[name] = await whereIs(before, RENAMED)
+    }
+    return found
+  }
+  const everywhere = (result: string) => Object.fromEntries(Object.keys(LEAVING).map((name) => [name, result]))
+
+  describe('in every order', () => {
+    const STEPS = { ...PIECES, 'person leaves': null, 'screen drawn again': () => jest.advanceTimersByTimeAsync(300) }
+    type Step = keyof typeof STEPS
+
+    function orders(steps: Step[]): Step[][] {
+      if (steps.length === 0) return [[]]
+      return steps.flatMap((step) => orders(steps.filter((each) => each !== step)).map((rest) => [step, ...rest]))
+    }
+    const ORDERS = orders(Object.keys(STEPS) as Step[]).filter((order) => order.indexOf('new file seen') < order.indexOf('new file read'))
+
+    test.each(ORDERS.map((order) => [order.join(', '), order] as const))('%s', async (_name, order) => {
+      const at = (step: Step) => order.indexOf(step)
+      const isCopy = at('new file read') < at('screen drawn again') && at('screen drawn again') < at('old file gone')
+      const expected = isCopy ? 'shown' : 'saved'
+      const found = await whereItIs(expected, async (leave) => {
+        for (const step of order) await (STEPS[step] ?? leave)()
+      })
+      expect(found).toEqual(everywhere(expected))
+    })
+  })
+
+  describe('with time between the two files', () => {
+    const wait = (milliseconds: number) => jest.advanceTimersByTimeAsync(milliseconds)
+    const arrive = () => {
+      PIECES['new file seen']()
+      PIECES['new file read']()
+    }
+    const go = PIECES['old file gone']
+    const LEFT = ['before both', 'between them', 'after both'] as const
+    // Two notes with one mark for longer are a note and its copy, as far as anyone can tell: with the one gone, nothing is written into the other.
+    type First = 'new file first' | 'old file first'
+    const expectedAfter = (first: First, gap: number) => (first === 'new file first' && gap >= 250 ? 'shown' : 'saved')
+    const ROWS = (['new file first', 'old file first'] as const).flatMap((first) =>
+      [0, 20, 200, 300, 5000].flatMap((gap) => LEFT.map((left) => [first, gap, left, expectedAfter(first, gap)] as const)),
+    )
+
+    test.each(ROWS)('%s, %i ms, left %s: %s', async (first, gap, left, expected) => {
+      const pieces = first === 'new file first' ? [arrive, go] : [go, arrive]
+      const found = await whereItIs(expected, async (leave) => {
+        if (left === 'before both') await leave()
+        pieces[0]()
+        if (left === 'between them') await leave()
+        await wait(gap)
+        pieces[1]()
+        if (left === 'after both') await leave()
+      })
+      expect(found).toEqual(everywhere(expected))
+    })
+  })
+
+  test('with another app in front the text is saved as soon as the old file is gone', async () => {
+    await typeIn()
+    jest.spyOn(document, 'hasFocus').mockReturnValue(false)
+    vault.renameOnDisk(QUESTION, RENAMED)
+    for (const tell of Object.values(PIECES)) tell()
+    await screen.settle()
+    expect(vault.text(RENAMED)).toContain(TYPED)
+  })
+
+  test.each(['the screen is opened', 'a command opens the card'])('a copy from just before %s is known', async (opening) => {
+    const isOpening = opening === 'the screen is opened'
+    if (isOpening) await screen.close()
+    vault.add(COPY, vault.text(QUESTION))
+    if (isOpening) await screen.openNow()
+    else screen.tell()
+    screen.showNow(QUESTION)
+    await jest.advanceTimersByTimeAsync(300)
+    // Nothing tells of a change from here until the note goes.
+    screen.type(screen.field('background'), TYPED)
+    const copy = vault.text(COPY)
+    vault.remove(QUESTION)
+    await screen.settle()
+    leaveField()
+    await screen.settle()
+    expect([vault.text(COPY), await isInSight()]).toEqual([copy, true])
+  })
+})

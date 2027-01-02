@@ -8,7 +8,7 @@ import { IssueCardEditor } from './IssueCardEditor'
 import { draftsIn } from './issueDrafts'
 import { sayRefused } from './issueLabels'
 
-/** A copy and the note it is of can come one after the other: which is which shows once both are there. */
+/** A note that is renamed can be there under both names for a moment, as a copy and the note it is of are for good. */
 const WAIT_MS = 250
 
 /** The one the cursor is in is saved when it is left, as ever. */
@@ -33,16 +33,16 @@ export function registerIssueDrafts(plugin: Pick<TaskChutePluginLike, 'app' | 's
   let timer = 0
   const follow = () => {
     const folder = getIssueFolderPath(plugin.settings)
-    if (folder && isIssueFeatureEnabled(plugin.settings) && drafts.screens.size === 0) {
+    if (!folder) return
+    rememberCopies(app, folder)
+    if (isIssueFeatureEnabled(plugin.settings) && drafts.screens.size === 0) {
       followMovedDrafts(new IssueRepository(app, folder), sayRefused)
     }
   }
   plugin.register(() => window.clearTimeout(timer))
   plugin.registerEvent(
     app.metadataCache.on('changed', () => {
-      const folder = getIssueFolderPath(plugin.settings)
-      if (!folder || drafts.files().length === 0) return
-      rememberCopies(app, folder)
+      if (drafts.files().length === 0) return
       window.clearTimeout(timer)
       timer = window.setTimeout(follow, WAIT_MS)
     }),

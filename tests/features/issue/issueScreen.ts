@@ -44,6 +44,12 @@ export class IssueScreen {
   }
 
   async open(): Promise<void> {
+    await this.openNow()
+    await this.settle()
+  }
+
+  /** Obsidian tells of no change meanwhile. */
+  async openNow(): Promise<void> {
     const view = new IssuesView({} as WorkspaceLeaf, this.plugin)
     const root = document.body.createDiv()
     Object.assign(view, {
@@ -58,10 +64,16 @@ export class IssueScreen {
     })
     this.view = view
     await IssuesView.prototype.onOpen.call(view)
-    await this.settle()
   }
 
   async close(): Promise<void> {
+    if (!this.view) return
+    await this.closeNow()
+    await this.settle()
+  }
+
+  /** With nothing done yet of what the screen leaves behind. */
+  async closeNow(): Promise<void> {
     if (!this.view) return
     const view = this.view
     this.view = null
@@ -70,7 +82,6 @@ export class IssueScreen {
     this.cleanups.forEach((clean) => clean())
     this.cleanups = []
     view.containerEl.remove()
-    await this.settle()
   }
 
   /** How many of Obsidian's events the screen listens to. */
@@ -79,15 +90,25 @@ export class IssueScreen {
   }
 
   show(path: string): Promise<void> {
-    this.view?.showIssue(path)
+    this.showNow(path)
     return this.settle()
+  }
+
+  /** As a command does, with nothing of it done yet. */
+  showNow(path: string): void {
+    this.view?.showIssue(path)
+  }
+
+  /** Obsidian tells of a change; what comes of it takes its time. */
+  tell(): void {
+    for (const run of [...this.pluginListeners, ...this.listeners]) run()
   }
 
   /** What was started is done, and Obsidian has told of it. */
   async settle(): Promise<void> {
     for (let round = 0; round < 3; round += 1) {
       await jest.advanceTimersByTimeAsync(0)
-      for (const run of [...this.pluginListeners, ...this.listeners]) run()
+      this.tell()
       await jest.advanceTimersByTimeAsync(300)
     }
   }
