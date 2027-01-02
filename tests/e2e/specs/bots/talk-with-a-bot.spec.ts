@@ -6,6 +6,7 @@ import { PLUGIN_ID, enableAiTasks } from "../../helpers/aiTask"
 import { TASK, botView, createBot, makeBot, runNotes, runNow } from "../../helpers/bots"
 import { checkComposer } from "../../helpers/chatComposer"
 import { reply, writeFakeAgent, writes, type FakeStep } from "../../helpers/fakeAgent"
+import { reloadWindow } from "../../helpers/reloadWindow"
 import { createNotes } from "../../helpers/vault"
 
 test.use({ isolatedHome: true })
@@ -258,7 +259,7 @@ test("after Obsidian reloads, only a chat that still owed an answer says it was 
   const reload = async (): Promise<void> => {
     // It is saved a while after the pane was opened.
     await page.evaluate(() => (window.app.workspace as unknown as { saveLayout(): Promise<void> }).saveLayout())
-    await page.reload()
+    await reloadWindow(page)
     await page.waitForFunction(() => window.app?.workspace?.layoutReady === true, undefined, { timeout: 60_000 })
     await enableAiTasks(page, agent.cli)
   }

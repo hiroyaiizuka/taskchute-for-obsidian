@@ -2,6 +2,7 @@ import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, showBoard, taskRow, todayKey } from "../../helpers/aiTask"
 import { writeFakeAgent } from "../../helpers/fakeAgent"
+import { turnOnMobileLayout } from "../../helpers/reloadWindow"
 
 // LEV-432: without a license, AI entry points say "Upgrade to TaskChute Plus
 // Pro" — in the add-task modal, the ⚙ "Change task type", and (closable) in
@@ -123,9 +124,7 @@ test("with a license, nothing changes", async ({ obsidian, home }) => {
 
 test("on a phone, no upgrade prompt shows", async ({ obsidian }) => {
   const { page } = obsidian
-  await page.evaluate(() => {
-    ;(window.app as unknown as { emulateMobile(on: boolean): void }).emulateMobile(true)
-  })
+  await turnOnMobileLayout(page)
   await page.waitForFunction(() => document.body.classList.contains("is-mobile"))
   await page.waitForFunction(
     (id) => !!(window.app.plugins.plugins[id] as { settings?: unknown } | undefined)?.settings,

@@ -7,6 +7,7 @@ import { writeFakeAgent } from "../../helpers/fakeAgent"
 import { closeMenu } from "../../helpers/menu"
 import { parentGoalInput, parentGoalNames, pickParentGoal } from "../../helpers/goalField"
 import { menuRow, startFromAiMenu } from "../../helpers/aiLaunchMenu"
+import { turnOnMobileLayout } from "../../helpers/reloadWindow"
 
 // LEV-426: the goal tree — from the top-level goals down to today's tasks on
 // one screen, opened from the TaskChute menu (only while goals are on).
@@ -520,9 +521,7 @@ test("a hundred goals open without a wait", async ({ obsidian }) => {
 
 test("the tree opens in the phone layout too", async ({ obsidian }) => {
   const { page } = obsidian
-  await page.evaluate(() => {
-    ;(window.app as unknown as { emulateMobile(on: boolean): void }).emulateMobile(true)
-  })
+  await turnOnMobileLayout(page)
   await page.waitForFunction(() => document.body.classList.contains("is-mobile"))
   await page.waitForFunction(
     (id) => !!(window.app.plugins.plugins[id] as { settings?: unknown } | undefined)?.settings,
