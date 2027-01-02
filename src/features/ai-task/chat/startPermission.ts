@@ -20,7 +20,7 @@ const WIDTHS: Readonly<Record<AiTaskHost, readonly (readonly string[])[]>> = {
 }
 
 /** What an agent is in that says nothing: one that always asks still does, of another nobody knows. */
-function actualMode(host: AiTaskHost, actual: string | undefined): string {
+export function actualMode(host: AiTaskHost, actual: string | undefined): string {
   return actual ?? (getAcpAgent(host).modes ? '' : 'manual')
 }
 
