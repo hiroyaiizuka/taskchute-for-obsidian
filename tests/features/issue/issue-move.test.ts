@@ -196,6 +196,53 @@ describe('IssueRepository.move', () => {
     expect(byPath.get('Issues/d.md')?.children.map(({ issue }) => issue.path).sort()).toEqual(['Issues/b.md', 'Issues/c.md'])
   })
 
+  describe('another issue that gets in the place of a note between the look at the notes and the write to it', () => {
+    const child = (id: string | null, parent: string, order: number) =>
+      `---\n${id === null ? '' : `note_id: ${id}\n`}parent_issue: "[[${parent}]]"\nparent_issue_id: ${parent}\norder: ${order}\n---\n`
+    const B = 'Issues/b.md'
+    const S = 'Issues/s.md'
+    const ANOTHER = child('z', 'd', 7)
+    /** b and s are under c. The last one is read when all of them are. */
+    const openChildren = (id: 'a mark' | 'no mark') =>
+      open({
+        ...Object.fromEntries(['a', 'c', 'd', 'last'].map((name) => [`Issues/${name}.md`, `---\nnote_id: ${name}\n---\n`])),
+        [B]: child(id === 'a mark' ? 'b' : null, 'c', 2),
+        [S]: child(id === 'a mark' ? 's' : null, 'c', 1),
+      })
+    /** With a mark it is known in the same file too; with none, only another file tells. */
+    const replace = (vault: IssueVault, path: string, id: 'a mark' | 'no mark') => {
+      if (id === 'no mark') vault.remove(path)
+      if (id === 'no mark') vault.add(path, ANOTHER)
+      else vault.write(path, ANOTHER)
+    }
+
+    describe.each([['a mark'], ['no mark']] as const)('one with %s', (id) => {
+      test.each<[string, string, IssueDropPosition]>([
+        ['under another issue', 'a', 'inside'],
+        ['to the top', 'a', 'before'],
+        ['to another place under its own', 's', 'before'],
+      ])('is not moved %s, and keeps its own parent and place', async (_where, target, position) => {
+        for (const [call, path] of [['read', 'Issues/last.md'], ['processFrontMatter', B]] as const) {
+          const { vault, issues, plan } = openChildren(id)
+          const planned = plan('b', target, position)
+          const before = vault.snapshot()
+          vault.beforeOnce(call, path, () => replace(vault, B, id))
+          await expect(issues.move(planned)).rejects.toBeInstanceOf(IssueMoveError)
+          expect(vault.snapshot()).toEqual({ ...before, [B]: ANOTHER })
+        }
+      })
+
+      test('beside the note that moves keeps its place; the move is done', async () => {
+        const { vault, issues, plan } = openChildren(id)
+        const planned = plan('b', 's', 'before')
+        vault.beforeOnce('processFrontMatter', S, () => replace(vault, S, id))
+        await issues.move(planned)
+        expect(vault.fields(B)).toMatchObject({ parent_issue: '[[c]]', order: 1 })
+        expect(vault.text(S)).toBe(ANOTHER)
+      })
+    })
+  })
+
   test('siblings that are gone or went elsewhere since are left out', async () => {
     const { vault, issues, plan } = open()
     const planned = plan('h', 'a2', 'after')

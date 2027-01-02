@@ -1,8 +1,8 @@
 import type { TFile } from 'obsidian'
-import { ISSUE_ORDER_KEY } from './IssueConfig'
+import { ISSUE_ID_KEY, ISSUE_ORDER_KEY } from './IssueConfig'
 import { fileAt, inTurn, type IssueApp } from './IssueNoteFiles'
 import { readFreshNotes } from './IssueNoteReader'
-import { clearRef, isReplaced, newRef, PARENT_REF, writeRef, type SeenIssue } from './IssueRefs'
+import { clearRef, isReplaced, newRef, PARENT_REF, readId, writeRef, type SeenIssue } from './IssueRefs'
 import { buildIssueTree } from './IssueTreeModel'
 import { canGoUnder, type IssueMovePlan } from './IssueTreeMove'
 
@@ -48,7 +48,11 @@ export function moveIssue(app: IssueApp, folder: string, plan: IssueMovePlan): P
       const node = tree.byPath.get(path)
       return path === plan.path || (node && (node.parent?.issue.path ?? null) === plan.parentPath)
     })
+    /** The same look once more, at the write: another issue may have come since, and its own parent and place stay. */
+    const isStill = ({ file, id }: SeenIssue, frontmatter: Record<string, unknown>) =>
+      id === null ? fileAt(app, file.path) === file : readId(frontmatter[ISSUE_ID_KEY]) === id
     await app.fileManager.processFrontMatter(moved, (frontmatter: Record<string, unknown>) => {
+      if (!isStill({ file: moved, id: plan.id }, frontmatter)) throw new IssueMoveError()
       // By the plan, not the tree of now: a parent can come or go in between. A note that was
       // at the top may name one that is not there yet, and only its place changes.
       if (!parent && plan.fromParentPath !== null) clearRef(frontmatter, PARENT_REF)
@@ -57,9 +61,10 @@ export function moveIssue(app: IssueApp, folder: string, plan: IssueMovePlan): P
     })
     for (const [index, path] of siblings.entries()) {
       const file = fileAt(app, path)
-      if (!file || file === moved || tree.byPath.get(path)?.issue.order === index + 1) continue
+      const seen = tree.byPath.get(path)?.issue
+      if (!file || !seen || file === moved || seen.order === index + 1) continue
       await app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
-        frontmatter[ISSUE_ORDER_KEY] = index + 1
+        if (isStill(seen, frontmatter)) frontmatter[ISSUE_ORDER_KEY] = index + 1
       })
     }
   })

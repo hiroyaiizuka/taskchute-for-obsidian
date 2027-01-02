@@ -113,6 +113,20 @@ describe('IssueRepository.place', () => {
     expect([H, ONE, TWO].map(parentOf)).toEqual([R, Q, Q])
   })
 
+  test('an issue with no mark, replaced while the notes are read, gets none, though its name keeps the link from leading to it', async () => {
+    const C_SHARP = 'Issues/Issue - C# x.md'
+    const LAST = 'Issues/Issue - z.md'
+    const { vault, issues } = open({ [C_SHARP]: '', [ONE]: named('"[[Issue - C# x]]"'), [LAST]: '' })
+    const placements = issues.listPlacements()
+    expect(placements).toMatchObject([{ path: ONE, parentPath: C_SHARP }])
+    vault.beforeOnce('read', LAST, () => {
+      vault.remove(C_SHARP)
+      vault.add(C_SHARP, 'another one\n')
+    })
+    expect(await issues.place(placements)).toEqual({ placed: [], left: [{ placement: placements[0], reason: 'changed' }] })
+    expect([C_SHARP, ONE].map((path) => vault.text(path))).toEqual(['another one\n', named('"[[Issue - C# x]]"')])
+  })
+
   test('a note that is changed just before it is written is left', async () => {
     const { vault, issues } = open()
     const [, one] = issues.listPlacements()

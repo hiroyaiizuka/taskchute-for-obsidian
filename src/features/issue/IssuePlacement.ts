@@ -85,7 +85,7 @@ async function place(app: IssueApp, folder: string, shown: IssuePlacement, given
     (shown.parentId !== null || now.parentFile === shown.parentFile)
   if (!file || !parent || !isAsShown) return false
 
-  const ref = await newRef(app, folder, { file: parent, id: parentId })
+  const ref = await newRef(app, folder, { file: shown.parentId === null ? shown.parentFile : parent, id: parentId })
   if (shown.parentId === null) given.set(shown.parentPath, ref.id)
   let isPlaced = false
   await app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
