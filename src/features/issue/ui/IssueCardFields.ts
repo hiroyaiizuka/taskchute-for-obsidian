@@ -29,7 +29,7 @@ export interface CardFieldOptions {
   hideLabel?: boolean
 }
 
-export function renderCardField(parent: HTMLElement, options: CardFieldOptions, editing: CardEditing | null): void {
+export function renderCardField(parent: HTMLElement, options: CardFieldOptions, editing: CardEditing | null): HTMLElement {
   const { field, label, hint = '', kind = 'text', hideLabel = false } = options
   const wrap = parent.createDiv({ cls: `issue-card__field issue-card__field--${field}` })
   const box = wrap.createEl('label', { cls: 'goals-view__field' })
@@ -47,7 +47,7 @@ export function renderCardField(parent: HTMLElement, options: CardFieldOptions, 
   if (!editing) {
     show(options.value)
     input.readOnly = true
-    return
+    return wrap
   }
 
   show(editing.textOf(field))
@@ -82,4 +82,5 @@ export function renderCardField(parent: HTMLElement, options: CardFieldOptions, 
     })
   })
   if (kind === 'line') onEnter(input, () => input.blur())
+  return wrap
 }

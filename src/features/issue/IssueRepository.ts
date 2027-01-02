@@ -1,4 +1,4 @@
-import { normalizePath, stringifyYaml, type TFile } from 'obsidian'
+import { normalizePath, stringifyYaml, type TFile, type Vault } from 'obsidian'
 import { ChangedElsewhereError, settleEdit } from '@/utils/changedElsewhere'
 import { parseFrontmatterFromContent } from '@/utils/taskFrontmatter'
 import { isFileInFolder } from '@/utils/vaultFiles'
@@ -24,6 +24,7 @@ import {
 import { issueFileName, issueTitle, splitIssueName, titlePrefix } from './IssueFileName'
 import { isGoalOfOwnProject, pickOwnLink, type GoalOfProject, type OwnLink } from './IssueLinks'
 import { IssueMoveError, moveIssue } from './IssueMove'
+import { findMoved, isGone } from './IssueMovedNote'
 import {
   createNumbered,
   fileAt,
@@ -127,6 +128,20 @@ export class IssueRepository {
     private readonly app: IssueApp,
     private readonly folder: string,
   ) {}
+
+  get vault(): Vault {
+    return this.app.vault
+  }
+
+  /** Its file is not there any more: deleted, or renamed by another app. */
+  isGone(file: TFile): boolean {
+    return isGone(this.app, file)
+  }
+
+  /** See {@link findMoved}. */
+  findMoved(seen: SeenIssue): TFile | null {
+    return findMoved(this.app, this.folder, seen)
+  }
 
   /** Every note in the folder, also one whose links lead nowhere or to a wrong place. */
   list(): IssueNote[] {

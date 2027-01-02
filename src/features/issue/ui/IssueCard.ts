@@ -36,7 +36,8 @@ export function renderIssueCard(parent: HTMLElement, input: IssueCardInput): HTM
   const { node, card, handlers } = input
   const { note } = card
   const root = parent.createDiv({ cls: 'issue-card', attr: { 'data-issue-path': note.path } })
-  renderTop(root, node, handlers)
+  const { menu } = handlers
+  renderCardTop(root, () => handlers.close(), menu && { name: node.issue.title, menu })
   renderPath(root, node, handlers)
 
   const kind = root.createDiv({ cls: 'issue-card__kind' })
@@ -100,22 +101,22 @@ export function cardText({ note, sections }: ShownCard, field: CardField): strin
   return sections[field] ?? ''
 }
 
-function renderTop(root: HTMLElement, node: IssueNode, handlers: IssueCardHandlers): void {
+/** The way back to the list: where both show at a time, it only closes the card. */
+export function renderCardTop(root: HTMLElement, onClose: () => void, more?: { name: string; menu: () => Menu }): void {
   const top = root.createDiv({ cls: 'issue-card__top' })
   const back = top.createEl('button', { cls: 'issue-card__back', attr: { type: 'button' } })
   setIcon(back.createSpan({ cls: 'goals-view__button-icon' }), 'chevron-left')
   back.createSpan({ text: t('issues.screen.back', 'List') })
-  back.addEventListener('click', () => handlers.close())
-  const { menu } = handlers
-  if (menu) {
-    menuButton(top, 'more-horizontal', 'issue-card__more', t('issues.screen.more', 'More for "{name}"', { name: node.issue.title }), menu)
+  back.addEventListener('click', () => onClose())
+  if (more) {
+    menuButton(top, 'more-horizontal', 'issue-card__more', t('issues.screen.more', 'More for "{name}"', { name: more.name }), more.menu)
   }
   const close = top.createEl('button', {
     cls: 'clickable-icon issue-card__close',
     attr: { type: 'button', 'aria-label': t('issues.screen.closeCard', 'Close the card') },
   })
   setIcon(close, 'x')
-  close.addEventListener('click', () => handlers.close())
+  close.addEventListener('click', () => onClose())
 }
 
 /** The issues above, from the top down. */

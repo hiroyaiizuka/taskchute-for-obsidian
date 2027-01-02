@@ -87,6 +87,11 @@ export const issueWordsJa: typeof issueWordsEn = {
     unreadable: "ノートの先頭の欄が読めないので、カードでは直せません。先にノートを直してください。",
     openNote: "ノートを開く",
   },
+  gone: {
+    title: "ノートがありません",
+    hint: "「{name}」は、消えたか、ほかの場所で名前が変わりました。書いた文は保存していません。要る文はコピーしてください。",
+    discard: "この文を消す",
+  },
   refused: {
     emptyTitle: "題を書いてください。",
     longTitle: "題が長すぎます。{count}文字までにしてください。",

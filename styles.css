@@ -17749,6 +17749,15 @@ input.issue-add__input {
   min-width: 0;
 }
 
+.issue-gone + .issue-card {
+  margin-top: 24px;
+}
+
+.issue-gone__copy,
+.issue-gone__discard {
+  align-self: flex-start;
+}
+
 /* The field lies over a hidden copy of its text, which gives both their height. */
 .issue-card__grow {
   display: grid;

@@ -87,6 +87,11 @@ export const issueWordsEn = {
     unreadable: "The fields at the top of the note cannot be read, so the card cannot be edited. Fix the note first.",
     openNote: "Open the note",
   },
+  gone: {
+    title: "The note is not there",
+    hint: '"{name}" was deleted, or renamed elsewhere. What you wrote is not saved. Copy what you need.',
+    discard: "Discard this text",
+  },
   refused: {
     emptyTitle: "Write a title.",
     longTitle: "The title is too long. Use up to {count} characters.",

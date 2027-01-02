@@ -8,15 +8,18 @@ import { createScreenMenuButton } from '@/ui/navigation/screenMenu'
 import { viewIconId } from '@/ui/viewIcons'
 import { openCreateIssue } from '../createIssue'
 import { getIssueFolderPath, isIssueFeatureEnabled, type IssueType } from '../IssueConfig'
+import { rememberCopies } from '../IssueMovedNote'
 import { IssueRepository } from '../IssueRepository'
 import { readIssueScreen, type IssueScreenData } from '../IssueScreenData'
 import { readIssueFilter, type IssueScreenFilter } from '../IssueScreenFilter'
 import { filterIssueTree } from '../IssueTreeFilter'
 import { ancestors, type IssueNode } from '../IssueTreeModel'
 import { renderAddRow, type AddingIssue } from './AddIssueRow'
+import { markGone, renderGoneNote } from './GoneNote'
 import { IssueActions } from './IssueActions'
 import { renderIssueCard } from './IssueCard'
 import { IssueCardEditor } from './IssueCardEditor'
+import { draftsIn, type IssueDrafts } from './issueDrafts'
 import { renderIssueFilter } from './IssueFilterBar'
 import { newNoteOf, sayRefused } from './issueLabels'
 import { issueAddMenu } from './issueMenus'
@@ -133,7 +136,7 @@ export class IssuesView extends ItemView {
     window.clearTimeout(this.redrawTimer)
     this.cardTurn += 1
     this.drag.cancel()
-    void this.editor?.saveAll()
+    this.saveCard()
     this.editor = null
     this.shown = null
     this.barEl = this.bodyEl = this.listEl = this.cardEl = null
@@ -164,6 +167,8 @@ export class IssuesView extends ItemView {
     window.clearTimeout(this.redrawTimer)
     if (!this.bodyEl) return
     this.shown = this.read()
+    // A field that was left meanwhile could not be saved then.
+    if (this.followMoved() && !this.writtenField()) void this.editor?.saveAll()
     this.findSelected()
     this.draw()
     void this.drawCard()
@@ -174,6 +179,7 @@ export class IssuesView extends ItemView {
     const folder = isIssueFeatureEnabled(settings) ? getIssueFolderPath(settings) : null
     if (!folder) return null
     const repository = new IssueRepository(this.app, folder)
+    rememberCopies(this.app, folder)
     const data = readIssueScreen(this.plugin, folder, repository)
     const actions = new IssueActions({
       plugin: this.plugin,
@@ -188,8 +194,29 @@ export class IssuesView extends ItemView {
     return { data, repository, actions }
   }
 
-  /** A note that is gone, or is in no issue folder any more, has no card. */
+  /** A note that got a new file when another app renamed it is the same one, for the open card and for what was typed. */
+  private followMoved(): boolean {
+    const { shown, editor } = this
+    if (!shown) return false
+    this.drafts.follow((seen) => shown.repository.findMoved(seen))
+    const file = editor && shown.repository.findMoved(editor.note)
+    if (!file) return false
+    if (this.selected === editor.file) this.selected = file
+    editor.follow(file)
+    return true
+  }
+
+  private get drafts(): IssueDrafts {
+    return draftsIn(this.app.vault)
+  }
+
+  private isGone(file: TFile): boolean {
+    return this.shown?.repository.isGone(file) ?? false
+  }
+
+  /** A note that is gone, or is in no issue folder any more, has no card, unless something was typed into it. */
   private findSelected(): void {
+    if (this.selected && this.isGone(this.selected) && this.drafts.of(this.selected).size > 0) return
     const path = this.selected?.path ?? this.selectedPath
     const node = path === null ? undefined : this.shown?.data.tree.byPath.get(path)
     // Before the folder is read there is nothing to find it in.
@@ -331,7 +358,7 @@ export class IssuesView extends ItemView {
         isVisible: ({ issue }) => this.visible.has(issue.path),
         isExpanded: ({ issue }) => !this.collapsed.has(issue.file),
         onToggle: (node) => this.toggle(node),
-        selectedPath: this.selected?.path ?? null,
+        selectedPath: this.selected && !this.isGone(this.selected) ? this.selected.path : null,
         data,
         showValues: this.filter().showValues,
         handlers: {
@@ -432,10 +459,20 @@ export class IssuesView extends ItemView {
     if (!file && this.listEl) this.listEl.scrollTop = this.listTop
     this.isCardWaiting = false
     // A tap on an iPhone can change the card with the cursor still in a field.
-    if (this.editor && this.editor.file !== file) void this.editor.saveAll()
+    if (this.editor && this.editor.file !== file) this.saveCard()
     if (!cardEl || !shown || !file) {
       this.editor = null
       cardEl?.empty()
+      return
+    }
+    if (this.isGone(file)) {
+      // The editor stays: the note's new file may come later.
+      this.isCardWaiting = this.editor?.file === file && this.writtenField() !== null
+      if (this.isCardWaiting) markGone(cardEl, true)
+      else {
+        cardEl.empty()
+        this.drawGone(cardEl, () => this.select(null))
+      }
       return
     }
     const card = await this.readCard(shown.repository, file)
@@ -447,6 +484,7 @@ export class IssuesView extends ItemView {
     const focused = isSame && active && cardEl.contains(active) ? active : null
     if (focused?.matches('input, textarea')) {
       this.isCardWaiting = true
+      markGone(cardEl, false)
       return
     }
     const status = focused?.getAttribute('data-status')
@@ -455,11 +493,12 @@ export class IssuesView extends ItemView {
       repository: shown.repository,
       onFailed: sayRefused,
       onStale: () => {
-        if (this.selected === file) void this.drawCard()
+        if (this.selected === editor.file) void this.drawCard()
       },
     })
     this.editor = editor
     cardEl.empty()
+    this.drawGone(cardEl)
     renderIssueCard(cardEl, {
       node,
       card,
@@ -474,6 +513,31 @@ export class IssuesView extends ItemView {
     })
     cardEl.scrollTop = isSame ? scrollTop : 0
     if (status) cardEl.querySelector<HTMLElement>(`[data-status="${status}"]`)?.focus({ preventScroll: true })
+  }
+
+  /** What was typed into notes that are not there any more: above every card, until it is thrown away. */
+  private drawGone(cardEl: HTMLElement, close?: () => void): void {
+    for (const [index, file] of this.drafts.files().filter((each) => this.isGone(each)).entries()) {
+      renderGoneNote(cardEl, this.drafts.of(file), {
+        close: index === 0 ? close : undefined,
+        discard: () => {
+          this.drafts.clear(file)
+          if (this.selected === file) this.select(null)
+          else void this.drawCard()
+        },
+      })
+    }
+  }
+
+  /** The field of the card the cursor is in. */
+  private writtenField(): Element | null {
+    const active = this.cardEl?.doc.activeElement
+    return active && this.cardEl?.contains(active) && active.matches('input, textarea') ? active : null
+  }
+
+  private saveCard(): void {
+    this.followMoved()
+    void this.editor?.saveAll()
   }
 
   /** The note once all that was written in the card before is in it. */
