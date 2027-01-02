@@ -51,6 +51,8 @@ interface Case {
   sameWindow?: true
   /** A core plugin is switched on just before the update, so Obsidian has yet to save core-plugins.json. */
   corePlugin?: true
+  /** What comes between the start and the saves (src/features/ai-task/reloadProbe864.ts). */
+  way?: "now" | "wait" | "let-go" | "let-go-wait"
 }
 
 const CASES: Case[] = [
@@ -58,7 +60,7 @@ const CASES: Case[] = [
   { from: "3.1.15", manager: 3, scene: "AI idle" },
   { from: "3.1.15", manager: 3, scene: "AI idle", corePlugin: true },
   { from: "3.1.15", manager: 3, scene: "terminals" },
-  { from: "3.2.0-beta.19", manager: 14, scene: "a chat", sameWindow: true },
+  ...(["now", "wait", "let-go", "let-go-wait"] as const).map((way): Case => ({ from: "3.2.0-beta.19", manager: 14, scene: "a chat", sameWindow: true, way })),
   { from: "3.2.0-beta.20", manager: 15, scene: "AI idle" },
   { from: "3.2.0-beta.20", manager: 15, scene: "a chat" },
 ]
@@ -457,12 +459,18 @@ async function lookAtChats(page: Page, scene: Scene, home: string): Promise<Find
   return chats
 }
 
+/** What reloadProbe864.ts said as it asked for the reload. */
+function probed(lines: string[]): unknown {
+  const line = lines.find((said) => said.includes("[probe864] "))
+  return line === undefined ? null : JSON.parse(line.slice(line.indexOf("{")))
+}
+
 const answers = (page: Page): Promise<boolean> => Promise.race([page.evaluate(() => true).catch(() => false), sleep(10_000).then(() => false)])
 
 test.describe("Update the plugin while Obsidian is open", () => {
   for (const scenario of CASES) {
-    const { from, manager, scene, corePlugin } = scenario
-    const open = corePlugin ? `a core plugin just switched on and ${scene}` : scene
+    const { from, manager, scene, corePlugin, way } = scenario
+    const open = corePlugin ? `a core plugin just switched on and ${scene}` : way ? `${scene}, way ${way}` : scene
     const reloadsExpected = scene !== "AI off" && manager < THIS_MANAGER ? 1 : 0
     const ending = reloadsExpected ? "the window reloads once and does not crash" : "the window stays as it is"
 
@@ -502,6 +510,7 @@ test.describe("Update the plugin while Obsidian is open", () => {
           })
           expect((await readSettings(vaultDir))["core-plugins"], "core-plugins.json is saved before the update").not.toEqual(settings["core-plugins"])
         }
+        if (way) await page.evaluate((wanted) => void Object.assign(window, { __tcReloadWay: wanted }), way)
         // The reload may cut these calls off.
         await installAndReload(page, vaultDir, path.join(pluginArtifactsDir(), "main.js")).catch(() => undefined)
         if (scene !== "AI off") await activateProLicense(page).catch(() => undefined)
@@ -565,6 +574,7 @@ test.describe("Update the plugin while Obsidian is open", () => {
           settings: compareSettings(settings, await readSettings(vaultDir)),
           savedInSetup,
           errors: stages.errors(),
+          probe: probed(obsidian.consoleLines),
           ms: at,
         }
         console.log(`[reload] ${JSON.stringify(line)}`)
@@ -577,6 +587,7 @@ test.describe("Update the plugin while Obsidian is open", () => {
           settings: "same",
         })
         if (scene !== "AI off") expect(after.manager).toBe(THIS_MANAGER)
+        if (way) expect(line.probe).toMatchObject({ way, ...(way.startsWith("let-go") ? { gone: true } : {}) })
       } finally {
         // It runs outside Obsidian, and a crashed window cannot ask it to go.
         if (before.broker) {

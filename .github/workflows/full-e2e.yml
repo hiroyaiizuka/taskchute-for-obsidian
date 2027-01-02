@@ -6,11 +6,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: verify-320-rel0
+  group: verify-320-way4
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: 9e41493e671edf5782027d0e4b2b7a28f94cc427
+  PRODUCT_SHA: 67dfcb493947e895fc97722fcdb16a85b082c85a
 jobs:
   full:
     name: probe-${{ matrix.name }}
@@ -20,9 +20,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: linux, os: ubuntu-24.04, pick: 'records and chats', times: 2 }
-          - { name: mac, os: macos-15, pick: 'records and chats', times: 2 }
-          - { name: windows, os: windows-2025, pick: 'records and chats', times: 2 }
+          - { name: way-now, os: ubuntu-24.04, pick: 'way now:', times: 2 }
+          - { name: way-wait, os: ubuntu-24.04, pick: 'way wait:', times: 2 }
+          - { name: way-let-go, os: ubuntu-24.04, pick: 'way let-go:', times: 2 }
+          - { name: way-let-go-wait, os: ubuntu-24.04, pick: 'way let-go-wait:', times: 2 }
     env:
       SIDE: after
       PICK: ${{ matrix.pick }}

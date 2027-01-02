@@ -68,5 +68,7 @@ export async function installAndReload(page: Page, vaultDir: string, mainJs: str
     await plugins.disablePlugin(id)
     await plugins.enablePlugin(id)
   }, PLUGIN_ID)
-  await page.waitForFunction((id) => Boolean(window.app.plugins.plugins[id]), PLUGIN_ID)
+  // An update that reloads the window does so about now. In the new window `app` is not there at
+  // first, and a wait that throws for it shows as an error of the page, as if Obsidian had thrown it.
+  await page.waitForFunction((id) => Boolean(window.app?.plugins?.plugins?.[id]), PLUGIN_ID)
 }
