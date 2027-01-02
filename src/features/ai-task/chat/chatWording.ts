@@ -22,6 +22,9 @@ export function notFoundText(host: AiTaskHost): string {
 
 export function chatNoticeText(host: AiTaskHost, notice: ChatNotice): string {
   const agent = chatAgentName(host)
+  if (typeof notice === 'object' && 'startedIn' in notice) {
+    return t('aiChat.notice.startedIn', '"{wanted}" is not available, so it started in "{startedIn}".', { ...notice })
+  }
   if (typeof notice === 'object') {
     return t(`aiChat.notice.${notice.missing}`, 'A chosen setting is not available.', { agent })
   }

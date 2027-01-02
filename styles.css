@@ -15520,6 +15520,11 @@ body:not(.is-mobile) .bot-view__tabs > button.bot-view__tab {
   min-height: 100%;
 }
 
+/* As far from the input as a notice at the end of any other chat. */
+.project-conversation__warning:not(:empty) {
+  margin-block-end: calc(2 * var(--ai-chat-space));
+}
+
 /* The composer already shows focus on its outer edge. */
 .project-conversation .ai-chat__composer > textarea.ai-chat__input:focus {
   outline: none;

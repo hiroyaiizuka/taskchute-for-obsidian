@@ -2203,6 +2203,7 @@ export const ja = {
       effortUnavailable: "選んだ思考量は使えません。別の思考量を選んでください。",
       thought_level: "選んだ思考量が使えないので、標準の思考量で動かします。",
       mode: "選んだ権限は使えませんでした。今の権限は、入力欄の下の表示で確かめてください。",
+      startedIn: "選んだ「{wanted}」は使えないため、「{startedIn}」で始めました。",
     },
   },
   aiSetup: {

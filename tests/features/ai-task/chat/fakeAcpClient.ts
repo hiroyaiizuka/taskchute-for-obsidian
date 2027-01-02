@@ -163,9 +163,8 @@ export class FakeAcpClient {
   }
 }
 
-/** The permission a chat asks for when it is new, and is still in when it is opened again. Its agent says so. A new run of a task is not asked here. */
-export function startingModeOf({ settings, env, host, sessionId }: Pick<ChatConversationDeps, 'settings' | 'env' | 'host' | 'sessionId'>): string | undefined {
-  if (!sessionId && Object.keys(env ?? {}).length) return undefined
+/** The permission a chat or a task asks for when it is new, and is still in when it is opened again. Its agent says so, as Claude Code and Codex do. */
+export function startingModeOf({ settings, host, sessionId }: Pick<ChatConversationDeps, 'settings' | 'host' | 'sessionId'>): string | undefined {
   return settings?.mode ?? (sessionId ? chatLaunchSettings(host, defaultChatSessionArgs(host)).mode : undefined)
 }
 
@@ -183,7 +182,7 @@ export function fakeConversation(
     checkSetup: async () => READY,
     noteUri: (path) => `file:///vault/${path}`,
     readNote: async (path) => `text of ${path}`,
-    noticeText: (notice) => (typeof notice === 'string' ? notice : `missing ${notice.missing}`),
+    noticeText: (notice) => (typeof notice === 'string' ? notice : 'missing' in notice ? `missing ${notice.missing}` : `${notice.startedIn} instead of ${notice.wanted}`),
     createClient: (options) => {
       const client = new FakeAcpClient(options, history)
       setUp?.(client)
