@@ -6,11 +6,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: verify-320-g188a
+  group: verify-320-g188b
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: 470d4766826289c3f903c8665ae35bbaf5d3e18a
+  PRODUCT_SHA: 3cf1dc106ef8e12e15d35d17e4ef0e3c09458e04
 jobs:
   full:
     name: repeat-${{ matrix.part }}

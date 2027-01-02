@@ -849,8 +849,9 @@ describe('ChatConversation', () => {
       },
     })
     expect(chat.options.map((option) => option.type === 'select' && option.currentValue)).toEqual(['opus[1m]', 'high'])
-    expect(shown(chat)).toContain('notice: missing mode')
-    expect(clients[0].lastPrompt).toBe('first')
+    // It does not say which permission it is in: that may be a wider one than the chosen one.
+    expect(shown(chat)).toContain('notice: Not sent yet: it could not be confirmed that permissions are plan. To go on like this, press "Send now".')
+    expect([clients[0].prompts, chat.queue]).toMatchObject([[], [{ text: 'first', isHeld: true }]])
   })
 
   test.each([
@@ -868,8 +869,8 @@ describe('ChatConversation', () => {
       },
     })
     expect(chat.options[0]).toMatchObject({ currentValue: 'bypassPermissions' })
-    expect(clients[0].lastPrompt).toBe('first')
-    expect(shown(chat)).toContain('notice: missing mode')
+    expect([clients[0].prompts, chat.queue]).toMatchObject([[], [{ text: 'first', isHeld: true }]])
+    expect(shown(chat)).toContain('notice: Not sent yet: permissions started as Bypass Permissions, not Manual. To go on like this, press "Send now".')
     jest.mocked(getLanguage).mockReturnValueOnce(locale)
     initializeLocaleManager()
     try {

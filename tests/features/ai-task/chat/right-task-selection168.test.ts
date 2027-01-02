@@ -140,9 +140,10 @@ async function exercise(stage:Stage) {
               input({id,result:{sessionId:sid,configOptions:[{id:'mode',name:'Mode',category:'mode',type:'select',currentValue:'auto',options:[{value:'auto',name:'Auto'}]}]}})
             })
 
+            // As Claude Code does, it says which permission it is in.
             if(method==='session/resume'||method==='session/load'){
               destination.push([params.sessionId,params.cwd])
-              window.queueMicrotask(()=>input({id,result:{}}))
+              window.queueMicrotask(()=>input({id,result:{configOptions:[{id:'mode',name:'Mode',category:'mode',type:'select',currentValue:'default',options:[{value:'default',name:'Manual'}]}]}}))
             }
             if(method==='session/prompt'){
               expect(params.sessionId).toBe(sid)
