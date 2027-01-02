@@ -2,6 +2,7 @@ import 'obsidian'
 import { calculateNextBoundary } from '@/utils/time'
 import type { TaskChutePluginLike, TaskInstance } from '@/types'
 import type { SectionConfigService } from '@/services/SectionConfigService'
+import { LoadAbandonedError } from './DayListReading'
 
 export type DayStateCacheClearMode = 'none' | 'current' | 'all'
 
@@ -20,6 +21,10 @@ interface TaskReloadCoordinatorHost {
   saveTaskOrders: () => Promise<void>
   getCurrentDateString?: () => string
   getSectionConfig: () => SectionConfigService
+  /** Whether the list holds every task of its day; see DayListReading. */
+  isListWhole?: () => boolean
+  /** Ends the load under way when it is no longer of the day to show. */
+  abandonOldLoad?: () => void
 }
 
 interface ReloadOptions {
@@ -31,6 +36,8 @@ interface ReloadOptions {
 export class TaskReloadCoordinator {
   private reloadPromise: Promise<void> | null = null
   private pendingOptions: ReloadOptions | null = null
+  /** A boundary passed while the list missed tasks: they all move together once it is whole. */
+  private boundaryPassed = false
 
   constructor(
     private readonly view: TaskReloadCoordinatorHost,
@@ -40,6 +47,7 @@ export class TaskReloadCoordinator {
   async reloadTasksAndRestore(options: ReloadOptions = {}): Promise<void> {
     if (this.reloadPromise) {
       this.pendingOptions = this.mergeReloadOptions(this.pendingOptions, options)
+      this.view.abandonOldLoad?.()
       if (options.queueIfInProgress) {
         await this.reloadPromise
         return
@@ -87,10 +95,16 @@ export class TaskReloadCoordinator {
   }
 
   private async executeReload(options: ReloadOptions): Promise<void> {
-    await this.view.loadTasks({ clearDayStateCache: options.clearDayStateCache })
-    await this.view.restoreRunningTaskState()
+    try {
+      await this.view.loadTasks({ clearDayStateCache: options.clearDayStateCache })
+      await this.view.restoreRunningTaskState()
+    } catch (error) {
+      // The view closed, or the reload of the day now chosen comes next.
+      if (error instanceof LoadAbandonedError) return
+      throw error
+    }
     this.view.renderTaskList()
-    if (options.runBoundaryCheck) {
+    if (options.runBoundaryCheck || this.boundaryPassed) {
       await this.checkBoundaryTasks()
     }
     this.scheduleBoundaryCheck()
@@ -152,6 +166,8 @@ export class TaskReloadCoordinator {
         ? view.getCurrentDateString()
         : this.formatDateKey(view.currentDate)
       if (viewDateKey !== todayKey) return
+      this.boundaryPassed = view.isListWhole?.() === false
+      if (this.boundaryPassed) return
 
       const currentSlot = this.view.getSectionConfig().getCurrentTimeSlot(new Date())
       const slots = view.getTimeSlotKeys()

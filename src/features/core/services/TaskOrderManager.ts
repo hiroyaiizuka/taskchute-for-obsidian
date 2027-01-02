@@ -13,6 +13,8 @@ export interface TaskOrderManagerOptions {
   normalizeState: (state: TaskInstance['state']) => 'done' | 'running' | 'idle';
   getStatePriority: (state: TaskInstance['state']) => number;
   handleOrderSaveError?: (error: unknown) => void;
+  /** Whether the list holds every task of its day; see DayListReading. */
+  isListWhole?: () => boolean;
 }
 
 interface EnsureOptions {
@@ -21,7 +23,14 @@ interface EnsureOptions {
 }
 
 export class TaskOrderManager {
+  /** The numbers rows got here while the list missed tasks, which would have been numbered among them. */
+  private readonly provisional = new WeakMap<TaskInstance, number>();
+
   constructor(private readonly options: TaskOrderManagerOptions) {}
+
+  private isListWhole(): boolean {
+    return this.options.isListWhole?.() ?? true;
+  }
 
   private getCreatedMillis(inst: TaskInstance): number | null {
     const fromInstance = inst.createdMillis;
@@ -63,7 +72,12 @@ export class TaskOrderManager {
     }
     const savedOrders = this.loadSavedOrders();
     this.applySavedOrders(instances, savedOrders);
+    const before = this.isListWhole() ? undefined : instances.map(({ order }) => order);
     this.ensureOrdersAcrossSlots(instances, { forceDone: true });
+    before?.forEach((order, i) => {
+      const inst = instances[i];
+      if (typeof inst.order === 'number' && inst.order !== order) this.provisional.set(inst, inst.order);
+    });
   }
 
   loadSavedOrders(): Record<string, number> {
@@ -160,7 +174,43 @@ export class TaskOrderManager {
 
     dayState.orders = orders;
     dayState.ordersMeta = this.buildOrderMeta(orders, previousOrders, previousMeta);
+    if (!this.isListWhole()) this.keepMissingOrders(dayState, instances, previousOrders, previousMeta);
     await this.options.persistDayState(dateStr);
+  }
+
+  /**
+   * With tasks missing from the list, their saved numbers stay as they are, and
+   * so does every slot whose rows were only numbered here and moved by nobody.
+   */
+  private keepMissingOrders(
+    dayState: DayState,
+    instances: TaskInstance[],
+    previousOrders: Record<string, number>,
+    previousMeta: Record<string, { order: number; updatedAt: number }>,
+  ): void {
+    const ownerOf = (key: string) => key.slice(0, key.lastIndexOf('::'));
+    const moved = new Set<string>();
+    const unmoved: string[] = [];
+    const listed = new Set<string>();
+    for (const inst of instances) {
+      const key = this.options.getOrderKey(inst);
+      if (!key) continue;
+      listed.add(ownerOf(key));
+      if (inst.order === previousOrders[key] || inst.order === this.provisional.get(inst)) unmoved.push(key);
+      else moved.add(inst.slotKey || 'none');
+    }
+    const orders = dayState.orders ?? {};
+    const meta = dayState.ordersMeta ?? {};
+    const restore = (key: string) => {
+      if (previousOrders[key] === undefined) delete orders[key];
+      else orders[key] = previousOrders[key];
+      if (previousMeta[key]) meta[key] = previousMeta[key];
+      else delete meta[key];
+    };
+    for (const key of unmoved) if (!moved.has(key.slice(key.lastIndexOf('::') + 2))) restore(key);
+    for (const key of Object.keys(previousOrders)) if (!listed.has(ownerOf(key))) restore(key);
+    dayState.orders = orders;
+    dayState.ordersMeta = Object.keys(meta).length > 0 ? meta : undefined;
   }
 
   private buildOrderMeta(

@@ -2,6 +2,7 @@ import { ambiguousSlot, settleOwner, unverifiedRun, keepPathSlot, slotPathForDay
 import { Notice, TFile, TAbstractFile } from 'obsidian'
 import type { App, CachedMetadata } from 'obsidian'
 import { parseFrontmatterFromContent, readTaskFrontmatter } from '@/utils/taskFrontmatter'
+import { DayListReading } from './DayListReading'
 import { copyTaskProject, taskProjectFields, type TaskProjectContext } from '@/features/project/taskProject'
 import RoutineService from '@/features/routine/services/RoutineService'
 import { getScheduledTime } from '@/utils/fieldMigration'
@@ -100,7 +101,8 @@ export interface TaskLoaderHost {
   dayStateManager: DayStateStoreService
   tasks: TaskData[]
   taskInstances: TaskInstance[]
-  loadFailed?: boolean
+  /** What the list misses of its day; see DayListReading. */
+  listReading?: DayListReading
   /** Non-due linked AI routines kept out of the visible daily list. */
   linkedAiTaskCandidates?: TaskInstance[]
   renderTaskList: () => void
@@ -290,9 +292,10 @@ export async function loadTasksForContext(context: TaskLoaderHost): Promise<void
   context.tasks = []
   context.taskInstances = []
   context.linkedAiTaskCandidates = []
-  context.loadFailed = false
 
   const dateKey = context.getCurrentDateString()
+  const reading = context.listReading ??= new DayListReading()
+  reading.begin(dateKey)
 
   try {
     const executions = await loadTodayExecutions(context, dateKey)
@@ -398,9 +401,10 @@ export async function loadTasksForContext(context: TaskLoaderHost): Promise<void
     }
 
     await addDuplicatedInstances(context, dateKey, executions)
+    reading.end()
     context.renderTaskList()
   } catch (error) {
-    context.loadFailed = true
+    reading.fail()
     console.error('Failed to load tasks', error)
     new Notice(t('taskChuteView.notices.taskLoadFailed', 'Failed to load tasks'))
   }
