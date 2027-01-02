@@ -344,6 +344,7 @@ describe('chats in the run ledger (LEV-563)', () => {
   test('a chat of a goal ends its task with it, but has no CLI end to tell', async () => {
     const note = taskFile(NOTE)
     window.deps.app.vault.getAbstractFileByPath = () => note
+    setUp = (client) => { client.startingMode = 'default' }
     const record = await window.manager.startPreparedRun(
       await window.manager.prepareSessionRun(note, {
         host: 'claude', mode: 'brainstorm', modelId: '', effort: 'automatic', session: { cwd: '/vault', prompt: 'Go' },

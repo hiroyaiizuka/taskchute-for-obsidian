@@ -43,7 +43,6 @@ Goals and projects
 
 - [Goals](./goals.md)
 - [Goal tree](./goal-tree.md)
-- [Issues](./issues.md)
 - [Project board](./project-board.md)
 - [Project screen](./project-screen.md)
 - [What a project tells its AI](./project-instructions.md)

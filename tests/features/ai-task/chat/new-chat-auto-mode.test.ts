@@ -24,6 +24,7 @@ import { BotVault } from '@tests/features/bot/botVault'
 import { setObsidianLanguage } from '@tests/utils/locale'
 import { READY } from './fakeAcpClient'
 import { list, settle } from './chatPane'
+import { showConfirmModal } from '@/ui/modals/ConfirmModal'
 
 const mockMenu = new Map<string, () => void>()
 
@@ -3968,7 +3969,7 @@ test.each([['cursor', '--force'], ['antigravity', '--dangerously-skip-permission
     peer.releaseConfig()
     await change
     await drawPickers(view)
-    expect([reported, pending, label()]).toEqual(['Plan', 'Pending: Manual', 'Permissions: Unconfirmed — select again'])
+    expect([reported, pending, label()]).toEqual(['Bypass permissions · Plan', 'Pending: Manual', 'Permissions: Unconfirmed — select again'])
   },
 )
 
@@ -4131,9 +4132,9 @@ describe.each(['sidebar', 'project', 'bot'])('a new %s chat before it connects',
     expect(peers[0].prompts).toEqual([expect.objectContaining({ mode: value })])
   })
 
-  test.each(['cursor', 'antigravity'] as const)('names no permission for %s, which tells it only once connected', async (host) => {
+  test.each(['cursor', 'antigravity'] as const)('shows that %s asks, which has no other permission', async (host) => {
     const { view } = await openNew(host)
-    expect(pickerLabels(view)).toContain('Permissions: Not connected')
+    expect(pickerLabels(view)).toContain('Manual (fixed)')
   })
 })
 
@@ -4190,11 +4191,12 @@ describe.each(['sidebar', 'project', 'bot'])('a message written in a new %s chat
     expect(view.contentEl.querySelector('.ai-chat__queued-text')?.textContent).toBe('First')
     expect(pickerLabels(view)).toContain(label)
     expect(view.contentEl.textContent).toContain(`Not sent yet: ${reason}. To go on like this, press "Send now".`)
+    expect(noticeTexts(chat())).toHaveLength(1)
     view.contentEl.querySelector<HTMLButtonElement>('.ai-chat__queue-send button')!.click()
     await settle(100)
     expect(peer.prompts).toHaveLength(1)
     expect(chat().queue).toEqual([])
-    expect(noticeTexts(chat()).filter(notice => notice.startsWith('Not sent yet'))).toHaveLength(1)
+    expect(noticeTexts(chat()).filter(notice => notice.startsWith('Not sent yet'))).toHaveLength(0)
   })
 
   test('says in Japanese why it waits, with the names the picker uses', async () => {
@@ -4289,7 +4291,7 @@ describe.each(['sidebar', 'project', 'bot'])('a message written in a new %s chat
   test.each([
     ['turns into another mode', { ignoreMode: true }, 'Manual', 'default'],
     ['is not offered', { noAuto: true }, 'Manual (fixed)', 'default'],
-    ['is not reported', { newWithoutMode: true }, 'Permissions: Not connected', undefined],
+    ['is not reported', { newWithoutMode: true }, 'Permissions: Unknown', undefined],
   ] as const)('stops once, not in the next chat, when Auto %s', async (_, config, label, mode) => {
     const { view, peers } = await openNew(config)
     await write(view, 'First')
@@ -4352,7 +4354,7 @@ describe.each(['sidebar', 'project', 'bot'])('a message written in a new %s chat
 
   test.each([
     ['auto', 'Auto', 'Auto'],
-    ['bypassPermissions', 'Bypass permissions', 'Permissions: Not connected'],
+    ['bypassPermissions', 'Bypass permissions', 'Permissions: Unknown'],
   ])('stops in %s once an agent says it that did not say any before', async (mode, label, nextLabel) => {
     const { view, peers } = await openNew({ newWithoutMode: true })
     const { peerConfig } = harnesses[harnesses.length - 1]
@@ -4360,7 +4362,7 @@ describe.each(['sidebar', 'project', 'bot'])('a message written in a new %s chat
     await settle(100)
     Object.assign(peerConfig, { newWithoutMode: false, ignoreMode: true, startsIn: mode })
     await again(view)
-    expect(pickerLabels(view)).toContain('Permissions: Not connected')
+    expect(pickerLabels(view)).toContain('Permissions: Unknown')
     await write(view, 'Second')
     await settle(100)
     expect(peers[1].prompts).toEqual([])
@@ -4661,3 +4663,113 @@ test.each([false, true])('a chat nobody wrote in, as a schedule starts it, is no
   expect(chat.queue).toEqual([])
   expect(noticeTexts(chat).filter(notice => notice.startsWith('Not sent yet'))).toEqual([])
 })
+
+test.each(['refuse', 'ignore'] as const)('the home chat of a Bot says once why a message waits when Auto cannot be used (%s)', async (how) => {
+  const { openView, peers, manager } = setup({ replyText: 'Done.', ...(how === 'refuse' ? { firstConfig: 'refuse' } : { ignoreMode: true }) })
+  const view = await openView({ defaultHost: 'claude', bot: { id: 'coach', room: 'Bots/Coach', host: 'claude' } })
+  await settle(100)
+  const input = view.contentEl.querySelector<HTMLTextAreaElement>('.ai-chat__input')!
+  input.value = 'First'
+  input.dispatchEvent(new Event('input'))
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
+  await settle(100)
+  const [peer] = peers
+  if (how === 'refuse') peer.releaseRejection()
+  await drawPickers(view)
+  const chat = () => manager.getConversation(manager.getRuns()[0].id)
+  expect(peer.prompts).toEqual([])
+  expect(noticeTexts(chat())).toEqual([expect.stringContaining('Not sent yet')])
+  view.contentEl.querySelector<HTMLButtonElement>('.ai-chat__queue-send button')!.click()
+  await settle(100)
+  expect(peer.prompts).toHaveLength(1)
+  expect(noticeTexts(chat())).toEqual([])
+})
+
+describe.each(['right sidebar + menu', 'project + chat', 'bot + chat', 'home'])('Enter right after the permission on screen changed (%s)', (surface) => {
+  const MODES: Record<string, string> = { Manual: 'default', Auto: 'auto', 'Bypass permissions': 'bypassPermissions' }
+  const label = (view: ChatView) => view.contentEl.querySelector('.ai-chat-mode__trigger')!.textContent
+  const type = (view: ChatView, text: string) => {
+    const input = view.contentEl.querySelector<HTMLTextAreaElement>('.ai-chat__input')!
+    input.value = text
+    input.dispatchEvent(new Event('input'))
+    return () => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
+  }
+  /** Goes on a millisecond at a time, so that no draw that waits for its time comes in between. */
+  const until = async (isSo: () => boolean) => {
+    for (let i = 0; i < 300 && !isSo(); i++) await settle(1)
+    expect(isSo()).toBe(true)
+  }
+  const openNew = async (config: AcpPeerOptions) => {
+    const { openView, peers, manager } = setup({ replyText: 'Done.', ...config })
+    const view = await openView({ defaultHost: 'claude', bot: /bot|home/.test(surface) ? { id: 'coach', room: 'Bots/Coach', host: 'claude' } : undefined })
+    if (surface === 'bot + chat') {
+      view.contentEl.querySelector<HTMLElement>('[data-focus="new"]')!.click()
+      mockMenu.get(chatAgentName('claude'))!()
+    } else if (surface === 'project + chat') list().createIn('Projects/Alpha.md')
+    await settle(100)
+    return { view, peers, chat: () => manager.getRuns()[0] && manager.getConversation(manager.getRuns()[0].id) }
+  }
+
+  test('it has just connected: the message goes out in the permission that is shown', async () => {
+    const { view, peers, chat } = await openNew({ startsIn: 'bypassPermissions', ignoreMode: true })
+    const enter = type(view, 'First')
+    await until(() => chat()?.phase.kind === 'idle')
+    const shown = label(view)
+    enter()
+    await settle(100)
+    expect(peers[0].prompts.map(each => (each as { mode?: string }).mode)).toEqual([MODES[shown]])
+  })
+
+  test('the choice has just been refused: the message goes out in the permission that is shown', async () => {
+    const { view, peers, chat } = await openNew({})
+    type(view, 'First')
+    await settle(200)
+    expect(label(view)).toBe('Auto')
+    const [peer] = peers
+    peer.rejectNextConfig = true
+    void chat()!.setOption('mode', 'default').catch(() => undefined)
+    await settle(100)
+    expect(label(view)).toBe('Pending: Manual')
+    peer.releaseRejection()
+    await until(() => !chat()!.permissionChange)
+    const shown = label(view)
+    type(view, 'First')()
+    await settle(100)
+    expect(shown).toBe('Auto')
+    expect(peer.prompts.map(each => (each as { mode?: string }).mode)).toEqual(['auto'])
+  })
+})
+
+test.each(['right sidebar + menu', 'project + chat', 'bot + chat', 'home'])(
+  'an agent that starts in a wider permission behind the question whether to close gets nothing once that is cancelled (%s)', async (surface) => {
+    const { openView, peers, manager } = setup({ replyText: 'Done.', startsIn: 'bypassPermissions', ignoreMode: true })
+    const ofBot = /bot|home/.test(surface)
+    const view = await openView({ defaultHost: 'claude', bot: ofBot ? { id: 'coach', room: 'Bots/Coach', host: 'claude' } : undefined })
+    if (surface === 'bot + chat') {
+      view.contentEl.querySelector<HTMLElement>('[data-focus="new"]')!.click()
+      mockMenu.get(chatAgentName('claude'))!()
+    } else if (surface === 'project + chat') list().createIn('Projects/Alpha.md')
+    await settle(100)
+    const input = view.contentEl.querySelector<HTMLTextAreaElement>('.ai-chat__input')!
+    input.value = 'First'
+    input.dispatchEvent(new Event('input'))
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
+    const chat = () => manager.getRuns()[0] && manager.getConversation(manager.getRuns()[0].id)
+    for (let i = 0; i < 300 && chat()?.phase.kind !== 'opening'; i++) await settle(0)
+    let answer!: (ok: boolean) => void
+    const asked = jest.mocked(showConfirmModal).mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+    asked.mockClear()
+    const closing = ofBot ? view['finishBotChat'](view['openTabs']!.active, surface === 'home') : view['closeChat']('First', manager.getRuns()[0].id)
+    expect([asked.mock.calls.length, chat()?.phase.kind]).toEqual([1, 'opening'])
+    await settle(200)
+    expect(chat()?.phase.kind).toBe('idle')
+    answer(false)
+    await closing
+    await settle(100)
+    expect(peers[0].prompts).toEqual([])
+    expect(noticeTexts(chat())).toEqual([expect.stringContaining('Not sent yet')])
+    view.contentEl.querySelector<HTMLButtonElement>('.ai-chat__queue-send button')!.click()
+    await settle(100)
+    expect(peers[0].prompts).toHaveLength(1)
+    expect(noticeTexts(chat())).toEqual([])
+  })
