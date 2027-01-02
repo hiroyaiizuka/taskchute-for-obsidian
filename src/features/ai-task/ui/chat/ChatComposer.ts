@@ -13,6 +13,7 @@ import { ChatSlashMenu } from './ChatSlashMenu'
 import { attachmentPreview } from './ChatMessages'
 import { iconButton } from './chatDom'
 import { observeClearance } from './composerClearance'
+import { observeRoom } from './composerRoom'
 import { openMenuAt } from './chatPicker'
 
 export interface ChatComposerOptions extends ChatModelPickerOptions {
@@ -40,12 +41,6 @@ export interface ChatComposerOptions extends ChatModelPickerOptions {
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024
 const MAX_INPUT_HEIGHT = 240
-/** Between a menu and the input under it, and as much over the menu. */
-const MENU_GAP = 8
-/** In a menu lower than this, its keys and its button would push the first row out of sight. */
-const LOW_MENU = 230
-/** What stays in sight of the attachments, or of what is over the box, when there is no room for all: a row. */
-const ONE_ROW = 34
 
 export class ChatComposer {
   static recoveredText(parent: HTMLElement, text: string): void {
@@ -71,7 +66,7 @@ export class ChatComposer {
   private showsStartingMode = false
   private readonly cssChange?: EventRef
   private readonly resizing: ResizeObserver
-  private readonly roomChange: ResizeObserver
+  private readonly stopRoom: () => void
   private attachments: ChatAttachment[] = []
   private destroyed = false
   private imageRequest?: symbol
@@ -175,35 +170,10 @@ export class ChatComposer {
     this.resizing = new ResizeObserver(refit)
     this.resizing.observe(this.boxEl)
     this.cssChange = options.app.workspace?.on?.('css-change', refit)
-    // The Bot screen can be low. See the narrow layout in styles.css for what gives way.
-    const fitRoom = () => {
-      const main = this.boxEl.closest('.bot-view__main')
-      if (!main) return
-      const box = this.boxEl.getBoundingClientRect()
-      // A menu over the input is cut off at the top of the part beside the list.
-      const room = Math.floor(box.top - main.getBoundingClientRect().top) - MENU_GAP
-      this.boxEl.style.setProperty('--ai-chat-menu-room', `${Math.max(0, room)}px`)
-      this.boxEl.toggleClass('has-low-menu', room < LOW_MENU)
-      const px = (el: HTMLElement, ...names: string[]) => {
-        const style = window.getComputedStyle(el)
-        return names.reduce((sum, name) => sum + (parseFloat(style.getPropertyValue(name)) || 0), 0)
-      }
-      // All of the box but the draft, with a row of the attachments.
-      const fixed = toolbar.getBoundingClientRect().bottom + px(this.boxEl, 'padding-bottom', 'border-bottom-width') - box.top -
-        this.input.offsetHeight - this.attachmentsEl.offsetHeight + Math.min(this.attachmentsEl.scrollHeight, ONE_ROW)
-      parent.style.setProperty('--ai-chat-composer-fixed', `${fixed}px`)
-      // The messages that wait and the quota, a row of each.
-      const rest = over.filter(el => el.getClientRects().length > 0)
-        .reduce((sum, el) => sum + Math.min(el.scrollHeight, ONE_ROW) + px(parent, 'row-gap'), px(parent, 'padding-top', 'padding-bottom'))
-      parent.style.setProperty('--ai-chat-bottom-rest', `${rest}px`)
-    }
-    const over = parent.matches('.ai-chat__bottom') ? Array.from(parent.children).filter(el => el !== this.boxEl) : []
-    this.roomChange = new ResizeObserver(fitRoom)
-    for (const el of [this.boxEl, toolbar, this.attachmentsEl, this.signInHint, ...over, parent.closest('.ai-chat__chat') ?? parent]) {
-      this.roomChange.observe(el)
-    }
+    const room = observeRoom({ box: this.boxEl, input: this.input, toolbar, inBox: [this.attachmentsEl, this.signInHint] })
+    this.stopRoom = room.stop
     this.stopClearance = observeClearance(this.boxEl, options.app, () => {
-      fitRoom()
+      room.fit()
       onResize?.()
     })
     // Only a chat with no agent yet shows it. Any other may have its menu open.
@@ -217,7 +187,7 @@ export class ChatComposer {
     this.modelPicker.close()
     this.modePicker.close()
     this.resizing.disconnect()
-    this.roomChange.disconnect()
+    this.stopRoom()
     if (this.cssChange) this.options.app.workspace?.offref(this.cssChange)
     this.stopClearance()
     this.unfollowModes()
