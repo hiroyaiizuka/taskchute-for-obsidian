@@ -43,16 +43,22 @@ for (const [title, code, before] of [
       settings.document.body.append(content)
       window.settings = settings
     })
-    await opened
+    const settings = await opened
     // The launcher looks at a new window again and again, up to half a second apart.
     await page.waitForTimeout(1_500)
+    // Not about time: with the clock stopped, an error that comes late on a slow machine is judged
+    // the same. The 100 ms have their own cases in e2e-illegal-access.test.ts.
+    const now = performance.now()
+    performance.now = () => now
+    await Promise.all([settings.waitForEvent("close"), page.evaluate(() => window.settings.close())])
     await page.evaluate((script) => {
-      window.settings.close()
       const element = document.createElement("script")
       element.textContent = "setTimeout(() => { " + script + " }, 20)\\n//# sourceURL=plugin:taskchute-plus"
       document.head.append(element)
+      // Waited for in the page, so whatever it threw until then has arrived before the answer.
+      return new Promise((resolve) => setTimeout(resolve, 300))
     }, code)
-    await page.waitForTimeout(300)
+    delete performance.now
     console.log(title + ": " + JSON.stringify(errors))
   })
 }
@@ -94,6 +100,8 @@ withChrome.test('an "illegal access" the plugin throws or rejects with fails the
         ...process.env,
         // Playwright refuses to run where it sees a Jest worker.
         JEST_WORKER_ID: undefined,
+        // Its output is read below, without colours.
+        FORCE_COLOR: undefined,
         CHROME: withChrome.paths[CHROME],
         // No AI programs there, whose links the launcher cannot make again at a restart.
         PATH: '/usr/bin:/bin',

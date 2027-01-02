@@ -53,9 +53,12 @@ on Linux as its settings window closes, with no plugin installed as well. It is 
 only when it
 
 - is an uncaught error, on Linux, whose whole message is `illegal access`, with no name, no
-  stack and no origin (file, line and column), and not a rejected promise;
+  stack and no origin (file, line and column);
 - comes 0 to 100 ms after a settings window closed in the same start of Obsidian. Another
   window, such as one with a note, does not count.
+
+A promise rejected with `illegal access` always fails the test. When it meets these conditions
+too, it is also in the count, so the count of a failed test can be too high by it.
 
 Every run ends with how often that was and in which tests, whatever `--reporter` is, and
 adds it to `GITHUB_STEP_SUMMARY` where that is set:
