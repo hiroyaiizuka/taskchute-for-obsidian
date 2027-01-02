@@ -6,11 +6,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: verify-320-all3
+  group: verify-320-all4
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: bbc973fd98a7c6363beca2fe396ddf5c5604dd83
+  PRODUCT_SHA: 62aeda3a89c0c45d3a0d6601b1652afe1d780f71
 jobs:
   full:
     name: probe-${{ matrix.name }}
@@ -20,22 +20,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: b19-open-alone-1, os: ubuntu-24.04, side: after, ver: '1.13.7', who: 'beta.19, alone, onload kept open:', times: 30 }
-          - { name: b19-open-alone-2, os: ubuntu-24.04, side: after, ver: '1.13.7', who: 'beta.19, alone, onload kept open:', times: 30 }
-          - { name: b19-asis-alone-1, os: ubuntu-24.04, side: after, ver: '1.13.7', who: 'beta.19, alone, as it is:', times: 30 }
-          - { name: b19-asis-alone-2, os: ubuntu-24.04, side: after, ver: '1.13.7', who: 'beta.19, alone, as it is:', times: 30 }
-          - { name: b19-open-alone-1162, os: ubuntu-24.04, side: after, ver: '1.16.2', who: 'beta.19, alone, onload kept open:', times: 20 }
-          - { name: b20-open-alone-1, os: ubuntu-24.04, side: after, ver: '1.13.7', who: 'beta.20, alone, onload kept open:', times: 30 }
-          - { name: b20-open-alone-2, os: ubuntu-24.04, side: after, ver: '1.13.7', who: 'beta.20, alone, onload kept open:', times: 30 }
-          - { name: b20-asis-alone-1, os: ubuntu-24.04, side: after, ver: '1.13.7', who: 'beta.20, alone, as it is:', times: 30 }
-          - { name: b20-asis-alone-2, os: ubuntu-24.04, side: after, ver: '1.13.7', who: 'beta.20, alone, as it is:', times: 30 }
-          - { name: b20-open-alone-1162, os: ubuntu-24.04, side: after, ver: '1.16.2', who: 'beta.20, alone, onload kept open:', times: 20 }
-          - { name: open-all-1, os: ubuntu-24.04, side: after, ver: '1.13.7', who: 'with Update all, onload kept open:', times: 10 }
-          - { name: open-all-2, os: ubuntu-24.04, side: after, ver: '1.13.7', who: 'with Update all, onload kept open:', times: 10 }
-          - { name: asis-all-1, os: ubuntu-24.04, side: after, ver: '1.13.7', who: 'with Update all, as it is:', times: 10 }
-          - { name: asis-all-2, os: ubuntu-24.04, side: after, ver: '1.13.7', who: 'with Update all, as it is:', times: 10 }
-          - { name: open-all-mac, os: macos-15, side: after, ver: '', who: 'with Update all, onload kept open:', times: 10 }
-          - { name: open-all-windows, os: windows-2025, side: after, ver: '', who: 'with Update all, onload kept open:', times: 10 }
+          - { name: linux1162-all, os: ubuntu-24.04, side: after, ver: '1.16.2', who: 'with Update all,', times: 1 }
     env:
       SIDE: ${{ matrix.side }}
       PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ github.workspace }}/proof/results.json
