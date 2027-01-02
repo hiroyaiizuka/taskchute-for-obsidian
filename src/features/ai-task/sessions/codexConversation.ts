@@ -8,7 +8,7 @@
  */
 
 import type { SessionUpdate, ToolCall, ToolCallContent, ToolCallStatus } from '@agentclientprotocol/sdk'
-import { GAP, mayHoldWords, orGap, recordAt, recordsAt, shown, stringAt, textChunk, unknownForm } from './conversationRecords'
+import { GAP, mayHoldWords, orGap, recordAt, recordsAt, shown, stringAt, textChunk, unknownForm, UnknownPlace } from './conversationRecords'
 import type { JsonRecord } from './jsonLines'
 
 /** Lines that are never part of what is replayed. */
@@ -26,9 +26,9 @@ export function codexUpdates(lines: readonly JsonRecord[]): SessionUpdate[] {
   const [first, ...rows] = lines
   if (first?.['type'] !== 'session_meta') return unknownForm('session_meta')
   const meta = recordAt(first, 'payload')
-  if (meta['history_mode'] !== 'paginated') unknownForm('history_mode')
+  if (meta['history_mode'] !== 'paginated') throw new UnknownPlace('history_mode')
   // The start of a fork is in the file of the session it comes from.
-  if (Object.keys(meta).some((key) => /fork|parent|inherit/u.test(key) && meta[key])) unknownForm('fork')
+  if (Object.keys(meta).some((key) => /fork|parent|inherit/u.test(key) && meta[key])) throw new UnknownPlace('fork')
 
   const seen = new Map<string, string>()
   return rows.flatMap((row) => orGap(() => {

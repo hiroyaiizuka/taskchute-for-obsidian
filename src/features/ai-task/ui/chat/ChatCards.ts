@@ -2,6 +2,7 @@ import { t } from '@/i18n'
 import { createIconSpan } from '@/ui/icons'
 import type { ChatConversation, ChatPhase, SignInProblem } from '@/features/ai-task/chat/ChatConversation'
 import { agentText, chatAgentName } from '@/features/ai-task/chat/chatWording'
+import type { PastRecord } from '@/features/ai-task/chat/PastChats'
 import { setupProblem } from '../setup/setupWording'
 import { textButton } from './chatDom'
 
@@ -65,14 +66,27 @@ export function interruptedCard(parent: HTMLElement, message: string | undefined
 }
 
 /** Not all of a past chat could be read. `again` is undefined while it is being read. */
-export function unreadCard(parent: HTMLElement, conversation: ChatConversation, isPart: boolean, again: (() => void) | undefined, host: ChatCardHost, cause = ''): void {
+export function unreadCard(
+  parent: HTMLElement,
+  conversation: ChatConversation,
+  { isPart, file, cause }: { isPart: boolean; file?: PastRecord['file']; cause?: string },
+  again: (() => void) | undefined,
+  host: ChatCardHost,
+): void {
+  const gone = t('aiChat.unread.gone', 'No record of this conversation was found on this computer')
   const title = isPart
     ? t('aiChat.unread.part', 'Some of this conversation may be missing here')
-    : t('aiChat.unread.title', 'This conversation could not be read here')
+    : file === 'gone' ? gone : t('aiChat.unread.title', 'This conversation could not be read here')
   const card = cardWith(parent, null, title, 'is-unread')
+  if (isPart && file === 'gone') card.createDiv({ text: gone })
   if (cause) card.createDiv({ cls: 'ai-chat__card-cause', text: cause })
   const agent = chatAgentName(conversation.host)
-  card.createDiv({ text: t('aiChat.unread.body', 'Nothing was deleted from it. “Read again” reads it once more, and connects to {agent} to show it if that fails. No message is sent.', { agent }) })
+  const body = file === 'there'
+    ? t('aiChat.unread.body', 'Nothing was deleted from it. “Read again” reads it once more, and connects to {agent} to show it if that fails. No message is sent.', { agent })
+    : file === 'gone'
+      ? t('aiChat.unread.goneBody', '{agent} may have deleted its old record, or it may be from another computer. “Read again” looks for it once more, and connects to {agent} to show it if it is not found. No message is sent.', { agent })
+      : t('aiChat.unread.unknownBody', '“Read again” reads it once more, and connects to {agent} to show it if that fails. No message is sent.', { agent })
+  card.createDiv({ text: body })
   const buttons = card.createDiv({ cls: 'ai-chat__card-buttons' })
   const button = textButton(buttons, again ? t('aiChat.unread.again', 'Read again') : t('aiChat.unread.reading', 'Reading…'), () => again?.(), 'mod-cta')
   button.disabled = !again

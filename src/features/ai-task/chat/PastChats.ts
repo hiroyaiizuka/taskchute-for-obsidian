@@ -18,6 +18,8 @@ export interface PastRecord {
   session: PastSession
   version: string
   items: readonly ChatItem[] | null
+  /** What is certain of its file; nothing when it could not be read, or is not known. */
+  file?: 'there' | 'gone'
   /** Something of it could not be read; `items` says where. */
   isPartial?: true
   /** What its agent said of it before the file changed, when `items` is null. */
@@ -34,17 +36,18 @@ export class PastChats {
 
   constructor(private readonly history: () => Pick<AgentSessionHistory, 'recordOf' | 'recordVersion'> | undefined) {}
 
-  /** Null when it is not known where its file is, or the file is gone. */
+  /** Null when nothing is known of its file. */
   async read(session: PastSession): Promise<PastRecord | null> {
-    const record = await this.history()?.recordOf(session).catch(() => null)
-    if (!record) return null
+    const record = await this.history()?.recordOf(session).catch(() => undefined)
+    if (!record) return record === null ? { session, version: '', items: null, file: 'gone' } : null
     const { version, updates } = record
+    const file = record.isThere && { file: 'there' as const }
     const isPartial = updates?.includes(GAP)
-    if (updates && !isPartial) return { session, version, items: pastItems(updates) }
+    if (updates && !isPartial) return { session, version, items: pastItems(updates), ...file }
     const kept = this.kept.get(threadKey(session.host, session.id))
-    if (kept?.version === version) return { session, version, items: kept.items }
-    if (updates) return { session, version, items: pastItems(updates), isPartial: true }
-    return { session, version, items: null, ...(kept && { before: kept.items }) }
+    if (kept?.version === version) return { session, version, items: kept.items, ...file }
+    if (updates) return { session, version, items: pastItems(updates), isPartial: true, ...file }
+    return { session, version, items: null, ...file, ...(kept && { before: kept.items }) }
   }
 
   /** Puts it on screen, or has its agent say it. */

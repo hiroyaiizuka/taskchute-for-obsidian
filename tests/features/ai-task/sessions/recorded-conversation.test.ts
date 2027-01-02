@@ -1,8 +1,10 @@
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { SessionUpdate } from '@agentclientprotocol/sdk'
 import { productsByTurn } from '@/features/ai-task/chat/chatProducts'
 import { ChatTranscript, pastItems } from '@/features/ai-task/chat/ChatTranscript'
+import { NodeProcessGateway } from '@/features/ai-task/services/NodeProcessGateway'
 import { AgentSessionHistory } from '@/features/ai-task/sessions/AgentSessionHistory'
 import type { AgentSessionSource } from '@/features/ai-task/sessions/AgentSessionTypes'
 import { claudeSessions } from '@/features/ai-task/sessions/claudeSessions'
@@ -231,5 +233,69 @@ describe('a file with something the reader does not know', () => {
     ['the same item twice', item({ type: 'ContextCompaction' })],
   ])('Codex: %s is read around', async (_name, line) => {
     expect((await open('codex', jsonl(meta(), item({ type: 'ContextCompaction' }), line)).record())?.updates).toHaveLength(1)
+  })
+})
+
+describe('what is certain of the file of a session', () => {
+  const failing = (code: string) => () => Promise.reject(Object.assign(new Error(code), { code }))
+  const readable = jsonl(user('a', null, '質問'))
+
+  it.each<[string, Recorded, string]>([
+    ['it was read', 'claude', readable],
+    ['its form is not known', 'claude', jsonl(user('c', 'nowhere', '質問'), user('d', 'elsewhere', '質問'))],
+    ['it is a Codex session of a new kind', 'codex', jsonl(meta(), item({ type: 'CollabAgentToolCall' }))],
+  ])('it is there when %s', async (_why, host, content) => {
+    expect(await open(host, content).record()).toMatchObject({ isThere: true })
+  })
+
+  it.each<[string, Recorded, string]>([
+    ['Codex kept it in the older form', 'codex', jsonl(meta({ history_mode: undefined }))],
+    ['it began in another session', 'codex', jsonl(meta({ forked_from_id: ID }))],
+    ['it is not known how its agent keeps it', 'cursor', '{}'],
+  ])('nothing is when %s', async (_why, host, content) => {
+    const record = await open(host, content).record()
+    expect(record).toMatchObject({ updates: null })
+    expect(record).not.toHaveProperty('isThere')
+  })
+
+  // The same codes on Windows, where a file that another program holds is EBUSY or EPERM.
+  it.each(['EACCES', 'EPERM', 'EBUSY', 'EIO'])('nothing is when it cannot be opened (%s), whether it can be seen or not', async (code) => {
+    const seen = open('claude', readable)
+    seen.fs.readRange = failing(code)
+    const record = await seen.record()
+    expect(record).toMatchObject({ updates: null })
+    expect(record).not.toHaveProperty('isThere')
+    seen.fs.stat = () => Promise.resolve(null)
+    await expect(seen.record()).rejects.toThrow()
+  })
+
+  it('it is gone when it is not there to be opened, also when it was a moment ago', async () => {
+    const seen = open('claude', readable)
+    seen.fs.readRange = failing('ENOENT')
+    expect(await seen.record()).toBeNull()
+    seen.fs.stat = () => Promise.resolve(null)
+    expect(await seen.record()).toBeNull()
+  })
+
+  it('nothing is when its agent keeps it somewhere else than known, though nothing is seen there', async () => {
+    const seen = open('cursor', '{}')
+    seen.fs.stat = () => Promise.resolve(null)
+    seen.fs.readRange = failing('ENOENT')
+    await expect(seen.record()).rejects.toThrow()
+  })
+
+  it('the same of files on the disk', async () => {
+    const folder = mkdtempSync(join(tmpdir(), 'tc-record-'))
+    const path = join(folder, `${ID}.jsonl`)
+    const gateway = new NodeProcessGateway()
+    const { history, fs } = open('claude', readable)
+    fs.stat = (target) => gateway.statPath(target)
+    fs.readRange = (...range) => gateway.readFileRange(...range)
+    const record = () => history.recordOf({ host: 'claude', id: ID, path, cwd: CWD })
+    expect(await record()).toBeNull()
+    writeFileSync(path, readable)
+    expect(await record()).toMatchObject({ isThere: true })
+    rmSync(folder, { recursive: true })
+    expect(await record()).toBeNull()
   })
 })

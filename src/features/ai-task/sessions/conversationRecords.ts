@@ -17,6 +17,9 @@ export function unknownForm(what: string): never {
   throw new Error(`Unknown form in a session file: ${what}`)
 }
 
+/** What was said is in a file that is not known. */
+export class UnknownPlace extends Error {}
+
 /** Stands where something of the conversation could not be read. Known by being this object. */
 export const GAP: SessionUpdate = { sessionUpdate: 'session_info_update' }
 /** Stands before and after what the user sent while the agent worked, which is a message of its own. */
@@ -36,30 +39,31 @@ export function mayHoldWords(value: unknown): boolean {
   return isRecord(value) && ['message', 'prompt', 'text', 'content', 'item', 'origin'].some((key) => Boolean(value[key]))
 }
 
-/** What `updatesOf` makes of the lines of the file; null when nothing can be shown, or not for certain. */
+/** What `updatesOf` makes of the lines of the file; null when nothing can be shown, or not for certain. Rejects when it cannot be read. */
 export async function readConversation(
   fs: SessionFileSystem,
   file: AgentSessionFile,
   updatesOf: (rows: JsonRecord[]) => SessionUpdate[],
 ): Promise<SessionUpdate[] | null> {
+  let lines = 0
+  let lastRead = 0
+  const rows: JsonRecord[] = []
+  const accept = () => {
+    lines += 1
+    return true
+  }
+  await forEachJsonLine(fs, file.path, file.size, accept, (row) => {
+    lastRead = lines
+    rows.push(row)
+  })
   try {
-    let lines = 0
-    let lastRead = 0
-    const rows: JsonRecord[] = []
-    const accept = () => {
-      lines += 1
-      return true
-    }
-    await forEachJsonLine(fs, file.path, file.size, accept, (row) => {
-      lastRead = lines
-      rows.push(row)
-    })
     if (rows.length === 0 && lines > 0) return null
     const updates = updatesOf(rows)
     // The last line may still be on its way into the file.
     if (rows.length < lastRead) updates.push(GAP)
     return updates.includes(GAP) && updates.every((each) => each === GAP || each === NEXT_MESSAGE) ? null : updates
-  } catch {
+  } catch (error) {
+    if (error instanceof UnknownPlace) throw error
     return null
   }
 }
