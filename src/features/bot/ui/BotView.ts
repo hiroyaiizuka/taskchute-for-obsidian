@@ -16,10 +16,7 @@ import {
   listOpenProjects,
   syncPinnedProjectsOnDelete,
 } from '@/features/project/openProjects'
-import {
-  bindProjectMove, hiddenProjects, onProjectPinsChanged, orderedProjects, projectMenu, setProjectHidden,
-} from '@/features/project/projectMenuActions'
-import { projectOrder } from '@/features/project/projectOrder'
+import { bindProjectMove, onProjectPinsChanged, orderedProjects, projectMenu } from '@/features/project/projectMenuActions'
 import { ProjectView, type ProjectShowOptions } from '@/features/project/ui/ProjectView'
 import { createNameModal } from '@/ui/components/NameModal'
 import { createResizeHandle } from '@/ui/components/resizeHandle'
@@ -55,12 +52,7 @@ const CLOCK_MS = 60_000
 const WIDE = 680
 const SIDE_CLOSED_STORAGE_KEY = 'taskchute-plus.bot-side-closed.v1'
 const WIDTHS_STORAGE_KEY = 'taskchute-plus.bot-widths.v1'
-const WIDTHS = {
-  list: { min: 160, max: 420, usual: 245 },
-  side: { min: 280, max: 720, usual: 400 },
-  /** The right side of a project. */
-  threads: { min: 280, max: 720, usual: 350 },
-}
+const WIDTHS = { list: { min: 160, max: 420, usual: 245 }, side: { min: 280, max: 720, usual: 400 } }
 /** What the columns beside a border leave to the middle. */
 const MIN_CHAT = 320
 
@@ -98,7 +90,6 @@ export class BotView extends ItemView {
   private pendingProjectOptions: ProjectShowOptions | undefined = undefined
   private chat: ChatView | null = null
   private readonly folded = new Set<string>()
-  private showsHidden = false
   /** What is beside the chat, or in a drawer over it. */
   private sideEl: HTMLElement | null = null
   private sideButton: HTMLElement | null = null
@@ -159,7 +150,7 @@ export class BotView extends ItemView {
     this.listEl = this.bodyEl.createDiv({ cls: 'bot-view__list' })
     this.resizeHandle(this.bodyEl, 'list')
     this.mainEl = this.bodyEl.createDiv({ cls: 'bot-view__main' })
-    for (const column of ['list', 'side', 'threads'] as const) this.setWidth(column, this.savedWidths()[column])
+    for (const column of ['list', 'side'] as const) this.setWidth(column, this.savedWidths()[column])
     this.bodyEl.toggleClass('is-list-closed', this.app.loadLocalStorage(COLLAPSED_STORAGE_KEY) === true)
     const resizing = new ResizeObserver(() => {
       const { clientWidth } = this.mainEl
@@ -349,79 +340,32 @@ export class BotView extends ItemView {
       openCreateProject(this.plugin, (file) => this.showProject(file.path)),
     )
     const { files, pins } = orderedProjects(this.plugin)
-    const found = files.filter((file) => projectDisplayName(this.plugin, file).toLowerCase().includes(this.query))
-    const hidden = hiddenProjects(this.plugin)
-    for (const file of found) if (!hidden.has(file.path)) this.projectRowOf(file, pins.has(file.path), false)
+    for (const file of files) {
+      const name = projectDisplayName(this.plugin, file)
+      if (!name.toLowerCase().includes(this.query)) continue
+      const pinned = pins.has(file.path)
+      const row = this.row(el, `📁 ${name}`, file.path === this.projectPath, () => this.showProject(file))
+      row.dataset.project = file.path
+      bindProjectMove(this.plugin, el, row, row.querySelector<HTMLElement>('.bot-view__open')!, file.path, () => !this.query)
+      if (pinned) {
+        row.dataset.pinned = 'true'
+        const pinMark = row.createSpan({
+          cls: 'tc-project-pin-mark',
+          attr: { 'aria-label': t('projectScreen.materials.pinned', 'Pinned'), title: t('projectScreen.materials.pinned', 'Pinned') },
+        })
+        setIcon(pinMark, 'pin')
+      }
+      this.menuButton(row, () => this.projectMenu(file, name, row))
+    }
     const archived = store.bots.filter((bot) => bot.archived)
-    if (archived.length > 0) el.createDiv({ cls: 'bot-view__heading' }).createSpan({ text: t('bot.archived', 'Archived') })
+    if (archived.length === 0) return
+    el.createDiv({ cls: 'bot-view__heading' }).createSpan({ text: t('bot.archived', 'Archived') })
     for (const bot of archived) {
       const row = el.createDiv({ cls: 'bot-view__row is-archived', attr: { 'data-bot': bot.id } })
       createIconSpan(row, 'bot')
       row.createSpan({ cls: 'bot-view__name', text: bot.name })
       this.menuButton(row, () => this.archivedMenu(bot))
     }
-    this.drawHiddenProjects(found.filter((file) => hidden.has(file.path)), pins)
-  }
-
-  private projectRowOf(file: TFile, pinned: boolean, hidden: boolean): void {
-    const el = this.rowsEl
-    const name = projectDisplayName(this.plugin, file)
-    const row = this.row(el, `📁 ${name}`, file.path === this.projectPath, () => this.showProject(file))
-    row.dataset.project = file.path
-    if (!hidden) {
-      bindProjectMove(this.plugin, el, row, row.querySelector<HTMLElement>('.bot-view__open')!, file.path, () => !this.query)
-    }
-    if (pinned) {
-      row.dataset.pinned = 'true'
-      const pinMark = row.createSpan({
-        cls: 'tc-project-pin-mark',
-        attr: { 'aria-label': t('projectScreen.materials.pinned', 'Pinned'), title: t('projectScreen.materials.pinned', 'Pinned') },
-      })
-      setIcon(pinMark, 'pin')
-    }
-    this.menuButton(row, () => this.projectMenu(file, name, row, hidden))
-  }
-
-  /** Folded at the end of the list. A search looks in here as well. */
-  private drawHiddenProjects(files: TFile[], pins: Set<string>): void {
-    if (files.length === 0) return
-    const isOpen = this.showsHidden || this.query !== ''
-    const text = t('bot.hiddenProjects', 'Hidden projects ({count})', { count: files.length })
-    const heading = this.rowsEl.createDiv({ cls: 'bot-view__heading' })
-    const toggle = textButton(heading, text, () => {
-      if (this.query) return
-      this.showsHidden = !this.showsHidden
-      this.drawList()
-      this.rowsEl.querySelector<HTMLElement>('.bot-view__hidden-projects')?.focus()
-    }, 'bot-view__hidden-projects')
-    toggle.setAttribute('aria-expanded', String(isOpen))
-    createIconSpan(toggle, isOpen ? 'chevron-down' : 'chevron-right')
-    if (isOpen) for (const file of files) this.projectRowOf(file, pins.has(file.path), true)
-  }
-
-  /** Off the list, or back where it was. The note, its tasks and its chats stay as they are. */
-  private async hideProject(file: TFile, name: string, current: () => boolean): Promise<void> {
-    const confirmed = await showConfirmModal(this.app, {
-      title: t('projectScreen.menu.hideTitle', 'Hide "{name}" from the list?', { name }),
-      message: t('projectScreen.menu.hideAbout', 'The note and its tasks stay as they are.'),
-      confirmText: t('projectScreen.menu.hideConfirm', 'Hide'),
-      cancelText: t('common.cancel', 'Cancel'),
-    })
-    if (!confirmed || !current()) {
-      this.focusProject(file.path)
-      return
-    }
-    const rows = Array.from(this.rowsEl.querySelectorAll<HTMLElement>('[data-order-path]'))
-    const index = rows.findIndex((row) => row.dataset.project === file.path)
-    const beside = (rows[index + 1] ?? rows[index - 1])?.dataset.project
-    setProjectHidden(this.plugin, file.path, true)
-    if (beside) this.focusProject(beside)
-    else this.rowsEl.querySelector<HTMLElement>('.bot-view__hidden-projects')?.focus()
-  }
-
-  private focusProject(path: string): void {
-    const rows = Array.from(this.rowsEl.querySelectorAll<HTMLElement>('[data-project]'))
-    rows.find((row) => row.dataset.project === path)?.querySelector<HTMLElement>('.bot-view__open')?.focus()
   }
 
   private heading(parent: HTMLElement, text: string, add: string, onAdd: () => void): void {
@@ -457,7 +401,7 @@ export class BotView extends ItemView {
     iconButton(row, 'more-horizontal', t('bot.more', 'More'), (button) => openMenuAt(menu(), button)).addClass('bot-view__more')
   }
 
-  private projectMenu(file: TFile, name: string, row: HTMLElement, hidden: boolean): Menu {
+  private projectMenu(file: TFile, name: string, row: HTMLElement): Menu {
     const path = row.dataset.project ?? file.path
     const rows = this.rowsEl
     const doc = rows.ownerDocument
@@ -465,24 +409,6 @@ export class BotView extends ItemView {
       rows.isConnected && rows.ownerDocument === doc && file.path === path
     const details = this.conversationHosts() ? t('projectScreen.menu.projectDetails') : undefined
     const menu = projectMenu(this.plugin, file, (options) => this.showProject(path, options), active, details)
-    if (hidden || !projectOrder(this.app).isReplaced(path)) {
-      menu.addItem((item) =>
-        item
-          .setTitle(hidden ? t('projectScreen.menu.unhide', 'Back to the list') : t('projectScreen.menu.hide', 'Hide from the list'))
-          .setIcon(hidden ? 'eye' : 'eye-off')
-          .onClick(() => {
-            const current = () => active() && this.app.vault.getFileByPath(path) === file
-            if (!current()) return
-            if (!hidden) {
-              void this.hideProject(file, name, current)
-              return
-            }
-            setProjectHidden(this.plugin, path, false)
-            this.focusProject(path)
-          }),
-      )
-    }
-    menu.addSeparator()
     menu.addItem((item) =>
       item
         .setTitle(t('bot.delete', 'Delete'))
@@ -782,20 +708,15 @@ export class BotView extends ItemView {
         return
       }
       signal.addEventListener('abort', () => view.dispose(), { once: true })
-      const hasThreads = typeof this.plugin.aiTaskManager?.onChange === 'function'
-      const columns = hasThreads ? this.mainEl.createDiv('bot-view__columns') : this.mainEl
-      columns.appendChild(view.containerEl)
-      // In the row with the name. Moved, the button would lose the focus.
-      const row = view.containerEl.querySelector<HTMLElement>('.project-conversation__header')
-      const focused = bar.querySelector<HTMLElement>('.bot-view__open-list:focus')
-      row?.prepend(bar)
-      focused?.focus()
-      if (!hasThreads) return
+      if (typeof this.plugin.aiTaskManager?.onChange !== 'function') {
+        this.mainEl.appendChild(view.containerEl)
+        return
+      }
       this.mainEl.addClass('has-threads')
+      const columns = this.mainEl.createDiv('bot-view__columns')
+      columns.appendChild(view.containerEl)
       columns.createDiv('bot-view__shade').addEventListener('click', () => this.toggleSide())
-      this.resizeHandle(columns, 'threads')
       const side = columns.createDiv('bot-view__side')
-      this.sideEl = side
       side.addEventListener('keydown', event => {
         if (event.key !== 'Escape' || !this.isDrawerOpen) return
         event.stopPropagation()
@@ -803,7 +724,7 @@ export class BotView extends ItemView {
       })
       const close = iconButton(side, 'x', t('common.close'), () => this.toggleSide())
       close.addClass('bot-view__close-side')
-      this.sideButton = textButton(row ?? bar, t('threadPanel.title'), () => {
+      this.sideButton = textButton(bar, t('threadPanel.title'), () => {
         this.toggleSide()
         if (this.isDrawerOpen) close.focus()
       }, 'bot-view__threads-toggle')
@@ -897,12 +818,11 @@ export class BotView extends ItemView {
     const elOf = (): HTMLElement | null => (column === 'list' ? this.listEl : this.sideEl)
     createResizeHandle(parent, {
       label: t('bot.resize', 'Change the width'),
-      isBefore: column !== 'list',
+      isBefore: column === 'side',
       width: () => elOf()?.offsetWidth ?? 0,
       onResize: (width) => {
         // The middle keeps its room.
-        const middle = column === 'list' ? this.mainEl
-          : column === 'side' ? this.chat?.containerEl : parent.querySelector<HTMLElement>('.project-conversation')
+        const middle = column === 'list' ? this.mainEl : this.chat?.containerEl
         const most = (elOf()?.offsetWidth ?? 0) + (middle?.offsetWidth ?? 0) - MIN_CHAT
         this.setWidth(column, Math.min(width, Math.max(most, WIDTHS[column].min)))
       },
@@ -918,7 +838,7 @@ export class BotView extends ItemView {
   private savedWidths(): Record<Column, number> {
     const saved = (this.app.loadLocalStorage(WIDTHS_STORAGE_KEY) ?? {}) as Partial<Record<Column, unknown>>
     const widthOf = (column: Column): number => (typeof saved[column] === 'number' ? saved[column] : WIDTHS[column].usual)
-    return { list: widthOf('list'), side: widthOf('side'), threads: widthOf('threads') }
+    return { list: widthOf('list'), side: widthOf('side') }
   }
 
   /** The tabs, and the one chosen. The chat stays as it is. */

@@ -1099,11 +1099,6 @@ export const en = {
       openMemory: "Open memory",
       pin: "Pin",
       unpin: "Unpin",
-      hide: "Hide from the list",
-      unhide: "Back to the list",
-      hideTitle: "Hide \"{name}\" from the list?",
-      hideAbout: "The note and its tasks stay as they are.",
-      hideConfirm: "Hide",
     },
     rulesMemory: {
       rulesTitle: "Rules",
@@ -2297,7 +2292,6 @@ export const en = {
     archive: "Archive",
     archived: "Archived",
     archivedNotice: "Archived \"{name}\"",
-    hiddenProjects: "Hidden projects ({count})",
     change: {
       new: "New",
       applied: "Changed to this",

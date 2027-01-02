@@ -12965,42 +12965,32 @@ body.is-mobile .ai-chat__list {
 .ai-chat__kinds {
   display: flex;
   flex: none;
-  flex-wrap: wrap;
-  gap: 2px;
   margin: var(--size-4-2) var(--size-4-2) 0;
   padding: 2px;
   border-radius: var(--radius-m);
   background-color: var(--background-modifier-hover);
+  flex-wrap: wrap;
+  gap: 2px;
 }
 
 .ai-chat__kinds > button {
-  position: relative;
   flex: 1 0 auto;
   padding: 0 3px;
   border-radius: var(--radius-s);
   font-size: 12px;
+  gap: var(--size-2-2);
   height: var(--ai-chat-touch-height, 26px);
   background-color: transparent;
   box-shadow: none;
   color: var(--text-muted);
 }
 
-.ai-chat__kind-icon {
-  display: none;
-}
-
-/* Over the corner of the button, which stays as wide as it is without one. */
 .ai-chat__kind-mark:not(:empty) {
-  position: absolute;
-  top: -6px;
-  inset-inline-end: 0;
   padding-inline: 3px;
   border-radius: var(--radius-s);
   background: var(--background-modifier-border);
   color: var(--text-normal);
-  font-size: 10px;
   font-weight: var(--font-semibold);
-  line-height: 12px;
 }
 
 .ai-chat__kinds > button:hover {
@@ -13012,40 +13002,6 @@ body.is-mobile .ai-chat__list {
   box-shadow: var(--shadow-s);
   color: var(--text-normal);
   font-weight: var(--font-semibold);
-}
-
-/* One under another, lined up with "New chat" above. From here up all four fit in one row in either language (254px). */
-@container (max-width: 260px) {
-  .ai-chat__kinds {
-    flex-direction: column;
-    flex-wrap: nowrap;
-    padding: 0;
-    background-color: transparent;
-  }
-
-  .ai-chat__kinds > button {
-    flex: none;
-    justify-content: flex-start;
-    gap: var(--size-4-2);
-    padding: 0 var(--size-4-2);
-  }
-
-  .ai-chat__kinds > button[aria-pressed="true"] {
-    background-color: var(--background-modifier-hover);
-    box-shadow: none;
-  }
-
-  .ai-chat__kind-icon {
-    display: inline-flex;
-    order: -1;
-  }
-
-  .ai-chat__kind-mark:not(:empty) {
-    position: static;
-    margin-inline-start: auto;
-    font-size: inherit;
-    line-height: inherit;
-  }
 }
 
 .ai-chat__list-search {
@@ -13289,6 +13245,10 @@ body:not(.is-mobile) .ai-chat__row > .ai-chat__row-self {
   .ai-chat__elsewhere-tag::before {
     content: "↗";
     font-size: 11px;
+  }
+
+  .ai-chat__kinds.has-sessions > button {
+    flex-basis: 48%;
   }
 }
 
@@ -14914,38 +14874,6 @@ body:not(.is-mobile) .bot-view__search input {
   font-size: 11px;
 }
 
-/* The whole heading is the button. */
-.bot-view__heading > button.bot-view__hidden-projects {
-  flex: 1 1 auto;
-  justify-content: space-between;
-  gap: 4px;
-  min-width: 0;
-  height: auto;
-  min-height: 24px;
-  margin-inline: -4px;
-  padding: 0 4px;
-  background: transparent;
-  box-shadow: none;
-  color: inherit;
-  font-size: inherit;
-  font-weight: inherit;
-  text-align: start;
-  white-space: normal;
-  cursor: pointer;
-}
-
-.is-mobile .bot-view__heading > button.bot-view__hidden-projects {
-  min-height: var(--input-height);
-}
-
-.bot-view__heading > button.bot-view__hidden-projects:hover {
-  color: var(--text-normal);
-}
-
-.bot-view__heading > button.bot-view__hidden-projects:focus-visible {
-  box-shadow: var(--tc-focus-ring);
-}
-
 .bot-view__heading:first-child {
   margin-top: 0;
 }
@@ -15325,7 +15253,7 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
 .tc-threads__slot > .workspace-leaf-content > .view-header,
 .bot-view__columns > .bot-view__shade,
 .bot-view__main:is(.is-bot, .has-threads):not(.is-side-open) > .bot-view__columns > .bot-view__side,
-.bot-view__main:is(.is-bot, .has-threads):not(.is-wide.is-side-open) > .bot-view__columns > .taskchute-resize-handle {
+.bot-view__main.is-bot:not(.is-wide.is-side-open) > .bot-view__columns > .taskchute-resize-handle {
   display: none;
 }
 
@@ -15408,14 +15336,10 @@ body:not(.is-mobile) .bot-view__tabs > button.bot-view__tab {
   flex: none;
   align-items: center;
   gap: 8px;
-  min-height: 40px;
+  height: 40px;
   border-bottom: 1px solid var(--background-modifier-border);
   color: var(--text-muted);
   font-size: var(--font-ui-small);
-}
-
-.project-conversation__header > :is(.bot-view__bar, .bot-view__threads-toggle) {
-  flex: none;
 }
 
 .project-conversation__header > span {
@@ -15492,10 +15416,16 @@ body:not(.is-mobile) .bot-view__tabs > button.bot-view__tab {
 }
 
 .bot-view__main.has-threads .bot-view__side {
-  flex: 0 0 min(var(--bot-threads-width), calc(100% - 320px));
+  flex: 0 0 min(350px, 48%);
   min-width: 0;
   border-inline-start: 1px solid var(--background-modifier-border);
   background: var(--background-primary);
+}
+
+.bot-view__main.has-threads:not(.is-wide) > .bot-view__bar {
+  display: flex;
+  align-items: center;
+  padding: 8px 16px 0;
 }
 
 .bot-view__threads-toggle {
@@ -15581,7 +15511,7 @@ body.is-mobile .bot-view__main .ai-chat__tab-row > button.bot-view__restart {
   min-width: 44px;
 }
 
-:is(.ai-chat__tabs, .project-conversation__header) .bot-view__bar > button.ai-chat__icon-button,
+.ai-chat__tabs .bot-view__bar > button.ai-chat__icon-button,
 .ai-chat__tabs-end > button.ai-chat__icon-button {
   gap: 4px;
   width: auto;
@@ -16701,7 +16631,7 @@ body:not(.is-mobile) .tc-bot-item-row:is(.is-needs_you, .is-in_progress) > .tc-b
   .bot-view__list {
     flex: 0 9999 auto;
     min-height: 27px;
-    max-height: min(176px, 40%);
+    max-height: 40%;
     overflow-y: auto;
     border-inline-end: none;
     border-bottom: 1px solid var(--background-modifier-border);

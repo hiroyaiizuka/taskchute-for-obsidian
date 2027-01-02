@@ -32,8 +32,6 @@ export interface TaskChuteSettings {
   projectBoardView?: 'board' | 'bases'
   /** LEV-816: project note paths pinned to the top of Command center's project list. */
   pinnedProjects?: string[]
-  /** Project note paths taken off Command center's project list; the notes stay. */
-  hiddenProjects?: string[]
   /** LEV-420: goals (one note per goal, nested by `parent_goal`). Off by default. */
   goalFeatureEnabled?: boolean
   /** Folder holding the goal notes; can be unset. */
@@ -42,6 +40,10 @@ export interface TaskChuteSettings {
   goalTitlePrefix?: string
   /** LEV-495: the goal tree's filter, kept in the settings so every device opens with it. */
   goalTreeFilter?: GoalTreeFilter
+  /** LEV-756: issues and hypotheses (one note each, nested by `parent_issue`). Off by default. */
+  issueFeatureEnabled?: boolean
+  /** Folder holding the issue and hypothesis notes; can be unset. */
+  issuesFolder?: string | null
   /** LEV-458: which spelling (Task / Tasks, …) this vault uses, once decided. */
   folderNames?: FolderNameChoices
 

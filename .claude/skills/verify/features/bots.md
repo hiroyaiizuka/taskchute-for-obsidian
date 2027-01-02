@@ -17,7 +17,7 @@ A Bot looks after one or more projects. At its times it looks around by itself, 
 - Open a suggestion to read the full title and reason. Press `Make it a task for today` or use the × button (`Dismiss`). Press the title again to collapse it.
 - After making a Bot it is on `Notes`. Open `Schedule` under `Home`. ⋯ on a schedule has `Run now`, `Pause` or `Resume`, `Read the last result`, `Edit`, `Open note` and `Delete`. Press `Talk to the bot` in the middle.
 - Press ＋ (`New chat or terminal`) beside the tabs in the middle and choose an AI or `New terminal`. The five latest chats appear under the selected Bot on the left, newest first. Press a title to open its tab, the arrow to fold the list or `See all` to search when there are more.
-- `Run now` and the schedule need `Bots work on this computer` in the settings. Making the first Bot turns it on. A project on the left opens [its screen](./project-screen.md) here. Its `More` menu has `View details`, `Open rules` and `Open memory` (both require Pro), `Pin` or `Unpin`, `Hide from the list`, and `Delete`. Hiding asks first. A hidden project is under `Hidden projects` at the end of the list, folded; its `More` menu has `Back to the list`. No spec covers hiding yet. Drag a project, or press Alt+↑ or Alt+↓ on it, to move it. The [list of chats](./ai-history.md) follows.
+- `Run now` and the schedule need `Bots work on this computer` in the settings. Making the first Bot turns it on. A project on the left opens [its screen](./project-screen.md) here. Its `More` menu has `View details`, `Open rules` and `Open memory` (both require Pro), `Pin` or `Unpin`, and `Delete`. Drag a project, or press Alt+↑ or Alt+↓ on it, to move it. The [list of chats](./ai-history.md) follows.
 
 ## Driving it with Playwright
 
