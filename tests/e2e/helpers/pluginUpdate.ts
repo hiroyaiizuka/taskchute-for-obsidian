@@ -31,8 +31,27 @@ export async function releasedMainJs(version: string): Promise<string> {
   return file
 }
 
+const watched = new WeakSet<Page>()
+
+/**
+ * Says in the output of the run when the window crashes: on Linux it now and then
+ * does as it reloads, and the test then fails like one whose window never reloaded.
+ */
+async function noteCrash(page: Page): Promise<void> {
+  if (watched.has(page)) return
+  watched.add(page)
+  try {
+    const cdp = await page.context().browser()!.newBrowserCDPSession()
+    cdp.on("Target.targetCrashed", ({ errorCode }) => console.log(`page crashed, exit code ${errorCode}`))
+    await cdp.send("Target.setDiscoverTargets", { discover: true })
+  } catch {
+    page.on("crash", () => console.log("page crashed, exit code unknown"))
+  }
+}
+
 /** Replace the installed main.js and load the plugin again, as an update does. */
 export async function installAndReload(page: Page, vaultDir: string, mainJs: string): Promise<void> {
+  await noteCrash(page)
   fs.copyFileSync(mainJs, path.join(vaultDir, ".obsidian", "plugins", PLUGIN_ID, "main.js"))
   await page.evaluate(async (id) => {
     const plugins = window.app.plugins as unknown as {
