@@ -151,6 +151,8 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
   let view: ConversationRecord | undefined
   let pending: string | undefined
   let discarding: string | undefined
+  /** Why the row would have waited, had the person not been asked just then whether to discard it. */
+  let heldMeanwhile: string | undefined
   let shownApplying: string | undefined
   let visibleSend: { phase: ChatConversation['phase']; bubble: HTMLElement; id: string; attempt: number } | undefined
   let off: (() => void) | undefined
@@ -432,7 +434,8 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
             if (discarding === row.id) discarding = undefined
             if (ok) {
               if (pending === row.id) pending = undefined
-              publish(choice.confirm())
+              if (publish(choice.confirm()) && heldMeanwhile) showWarning(t('aiChat.notice.mode'))
+              heldMeanwhile = undefined
             } else if (pending === row.id) draw()
           })
       }, 'ai-chat__queued-send')
@@ -685,7 +688,10 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
       busy = { chat, kind: phase.kind, active }
       if (!active) workingRow(status, chat)
     } else {
-      const row = phase.kind === 'idle' && pending === discarding ? undefined : pending
+      const asking = phase.kind === 'idle' && !!pending && pending === discarding
+      const held = heldMeanwhile ?? chat.heldReason
+      heldMeanwhile = asking ? held : undefined
+      const row = asking ? undefined : pending
       if (row) pending = undefined
       if (phase.kind === 'signIn') signInCard(status, chat, phase, { openSetup })
       if (phase.kind === 'setup') setupCard(status, chat, phase, { openSetup })
@@ -694,7 +700,7 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
           ? 'aiChat.unsent.interruptedDelivery' : 'aiChat.interrupted.cause') })
         if (link && !readOnly && threads().length) offerChoice(status, link)
       }
-      const notice = phase.kind === 'idle' && row ? chat.heldReason : undefined
+      const notice = phase.kind === 'idle' && row ? held : undefined
       if (notice) showWarning(notice)
       else if (phase.kind === 'idle' && row && view && !readOnly && current() && ready(row) && settingsReady(chat, row)) {
         void deliver(chat, row, store.prepare(view, row, images.has(row)))
