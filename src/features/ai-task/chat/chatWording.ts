@@ -15,6 +15,11 @@ export function agentLabel(host: AiTaskHost): string {
   return t(`taskChuteView.${label.key}`, label.fallback)
 }
 
+/** Its agent was connected to, and has no such conversation. */
+export function notFoundText(host: AiTaskHost): string {
+  return t('aiChat.unread.notFound', '{agent} was asked too, and did not find it.', { agent: chatAgentName(host) })
+}
+
 export function chatNoticeText(host: AiTaskHost, notice: ChatNotice): string {
   const agent = chatAgentName(host)
   if (typeof notice === 'object') {

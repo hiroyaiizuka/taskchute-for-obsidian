@@ -848,6 +848,7 @@ export class ChatView extends ItemView {
     const record = this.manager?.getRun(runId)
     if (!conversation || (record && this.isCoordinator(record, conversation.sessionId))) return
     this.show({ kind: 'run', runId, record }, conversation)
+    void this.manager?.readInterrupted?.(runId)
   }
 
   /** A chat of the vault's projects: on this device to go on with it, one of another device to see what it wrote. */
@@ -1644,7 +1645,7 @@ export class ChatView extends ItemView {
         state: record && conversation ? stateOf(record, conversation) : 'none' }
       if (!record || !conversation) return { id, title: threads.find((thread) => thread.id === id)?.name || fresh, state: 'none' }
       const isNew = !hasMessages(conversation) && !this.isOfSchedule(record)
-      return { id, title: isNew ? fresh : titleOf(record.taskName, conversation), state: isNew ? 'none' : stateOf(record, conversation) }
+      return { id, title: isNew && isBlank(conversation) ? fresh : titleOf(record.taskName, conversation), state: isNew ? 'none' : stateOf(record, conversation) }
     })
     for (const tab of this.paneTabs) {
       if (tab.kind === 'terminal') chats.push({ id: tab.id, title: this.drawnTerminal(tab).title, state: 'none' })
@@ -4320,7 +4321,7 @@ export class ChatView extends ItemView {
     if (bot) return bot.name
     const record = this.shownRecord()
     const project = record?.origin?.project
-    const projectName = project !== undefined && !hasMessages(conversation) ? this.host.projectName(project) : undefined
+    const projectName = project !== undefined && !hasMessages(conversation) && isBlank(conversation) ? this.host.projectName(project) : undefined
     return projectName === undefined ? titleOf(record?.taskName ?? fallback, conversation) : `${projectName} › ${chatAgentName(conversation.host)}`
   }
 
@@ -4738,7 +4739,8 @@ export class ChatView extends ItemView {
     else if (phase.kind === 'signIn') signInCard(endEl, conversation, phase, cards)
     else if (missing) {
       const cause = phase.kind === 'interrupted' ? phase.message : ''
-      unreadCard(endEl, conversation, { ...missing, file: lookedFor.get(conversation)?.file, cause }, isReading ? undefined : () => void this.readAgain(conversation), cards)
+      const isNotFound = phase.kind === 'interrupted' && phase.isNotFound
+      unreadCard(endEl, conversation, { ...missing, file: lookedFor.get(conversation)?.file, cause, isNotFound }, isReading ? undefined : () => void this.readAgain(conversation), cards)
     }
     else if (phase.kind === 'interrupted') interruptedCard(endEl, phase.message, () => conversation.goOn(ask), cards)
     else if (cutOff) interruptedCard(endEl, '', () => void this.send({ text: conversation.sessionId === undefined ? '' : ask, attachments: [] }), cards)
@@ -5395,6 +5397,11 @@ function stateOf(record: AiRunRecord, conversation: ChatConversation): ActiveCha
 
 function hasMessages(conversation: ChatConversation): boolean {
   return conversation.items.some(({ kind }) => kind === 'user') || conversation.queue.length > 0
+}
+
+/** It did not begin before; one that did keeps its name when its AI cannot show it. */
+function isBlank(conversation: ChatConversation): boolean {
+  return conversation.sessionId === undefined || conversation.isBlank
 }
 
 function titleOf(name: string, conversation: ChatConversation): string {
