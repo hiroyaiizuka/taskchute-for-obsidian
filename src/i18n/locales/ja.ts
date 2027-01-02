@@ -1924,6 +1924,8 @@ export const ja = {
     title: "AI の会話",
     newChat: "新しい会話",
     back: "会話の一覧に戻る",
+    showList: "一覧を出す",
+    backToChat: "会話に戻る",
     screenToday: "今日の一覧",
     screenDay: "{date} の一覧",
     open: "新しい会話やターミナルを開く",

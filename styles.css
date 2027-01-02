@@ -12803,9 +12803,7 @@ button.goals-view__to-tree:hover {
 .ai-chat.is-chat:not(.is-wide) > .ai-chat__list,
 .ai-chat.is-wide.is-list-closed > .ai-chat__list,
 .ai-chat:not(.is-wide) > .taskchute-resize-handle,
-.ai-chat.is-list-closed > .taskchute-resize-handle,
-.ai-chat.is-wide .ai-chat__back,
-.ai-chat:not(.is-wide) button.ai-chat__toggle-list {
+.ai-chat.is-list-closed > .taskchute-resize-handle {
   display: none;
 }
 
@@ -12820,7 +12818,25 @@ button.goals-view__to-tree:hover {
   border-inline-start: 1px solid var(--divider-color);
 }
 
+/* The list takes the place of the tabs, so that its button is at the same height in both. */
+.ai-chat:not(.is-chat, .is-wide, .is-only-chat) > .ai-chat__list {
+  grid-row: 1 / -1;
+}
+
+.ai-chat:not(.is-chat, .is-wide, .is-only-chat) > .ai-chat__pane-tabs {
+  visibility: hidden;
+}
+
 /* Open chats and terminals */
+
+.ai-chat:not(.is-only-chat) {
+  --ai-chat-tabs-height: 37px;
+  position: relative;
+}
+
+body:not(.is-mobile) .ai-chat:not(.is-only-chat) {
+  --ai-chat-tabs-height: max(28px, calc(var(--font-text-size) * 1.5 + 4px));
+}
 
 .ai-chat__pane-tabs {
   display: flex;
@@ -12828,13 +12844,22 @@ button.goals-view__to-tree:hover {
   grid-column: 1;
   align-items: center;
   gap: var(--size-2-2);
-  height: 37px;
+  height: var(--ai-chat-tabs-height);
   padding: 0 var(--size-4-2);
   border-bottom: 1px solid var(--divider-color);
 }
 
+/* At the end of the tabs, or of the row over the list: the same place of the pane, whichever is there. */
 .ai-chat .ai-chat__pane-tabs > button.ai-chat__toggle-list {
-  margin-inline-start: auto;
+  position: absolute;
+  z-index: 1;
+  inset-block-start: calc((var(--ai-chat-tabs-height) - 1px - 24px) / 2);
+  inset-inline-end: var(--size-4-2);
+  visibility: visible;
+}
+
+.ai-chat:is(.is-list-closed, :not(.is-wide)) > .ai-chat__pane-tabs {
+  padding-inline-end: calc(var(--size-4-2) + 28px + var(--size-2-2));
 }
 
 .ai-chat__open-tabs {
@@ -12859,8 +12884,7 @@ button.goals-view__to-tree:hover {
   background-color: var(--background-modifier-hover);
 }
 
-.ai-chat__open-tab.is-active,
-.ai-chat .ai-chat__pane-tabs > button.ai-chat__icon-button.is-active {
+.ai-chat__open-tab.is-active {
   background-color: var(--background-modifier-active-hover);
 }
 
@@ -12913,12 +12937,26 @@ button.goals-view__to-tree:hover {
   flex: none;
   flex-wrap: wrap;
   align-items: center;
-  padding: var(--size-4-2);
+  padding: 0 var(--size-4-2);
   border-bottom: 1px solid var(--divider-color);
 }
 
+/* The room of the button that closes the list, as high as the tabs beside it. */
+.ai-chat__list-nav::after {
+  flex: 0 0 28px;
+  height: calc(var(--ai-chat-tabs-height) - 1px);
+  content: "";
+}
+
 .ai-chat__list-nav > button:first-child {
-  flex: 1 1 auto;
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.ai-chat__list-nav > button:first-child > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ai-chat__list-nav > button:not(:first-child) > span:last-child {
@@ -12929,7 +12967,7 @@ button.goals-view__to-tree:hover {
   font-size: 12px;
   justify-content: flex-start;
   gap: var(--size-4-2);
-  height: 28px;
+  height: min(28px, calc(var(--ai-chat-tabs-height) - 1px));
   padding: 0 var(--size-4-2);
   background-color: transparent;
   box-shadow: none;
