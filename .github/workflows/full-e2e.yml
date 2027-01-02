@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: 0562754e06c105c99ff75c8323c2d1dc0e30c4e1
+  PRODUCT_SHA: c25ac85b304fb232e4141a28357f594b892886f4
 jobs:
   full:
     name: shots-${{ matrix.side }}
@@ -53,78 +53,38 @@ jobs:
           npm run build
           export TASKCHUTE_E2E_SKIP_BUILD=1
           sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
-          cat > tests/e2e/specs/ai-pane/shots8502.spec.ts <<'SPEC'
-          // 予定の文が二度渡る件の撮影。コミットしない。流す時だけ tests/e2e/specs/ai-pane/shots850.spec.ts へ写し、
-          //   npm run test:e2e -- specs/ai-pane/shots850.spec.ts
-          // を打つ。土台の版（f17187911）でも同じ物を流し、「変わる前」を撮る。どちらの版でも途中で落ちないように、
-          // ボタンが無い時は押さずに撮る。画像は e2e-results/output/ の下。渡った回数は「[shots850]」で始まる出力と、画像の横の record.txt に残す。
-          import fs from "node:fs"
-          import path from "node:path"
+          cat > tests/e2e/specs/bots/shots851.spec.ts <<'SPEC'
+          // LEV-850・読めない過去の会話の撮影。コミットしない。流す時だけ tests/e2e/specs/bots/shots851.spec.ts へ写し、
+          //   npm run test:e2e -- specs/bots/shots851.spec.ts
+          // を打つ。画像は e2e-results/output/ の下。Bot の会話・プロジェクトのスレッド・右の会話の3か所で、
+          // 「読めない時」と「もう一度読み込んだ後」を、明暗と幅400pxで撮る。
+          // 模擬の AI は readable を付けないと uuid の無い記録を書くので、この画面では読めない会話になる。
           import type { Locator, Page, TestInfo } from "@playwright/test"
           import { expect, test } from "../../fixtures"
-          import { PLUGIN_ID, enableAiTasks } from "../../helpers/aiTask"
-          import { botView, makeBot } from "../../helpers/bots"
-          import { reply, writeFakeAgent, type FakeStep } from "../../helpers/fakeAgent"
-          import { NoonClock } from "../../helpers/noonClock"
+          import { PLUGIN_ID, enableAiTasks, openTaskChute } from "../../helpers/aiTask"
+          import { PROJECT, botView, makeBot } from "../../helpers/bots"
+          import { reply, writeFakeAgent, type FakeAgent } from "../../helpers/fakeAgent"
 
           test.use({ isolatedHome: true, language: "ja" })
 
-          const A = "会議メモを「完了」フォルダへ移して"
-          const B = "移した先のノートの名前も教えて"
-          const SCHEDULE_NAME = "終わったタスクの片付け"
-          const SCHEDULE_PROMPT = "終わった AI タスクを閉じる。迷う物は閉じずに聞く。"
-          /** 自動で渡るなら、この間に渡る。 */
-          const WATCH_MS = 8_000
+          const BEFORE = process.env.TC_BEFORE === "1"
+          const QUESTION = "公開前に、まず何を確認すればいい？"
+          const ANSWER = "よくある質問に、受講開始日と動画の視聴期限を載せましょう。"
+          const WHY = "この会話の記録を読み取れませんでした"
+          const AGAIN = "もう一度読み込む"
+          const BOT_TABS = "taskchute-plus.bot-chat-tabs.v1"
+          const RIGHT_TABS = "taskchute-plus.right-chat-tabs.v1"
 
-          type Bots = {
-            store: { bots: { id: string }[]; addJob: (bot: unknown, job: unknown) => Promise<unknown> }
-            runner: { isTicking: boolean }
-          }
-
-          const tool = (id: string, title: string, status: "in_progress" | "completed"): FakeStep => ({
-            update: { sessionUpdate: "tool_call", toolCallId: id, title, kind: "edit", status },
-          })
-
-          /** 模擬の AI。最初の1回だけ、作業の途中で `cutOff` を待ち、サインイン切れ（-32000）で断る。ログインした後に同じ文がもう一度渡っても、2回目は切れずに終わる。 */
-          function fakeThatSignsOut(home: string, title: string, done: string) {
-            const agent = writeFakeAgent(home, {
-              readable: true,
-              turns: [[tool("first", title, "in_progress"), { crash: "SIGN_OUT" }, tool("first", title, "completed"), reply(done)], [tool("again", title, "completed"), reply(done)]],
-              answersTo: { [B]: "「完了/会議メモ」です。" },
-            })
-            const config = path.join(home, ".fake-claude", "config.json")
-            const flag = path.join(home, ".fake-claude", "sign-out")
-            const over = path.join(home, ".fake-claude", "signed-out-once")
-            const script = path.join(home, ".local", "bin", "claude-agent-acp.js")
-            let source = fs.readFileSync(script, "utf8")
-            const change = (from: string, to: string): void => {
-              if (source.split(from).length !== 2) throw new Error(`The fake agent has changed: ${from}`)
-              source = source.replace(from, () => to)
+          type Plugin = {
+            aiTaskManager: {
+              startAgentSession(options: Record<string, string>): Promise<{ id: string }>
+              stopRun(id: string): void
+              getConversation(id: string): { sessionId?: string } | undefined
             }
-            change(
-              "if (step.crash !== undefined) {",
-              `if (step.crash === "SIGN_OUT") {
-                  if (fs.existsSync(${JSON.stringify(over)})) continue
-                  while (!fs.existsSync(${JSON.stringify(flag)})) await new Promise((resolve) => setTimeout(resolve, 50))
-                  fs.writeFileSync(${JSON.stringify(over)}, "")
-                  fs.writeFileSync(CONFIG, JSON.stringify({ ...JSON.parse(fs.readFileSync(CONFIG, "utf8")), signedIn: false }))
-                  throw Object.assign(new Error("Authentication required"), { code: -32000 })
-                }
-                if (step.crash !== undefined) {`,
-            )
-            change('return { state: signedIn ? "authenticated"', 'return { state: JSON.parse(fs.readFileSync(CONFIG, "utf8")).signedIn ? "authenticated"')
-            change(
-              "void answer(message).then((result) => send({ id: message.id, result }))",
-              "void answer(message).then((result) => send({ id: message.id, result }), (error) => send({ id: message.id, error: { code: error.code || -32603, message: error.message } }))",
-            )
-            fs.writeFileSync(script, source)
-            return {
-              agent,
-              cutOff: () => fs.writeFileSync(flag, ""),
-              signIn: () => fs.writeFileSync(config, JSON.stringify({ ...(JSON.parse(fs.readFileSync(config, "utf8")) as object), signedIn: true })),
-              given: (text: string) => agent.messages().filter((message) => message.includes(text)).length,
-            }
+            bots: { store: { bots: { id: string; room?: string }[] }; runner: { stopHere(): Promise<void> } }
           }
+          type Storage = { loadLocalStorage(key: string): unknown; saveLocalStorage(key: string, value: unknown): void }
+          type Plugins = { disablePlugin(id: string): Promise<void>; enablePlugin(id: string): Promise<void> }
 
           async function theme(page: Page, name: "dark" | "light"): Promise<void> {
             await page.evaluate((wanted) => {
@@ -133,141 +93,154 @@ jobs:
             await expect(page.locator("body")).toHaveClass(new RegExp(`theme-${name}`))
           }
 
-          const shooter = (page: Page, testInfo: TestInfo, record: () => string) => async (name: string, what: Locator | Page): Promise<void> => {
-            const line = `${name}: ${record()}`
-            console.log(`[shots850] ${line}`)
-            fs.appendFileSync(testInfo.outputPath("record.txt"), `${line}\n`)
-            for (const color of ["light", "dark"] as const) {
-              await theme(page, color)
-              await what.screenshot({ path: testInfo.outputPath(`${name}-${color}.png`), animations: "disabled" })
+          /** 明暗と、幅 1440px・400px の4枚。 */
+          async function shoot(page: Page, testInfo: TestInfo, name: string, target: Locator, widths = [1440, 400]): Promise<void> {
+            // 左の欄を閉じておかないと、400px では会話の幅が残らない。
+            await page.evaluate(() => (window.app.workspace as unknown as { leftSplit: { collapse(): void } }).leftSplit.collapse())
+            for (const width of widths) {
+              await page.setViewportSize({ width, height: 900 })
+              await target.scrollIntoViewIfNeeded()
+              await expect(target).toBeVisible()
+              for (const color of ["dark", "light"] as const) {
+                await theme(page, color)
+                await page.screenshot({ path: testInfo.outputPath(`${name}-${width}-${color}.png`), animations: "disabled" })
+              }
             }
-          }
-
-          /** 版によって無いボタンは、押さずに false を返す。 */
-          async function pressIfThere(button: Locator): Promise<boolean> {
-            if (!(await button.first().isVisible())) return false
-            await button.first().click()
-            return true
-          }
-
-          test("ordinary chat: signed out halfway, signed in, one sent, one resent", async ({ obsidian, home }, testInfo) => {
-            test.setTimeout(180_000)
-            const { page } = obsidian
-            const fake = fakeThatSignsOut(home!, "会議メモを「完了」へ移す", "会議メモを「完了」へ移しました。")
-            let pressed = "押していない"
-            const shot = shooter(page, testInfo, () => `A を渡した回数=${fake.given(A)}、B を渡した回数=${fake.given(B)}、直前の操作=${pressed}`)
-
             await page.setViewportSize({ width: 1440, height: 900 })
-            await enableAiTasks(page, fake.agent.cli)
-            await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-session-history`)
-            const pane = page.locator(".mod-right-split .ai-chat")
-            await expect(pane.locator(".ai-chat__new")).toBeVisible()
-            await page.evaluate(() => (window.app.workspace as unknown as { rightSplit: { setSize(width: number): void } }).rightSplit.setSize(400))
-            await expect(pane).toHaveCSS("width", "400px")
-            await pane.locator(".ai-chat__new").click()
-            await page.locator(".menu-item", { hasText: "Claude" }).first().click()
-            const input = pane.locator(".ai-chat__input")
-            const say = async (text: string): Promise<void> => {
-              await input.fill(text)
-              await input.press("Enter")
+          }
+
+          async function setUp(page: Page, home: string): Promise<FakeAgent> {
+            const agent = writeFakeAgent(home, { turns: [[reply(ANSWER)]] })
+            await enableAiTasks(page, agent.cli)
+            await makeBot(page)
+            await page.evaluate(async (id) => {
+              await (window.app.plugins.plugins[id] as unknown as Plugin).bots.runner.stopHere()
+            }, PLUGIN_ID)
+            return agent
+          }
+
+          /** 1往復の会話を終わらせ、その番号を返す。 */
+          async function talk(page: Page, agent: FakeAgent, origin: "bot" | "project" | "none"): Promise<string> {
+            const before = agent.messages().length
+            const id = await page.evaluate(async ({ plugin, project, prompt, origin: about }) => {
+              const { aiTaskManager, bots } = window.app.plugins.plugins[plugin] as unknown as Plugin
+              const cwd = (window.app.vault.adapter as unknown as { getBasePath(): string }).getBasePath()
+              const [bot] = bots.store.bots
+              const more: Record<string, string> = about === "project" ? { project } : about === "bot" ? { bot: bot.room ?? bot.id } : {}
+              const run = await aiTaskManager.startAgentSession({ host: "claude", name: "公開前の確認", cwd, prompt, ...more })
+              return run.id
+            }, { plugin: PLUGIN_ID, project: PROJECT, prompt: QUESTION, origin })
+            await expect.poll(() => agent.messages().length).toBe(before + 1)
+            // 返事が記録に入るまで待ってから止める。
+            await page.waitForTimeout(1_500)
+            await page.evaluate(({ plugin, run }) => {
+              ;(window.app.plugins.plugins[plugin] as unknown as Plugin).aiTaskManager.stopRun(run)
+            }, { plugin: PLUGIN_ID, run: id })
+            return id
+          }
+
+          /** プラグインを入れ直す。前に AI が話した中身は覚えていない状態になる。 */
+          async function restart(page: Page, agent: FakeAgent, tabs: { bot?: string; right?: string }): Promise<void> {
+            await page.evaluate(async ({ id, open, botKey, rightKey }) => {
+              const storage = window.app as unknown as Storage
+              const plugins = window.app.plugins as unknown as Plugins
+              const [bot] = (window.app.plugins.plugins[id] as unknown as Plugin).bots.store.bots
+              await plugins.disablePlugin(id)
+              if (open.bot) storage.saveLocalStorage(botKey, { [bot.id]: { ids: [open.bot], active: open.bot } })
+              if (open.right) storage.saveLocalStorage(rightKey, { ids: [open.right], active: open.right })
+              await plugins.enablePlugin(id)
+            }, { id: PLUGIN_ID, open: tabs, botKey: BOT_TABS, rightKey: RIGHT_TABS })
+            // 入れ直すと、試験で有効にした AI の機能は無効に戻る。
+            await enableAiTasks(page, agent.cli)
+          }
+
+          /** 読めない時のカードと、「もう一度読み込む」を押した後を撮る。文は1通も渡らない。 */
+          async function shootBoth(page: Page, testInfo: TestInfo, name: string, chat: Locator, agent: FakeAgent, hasList: boolean, widths = [1440, 400]): Promise<void> {
+            const sent = agent.messages().length
+            const starts = agent.starts().length
+            const card = chat.locator(".ai-chat__card.is-unread")
+            if (BEFORE) {
+              // 前の版では、理由を確かめずに同じ場面だけを撮る。
+              await expect(chat.first()).toBeVisible()
+              await page.waitForTimeout(3_000)
+              await shoot(page, testInfo, `${name}-unread`, chat.first(), widths)
+              return
             }
-            const waiting = pane.locator(".ai-chat__queued")
-            const card = pane.locator(".ai-chat__card.is-sign-in")
+            await expect(card).toContainText(WHY)
+            await expect(card.getByRole("button", { name: "会話の一覧に戻る" })).toHaveCount(hasList ? 1 : 0)
+            await page.waitForTimeout(1_000)
+            expect(agent.starts()).toHaveLength(starts)
+            await shoot(page, testInfo, `${name}-unread`, card, widths)
 
-            // 1. A を送り、AI が作業を始めてから、B を送る
-            await say(A)
-            await expect(pane.locator(".ai-chat__working")).toBeVisible({ timeout: 20_000 })
-            await expect(pane.locator(".ai-chat__chat")).toContainText("会議メモを「完了」へ移す", { timeout: 20_000 })
-            await say(B)
-            await expect(waiting.filter({ hasText: B })).toBeVisible()
-            pressed = "A と B を送った"
-            await shot("01-working", pane)
+            await card.getByRole("button", { name: AGAIN }).click()
+            await expect(card).toHaveCount(0)
+            await expect(chat.locator(".ai-chat__reply").last()).toContainText(ANSWER)
+            expect(agent.messages()).toHaveLength(sent)
+            expect(agent.starts()).toHaveLength(starts + 1)
+            await shoot(page, testInfo, `${name}-read-again`, chat.locator(".ai-chat__reply").last(), widths)
+          }
 
-            // 2. 途中でサインインが切れる
-            fake.cutOff()
-            await expect(card.getByRole("button", { name: "ログイン", exact: true })).toBeVisible({ timeout: 20_000 })
-            pressed = "サインインが切れた"
-            await shot("02-signed-out", pane)
+          test("Bot の会話", async ({ obsidian: { page }, home }, testInfo) => {
+            test.setTimeout(180_000)
+            const agent = await setUp(page, home!)
+            const id = await talk(page, agent, "bot")
+            await restart(page, agent, { bot: id })
+            await openTaskChute(page)
+            await page.locator('.taskchute-view-root [data-screen="bots"]').click()
+            await shootBoth(page, testInfo, "01-bot", botView(page).locator(".ai-chat"), agent, false)
 
-            // 3. ログインして、しばらく待つ。変わる前は、ここで A と B が自動で渡る。
-            fake.signIn()
-            await card.getByRole("button", { name: "ログイン", exact: true }).click()
-            await expect(card).toHaveCount(0, { timeout: 30_000 })
-            await page.waitForTimeout(WATCH_MS)
-            pressed = "ログインして8秒待った"
-            await shot("03-signed-in", pane)
-
-            // 4. B の「今すぐ送る」。ボタンは行の中ではなく、待っている文の下にある。「送信未確認」の A は、これでは渡らない。
-            const sentB = await pressIfThere(pane.locator(".ai-chat__queue").getByRole("button", { name: "今すぐ送る", exact: true }))
-            await page.waitForTimeout(WATCH_MS)
-            pressed = sentB ? "B の「今すぐ送る」を押した" : "B の「今すぐ送る」は無かった"
-            await shot("04-sent-b", pane)
-
-            // 5. A の「再送する」と、確かめる画面
-            const resent = await pressIfThere(waiting.filter({ hasText: A }).getByRole("button", { name: "再送する" }))
-            const confirm = page.locator(".modal-container").last()
-            if (resent) await expect(confirm).toBeVisible()
-            pressed = resent ? "A の「再送する」を押した" : "A の「再送する」は無かった"
-            await shot("05-resend-confirm", page)
-            const agreed = resent && (await pressIfThere(confirm.getByRole("button", { name: "再送する" })))
-            await page.waitForTimeout(WATCH_MS)
-            pressed = agreed ? "確かめる画面で「再送する」を押した" : "確かめる画面は無かった"
-            await shot("06-resent-a", pane)
+            if (BEFORE) return
+            // 左の一覧を閉じても、開き直すボタンが残る。
+            await page.locator(".bot-view__close-list").click()
+            await expect(page.locator(".bot-view__open-list")).toBeVisible()
+            await shoot(page, testInfo, "01-bot-list-closed", page.locator(".bot-view__open-list"))
           })
 
-          test("schedule: its AI is signed out halfway", async ({ obsidian, home }, testInfo) => {
+          test("プロジェクトのスレッド", async ({ obsidian: { page }, home }, testInfo) => {
             test.setTimeout(180_000)
-            const { page } = obsidian
-            const clock = new NoonClock()
-            await clock.set(page)
-            const fake = fakeThatSignsOut(home!, "タスク「資料の要約」を閉じる", "1件を閉じました。")
-            await enableAiTasks(page, fake.agent.cli)
-            await makeBot(page)
-            const section = (name: string) => botView(page).locator(`[data-section="${name}"]`)
-            await section("runs").locator(".bot-section__fold").click()
-            await page.evaluate(async ({ id, name, prompt }) => {
-              const { store } = (window.app.plugins.plugins[id] as { bots: Bots }).bots
-              await store.addJob(store.bots[0], { name, prompt, times: ["12:10"], aiHost: "claude", aiPermission: "auto", on: true, days: [0, 1, 2, 3, 4, 5, 6], kind: "ai-task" })
-            }, { id: PLUGIN_ID, name: SCHEDULE_NAME, prompt: SCHEDULE_PROMPT })
-            const look = async (minutes: number): Promise<void> => {
-              await clock.set(page, { minutes })
-              await page.evaluate(async (id) => {
-                const { runner } = (window.app.plugins.plugins[id] as { bots: Bots }).bots
-                const pause = () => new Promise((resolve) => setTimeout(resolve, 50))
-                while (runner.isTicking) await pause()
-                window.dispatchEvent(new Event("focus"))
-                await pause()
-                while (runner.isTicking) await pause()
-              }, PLUGIN_ID)
-            }
-            for (const minutes of [0, 8, 10]) await look(minutes)
-            await expect.poll(() => fake.given(SCHEDULE_PROMPT), { timeout: 30_000 }).toBe(1)
-            await page.waitForTimeout(1_000)
+            const agent = await setUp(page, home!)
+            await talk(page, agent, "project")
+            await restart(page, agent, {})
+            await openTaskChute(page)
+            await page.locator('.taskchute-view-root [data-screen="bots"]').click()
+            const view = botView(page)
+            await view.locator(`.bot-view__row[data-project="${PROJECT}"] .bot-view__open`).click()
+            const resting = view.locator(".tc-threads__list .tc-threads__resting")
+            await expect(resting.locator(".tc-threads__open")).toHaveCount(1)
+            if (!(await resting.evaluate((el) => el.hasAttribute("open")))) await resting.locator("summary").click()
+            await resting.locator(".tc-threads__open").click()
+            await shootBoth(page, testInfo, "02-thread", view.locator(".tc-threads__detail"), agent, false, [1440, 1100])
+          })
 
-            fake.cutOff()
-            await page.waitForTimeout(WATCH_MS)
-            const row = section("schedule").locator(".bot-row", { hasText: SCHEDULE_NAME })
-            const shown = { state: "", run: "" }
-            const read = async (): Promise<void> => {
-              shown.state = (await row.locator(".bot-row__state").allTextContents()).join()
-              shown.run = (await section("runs").locator(".bot-run").allTextContents()).join(" / ")
-            }
-            const shot = shooter(page, testInfo, () => `予定の文を渡した回数=${fake.given(SCHEDULE_PROMPT)}、予定の行=「${shown.state}」、実行の記録=「${shown.run}」`)
-            await read()
-            await shot("11-schedule-signed-out", page)
+          /** 右の欄が覚える会話の名前（AI:会話の番号）。 */
+          const rightKey = (page: Page, run: string) =>
+            page.evaluate(({ plugin, id }) => {
+              const session = (window.app.plugins.plugins[plugin] as unknown as Plugin).aiTaskManager.getConversation(id)?.sessionId
+              if (!session) throw new Error("no session")
+              return `claude:${session}`
+            }, { plugin: PLUGIN_ID, id: run })
 
-            // 会話を開く。変わった後は、文が「送信未確認」で1か所だけにある。
-            await pressIfThere(section("runs").getByRole("button", { name: "会話を開く ›" }))
-            await page.waitForTimeout(1_000)
-            await read()
-            await shot("12-schedule-chat", page)
+          test("右の会話", async ({ obsidian: { page }, home }, testInfo) => {
+            test.setTimeout(180_000)
+            const agent = await setUp(page, home!)
+            const id = await talk(page, agent, "none")
+            await restart(page, agent, { right: await rightKey(page, id) })
+            await page.evaluate(async () => {
+              const { workspace } = window.app as unknown as {
+                workspace: { getRightLeaf(split: boolean): { setViewState(state: object): Promise<void> }; revealLeaf(leaf: object): Promise<void> }
+              }
+              const leaf = workspace.getRightLeaf(false)
+              await leaf.setViewState({ type: "taskchute-ai-chat", active: true })
+              await workspace.revealLeaf(leaf)
+            })
+            await shootBoth(page, testInfo, "03-right", page.locator(".mod-right-split .ai-chat"), agent, true)
           })
           SPEC
           true
           mkdir -p proof
           [[ "$SIDE" == after ]] || export TC_BEFORE=1
           code=0
-          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- tests/e2e/specs/ai-pane/shots8502.spec.ts --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
+          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- tests/e2e/specs/bots/shots851.spec.ts --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
           find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
             d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
           done || true

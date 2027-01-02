@@ -64,6 +64,21 @@ export function interruptedCard(parent: HTMLElement, message: string | undefined
   if (host.openList) textButton(buttons, t('aiChat.interrupted.list', 'Open the list of chats'), host.openList)
 }
 
+/** Not all of a past chat could be read. `again` is undefined while it is being read. */
+export function unreadCard(parent: HTMLElement, conversation: ChatConversation, isPart: boolean, again: (() => void) | undefined, host: ChatCardHost, cause = ''): void {
+  const title = isPart
+    ? t('aiChat.unread.part', 'Some of this conversation may be missing here')
+    : t('aiChat.unread.title', 'This conversation could not be read here')
+  const card = cardWith(parent, null, title, 'is-unread')
+  if (cause) card.createDiv({ cls: 'ai-chat__card-cause', text: cause })
+  const agent = chatAgentName(conversation.host)
+  card.createDiv({ text: t('aiChat.unread.body', 'Nothing was deleted from it. “Read again” reads it once more, and connects to {agent} to show it if that fails. No message is sent.', { agent }) })
+  const buttons = card.createDiv({ cls: 'ai-chat__card-buttons' })
+  const button = textButton(buttons, again ? t('aiChat.unread.again', 'Read again') : t('aiChat.unread.reading', 'Reading…'), () => again?.(), 'mod-cta')
+  button.disabled = !again
+  if (host.openList) textButton(buttons, t('aiChat.back', 'Back to the list'), host.openList)
+}
+
 function signInProblem(problem: SignInProblem): string {
   switch (problem.kind) {
     case 'cancelled':
