@@ -39,6 +39,7 @@ async function send(pane: Pane, text: string) {
 }
 
 function offer(client: AgentProcess) {
+  client.startingMode = undefined
   client.configOptions = [
     { type: 'select', name: 'Model', category: 'model', id: 'model', currentValue: 'sonnet', options: [{ name: 'Sonnet', value: 'sonnet' }, { name: 'Opus', value: 'opus' }, { name: 'Haiku', value: 'haiku' }] },
     { type: 'select', name: 'Effort', category: 'thought_level', id: 'thought_level', currentValue: 'low', options: [{ name: 'Low', value: 'low' }, { name: 'High', value: 'high' }] },
@@ -1015,7 +1016,7 @@ test.each(['history', 'bot'])('permission and slash buttons share one connection
   await pass()
   const slash = checkButton(pane)!
   const mode = pane.find<HTMLButtonElement>('.ai-chat-mode__trigger')
-  expect(mode?.textContent).toBe('Permissions: Not connected')
+  expect(mode?.textContent).toBe(source === 'bot' ? 'Auto' : 'Permissions: Not connected')
   mode!.click()
   expect(world.processes).toHaveLength(0)
   const connect = document.querySelector<HTMLButtonElement>('.ai-chat-mode__actions button')!

@@ -103,7 +103,7 @@ async function setup(blockIssue:boolean){
               correct &&= params.cwd==='/vault'
               const issue=()=>{
                 w.sessions.set(sid,{host:'claude',id:sid,said:[],at:Date.now()})
-                reply({sessionId:sid})
+                reply({sessionId:sid,configOptions:[{id:'mode',name:'Mode',category:'mode',type:'select',currentValue:'auto',options:[{value:'auto',name:'Auto'}]}]})
               }
               if(peer===1 || blockIssue)pending.push(issue)
               else issue()

@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: c15add10db579baf1eaa410dac85291a1dc46a4c
+  PRODUCT_SHA: a0a145367edba550c777c4b1153456003e7ccb81
 jobs:
   full:
     name: shots-${{ matrix.side }}
@@ -53,56 +53,41 @@ jobs:
           npm run build
           export TASKCHUTE_E2E_SKIP_BUILD=1
           sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
-          cat > tests/e2e/specs/bots/shots8554.spec.ts <<'SPEC'
-          // LEV-854・狭い幅と広い3列での入力欄の位置・余白の前後比較撮影。コミットしない。
-          // 流す時だけ tests/e2e/specs/bots/shots855.spec.ts へ写し、
-          //   npm run test:e2e -- specs/bots/shots855.spec.ts
-          // を打つ。画像と measurements.json は e2e-results/output/ の下。
-          // 土台（f17187911b6a397d191c7003fcdab6853498ab6e）で入力欄が画面外に切れていても最後まで落ちずに完走し、
-          // 各場面の入力欄下端・送信ボタン下端・会話表示高・一覧高・画面高・下余白を measurements.json に残す。
+          cat > tests/e2e/specs/bots/shots852.spec.ts <<'SPEC'
+          // LEV-851・つなぐ前の権限の撮影。コミットしない。流す時だけ tests/e2e/specs/bots/shots852.spec.ts へ写し、
+          //   npm run test:e2e -- specs/bots/shots852.spec.ts
+          // を打つ。画像は e2e-results/output/ の下。AI は模擬。
+          // 新しいホーム・新しい会話・新しいプロジェクトの会話の3か所で、つなぐ前・つないだ後・権限が違って止まった状態を、
+          // 明暗と幅 400px で撮る。つなぐ前とつないだ後で権限の文字が変わらない事、止まった時に AI へ0件の事も見る。
           import fs from "node:fs"
+          import path from "node:path"
           import type { Locator, Page, TestInfo } from "@playwright/test"
           import { expect, test } from "../../fixtures"
           import { PLUGIN_ID, enableAiTasks } from "../../helpers/aiTask"
           import { PROJECT, botView, makeBot } from "../../helpers/bots"
-          import { writeFakeAgent } from "../../helpers/fakeAgent"
-          import { createNotes } from "../../helpers/vault"
+          import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
 
           test.use({ isolatedHome: true, language: "ja" })
 
-          const PAST_ONE = "先週の議事録を整理する"
-          const PAST_TWO = "公開前の案内文を見直す"
-          const LONG_PROMPT = "公開までの確認項目を詳しく並べてください"
-          const PROJECT_PROMPT = "講座サイトの進行状況をまとめてください"
-          const THREAD_PROMPT = "FAQ の草案を確認してください"
-          const LONG_REPLY = Array.from(
-            { length: 32 },
-            (_, index) => `${index + 1}. 確認項目 ${index + 1}: 受講開始日・視聴期限・案内メール・質問受付の導線を点検します。`,
-          ).join("\n\n")
+          const TEXT = "公開前に確認する事を3つ挙げて"
+          const REASON = "権限が「自動」ではなく「毎回確認」で始まったため、まだ送っていません。このままでよければ「今すぐ送る」を押してください。"
 
-          type WidthMode = "420" | "580" | "wide"
+          const SURFACES = ["home", "chat", "project"] as const
+          type Surface = (typeof SURFACES)[number]
 
-          interface ShotMeasurement {
-            shot: string
-            mode: WidthMode
-            viewportWidth: number
-            viewportHeight: number
-            botViewWidth: number
-            botViewBottom: number
-            mainTop: number
-            mainBottom: number
-            listHeight: number
-            listClientHeight: number
-            listScrollTop: number
-            bodyScrollHeight: number
-            bodyClientHeight: number
-            messagesHeight: number | null
-            composerTop: number | null
-            composerBottom: number | null
-            sendBottom: number | null
-            clearanceFromMainBottom: number | null
-            composerInsideViewport: boolean
-            sendInsideViewport: boolean
+          /** 自動を頼んでも毎回確認のままの AI。自動を使えないモデルや設定の代わり。 */
+          function keepAsking(home: string): void {
+            const bin = path.join(home, ".local", "bin")
+            const line = "config.find((option) => option.id === params.configId).currentValue = params.value"
+            let changed = 0
+            for (const name of fs.readdirSync(bin)) {
+              const file = path.join(bin, name)
+              const source = fs.readFileSync(file, "utf8")
+              if (!source.includes(line)) continue
+              fs.writeFileSync(file, source.replace(line, `if (params.configId !== "mode") ${line}`))
+              changed++
+            }
+            expect(changed).toBeGreaterThan(0)
           }
 
           async function theme(page: Page, name: "dark" | "light"): Promise<void> {
@@ -112,282 +97,90 @@ jobs:
             await expect(page.locator("body")).toHaveClass(new RegExp(`theme-${name}`))
           }
 
-          async function openRightChatSidebar(page: Page): Promise<void> {
-            await page.evaluate(async () => {
-              const workspace = window.app.workspace as unknown as {
-                leftSplit: { collapse(): void }
-                rightSplit: { collapsed: boolean; expand(): void; setSize(width: number): void }
-                getRightLeaf(split: boolean): { setViewState(state: object): Promise<void> }
-                revealLeaf(leaf: object): Promise<void>
+          const shooter = (page: Page, testInfo: TestInfo, surface: Surface) => async (name: string): Promise<void> => {
+            await page.evaluate(() => (window.app.workspace as unknown as { leftSplit: { collapse(): void } }).leftSplit.collapse())
+            for (const [size, width] of [["wide", 1440], ["400", 400]] as const) {
+              await page.setViewportSize({ width, height: 900 })
+              for (const color of ["dark", "light"] as const) {
+                await theme(page, color)
+                await page.screenshot({ path: testInfo.outputPath(`${surface}-${name}-${size}-${color}.png`), animations: "disabled" })
               }
-              workspace.leftSplit.collapse()
-              if (workspace.rightSplit.collapsed) workspace.rightSplit.expand()
-              workspace.rightSplit.setSize(300)
-              // Asking for a leaf again would add a second chat beside the first.
-              if (document.querySelector(".mod-right-split .ai-chat")) return
-              const leaf = workspace.getRightLeaf(false)
-              await leaf.setViewState({ type: "taskchute-ai-chat", active: true })
-              await workspace.revealLeaf(leaf)
-            })
-          }
-
-          async function setScreenMode(page: Page, view: Locator, mode: WidthMode, height: number): Promise<void> {
-            if (mode === "580") {
-              await page.setViewportSize({ width: 940, height })
-              await openRightChatSidebar(page)
-              await expect(page.locator(".mod-right-split .ai-chat")).toBeVisible()
-              const sample = (await view.boundingBox())!
-              const chrome = Math.max(0, 940 - Math.round(sample.width))
-              await page.setViewportSize({ width: 580 + chrome, height })
-              return
             }
-            await page.evaluate(() => {
-              const workspace = window.app.workspace as unknown as {
-                leftSplit: { collapse(): void }
-                rightSplit: { collapse(): void }
-              }
-              workspace.leftSplit.collapse()
-              workspace.rightSplit.collapse()
-            })
-            await page.setViewportSize({ width: mode === "420" ? 420 : 1440, height })
+            await page.setViewportSize({ width: 1440, height: 900 })
           }
 
-          async function measureAndShoot(
-            page: Page,
-            testInfo: TestInfo,
-            records: ShotMeasurement[],
-            name: string,
-            mode: WidthMode,
-            chatSelector: string,
-          ): Promise<void> {
-            const view = botView(page)
-            // Reset outer body scroll so the base build captures its true initial clipped position rather than an auto-scrolled offset.
-            await view.locator(".bot-view__body").evaluate((el) => {
-              el.scrollTop = 0
-            })
-
-            for (const color of ["dark", "light"] as const) {
-              await theme(page, color)
-              await view.locator(".bot-view__body").evaluate((el) => {
-                el.scrollTop = 0
-              })
-              await page.screenshot({ path: testInfo.outputPath(`${name}-${color}.png`), animations: "disabled" })
-            }
-
-            const measured = await page.evaluate(
-              ({ selector, shot, widthMode }) => {
-                const round = (value: number) => Math.round(value * 100) / 100
-                const root = document.querySelector<HTMLElement>(".bot-view")!
-                const body = root.querySelector<HTMLElement>(".bot-view__body")!
-                const list = root.querySelector<HTMLElement>(".bot-view__list")!
-                const main = root.querySelector<HTMLElement>(".bot-view__main")!
-                const chat = root.querySelector<HTMLElement>(selector)
-                const messages = chat?.querySelector<HTMLElement>(".ai-chat__messages") ?? null
-                const composer = chat?.querySelector<HTMLElement>(".ai-chat__composer") ?? null
-                const send = composer?.querySelector<HTMLElement>(".ai-chat__send") ?? null
-                const rootRect = root.getBoundingClientRect()
-                const listRect = list.getBoundingClientRect()
-                const mainRect = main.getBoundingClientRect()
-                const messagesRect = messages && messages.offsetWidth > 0 ? messages.getBoundingClientRect() : null
-                const composerRect = composer && composer.offsetWidth > 0 ? composer.getBoundingClientRect() : null
-                const sendRect = send && send.offsetWidth > 0 ? send.getBoundingClientRect() : null
-                const vh = window.innerHeight
-                const vw = window.innerWidth
-                return {
-                  shot,
-                  mode: widthMode,
-                  viewportWidth: vw,
-                  viewportHeight: vh,
-                  botViewWidth: round(rootRect.width),
-                  botViewBottom: round(rootRect.bottom),
-                  mainTop: round(mainRect.top),
-                  mainBottom: round(mainRect.bottom),
-                  listHeight: round(listRect.height),
-                  listClientHeight: list.clientHeight,
-                  listScrollTop: Math.round(list.scrollTop),
-                  bodyScrollHeight: body.scrollHeight,
-                  bodyClientHeight: body.clientHeight,
-                  messagesHeight: messagesRect ? round(messagesRect.height) : null,
-                  composerTop: composerRect ? round(composerRect.top) : null,
-                  composerBottom: composerRect ? round(composerRect.bottom) : null,
-                  sendBottom: sendRect ? round(sendRect.bottom) : null,
-                  clearanceFromMainBottom: composerRect ? round(mainRect.bottom - composerRect.bottom) : null,
-                  composerInsideViewport: composerRect !== null && composerRect.bottom <= vh + 0.5 && composerRect.bottom <= rootRect.bottom + 0.5,
-                  sendInsideViewport: sendRect !== null && sendRect.bottom <= vh + 0.5 && sendRect.bottom <= rootRect.bottom + 0.5,
-                } satisfies ShotMeasurement
-              },
-              { selector: chatSelector, shot: name, widthMode: mode },
-            )
-            records.push(measured)
-            console.log(
-              `[shots855] ${measured.shot}: viewport=${measured.viewportWidth}x${measured.viewportHeight} botWidth=${measured.botViewWidth} listH=${measured.listHeight} msgH=${String(measured.messagesHeight)} composerBottom=${String(measured.composerBottom)} sendBottom=${String(measured.sendBottom)} clearance=${String(measured.clearanceFromMainBottom)} inView=${String(measured.composerInsideViewport)}`,
-            )
-          }
-
-          test("LEV-854 composer visibility and clearance across 420px, 580px, wide 3-column, light/dark, history, long chat, project, and threads", async ({
-            obsidian: { page },
-            home,
-          }, testInfo) => {
-            test.setTimeout(360_000)
-            const records: ShotMeasurement[] = []
-            const agent = writeFakeAgent(home!, {
-              readable: true,
-              answersTo: {
-                [PAST_ONE]: "議事録を整理しました。",
-                [PAST_TWO]: "案内文を見直しました。",
-                [LONG_PROMPT]: LONG_REPLY,
-                [PROJECT_PROMPT]: LONG_REPLY,
-                [THREAD_PROMPT]: "草案を確認しました。",
-              },
-            })
+          async function openSurface(page: Page, home: string, surface: Surface, asksAlways: boolean) {
+            const agent = writeFakeAgent(home, { readable: true, turns: [[reply("リンク、料金、問い合わせ先の3つです。")]] })
+            if (asksAlways) keepAsking(home)
             await enableAiTasks(page, agent.cli)
             await makeBot(page)
             await page.evaluate(async (id) => {
               const plugin = window.app.plugins.plugins[id] as { bots: { runner: { stopHere(): Promise<void> } } }
               await plugin.bots.runner.stopHere()
             }, PLUGIN_ID)
-
-            await createNotes(page, {
-              "Projects/Newsletter.md": "---\nstatus: in-progress\n---\n",
-              "Projects/Workshop.md": "---\nstatus: in-progress\n---\n",
-              "Projects/Archive review.md": "---\nstatus: in-progress\n---\n",
-            })
-
-            // Prepare all conversations at wide 1440x950 first so setup succeeds identically on the unfixed base too.
-            await setScreenMode(page, botView(page), "wide", 950)
             const view = botView(page)
-            const botChatSelector = ".bot-view__columns > .workspace-leaf-content .ai-chat__chat"
-            const botChat = view.locator(botChatSelector)
-
-            for (const prompt of [PAST_ONE, PAST_TWO]) {
+            if (surface === "chat") {
               await view.locator(".ai-chat__new").click()
-              await page.locator(".menu-item", { hasText: "Claude" }).first().click()
-              await botChat.locator("textarea.ai-chat__input").fill(prompt)
-              await botChat.locator("textarea.ai-chat__input").press("Enter")
-              await expect(botChat.locator(".ai-chat__reply")).toHaveCount(1)
-              await view.locator(".bot-view__chat-line", { hasText: prompt }).locator(".bot-view__chat-close").click()
+              await page.locator(".menu .menu-item-title").filter({ hasText: /^Claude$/ }).first().click()
             }
+            if (surface === "project") await view.locator(`.bot-view__row[data-project="${PROJECT}"] .bot-view__open`).click()
+            const chat: Locator = view.locator(surface === "project" ? ".project-conversation" : ".ai-chat")
+            await expect(chat.locator("textarea.ai-chat__input")).toBeEditable()
+            return { agent, chat, mode: chat.locator(".ai-chat-mode__trigger") }
+          }
 
-            await view.locator(".ai-chat__new").click()
-            await page.locator(".menu-item", { hasText: "Claude" }).first().click()
-            await botChat.locator("textarea.ai-chat__input").fill(LONG_PROMPT)
-            await botChat.locator("textarea.ai-chat__input").press("Enter")
-            await expect(botChat.locator(".ai-chat__reply")).toContainText("確認項目 32")
-
-            const projectRow = view.locator(`.bot-view__row[data-project="${PROJECT}"]`)
-            await projectRow.locator(".bot-view__open").click()
-            const projectChat = view.locator(".project-conversation")
-            await projectChat.getByRole("textbox").fill(PROJECT_PROMPT)
-            await projectChat.locator(".ai-chat__send").click()
-            await expect(projectChat.getByRole("log").locator(".ai-chat__reply")).toContainText("確認項目 32")
-
-            await page.evaluate(
-              async ({ id, project, prompt }) => {
-                const { aiTaskManager } = window.app.plugins.plugins[id] as {
-                  aiTaskManager: { startAgentSession(options: Record<string, string>): Promise<unknown> }
-                }
-                const cwd = (window.app.vault.adapter as unknown as { getBasePath(): string }).getBasePath()
-                await aiTaskManager.startAgentSession({ project, host: "claude", name: "FAQ review", cwd, prompt })
-              },
-              { id: PLUGIN_ID, project: PROJECT, prompt: THREAD_PROMPT },
-            )
-            await expect(view.locator(".tc-threads__list .tc-threads__resting .tc-threads__open")).toHaveCount(1)
-
-            // Return to Bot view before starting the screenshot pass.
-            await view.locator(".bot-view__row[data-bot] .bot-view__open").first().click()
-            const historyToggle = view.locator(".bot-view__all-chats")
-            const homeRow = view.locator(".bot-view__home")
-            const longRow = view.locator(".bot-view__chat-line", { hasText: LONG_PROMPT }).locator(".bot-view__chat")
-
-            // 1. Bot view at 420px (short, history open, long, 600px, and 400px with list at top and scrolled to bottom)
-            await setScreenMode(page, view, "420", 950)
-            if ((await historyToggle.getAttribute("aria-expanded")) === "true") await historyToggle.click()
-            await homeRow.click()
-            await measureAndShoot(page, testInfo, records, "01-bot-420-short", "420", botChatSelector)
-
-            await historyToggle.click()
-            await expect(view.locator(".bot-view__history-chat")).toHaveCount(2)
-            await measureAndShoot(page, testInfo, records, "02-bot-420-history", "420", botChatSelector)
-
-            await longRow.click()
-            await measureAndShoot(page, testInfo, records, "03-bot-420-long", "420", botChatSelector)
-
-            await setScreenMode(page, view, "420", 600)
-            await measureAndShoot(page, testInfo, records, "04-bot-420x600-long", "420", botChatSelector)
-
-            await setScreenMode(page, view, "420", 400)
-            await view.locator(".bot-view__list").evaluate((el) => {
-              el.scrollTop = 0
-            })
-            await measureAndShoot(page, testInfo, records, "04b-bot-420x400-list-top", "420", botChatSelector)
-
-            await view.locator(".bot-view__list").evaluate((el) => {
-              el.scrollTop = el.scrollHeight
-              const rows = el.querySelector<HTMLElement>(".bot-view__rows")
-              if (rows) rows.scrollTop = rows.scrollHeight
-            })
-            await measureAndShoot(page, testInfo, records, "04c-bot-420x400-list-bottom", "420", botChatSelector)
-            await view.locator(".bot-view__list").evaluate((el) => {
-              el.scrollTop = 0
-              const rows = el.querySelector<HTMLElement>(".bot-view__rows")
-              if (rows) rows.scrollTop = 0
+          for (const surface of SURFACES) {
+            test(`${surface}: the permission before and after connecting`, async ({ obsidian: { page }, home }, testInfo) => {
+              test.setTimeout(180_000)
+              const { agent, chat, mode } = await openSurface(page, home!, surface, false)
+              const shot = shooter(page, testInfo, surface)
+              await expect(mode).toHaveText("自動")
+              expect(agent.starts()).toEqual([])
+              await shot("1-before")
+              await chat.locator("textarea.ai-chat__input").fill(TEXT)
+              await chat.locator(".ai-chat__send").click()
+              await expect(chat).toContainText("リンク、料金、問い合わせ先の3つです。", { timeout: 30_000 })
+              await expect(mode).toHaveText("自動")
+              expect(agent.messages()).toHaveLength(1)
+              await shot("2-after")
             })
 
-            // 2. Bot view at ~580px with right sidebar open (short, history open, long, and 580x600)
-            await setScreenMode(page, view, "580", 950)
-            if ((await historyToggle.getAttribute("aria-expanded")) === "true") await historyToggle.click()
-            await homeRow.click()
-            await measureAndShoot(page, testInfo, records, "05-bot-580-short", "580", botChatSelector)
-
-            await historyToggle.click()
-            await expect(view.locator(".bot-view__history-chat")).toHaveCount(2)
-            await measureAndShoot(page, testInfo, records, "06-bot-580-history", "580", botChatSelector)
-
-            await longRow.click()
-            await measureAndShoot(page, testInfo, records, "07-bot-580-long", "580", botChatSelector)
-
-            await setScreenMode(page, view, "580", 600)
-            await measureAndShoot(page, testInfo, records, "07b-bot-580x600-long", "580", botChatSelector)
-
-            // 3. Bot view at wide 3-column (1440x950)
-            await setScreenMode(page, view, "wide", 950)
-            await measureAndShoot(page, testInfo, records, "08-bot-wide-3col", "wide", botChatSelector)
-
-            // 4. Project conversation & Right thread across 420px, 580px, and wide 3-column
-            await projectRow.locator(".bot-view__open").click()
-            await expect(projectChat.locator("strong")).toHaveText("Course site")
-
-            for (const [index, mode] of (["420", "580", "wide"] as const).entries()) {
-              await setScreenMode(page, view, mode, 950)
-              await measureAndShoot(page, testInfo, records, `0${9 + index * 2}-project-${mode}`.replace(/^0(\d\d)/, "$1"), mode, ".project-conversation")
-
-              if (mode !== "wide") await view.locator(".bot-view__threads-toggle").click()
-              const resting = view.locator(".tc-threads__list .tc-threads__resting")
-              if ((await view.locator(".tc-threads__detail").count()) === 0) {
-                if (!(await resting.evaluate((el) => el.hasAttribute("open")))) await resting.locator("summary").click()
-                await resting.locator(".tc-threads__open").click()
-              }
-              await expect(view.locator(".tc-threads__detail .ai-chat__reply")).toContainText("草案を確認しました。")
-              await measureAndShoot(page, testInfo, records, `${10 + index * 2}-thread-${mode}`, mode, ".tc-threads__detail")
-              if (mode === "420" && process.env.TC_BEFORE !== "1") {
-                for (const height of [400, 500, 600]) {
-                  await page.setViewportSize({ width: 420, height })
-                  await page.waitForTimeout(300)
-                  await measureAndShoot(page, testInfo, records, `10b-thread-420x${height}`, mode, ".tc-threads__detail")
-                }
-                await page.setViewportSize({ width: 420, height: 950 })
-              }
-              if (mode !== "wide") await view.locator(".bot-view__close-side").click()
-            }
-
-            fs.writeFileSync(testInfo.outputPath("measurements.json"), JSON.stringify(records, null, 2) + "\n", "utf8")
-          })
+            test(`${surface}: stopped in another permission`, async ({ obsidian: { page }, home }, testInfo) => {
+              test.setTimeout(180_000)
+              const { agent, chat, mode } = await openSurface(page, home!, surface, true)
+              const shot = shooter(page, testInfo, surface)
+              await expect(mode).toHaveText("自動")
+              await chat.locator("textarea.ai-chat__input").fill(TEXT)
+              await chat.locator(".ai-chat__send").click()
+              await expect(chat).toContainText(REASON, { timeout: 30_000 })
+              await expect(mode).toHaveText("毎回確認")
+              await expect(chat).toContainText(TEXT)
+              expect(agent.messages()).toEqual([])
+              await shot("3-stopped")
+              await chat.getByRole("button", { name: "今すぐ送る", exact: true }).first().click()
+              await expect(chat).toContainText("リンク、料金、問い合わせ先の3つです。", { timeout: 30_000 })
+              expect(agent.messages()).toHaveLength(1)
+              await shot("4-sent")
+              if (surface === "project") return
+              // 次の新しい会話は、つなぐ前から実際の権限で出て、止まらない。
+              await botView(page).locator(".ai-chat__new").click()
+              await page.locator(".menu .menu-item-title").filter({ hasText: /^Claude$/ }).first().click()
+              await expect(mode).toHaveText("毎回確認")
+              expect(agent.starts()).toHaveLength(1)
+              await shot("5-next-before")
+              await chat.locator("textarea.ai-chat__input").fill(TEXT)
+              await chat.locator(".ai-chat__send").click()
+              await expect(chat).toContainText("リンク、料金、問い合わせ先の3つです。", { timeout: 30_000 })
+              expect(agent.messages()).toHaveLength(2)
+              await shot("6-next-after")
+            })
+          }
           SPEC
           true
           mkdir -p proof
           [[ "$SIDE" == after ]] || export TC_BEFORE=1
           code=0
-          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- tests/e2e/specs/bots/shots8554.spec.ts $([[ "$SIDE" == after ]] && echo specs/bots/keep-composer-in-view.spec.ts) --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
+          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- tests/e2e/specs/bots/shots852.spec.ts $([[ "$SIDE" == after ]] && echo specs/bots/add-chat-tabs.spec.ts specs/bots/project-conversation.spec.ts specs/bots/talk-with-a-bot.spec.ts specs/bots/start-ai-work-at-its-time.spec.ts) --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
           find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
             d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
           done || true
