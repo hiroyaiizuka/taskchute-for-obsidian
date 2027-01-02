@@ -6,11 +6,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: verify-320-tab4
+  group: verify-320-tab5
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: 3c96214ead69df83beba118cd11921dbe8e5ad7b
+  PRODUCT_SHA: 621bcb048367bc59cf80b6ff05aef299220d6423
 jobs:
   full:
     name: probe-${{ matrix.name }}
@@ -20,8 +20,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: linux, os: ubuntu-24.04, side: after }
-          - { name: linux-before, os: ubuntu-24.04, side: before }
+          - { name: windows-before, os: windows-2025, side: before }
     env:
       SIDE: ${{ matrix.side }}
       PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ github.workspace }}/proof/results.json
@@ -74,7 +73,7 @@ jobs:
           [[ "$SIDE" == after ]] || export TC_BEFORE=1
           code=0
           show=(env); [[ "$RUNNER_OS" != Linux ]] || show=(xvfb-run -a -s "-screen 0 1800x1100x24")
-          "${show[@]}" npm run test:e2e -- specs/app/open-screen-in-tab.spec.ts --repeat-each=2 --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
+          "${show[@]}" npm run test:e2e -- specs/tree/browse-goal-tree.spec.ts --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
           find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
             d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
           done || true
