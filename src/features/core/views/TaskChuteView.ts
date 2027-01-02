@@ -168,6 +168,8 @@ import { preserveCommentFocus } from "@/features/comments/ui/commentDom"
 
 /** At or below this view width, comments are added and rewritten in a modal. */
 const COMMENTS_NARROW_WIDTH_PX = 600
+/** A save that takes longer than this does not keep a reload waiting. */
+const MOST_SAVE_WAIT_MS = 3000
 import type {
   AiRunRecord,
   AiRunStatus,
@@ -358,8 +360,16 @@ export class TaskChuteView
   private boardDate: string | null | undefined = undefined
   private reading?: DayListReading
   private listInParts?: ListInParts
-  /** The load under way, and the save made during it. */
-  private loadUnderWay: { saving?: Promise<void> } | null = null
+  /** The load under way, and the end of its write barrier. */
+  private loadUnderWay: { lowered?: Promise<void> } | null = null
+  /** A save did not end in time: the next reloads do not wait for it. */
+  private saveHangs = false
+  /** Ends the wait for the saves of a day that is no longer shown. */
+  private stopWaiting: (() => void) | undefined
+  /** How many changes of the day from elsewhere are being merged. */
+  private syncsTakenIn = 0
+  /** The day as it was when the list was last loaded. */
+  private readText: string | undefined
   /** The day whose rows are on screen. */
   private drawnDate: string | undefined
   /** When the tasks still to be read were started, by instance and by note. */
@@ -513,8 +523,10 @@ export class TaskChuteView
       sortByOrder: (instances) => this.sortByOrder(instances),
       getStatePriority: (state) => this.getStatePriority(state),
       normalizeState: (state) => this.normalizeState(state),
+      // The rows of a list being read again have no numbers yet: a move among them would number all anew.
       moveTaskToSlot: (inst, slot, index) =>
-        this.taskMutationService.moveInstanceToSlot(inst, slot, index),
+        this.tellToWait("waitReorder", this.isListHeld() || !this.taskReloadCoordinator.rowsStay)
+          ? undefined : this.taskMutationService.moveInstanceToSlot(inst, slot, index),
       tv: (key, fallback, vars) => this.tv(key, fallback, vars),
     })
     this.taskListRendererHost = this.createTaskListRendererHost()
@@ -2700,17 +2712,16 @@ export class TaskChuteView
     this.loadUnderWay = load
     try {
       await this.listReading.until(this.ensureDayStateForCurrentDate())
+      this.readText = this.dayText(this.getCurrentDateString())
       this.boardDate = null
       this.beforeTimers = true
       await loadTasksRefactored.call(this)
+    } catch (error) {
+      if (error instanceof LoadAbandonedError) error.hasCleared = true
+      throw error
     } finally {
       this.loadUnderWay = null
-      try {
-        await load.saving
-        await this.dayStateManager.endWriteBarrier()
-      } catch (error) {
-        console.warn('[TaskChuteView] endWriteBarrier failed during loadTasks:', error)
-      }
+      await this.lowerBarrier(load)
     }
 
     // Not before: a save within the barrier only looks done.
@@ -2725,17 +2736,48 @@ export class TaskChuteView
   }
 
   /**
-   * Saves what waits for the end of a load that takes long, such as a comment.
-   * The file is read anew and merged, so what came in from elsewhere stays.
+   * Waits for the changes being saved to the day on the list, and for those made
+   * meanwhile, so that a load finds them in the file. Writes nothing itself.
+   * Undefined when the day is as it was read.
    */
-  private async saveDuringLoad(): Promise<void> {
-    const load = this.loadUnderWay
-    if (!load || load.saving) return
-    load.saving = this.dayStateManager.saveHeld()
-      .catch((error: unknown) => console.warn('[TaskChuteView] Failed to save while the list is read:', error))
-      .then(() => { load.saving = undefined })
-    await load.saving
-    await this.processBarrierPendingExternalChanges()
+  public changesSaved(): Promise<void> | undefined {
+    const day = this.getCurrentDateString()
+    if (this.dayText(day) === this.readText || !this.canWaitForSaves(day)) return
+    return this.waitForSaves(day)
+  }
+
+  /** Not while a day from another device is taken in: a save that ends first would write over it. */
+  private canWaitForSaves(day: string): boolean {
+    return this.drawnDate === day && this.getCurrentDateString() === day && !this.saveHangs &&
+      this.stateFileModifyDebounceTimer === null && this.syncsTakenIn === 0 &&
+      this.dayStateManager.snapshot(day) !== null && !this.dayStateManager.isFolderHeld()
+  }
+
+  private dayText(day: string): string {
+    return JSON.stringify(this.dayStateManager.snapshot(day))
+  }
+
+  private async waitForSaves(day: string): Promise<void> {
+    let timer = 0
+    const late = new Promise<boolean>((resolve) => {
+      timer = window.setTimeout(() => resolve(true), MOST_SAVE_WAIT_MS)
+      this.stopWaiting = () => resolve(false)
+    })
+    for (let seen = ''; this.canWaitForSaves(day) && this.dayText(day) !== seen;) {
+      seen = this.dayText(day)
+      const saved = this.dayStateManager.mutateSnapshot(day, () => undefined).then(() => false, () => false)
+      this.saveHangs = await Promise.race([saved, late])
+      if (this.saveHangs) void saved.then(() => { this.saveHangs = false })
+    }
+    window.clearTimeout(timer)
+    this.stopWaiting = undefined
+  }
+
+  /** Once per load: before the first rows it shows, or else at its end. From then on a change is saved as on any list. */
+  private lowerBarrier(load: NonNullable<typeof this.loadUnderWay>): Promise<void> {
+    return load.lowered ??= this.dayStateManager.endWriteBarrier().catch((error: unknown) => {
+      console.warn('[TaskChuteView] endWriteBarrier failed during loadTasks:', error)
+    })
   }
 
   /** Called by the loader: one more note is read. */
@@ -2751,7 +2793,6 @@ export class TaskChuteView
       drawDone: () => this.renderTaskList(),
       // Reminders do not wait for a note that may never come.
       onSlow: () => this.buildReminderSchedules(),
-      save: () => this.saveDuringLoad(),
       restartIfAsked: () => {
         if (this.taskReloadCoordinator.isAsked) this.listReading.startOver()
       },
@@ -2767,27 +2808,35 @@ export class TaskChuteView
       if (!hasRows) this.renderTaskList()
       return true
     }
+    const load = this.loadUnderWay
+    if (load && !load.lowered) {
+      await this.lowerBarrier(load)
+      const isOutdated = this.pendingReloadAfterBarrier
+      await this.processBarrierPendingExternalChanges()
+      if (isOutdated || this.loadUnderWay !== load) return true
+    }
     await this.restoreRunningTaskState(true)
     if (!this.listReading.isReading) return true
-    this.renderTaskList()
     this.taskReloadCoordinator.letRowsStand()
+    this.renderTaskList()
     return true
   }
 
   /** "Read again": asks anew for what failed, and joins what is still on its way. */
   private readAgain(): void {
     const isReading = this.listReading.isReading
-    void this.reloadTasksAndRestore({ clearDayStateCache: 'all' })
+    void this.reloadTasksAndRestore({ clearDayStateCache: 'none' })
     if (isReading) this.listReading.giveUp()
   }
 
   /** While notes come in, what would save or copy by the whole list waits. */
   private isListHeld(): boolean {
-    return this.listReading.isReading && this.listReading.stage(this.getCurrentDateString()) === 'reading'
+    const stage = this.listReading.stage(this.getCurrentDateString())
+    return this.listReading.isReading && (stage === 'reading' || (stage === 'slow' && !this.taskReloadCoordinator.rowsStay))
   }
 
-  private tellToWait(what: 'waitReorder' | 'waitDuplicate' | 'waitMove' | 'waitRemove'): boolean {
-    if (!this.isListHeld()) return false
+  private tellToWait(what: 'waitReorder' | 'waitDuplicate' | 'waitMove' | 'waitRemove', waits = this.isListHeld()): boolean {
+    if (!waits) return false
     const { count } = this.listReading
     const left = count > 0 ? this.tv('reading.waitCount', ' ({count} left)', { count: String(count) }) : ''
     new Notice(this.tv(`reading.${what}`, 'Still reading. Wait a moment') + left)
@@ -2857,8 +2906,15 @@ export class TaskChuteView
     this.queueReloadAfterBarrier('none')
   }
 
+  /** Notes still awaited do not keep a day that came in from elsewhere waiting. */
+  private reloadSyncedDay(options: Parameters<TaskChuteView['reloadTasksAndRestore']>[0]): Promise<void> {
+    const reloaded = this.reloadTasksAndRestore(options)
+    if (this.loadUnderWay?.lowered) this.listReading.startOver()
+    return reloaded
+  }
+
   private queueReloadAfterBarrier(clearDayStateCache: DayStateCacheClearMode): void {
-    void this.reloadTasksAndRestore({
+    void this.reloadSyncedDay({
       runBoundaryCheck: false,
       clearDayStateCache,
       queueIfInProgress: true,
@@ -2943,7 +2999,7 @@ export class TaskChuteView
       }
 
       if (requiresFullReload || typeof dayStateService.mergeExternalChange !== 'function') {
-        void this.reloadTasksAndRestore({
+        void this.reloadSyncedDay({
           runBoundaryCheck: false,
           clearDayStateCache: 'all',
         })
@@ -2953,6 +3009,7 @@ export class TaskChuteView
       void (async () => {
         const affectedDates = new Set<string>()
         let mergeFailed = false
+        this.syncsTakenIn += 1
 
         for (const key of pendingMonthKeys) {
           try {
@@ -2967,9 +3024,10 @@ export class TaskChuteView
             console.warn('[TaskChuteView] mergeExternalChange failed for month', key, error)
           }
         }
+        this.syncsTakenIn -= 1
 
         if (mergeFailed) {
-          await this.reloadTasksAndRestore({
+          await this.reloadSyncedDay({
             runBoundaryCheck: false,
             clearDayStateCache: 'all',
           })
@@ -2980,7 +3038,7 @@ export class TaskChuteView
           this.dayStateManager.clear(dateKey)
         }
 
-        await this.reloadTasksAndRestore({
+        await this.reloadSyncedDay({
           runBoundaryCheck: false,
           clearDayStateCache: 'none',
         })
@@ -5542,6 +5600,7 @@ export class TaskChuteView
 
   public abandonOldLoad(): void {
     const reading = this.listReading
+    if (this.isClosingOrClosed || this.drawnDate !== this.getCurrentDateString()) this.stopWaiting?.()
     reading.abandonUnless(this.isClosingOrClosed ? null : this.getCurrentDateString())
     if (reading.isStalled) reading.startOver()
   }

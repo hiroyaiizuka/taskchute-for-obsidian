@@ -21,8 +21,6 @@ export interface ListInPartsHost {
   drawDone(): void
   /** Nothing came in for a while, and it may take long still. */
   onSlow(): void
-  /** Saves what was written down since the load began. */
-  save(): Promise<void>
   /** Starts over if a reload is waiting for this load. */
   restartIfAsked(): void
 }
@@ -48,13 +46,12 @@ export class ListInParts {
 
   begin(): void {
     this.stop()
-    const load = this.load
     const { reading } = this.host
     this.after(SHOW_AFTER_MS, () => {
       if (!reading.isReading) return
       reading.say(Date.now() - reading.startedAt >= SLOW_AFTER_MS ? 'slow' : 'reading')
       this.redraw()
-      this.ticker = window.setInterval(() => void this.tick(load), TICK_MS)
+      this.ticker = window.setInterval(() => this.tick(), TICK_MS)
     })
     this.after(Math.max(SHOW_AFTER_MS, SLOW_AFTER_MS - (Date.now() - reading.startedAt)), () => {
       if (!reading.isReading) return
@@ -121,9 +118,8 @@ export class ListInParts {
     }, Math.max(DRAW_EVERY_MS, took * 3))
   }
 
-  private async tick(load: number): Promise<void> {
-    await this.host.save()
-    if (load === this.load && this.host.reading.isStalled) this.host.restartIfAsked()
+  private tick(): void {
+    if (this.host.reading.isStalled) this.host.restartIfAsked()
   }
 
   private after(ms: number, run: () => void): void {

@@ -2,6 +2,9 @@ import type { TaskInstance } from '@/types'
 
 /** Thrown out of a load that was given up. Nothing failed. */
 export class LoadAbandonedError extends Error {
+  /** The load had let go of the days in memory before it was given up, as it was asked to. */
+  hasCleared = false
+
   constructor() {
     super('The list is no longer wanted')
     this.name = 'LoadAbandonedError'

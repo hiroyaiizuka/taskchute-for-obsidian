@@ -13,6 +13,8 @@ interface TaskReloadCoordinatorHost {
   currentDate: Date
   taskInstances: TaskInstance[]
   loadTasks: (options?: { clearDayStateCache?: DayStateCacheClearMode }) => Promise<void>
+  /** Resolves once the file holds what was changed on the list. Undefined when nothing was. */
+  changesSaved?: () => Promise<void> | undefined
   restoreRunningTaskState: () => Promise<void>
   renderTaskList: () => void
   getTimeSlotKeys: () => string[]
@@ -78,7 +80,12 @@ export class TaskReloadCoordinator {
     }
   }
 
-  /** Resolves once the rows on the list stay: no reload is under way, or only notes still to be read keep it. */
+  /** Whether the rows on the list stay: no reload is under way, or only notes still to be read keep it. */
+  get rowsStay(): boolean {
+    return !this.reloadPromise || this.rowsStand
+  }
+
+  /** Resolves once they do. */
   async settled(): Promise<void> {
     while (this.reloadPromise && !this.rowsStand) {
       await Promise.race([
@@ -103,9 +110,8 @@ export class TaskReloadCoordinator {
     let current: ReloadOptions | null = options
     while (current) {
       try {
-        const ended = await this.executeReload(current)
-        // What this one was asked for, such as moving the tasks of a past slot, is still to be done.
-        if (!ended && this.pendingOptions) this.pendingOptions = this.mergeReloadOptions(this.pendingOptions, current)
+        const left = await this.executeReload(current)
+        if (left && this.pendingOptions) this.pendingOptions = this.mergeReloadOptions(this.pendingOptions, left)
       } catch (error) {
         this.pendingOptions = null
         throw error
@@ -115,14 +121,20 @@ export class TaskReloadCoordinator {
     }
   }
 
-  /** False when the load was given up: the view closed, or another reload comes next. */
-  private async executeReload(options: ReloadOptions): Promise<boolean> {
+  /**
+   * Returns what is still to be done, such as moving the tasks of a past slot,
+   * when the load was given up: the view closed, or another reload comes next.
+   */
+  private async executeReload(options: ReloadOptions): Promise<ReloadOptions | null> {
     this.rowsStand = false
+    const saved = this.view.changesSaved?.()
+    if (saved) await saved
     try {
       await this.view.loadTasks({ clearDayStateCache: options.clearDayStateCache })
       await this.view.restoreRunningTaskState()
     } catch (error) {
-      if (error instanceof LoadAbandonedError) return false
+      // Not to be let go of again: what changed since may only be in memory yet.
+      if (error instanceof LoadAbandonedError) return error.hasCleared ? { ...options, clearDayStateCache: 'none' } : options
       throw error
     }
     this.view.renderTaskList()
@@ -130,7 +142,7 @@ export class TaskReloadCoordinator {
       await this.checkBoundaryTasks()
     }
     this.scheduleBoundaryCheck()
-    return true
+    return null
   }
 
   private mergeReloadOptions(
