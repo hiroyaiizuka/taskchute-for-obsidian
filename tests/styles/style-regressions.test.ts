@@ -1249,13 +1249,14 @@ test('the letters and gaps of the Bot screen and the right sidebar are as the ow
     [`${desktop}.bot-view__row`, ['min-height: 28px', 'margin-bottom: 3px']],
     [`${desktop}.bot-view__row:not(.has-chats) > .bot-view__open`, ['padding-inline-start: 14px']],
     [`${desktop}.bot-view__chats > button,\n${desktop}.bot-view__chats .bot-view__chat`, ['font-size: 11px', 'padding-inline-start: 23px']],
+    [`${desktop}.bot-view__history > button`, ['font-size: 11px', 'padding-inline-start: 35px']],
     [`${desktop}.bot-view__home > .taskchute-icon`, ['--taskchute-icon-size: 16px']],
     [`${desktop}.bot-view__time`, ['font-size: 11px']],
     [`${desktop}.bot-view__tabs > button.bot-view__tab`, ['font-size: 12px', 'padding-block: 4px']],
     [`${desktop}.bot-view__side .tc-section-heading`, ['font-size: max(11px, calc(var(--font-text-size) * 11 / 16))']],
     [`${desktop}.bot-section + .bot-section`, ['margin-top: 13px']],
     [`${desktop}.bot-view__side .tc-section-heading__count`, ['font-size: 11px']],
-    [`${desktop}.tc-bot-item-row.is-needs_you > .tc-bot-item-row__title`, ['font-size: 12px']],
+    [`${desktop}.tc-bot-item-row:is(.is-needs_you, .is-in_progress) > .tc-bot-item-row__title`, ['font-size: 12px']],
     [`${desktop}.ai-chat__age`, ['font-size: 11px', 'padding-block: 8px']],
     [`${desktop}.ai-chat__row > .ai-chat__row-self`, ['margin-bottom: 0']],
     [`${desktop}.ai-chat__group-head.tree-item-self`, ['font-size: 11px']],
@@ -1263,7 +1264,7 @@ test('the letters and gaps of the Bot screen and the right sidebar are as the ow
     [`${desktop}.ai-chat__user-text`, ['padding-block: 16px']],
     [`${plain}.ai-chat__fold-summary`, ['font-size: 11px', 'min-height: 24px']],
   ]
-  expect(values.flatMap(([, declarations]) => declarations)).toHaveLength(25)
+  expect(values.flatMap(([, declarations]) => declarations)).toHaveLength(27)
   const ruleOf = (selector: string): string => css.split(`\n${selector} {`)[1]?.split('}')[0] ?? ''
   const missing = values.flatMap(([selector, declarations]) =>
     declarations.filter((declaration) => !ruleOf(selector).includes(`\n  ${declaration};`)).map((declaration) => `${selector} { ${declaration} }`))

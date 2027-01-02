@@ -14976,6 +14976,12 @@ body:not(.is-mobile) .bot-view__chats .bot-view__chat {
   font-size: 11px;
 }
 
+/* One step in from the chats above. */
+body:not(.is-mobile) .bot-view__history > button {
+  padding-inline-start: 35px;
+  font-size: 11px;
+}
+
 body:not(.is-mobile) .bot-view__home > .taskchute-icon {
   --taskchute-icon-size: 16px;
 }
@@ -16444,7 +16450,7 @@ body:not(.is-mobile) .bot-view__side :is(.bot-row__reason, .bot-row__when, .bot-
   font-weight: var(--font-medium);
 }
 
-body:not(.is-mobile) .tc-bot-item-row.is-needs_you > .tc-bot-item-row__title {
+body:not(.is-mobile) .tc-bot-item-row:is(.is-needs_you, .is-in_progress) > .tc-bot-item-row__title {
   font-size: 12px;
 }
 
