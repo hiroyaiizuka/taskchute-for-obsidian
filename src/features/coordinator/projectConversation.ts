@@ -116,14 +116,18 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     return { chatId, subjectId, host, role: 'coordinator', path: project, sessionId: thread?.sessionId ?? null,
       history: historyOf(source?.items ?? past) }
   }
-  async function pastOf(session: string | undefined, ai = host): Promise<Partial<PastRecord>> {
+  async function sessionOf(session: string | undefined, ai = host) {
     const source = manager?.getSessionHistory()
-    if (!source || !session) return {}
+    if (!source || !session) return undefined
     const { folder, history } = source
+    await history.refresh()
+    const { items } = await history.page({ folder, only: new Set([threadKey(ai, session)]), limit: 1, archived: false })
+    return items[0]?.host === ai && items[0].id === session ? items[0] : undefined
+  }
+  async function pastOf(session: string | undefined, ai = host): Promise<Partial<PastRecord>> {
     try {
-      await history.refresh()
-      const { items } = await history.page({ folder, only: new Set([threadKey(ai, session)]), limit: 1, archived: false })
-      return (items[0]?.host === ai && items[0].id === session && await manager?.readPastChat(items[0])) || {}
+      const item = await sessionOf(session, ai)
+      return (item && await manager?.readPastChat(item)) || {}
     } catch { return {} }
   }
   let mode: NextMode | undefined
@@ -158,6 +162,8 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
   let view: ConversationRecord | undefined
   let pending: string | undefined
   let discarding: string | undefined
+  /** Why the row would have waited, had the person not been asked just then whether to discard it. */
+  let heldMeanwhile: string | undefined
   let shownApplying: string | undefined
   let visibleSend: { phase: ChatConversation['phase']; bubble: HTMLElement; id: string; attempt: number } | undefined
   let off: (() => void) | undefined
@@ -186,8 +192,9 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     const isUnknown = () => back.phase.kind === 'ended' && !back.nextMode && typeof back.goOnIn === 'function'
     const { sessionId } = back
     if (!sessionId || !manager?.nextModeOf || !isUnknown()) return
-    learn(pastOf(sessionId).then(async found => {
-      const known = found.mode ?? await manager.nextModeOf?.({ host, id: sessionId })
+    // Not with the whole record, which can take long: what is sent waits for this.
+    learn(sessionOf(sessionId).catch(() => undefined).then(async item => {
+      const known = await manager.nextModeOf?.(item ?? { host, id: sessionId })
       if (known && isUnknown()) back.goOnIn(known)
     }))
   }
@@ -469,7 +476,11 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
             if (discarding === row.id) discarding = undefined
             if (ok) {
               if (pending === row.id) pending = undefined
-              publish(choice.confirm())
+              if (publish(choice.confirm()) && heldMeanwhile) {
+                chat?.holdOnce()
+                showWarning(t('aiChat.notice.mode'))
+              }
+              heldMeanwhile = undefined
             } else if (pending === row.id) draw()
           })
       }, 'ai-chat__queued-send')
@@ -740,7 +751,10 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
       busy = { chat, kind: phase.kind, active }
       if (!active) workingRow(status, chat)
     } else {
-      const row = phase.kind === 'idle' && pending === discarding ? undefined : pending
+      const asking = phase.kind === 'idle' && !!pending && pending === discarding
+      const held = heldMeanwhile ?? chat.heldReason
+      heldMeanwhile = asking ? held : undefined
+      const row = asking ? undefined : pending
       if (row) pending = undefined
       if (phase.kind === 'signIn') signInCard(status, chat, phase, { openSetup })
       if (phase.kind === 'setup') setupCard(status, chat, phase, { openSetup })
@@ -749,9 +763,12 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
           ? 'aiChat.unsent.interruptedDelivery' : 'aiChat.interrupted.cause') })
         if (link && !readOnly && threads().length) offerChoice(status, link)
       }
-      const notice = phase.kind === 'idle' && row ? chat.holdOnce() : undefined
-      if (notice) showWarning(notice)
-      else if (phase.kind === 'idle' && row && view && !readOnly && current() && ready(row) && settingsReady(chat, row)) {
+      const notice = phase.kind === 'idle' && row ? held : undefined
+      if (notice) {
+        // What is sent next goes in the permission that is shown with it.
+        chat.holdOnce()
+        showWarning(notice)
+      } else if (phase.kind === 'idle' && row && view && !readOnly && current() && ready(row) && settingsReady(chat, row)) {
         void deliver(chat, row, store.prepare(view, row, images.has(row)))
       }
     }
@@ -853,15 +870,14 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     if (latest.status === 'elsewhere') { images.clear(); notes.clear() }
     show(latest, unsaved)
     if (switched && !active?.items.length && saved.sessionId && resolve(chatId)) {
-      learn(pastOf(saved.sessionId).then(found => {
+      void pastOf(saved.sessionId).then(found => {
         if (link?.id !== chatId) return
         past = found.items ?? []
         mode = found.mode
-        if (mode && !chat) local.goOnIn(mode)
         draw()
-        learnMode()
-      }))
-    } else if (switched) learnMode()
+      })
+    }
+    if (switched) learnMode()
     if (switched || active !== chat) {
       off?.()
       chat = active

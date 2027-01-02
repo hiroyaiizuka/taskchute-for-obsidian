@@ -2550,6 +2550,57 @@ test.each(['refuses', 'ignores', 'does not offer'])('a project row that waits be
   manager.dispose()
 })
 
+test.each(([
+  ['Auto', 'acceptEdits', /permissions started as acceptEdits, not Auto/],
+  ['default (fixed)', 'auto', /permissions started as auto, not (Manual|default)/],
+] as const).flatMap(how => (['kept', 'discarded'] as const).map(end => [...how, end] as const)))(
+  'a project row written under %s is held when its agent starts in %s behind the question whether to discard it (%s %s)', async (shown, real, reason, end) => {
+    const { launch, mount, app } = await throughManager('claude')
+    await app.vault.create(zeta, '')
+    const first = await launch((client, index) => { client.startingMode = shown === 'Auto' || index ? real : 'default' })
+    const { agents, manager } = first
+    let { root, submit, click, view } = first
+    if (shown !== 'Auto') {
+      // What the first chat really started in is what the next new one shows.
+      submit('first')
+      await flush()
+      ;({ root, submit, click, view } = await mount(zeta))
+    }
+    expect(root.querySelector('.ai-chat-mode__trigger')?.textContent).toBe(shown)
+    const before = agents.length
+    let answer!: (ok: boolean) => void
+    jest.spyOn(confirmations, 'showConfirmModal').mockImplementation(() => new Promise(resolve => { answer = resolve }))
+    submit('waiting')
+    click('Discard')
+    await flush()
+    expect(agents).toHaveLength(before + 1)
+    const sent = () => agents[before].prompts.length
+    expect(sent()).toBe(0)
+    answer(end === 'discarded')
+    await flush()
+    const alert = () => root.querySelector('[role=alert]')?.textContent
+    const rows = () => root.querySelectorAll('.ai-chat__end .ai-chat__item').length
+    expect(shownMode(root)).toContain(real)
+    expect([sent(), noticesIn(root)]).toEqual([0, []])
+    if (end === 'kept') {
+      expect([rows(), alert()]).toEqual([1, expect.stringMatching(reason)])
+      click('Send now')
+      await flush()
+      expect([sent(), agents[before].lastPrompt, alert()]).toEqual([1, 'waiting', ''])
+      agents[before].finish()
+      await flush()
+      expect([sent(), rows(), noticesIn(root)]).toEqual([1, 0, []])
+    } else {
+      expect([rows(), alert()]).toEqual([0, expect.stringContaining('The permissions you chose are not available')])
+      submit('next')
+      await flush()
+      expect([sent(), agents[before].lastPrompt, alert()]).toEqual([1, 'next', ''])
+    }
+    await view.onClose()
+    if (view !== first.view) await first.view.onClose()
+    manager.dispose()
+  })
+
 test('a project chat connected with nothing to send still says that the permission could not be used', async () => {
   const { launch } = await throughManager('claude')
   const { root, agents, view, manager } = await launch(client => { client.startingMode = 'default' })
@@ -2559,6 +2610,46 @@ test('a project chat connected with nothing to send still says that the permissi
   expect(agents[0].prompts).toEqual([])
   expect(root.querySelector('[role=alert]')?.textContent).toBe('')
   expect(noticesIn(root)).toEqual(['missing mode'])
+  await view.onClose()
+  manager.dispose()
+})
+
+test.each([['auto', 'Manual', 0], ['default', 'Auto', 1]] as const)('a new project chat connected in %s, without the %s that was chosen, gets %s messages at once', async (real, chosen, count) => {
+  const { launch } = await throughManager('claude')
+  const { root, submit, click, agents, view, manager } = await launch(client => {
+    client.configOptions = [{
+      id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: real,
+      options: [{ value: real, name: real }, real === 'auto' ? { value: 'bypassPermissions', name: 'Bypass permissions' } : { value: 'plan', name: 'Plan' }],
+    }]
+  })
+  const trigger = () => root.querySelector<HTMLButtonElement>('.ai-chat-mode__trigger')!
+  const choose = async (name: string) => {
+    trigger().click()
+    Array.from(document.querySelectorAll<HTMLButtonElement>('.ai-chat-mode__row'))
+      .find(row => row.querySelector('span > span')?.textContent === name)!.click()
+    await flush()
+  }
+  await choose(chosen)
+  expect(trigger().textContent).toBe(chosen)
+  trigger().click()
+  document.querySelector<HTMLButtonElement>('.ai-chat-mode__actions .mod-cta')!.click()
+  await flush()
+  expect(trigger().textContent).toContain(real)
+  submit('hello')
+  await flush()
+  expect(agents[0].prompts).toHaveLength(count)
+  if (!count) {
+    expect(root.querySelector('[role=alert]')?.textContent).toContain(`permissions started as ${real}, not Manual`)
+    // Here the person says which one it is to be, before anything is sent.
+    click('Send now')
+    await flush()
+    expect(agents[0].prompts).toHaveLength(0)
+    expect(root.querySelector('[role=alert]')?.textContent).toBe('Permissions: Unconfirmed — select again')
+    await choose(real)
+    if (!agents[0].prompts.length) click('Send now')
+    await flush()
+    expect(agents[0].lastPrompt).toBe('hello')
+  }
   await view.onClose()
   manager.dispose()
 })

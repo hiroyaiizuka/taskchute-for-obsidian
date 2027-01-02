@@ -264,22 +264,49 @@ describe.each(WHERE)('a past chat of $host in $place', ({ place, host }) => {
     expect(told).toEqual([[ASKS[host], 'before'], [ASKS[host], 'after']])
   })
 
-  test('a message after a refused change does not go out in the wider permission', async () => {
+  test('a message after a refused change goes out in the permission that is shown', async () => {
     const pane = await openPast(place, host, WIDE[host])
     await say(pane, 'one')
     world.processes[0].reply()
     await pass()
-    onChange = refuse
+    let answer!: (error: Error) => void
+    onChange = () => new Promise((_resolve, reject) => { answer = reject })
     await pick(pane, asks)
-    expect(label(pane)).toBe(wide)
+    expect(label(pane)).toBe(`Pending: ${asks}`)
+    answer(new AcpRequestError(-32602, 'Not allowed'))
+    // Less than the time between two draws: both are there before anything can be sent.
+    await world.pass(1)
+    expect([label(pane), pane.el.textContent?.includes('Not allowed')]).toEqual([wide, true])
     await say(pane, 'two')
-    expect(told).toEqual([[WIDE[host], 'one']])
-    expect(waiting(pane)).toEqual(['two'])
-    expect(pane.el.textContent).toContain(`permissions are still ${wide}, not ${asks}`)
-    await sendNow(pane)
+    expect(told).toEqual([[WIDE[host], 'one'], [WIDE[host], 'two']])
+    expect(waiting(pane)).toEqual([])
+  })
+
+  test.each(['closed', 'behind another one'])('a change that is refused while the pane is %s holds the next message once', async (where) => {
+    const pane = await openPast(place, host, WIDE[host])
+    await say(pane, 'one')
     world.processes[0].reply()
     await pass()
-    await say(pane, 'three')
+    let answer!: (error: Error) => void
+    onChange = () => new Promise((_resolve, reject) => { answer = reject })
+    await pick(pane, asks)
+    if (where === 'closed') world.closePane()
+    else pane.el.style.display = 'none'
+    answer(new AcpRequestError(-32602, 'Not allowed'))
+    await pass()
+    if (where === 'closed') world.openPane(place !== 'right')
+    else pane.el.style.display = ''
+    await pass()
+    const again = world.pane!
+    expect([label(again), again.el.textContent?.includes('Not allowed')]).toEqual([wide, true])
+    await say(again, 'two')
+    expect(told).toEqual([[WIDE[host], 'one']])
+    expect(waiting(again)).toEqual(['two'])
+    expect(again.el.textContent).toContain(`permissions are still ${wide}, not ${asks}`)
+    await sendNow(again)
+    world.processes[0].reply()
+    await pass()
+    await say(again, 'three')
     expect(told.slice(1)).toEqual([[WIDE[host], 'two'], [WIDE[host], 'three']])
   })
 
@@ -615,6 +642,20 @@ describe.each(WHERE)('a past chat of $host in $place, open in two windows', ({ p
     await sendNow(pane)
     expect(told).toEqual([[ASKS[host], 'one']])
   })
+
+  test.each(['written', 'not written'])('holds the message when the one chosen in the other is refused, as it was %s before the chat was connected', async (when) => {
+    onChange = refuse
+    const pane = await openPast(place, host, WIDE[host])
+    elsewhere(ASKS[host])
+    if (when === 'not written') await connect(pane)
+    await say(pane, 'one')
+    expect(told).toEqual([])
+    expect(waiting(pane)).toEqual(['one'])
+    expect(label(pane)).toBe(names[WIDE[host]])
+    expect(pane.el.textContent).toContain(`permissions are still ${names[WIDE[host]]}, not ${names[ASKS[host]]}`)
+    await sendNow(pane)
+    expect(told).toEqual([[WIDE[host], 'one']])
+  })
 })
 
 test.each(['cursor', 'antigravity'] as const)('nothing is kept of %s, which has one permission and tells of none', async (host) => {
@@ -693,5 +734,45 @@ describe.each(PLACES)('a permission chosen in a new chat in %s before it is conn
     expect(told).toEqual([])
     expect(waiting(pane)).toEqual(['hello'])
     expect(label(pane)).toBe('Auto')
+  })
+})
+
+describe.each(PLACES)('a permission chosen in a new chat in %s that its agent does not have', (place) => {
+  async function chosen(name: string): Promise<Pane> {
+    const pane = await openPast(place, 'claude', 'auto')
+    expect(ACTIONS.new(world, pane)).not.toBeNull()
+    await pass()
+    await choose(pane, name)
+    expect(label(pane)).toBe(name)
+    return pane
+  }
+  /** What is written connects the chat, and is sent only after that. */
+  async function write(pane: Pane): Promise<void> {
+    pane.input!.value = 'hello'
+    pane.input!.dispatchEvent(new Event('input'))
+    await world.pass(3000)
+    expect(world.processes).toHaveLength(1)
+  }
+
+  test.each(['written', 'connected'])('holds the message once when it starts in a wider one, as the chat was %s first', async (first) => {
+    offered = ['auto', 'bypassPermissions']
+    const pane = await chosen('Manual')
+    await (first === 'written' ? write(pane) : connect(pane))
+    expect(label(pane)).toBe('Auto')
+    await say(pane, 'hello')
+    expect(told).toEqual([])
+    expect(waiting(pane)).toEqual(['hello'])
+    expect(pane.el.textContent).toContain('permissions started as Auto, not Manual')
+    await sendNow(pane)
+    expect(told).toEqual([['auto', 'hello']])
+  })
+
+  test('goes on when it starts in a narrower one, which is on screen', async () => {
+    offered = [startsIn = 'default', 'plan']
+    const pane = await chosen('Auto')
+    await connect(pane)
+    expect(label(pane)).toBe('Manual')
+    await say(pane, 'hello')
+    expect(told).toEqual([['default', 'hello']])
   })
 })
