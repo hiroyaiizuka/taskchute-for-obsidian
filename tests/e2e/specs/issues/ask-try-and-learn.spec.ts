@@ -136,6 +136,60 @@ test.describe("Ask, try and write down what was learned", () => {
     expect(fs.readFileSync(note, "utf8")).toBe(before)
   })
 
+  test.describe("in Japanese", () => {
+    test.use({ language: "ja" })
+
+    test("in a pane as narrow as it gets nothing sticks out, and what is under a title starts where it does", async ({ obsidian }) => {
+      const { page } = obsidian
+      await turnIssuesOn(page)
+      const note = (type: string, ...lines: string[]) => ["---", `issue_type: ${type}`, ...lines, "---", ""].join("\n")
+      const under = (title: string, id: string) => [`parent_issue: "[[Issue - ${title}]]"`, `parent_issue_id: ${id}`]
+      const mails = under("メールを、最後まで読んでいないのか", "q2")
+      await createNotes(page, {
+        "Projects/Project - 机のメール講座のお知らせ.md": "---\nstatus: in-progress\n---\n",
+        "Issues/Issue - 登録した人は、なぜ講座まで来ないのか.md": note("question", "note_id: q1", 'project: "[[Project - 机のメール講座のお知らせ]]"'),
+        "Issues/Issue - メールを、最後まで読んでいないのか.md": note("question", "note_id: q2", ...under("登録した人は、なぜ講座まで来ないのか", "q1")),
+        "Issues/Hypothesis - 件名に相手の悩みを入れると、開く人が増える.md": note("hypothesis", ...mails, "status: won"),
+        "Issues/Hypothesis - 毎日送ると、読む人が増える.md": note("hypothesis", ...mails, "status: lost"),
+        "Issues/Hypothesis - ほかの人の机の写真を入れると、返信が増える.md": note("hypothesis", ...mails, "status: testing", "aim: 返信 20通", "result: 12"),
+      })
+      await page.evaluate(() => {
+        const { leftSplit, rightSplit } = window.app.workspace as unknown as Record<string, { collapse(): void }>
+        leftSplit.collapse()
+        rightSplit.collapse()
+      })
+      await page.setViewportSize({ width: 300, height: 800 })
+      await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-issues`)
+      await expect(page.locator(".issue-row")).toHaveCount(5)
+
+      await page.locator(".issues-view .goal-tree-filter__button").click()
+      const panel = page.locator(".issue-filter__panel")
+      await expect(panel.locator(".issue-filter__trash")).toBeVisible()
+      await panel.locator('[data-value="values"]').click()
+      await expect(panel.locator('[data-value="values"]')).toHaveAttribute("aria-pressed", "true")
+      const room = await panel.evaluate((el) => el.getBoundingClientRect().right - parseFloat(getComputedStyle(el).paddingRight))
+      for (const right of await panel.locator("button").evaluateAll((all) => all.map((el) => el.getBoundingClientRect().right))) {
+        expect(right).toBeLessThanOrEqual(room + 1)
+      }
+      await page.keyboard.press("Escape")
+
+      const list = page.locator(".issues-view__list")
+      const [content, seen] = await list.evaluate((el) => [el.scrollWidth, el.clientWidth])
+      expect(content).toBeLessThanOrEqual(seen)
+      // For each line under a title: how far its first word is from where the title starts.
+      const offsets = await page.locator(".issue-row").evaluateAll((rows) =>
+        rows.flatMap((row) => {
+          const title = row.querySelector(".issue-row__name")!.getBoundingClientRect().left
+          const facts = Array.from<Element>(row.querySelectorAll(".issue-row__facts > *")).map((fact) => fact.getBoundingClientRect())
+          // The first one, and each that is not to the right of the one before it.
+          return facts.filter(({ left }, i) => i === 0 || left < facts[i - 1].right).map(({ left }) => left - title)
+        }),
+      )
+      expect(offsets.length).toBeGreaterThanOrEqual(5)
+      for (const offset of offsets) expect(Math.abs(offset)).toBeLessThanOrEqual(1)
+    })
+  })
+
   test("the list and the card take turns on a phone, and the list keeps its place", async ({ obsidian }) => {
     const { page } = obsidian
     await page.setViewportSize({ width: 390, height: 844 })

@@ -73,15 +73,17 @@ export function renderIssueRow(row: HTMLElement, node: IssueNode, { data, showVa
   name.createSpan({ cls: 'issue-row__type', text: TYPE_EMOJI[issue.type] })
   name.createSpan({ text: issue.title })
 
+  // One box, so that what wraps in a narrow pane starts where the title does.
+  const facts = row.createDiv({ cls: 'issue-row__facts' })
   const problem = problemLabel(node)
-  if (problem) row.createSpan({ cls: 'goal-tree__count issue-row__problem', text: problem })
+  if (problem) facts.createSpan({ cls: 'goal-tree__count issue-row__problem', text: problem })
   if (issue.link) {
-    row.createSpan({
+    facts.createSpan({
       cls: 'goal-tree__inherited issue-row__link',
       text: `${issue.link.kind === 'goal' ? '🎯' : '📁'} ${data.nameOf(issue.link)}`,
     })
   }
-  const count = (text: string) => row.createSpan({ cls: 'goal-tree__count', text })
+  const count = (text: string) => facts.createSpan({ cls: 'goal-tree__count', text })
   if (issue.type === 'question') {
     const hypotheses = node.children.filter((child) => child.issue.type === 'hypothesis').length
     if (hypotheses > 0) count(t('issues.count.hypotheses', 'Hypotheses {count}', { count: hypotheses }))
@@ -90,7 +92,7 @@ export function renderIssueRow(row: HTMLElement, node: IssueNode, { data, showVa
     if (showValues && issue.result !== null) count(t('issues.value.result', 'Result {value}', { value: issue.result }))
     const tasks = data.taskCount(issue.path)
     if (tasks > 0) count(t('issues.count.tasks', 'Tasks {count}', { count: tasks }))
-    createStatusPill(row, issue.status)
+    createStatusPill(facts, issue.status)
   }
   renderActions(row, node, handlers)
 }
