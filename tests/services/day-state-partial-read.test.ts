@@ -1,4 +1,5 @@
 import { Notice, TFile } from 'obsidian'
+import { TaskReuseService } from '@/features/core/services/TaskReuseService'
 import DayStatePersistenceService from '@/services/DayStatePersistenceService'
 import DayStateStoreService from '@/services/DayStateStoreService'
 import { DayStateUnreadableError } from '@/services/dayState/DayStateUnreadableError'
@@ -24,6 +25,11 @@ function createPlugin() {
     }),
     modify: jest.fn(async (file: TFile, content: string) => {
       store.set(file.path, content)
+    }),
+    process: jest.fn(async (file: TFile, update: (raw: string) => string) => {
+      const content = update(store.get(file.path)!)
+      store.set(file.path, content)
+      return content
     }),
     adapter: {
       write: jest.fn(async (path: string, content: string) => {
@@ -687,14 +693,15 @@ describe('a background save that fails', () => {
         catch: (onRejected: (error: unknown) => unknown) => (left = Promise.prototype.catch.call(rejected, onRejected)),
       })
     })
-    await dayStore.addCommentTo('2026-10-02', newComment('new comment'))
+    await dayStore.ensure('2026-10-02')
+    dayStore.setHidden([{ path: 'hidden.md', instanceId: null }], '2026-10-02')
     return left!.then(
       () => 'handled',
       (error: unknown) => error,
     )
   }
 
-  it('handles a skipped save, and leaves any other failure rejected as before', async () => {
+  it('handles a skipped hide, and leaves any other hide failure rejected as before', async () => {
     const failure = new Error('disk full')
     expect(await leftBehind(new DayStateUnreadableError('2026-10'))).toBe('handled')
     expect(await leftBehind(failure)).toBe(failure)
@@ -836,5 +843,538 @@ describe('two saves that read the month at the same time', () => {
     await refused
 
     expect(store.get(PATH)).toBe(halfWritten())
+  })
+})
+
+describe('confirmed month during overlapping saves', () => {
+  const key = '2026-10-02'
+  function setup() {
+    const { plugin, store, vault } = createPlugin()
+    store.set(PATH, fullFile())
+    const service = new DayStatePersistenceService(plugin)
+    return { store, vault, service, view: makeDayStore(service) }
+  }
+
+  it.each(['sync', 'saveDay', 'barrier'])('keeps a post while %s saves another change', async (operation) => {
+    const { store, vault, service, view } = setup()
+    await view.ensure(key)
+    const calls = holdVault(vault)
+    const post = view.addComment(newComment('mine'))!
+    const writing = await letReadsGoUntilWrite(calls)
+    const other = await service.loadDay(october(2))
+    other.duplicatedInstances.push({ instanceId: 'added', originalPath: 'task.md' })
+    if (operation === 'sync') store.set(PATH, JSON.stringify({ days: { ...savedDays(store), [key]: other } }))
+    const next = operation === 'sync' ? service.mergeExternalChange('2026-10')
+      : operation === 'barrier' ? service.mergeAndSaveMonth('2026-10', new Map([[key, other]]))
+        : service.saveDay(october(2), other)
+    await settle()
+    calls.shift()?.go()
+    await settle()
+    writing.go()
+    await letAllGo(calls, 'the earliest call first')
+    await next
+    expect(await view.wasKept(post)).toBe(true)
+    for (const day of [savedDays(store)[key], await service.loadDay(october(2))]) {
+      expect(textsOf(day)).toEqual(['mine'])
+      expect(day.duplicatedInstances.map(d => d.instanceId)).toEqual(['added'])
+    }
+  })
+
+  it.each(['empty', 'missing', 'empty after reload', 'missing after reload'])('restores the other days after a failed write leaves the file %s', async kind => {
+    const { store, vault, service } = setup()
+    vault.modify.mockImplementationOnce(async () => {
+      if (kind.startsWith('empty')) store.set(PATH, '')
+      else store.delete(PATH)
+      throw new Error('disk full')
+    })
+    await expect(service.updateDay(october(2), () => dayWith('failed'))).rejects.toThrow()
+    if (kind.includes('reload')) service.clearCacheForDate(key)
+    await service.saveDay(october(5), dayWith('later'))
+    expectOtherDayKept(store)
+    expect(textsOf(savedDays(store)[key])).toBeUndefined()
+    expect(textsOf(savedDays(store)['2026-10-05'])).toEqual(['later'])
+  })
+
+  it.each(['edit twice', 'post and delete'])('returns to the confirmed comment after two failures: %s', async action => {
+    const { store, vault, view } = setup()
+    await view.ensure(key)
+    const edit = action === 'edit twice'
+    const original = edit ? view.addComment(newComment('A')) : null
+    if (original) expect(await view.wasKept(original)).toBe(true)
+    const refused = new DayStateUnreadableError('2026-10')
+    vault.modify.mockRejectedValueOnce(refused).mockRejectedValueOnce(refused)
+    const first = original ? view.updateComment(original.id, 'B')! : view.addComment(newComment('X'))!
+    const second = edit ? view.updateComment(first.id, 'C')! : view.deleteComment(first.id)!
+    const outcomes = await Promise.all([view.wasKept(first), view.wasKept(second)])
+    view.getStateFor(key).orders = { later: 1 }
+    await view.persist(key)
+    const expected = edit ? ['A'] : []
+    expect({ live: view.getComments().map(c => c.text), disk: textsOf(savedDays(store)[key]) ?? [], outcomes })
+      .toEqual({ live: expected, disk: expected, outcomes: [false, false] })
+  })
+
+  it('does not confirm a post found only in a failed saveDay', async () => {
+    const { store, vault, view } = setup()
+    await view.ensure(key)
+    vault.modify.mockRejectedValue(new Error('disk full'))
+    view.getStateFor(key).orders = { queued: 1 }
+    const saving = view.persist(key)
+    const post = view.addComment(newComment('mine'))!
+    await expect(saving).rejects.toThrow()
+    expect({ kept: await view.wasKept(post), disk: textsOf(savedDays(store)[key]), writes: vault.modify.mock.calls.length })
+      .toEqual({ kept: false, disk: undefined, writes: 2 })
+  })
+
+  it('keeps a recipe checked while a task is added to the same day', async () => {
+    const { store, vault, service } = setup()
+    await service.loadDay(october(2))
+    const calls = holdVault(vault)
+    const checking = service.updateDay(october(2), day => {
+      day.recipeProgress = { step: { recipePath: 'r.md', checkedStepIds: ['a'], updatedAt: 5 } }
+    })
+    const writing = await letReadsGoUntilWrite(calls)
+    const other = await service.loadDay(october(2))
+    other.duplicatedInstances.push({ instanceId: 'new', originalPath: 'task.md' })
+    const adding = service.saveDay(october(2), other)
+    await settle()
+    writing.go()
+    await letAllGo(calls, 'the earliest call first')
+    await Promise.all([checking, adding])
+    expect(savedDays(store)[key]).toMatchObject({
+      duplicatedInstances: [{ instanceId: 'new' }], recipeProgress: { step: { checkedStepIds: ['a'] } },
+    })
+  })
+
+  it.each(['direct', 'store', 'unread store', 'detached copy'])('keeps both duplicates when the first write lands between reading and saving the second via %s', async route => {
+    const { store, vault, service } = setup()
+    await service.loadDay(october(2))
+    const calls = holdVault(vault)
+    const first = service.updateDay(october(2), day => {
+      day.duplicatedInstances.push({ instanceId: 'A', originalPath: 'a.md' })
+      day.recipeProgress = { step: { recipePath: 'r.md', checkedStepIds: ['a'], updatedAt: 5 } }
+    })
+    const writing = await letReadsGoUntilWrite(calls)
+    const otherView = route.includes('store') ? makeDayStore(service) : undefined
+    if (route === 'unread store') otherView!.getStateFor(key)
+    await otherView?.ensure(key, false)
+    const second = otherView?.getStateFor(key) ?? await service.loadDay(october(2))
+    second.duplicatedInstances.push({ instanceId: 'B', originalPath: 'b.md' })
+    writing.go()
+    await first
+    expect(savedDays(store)[key]).toMatchObject({
+      duplicatedInstances: [{ instanceId: 'A' }],
+      recipeProgress: { step: { checkedStepIds: ['a'] } },
+    })
+    const saving = otherView?.persist(key) ?? service.saveDay(october(2), route === 'detached copy' ? { ...second } : second)
+    await letAllGo(calls, 'the earliest call first')
+    await saving
+    expect(savedDays(store)[key]).toMatchObject({
+      duplicatedInstances: [{ instanceId: 'A' }, { instanceId: 'B' }],
+      recipeProgress: { step: { checkedStepIds: ['a'] } },
+    })
+    if (otherView) {
+      otherView.getStateFor(key).orders = { later: 1 }
+      const later = otherView.persist(key)
+      await letAllGo(calls, 'the earliest call first')
+      await later
+      expect(savedDays(store)[key]).toMatchObject({
+        duplicatedInstances: [{ instanceId: 'A' }, { instanceId: 'B' }],
+        recipeProgress: { step: { checkedStepIds: ['a'] } },
+        orders: { later: 1 },
+      })
+      second.duplicatedInstances = second.duplicatedInstances.filter(item => item.instanceId !== 'B')
+      const removing = otherView.persist(key)
+      await letAllGo(calls, 'the earliest call first')
+      await removing
+      expect(savedDays(store)[key]).toMatchObject({
+        duplicatedInstances: [{ instanceId: 'A' }],
+        recipeProgress: { step: { checkedStepIds: ['a'] } },
+      })
+    }
+  })
+
+  it('keeps a concurrent deletion and hide when reusing another task', async () => {
+    const { plugin, store, vault } = createPlugin()
+    const service = new DayStatePersistenceService(plugin)
+    plugin.dayStateService = service
+    const reused = 'TASKS/y.md'
+    const removed = 'TASKS/x.md'
+    store.set(reused, '')
+    await service.updateDay(october(2), day => {
+      day.deletedInstances.push({ path: reused, deletionType: 'temporary', deletedAt: 1000 })
+      day.hiddenRoutines.push({ path: reused, hiddenAt: 1000 })
+    })
+    const calls = holdVault(vault)
+    const removing = service.updateDay(october(2), day => {
+      day.deletedInstances.push({ path: removed, deletionType: 'temporary', deletedAt: 2000 })
+      day.hiddenRoutines.push({ path: removed, hiddenAt: 2000 })
+    })
+    const writing = await letReadsGoUntilWrite(calls)
+    const reusing = new TaskReuseService(plugin).reuseTaskAtDate(reused, key)
+    await settle()
+    writing.go()
+    await letAllGo(calls, 'the earliest call first')
+    await Promise.all([removing, reusing])
+
+    const { deletedInstances, hiddenRoutines } = savedDays(store)[key]
+    expect({ deletedInstances, hiddenRoutines }).toEqual({
+      deletedInstances: [
+        { path: reused, deletionType: 'temporary', deletedAt: 1000, restoredAt: expect.any(Number) },
+        { path: removed, deletionType: 'temporary', deletedAt: 2000 },
+      ],
+      hiddenRoutines: [
+        { path: reused, hiddenAt: 1000, restoredAt: expect.any(Number) },
+        { path: removed, hiddenAt: 2000 },
+      ],
+    })
+  })
+
+  it('reading an empty day does not reject a queued post', async () => {
+    const { store, vault, service } = setup()
+    await service.loadDay(october(1))
+    const calls = holdVault(vault)
+    const saving = service.saveDay(october(5), dayWith('first'))
+    const writing = await letReadsGoUntilWrite(calls)
+    const posting = service.updateDay(october(2), () => dayWith('second')).catch((error: Error) => error)
+    await settle()
+    await service.loadDay(october(2))
+    writing.go()
+    await letAllGo(calls, 'the earliest call first')
+    await saving
+    expect(await posting).toMatchObject({ comments: [{ text: 'second' }] })
+    expect(textsOf(savedDays(store)[key])).toEqual(['second'])
+  })
+
+  it('protects a partial file and uses the recovered copy once it can be read', async () => {
+    const { store, vault, service } = setup()
+    vault.modify.mockImplementationOnce(async () => {
+      store.set(PATH, '')
+      throw new Error('disk full')
+    })
+    await expect(service.updateDay(october(2), () => dayWith('failed'))).rejects.toThrow()
+    await service.loadDay(october(2))
+    store.set(PATH, halfWritten())
+    await expect(service.saveDay(october(5), dayWith('later'))).rejects.toBeInstanceOf(DayStateUnreadableError)
+    expect(store.get(PATH)).toBe(halfWritten())
+    store.set(PATH, JSON.stringify({ days: { [key]: dayWith('remote') } }))
+    await service.mergeExternalChange('2026-10')
+    await service.saveDay(october(5), dayWith('later'))
+    expectOtherDayKept(store)
+    expect(commentsByDay(store)).toEqual({ '2026-10-01': ['kept comment'], [key]: ['remote'], '2026-10-05': ['later'] })
+  })
+
+  describe.each(['sync', 'reload'])('when another device arrives by %s', route => {
+    it.each(['empty', 'partial', 'missing'])('keeps both devices after an ordinary write leaves the file %s', async kind => {
+      const { store, vault, service } = setup()
+      vault.modify.mockImplementationOnce(async (_, text) => {
+        if (kind === 'missing') store.delete(PATH)
+        else store.set(PATH, kind === 'partial' ? text.slice(0, -8) : '')
+        throw new Error('disk full')
+      })
+      await expect(service.updateDay(october(2), () => dayWith('failed'))).rejects.toThrow()
+      store.set(PATH, JSON.stringify({ days: { [key]: dayWith('remote') } }))
+      if (route === 'sync') await service.mergeExternalChange('2026-10')
+      else service.clearCacheForDate(key)
+
+      const local = textsOf(await service.loadDay(october(1)))
+      const remote = textsOf(await service.loadDay(october(2)))
+      await service.saveDay(october(5), dayWith('later'))
+      expect({ local, remote, disk: commentsByDay(store) }).toEqual({
+        local: ['kept comment'],
+        remote: ['remote'],
+        disk: { '2026-10-01': ['kept comment'], [key]: ['remote'], '2026-10-05': ['later'] },
+      })
+      expectOtherDayKept(store)
+    })
+  })
+
+  it('keeps the successful first edit when only the second fails', async () => {
+    const { store, vault, view } = setup()
+    await view.ensure(key)
+    const original = view.addComment(newComment('A'))!
+    await view.wasKept(original)
+    vault.modify.mockImplementationOnce(async (file, text) => { store.set(file.path, text) })
+      .mockRejectedValueOnce(new DayStateUnreadableError('2026-10'))
+    const first = view.updateComment(original.id, 'B')!
+    const second = view.updateComment(original.id, 'C')!
+    expect(await Promise.all([view.wasKept(first), view.wasKept(second)])).toEqual([true, false])
+    expect(view.getComments().map(c => c.text)).toEqual(['B'])
+    expect(textsOf(savedDays(store)[key])).toEqual(['B'])
+  })
+})
+
+describe('recovering confirmed days after a failed write', () => {
+  const key = '2026-10-02'
+  const month = '2026-10'
+  const remote = JSON.stringify({ days: { [key]: dayWith('remote') } })
+  function setup() {
+    const { plugin, store, vault, backups } = createPlugin()
+    store.set(PATH, fullFile())
+    const service = new DayStatePersistenceService(plugin)
+    return { plugin, store, vault, backups, service, view: makeDayStore(service) }
+  }
+
+  describe.each(['available', 'full'])('with backup storage %s', backup => {
+    it.each(['direct', 'reload and change day'])('recovers an interrupted local write on the next save: %s', async route => {
+      const { plugin, store, vault, backups, service } = setup()
+      await service.saveDay(october(2), dayWith('confirmed'))
+      if (backup === 'full') vault.adapter.write.mockRejectedValueOnce(new Error('ENOSPC'))
+      vault.modify.mockImplementationOnce(async (_, text) => {
+        store.set(PATH, text.slice(0, -12))
+        throw new Error('ENOSPC')
+      })
+      await expect(service.saveDay(october(3), dayWith('failed'))).rejects.toThrow()
+      const copy = [...backups.values()].find(text => text.includes('confirmed'))
+      let reloaded
+      if (route !== 'direct') {
+        service.clearCache()
+        reloaded = textsOf(await service.loadDay(october(2)))
+        await service.loadDay(october(4))
+      }
+      const saved = []
+      for (const day of [4, 5]) {
+        saved.push(await service.saveDay(october(day), dayWith('later-' + day)).then(() => true, () => false))
+      }
+      const restarted = new DayStatePersistenceService(plugin)
+      const shown = []
+      for (const day of [1, 2, 3, 4, 5]) shown.push(textsOf(await restarted.loadDay(october(day))))
+      expect({ saved, shown, reloaded }).toEqual({
+        reloaded: route === 'direct' ? undefined : ['confirmed'],
+        saved: [true, true],
+        shown: [['kept comment'], ['confirmed'], undefined, ['later-4'], ['later-5']],
+      })
+      expect(Boolean(copy)).toBe(backup === 'available')
+      if (copy) expect(copy).not.toContain('failed')
+      expectOtherDayKept(store)
+      expect(savedDays(store)['2026-10-03']).toBeUndefined()
+    })
+  })
+
+  it.each(['process', 'modify'])('recovers the same fragment after a second failure via %s', async method => {
+    const { plugin, store, vault, service } = setup()
+    await service.saveDay(october(2), dayWith('confirmed'))
+    if (method === 'modify') Object.assign(vault, { process: undefined })
+    vault.modify.mockImplementationOnce(async (_, text) => {
+      store.set(PATH, text.slice(0, -12))
+      throw new Error('ENOSPC')
+    })
+    await expect(service.saveDay(october(3), dayWith('third'))).rejects.toThrow()
+    const fragment = store.get(PATH)
+    if (method === 'process') vault.process.mockRejectedValueOnce(new Error('still full'))
+    vault.modify.mockRejectedValueOnce(new Error('still full'))
+    await expect(service.saveDay(october(4), dayWith('fourth'))).rejects.toThrow('still full')
+    vault.modify.mockReset().mockImplementation(async (_, text) => { store.set(PATH, text) })
+    expect(store.get(PATH)).toBe(fragment)
+    const saved = await service.saveDay(october(5), dayWith('later')).then(() => true, () => false)
+    const restarted = new DayStatePersistenceService(plugin)
+    const shown = []
+    for (const day of [1, 2, 3, 4, 5]) shown.push(textsOf(await restarted.loadDay(october(day))))
+    expect({ saved, shown }).toEqual({ saved: true, shown: [['kept comment'], ['confirmed'], undefined, undefined, ['later']] })
+  })
+
+  it.each(['unchanged day', 'changed day', 'before metadata', 'metadata'] as const)('recovers a prefix after losing the first readback: %s', async cut => {
+    const { plugin, vault, service, store } = setup()
+    await service.saveDay(october(2), dayWith('confirmed'))
+    vault.modify.mockImplementationOnce(async (_, text) => {
+      const end = {
+        'unchanged day': text.indexOf('confirmed'),
+        'changed day': text.indexOf('"text": "failed"') + '"text": "failed"'.length,
+        'before metadata': text.indexOf('"metadata"'),
+        metadata: text.length - 12,
+      }
+      store.set(PATH, text.slice(0, end[cut]))
+      vault.read.mockRejectedValueOnce(new Error('readback failed'))
+      throw new Error('interrupted')
+    })
+    await expect(service.saveDay(october(3), dayWith('failed'))).rejects.toThrow('interrupted')
+    const saved = await service.saveDay(october(5), dayWith('later')).then(() => true, () => false)
+    const restarted = new DayStatePersistenceService(plugin)
+    const shown = []
+    for (const day of [1, 2, 3, 5]) shown.push(textsOf(await restarted.loadDay(october(day))))
+    expect({ saved, shown }).toEqual({ saved: true, shown: [['kept comment'], ['confirmed'], undefined, ['later']] })
+    expect(commentsByDay(store)).toEqual({ '2026-10-01': ['kept comment'], [key]: ['confirmed'], '2026-10-05': ['later'] })
+  })
+
+  it('refuses a one-character difference after losing the first readback', async () => {
+    const { vault, service, store } = setup()
+    await service.saveDay(october(2), dayWith('confirmed'))
+    vault.modify.mockImplementationOnce(async (_, text) => {
+      store.set(PATH, text.slice(0, -12).replace('confirmed', 'Confirmed'))
+      vault.read.mockRejectedValueOnce(new Error('readback failed'))
+      throw new Error('interrupted')
+    })
+    await expect(service.saveDay(october(3), dayWith('failed'))).rejects.toThrow()
+    const fragment = store.get(PATH)
+    await expect(service.saveDay(october(5), dayWith('later'))).rejects.toBeInstanceOf(DayStateUnreadableError)
+    expect(store.get(PATH)).toBe(fragment)
+  })
+
+  it('keeps a rename made while a local fragment is on disk', async () => {
+    const { store, vault, service } = setup()
+    vault.modify.mockImplementationOnce(async (_, text) => {
+      store.set(PATH, text.slice(0, -12))
+      throw new Error('interrupted')
+    })
+    await expect(service.saveDay(october(2), dayWith('failed'))).rejects.toThrow()
+    const fragment = store.get(PATH)
+    await service.renameTaskPath('TASKS/a.md', 'TASKS/renamed.md')
+    expect(store.get(PATH)).toBe(fragment)
+    await service.saveDay(october(5), dayWith('later'))
+    const days = savedDays(store)
+    expect({ path: days['2026-10-01'].deletedInstances[0].path, failed: textsOf(days[key]) })
+      .toEqual({ path: 'TASKS/renamed.md', failed: undefined })
+    expectOtherDayKept(store)
+  })
+
+  it('allows saving again after a read during a temporary lock', async () => {
+    const { store, vault, service } = setup()
+    vault.modify.mockImplementationOnce(async () => {
+      vault.read.mockRejectedValue(new Error('locked'))
+      throw new Error('locked')
+    })
+    await expect(service.saveDay(october(2), dayWith('failed'))).rejects.toThrow()
+    await service.loadDay(october(1))
+    vault.read.mockImplementation(async file => store.get(file.path) ?? '')
+    const saved = await service.saveDay(october(5), dayWith('later')).then(() => true, () => false)
+    expect({ saved, days: commentsByDay(store) }).toEqual({
+      saved: true, days: { '2026-10-01': ['kept comment'], '2026-10-05': ['later'] },
+    })
+  })
+
+  it('keeps a removed duplicate absent after losing the reply and readback', async () => {
+    const { plugin, store, vault, service } = setup()
+    const day = dayWith('confirmed')
+    day.duplicatedInstances.push({ instanceId: 'copy', originalPath: 'task.md' })
+    await service.saveDay(october(2), day)
+    vault.modify.mockImplementationOnce(async (_, text) => {
+      store.set(PATH, text)
+      vault.read.mockRejectedValueOnce(new Error('readback failed'))
+      throw new Error('reply lost')
+    })
+    await expect(service.updateDay(october(2), state => { state.duplicatedInstances = [] })).rejects.toThrow()
+    expect(savedDays(store)[key].duplicatedInstances).toEqual([])
+    vault.read.mockReset().mockImplementation(async file => store.get(file.path) ?? '')
+    const shown = await service.loadDay(october(2))
+    await service.saveDay(october(4), dayWith('later'))
+    const restarted = await new DayStatePersistenceService(plugin).loadDay(october(2))
+    expect({ shown: shown.duplicatedInstances, restarted: restarted.duplicatedInstances, comments: textsOf(restarted) })
+      .toEqual({ shown: [], restarted: [], comments: ['confirmed'] })
+  })
+
+  it.each(['changed prefix', 'changed during recovery', 'other prefix'])('keeps the last confirmed month without overwriting incomplete JSON: %s', async kind => {
+    const { store, vault, service, backups } = setup()
+    await service.saveDay(october(2), dayWith('confirmed'))
+    vault.modify.mockImplementationOnce(async (_, text) => {
+      store.set(PATH, kind === 'other prefix' ? '{"days":{"elsewhere":' : text.slice(0, -12))
+      throw new Error('interrupted')
+    })
+    await expect(service.saveDay(october(3), dayWith('failed'))).rejects.toThrow()
+    service.clearCache()
+    const shown = await service.loadDay(october(2))
+    const partial = kind === 'other prefix' ? store.get(PATH)! : store.get(PATH)!.slice(0, -1)
+    if (kind === 'changed during recovery') {
+      vault.process.mockImplementationOnce(async (_, update) => {
+        store.set(PATH, partial)
+        return update(partial)
+      })
+    } else store.set(PATH, partial)
+    const saving = service.saveDay(october(4), dayWith('later'))
+    await expect(saving).rejects.toBeInstanceOf(DayStateUnreadableError)
+    expect(store.get(PATH)).toBe(partial)
+    expect(textsOf(shown)).toEqual(['confirmed'])
+    const copy = [...backups.values()].find(text => text.includes('confirmed'))
+    expect(copy).toBeDefined()
+    expect(copy).not.toContain('failed')
+    await service.restoreMonth(month, copy!)
+    await service.saveDay(october(4), dayWith('later'))
+    expectOtherDayKept(store)
+    expect(textsOf(savedDays(store)[key])).toEqual(['confirmed'])
+    expect(textsOf(savedDays(store)['2026-10-04'])).toEqual(['later'])
+  })
+
+  it.each(['empty', 'missing', 'partial'])('keeps the original month when restoring a backup leaves it %s', async kind => {
+    const { store, vault, service } = setup()
+    await service.loadDay(october(1))
+    vault.modify.mockImplementationOnce(async (_, text) => {
+      if (kind === 'missing') store.delete(PATH)
+      else store.set(PATH, kind === 'partial' ? text.slice(0, -8) : '')
+      throw new Error('restore failed')
+    })
+    await expect(service.restoreMonth(month, remote)).rejects.toThrow()
+    if (kind === 'partial') {
+      expect(textsOf(await service.loadDay(october(1)))).toEqual(['kept comment'])
+      store.delete(PATH)
+    }
+    await service.saveDay(october(4), dayWith('later'))
+    expectOtherDayKept(store)
+    expect(savedDays(store)[key]).toBeUndefined()
+  })
+
+  it.each(['unchanged', 'empty', 'missing', 'partial', 'new arrival', 'before sync'])('keeps both devices after a failed merge: %s', async kind => {
+    const { store, vault, service } = setup()
+    await service.saveDay(october(2), dayWith('local'))
+    store.set(PATH, remote)
+    vault.modify.mockImplementationOnce(async (_, text) => {
+      if (kind === 'empty') store.set(PATH, '')
+      if (kind === 'missing') store.delete(PATH)
+      if (kind === 'partial') store.set(PATH, text.slice(0, -10))
+      if (kind === 'new arrival') store.set(PATH, JSON.stringify({ days: { [key]: dayWith('third') } }))
+      throw new Error('interrupted')
+    })
+    if (kind === 'before sync') {
+      await expect(service.saveDay(october(3), dayWith('failed'))).rejects.toThrow()
+    }
+    await service.mergeExternalChange(month)
+    const expected = kind === 'new arrival' ? ['local', 'remote', 'third'] : ['local', 'remote']
+    const shown = textsOf(await service.loadDay(october(2)))
+    service.clearCacheForDate(key)
+    const reloaded = textsOf(await service.loadDay(october(2)))
+    if (kind === 'partial') {
+      store.set(PATH, halfWritten())
+      await expect(service.saveDay(october(4), dayWith('later'))).rejects.toBeInstanceOf(DayStateUnreadableError)
+      expect(store.get(PATH)).toBe(halfWritten())
+      store.set(PATH, remote)
+      await service.mergeExternalChange(month)
+    }
+    await service.saveDay(october(4), dayWith('later'))
+    expect({ shown, reloaded, disk: textsOf(savedDays(store)[key]) }).toEqual({ shown: expected, reloaded: expected, disk: expected })
+    expectOtherDayKept(store)
+    expect(textsOf(savedDays(store)['2026-10-03'])).toBeUndefined()
+  })
+
+  it('checks the file again if it becomes incomplete after showing both devices', async () => {
+    const { store, vault, service } = setup()
+    await service.saveDay(october(2), dayWith('local'))
+    store.set(PATH, remote)
+    vault.modify.mockRejectedValueOnce(new Error('interrupted'))
+    await service.mergeExternalChange(month)
+    const shown = textsOf(await service.loadDay(october(2)))
+    store.set(PATH, halfWritten())
+    const refused = await service.saveDay(october(4), dayWith('later')).then(() => false, () => true)
+    expect({ refused, untouched: store.get(PATH) === halfWritten(), shown })
+      .toEqual({ refused: true, untouched: true, shown: ['local', 'remote'] })
+  })
+
+  it('does not flush an in-flight failed post with a different change during reload', async () => {
+    const { store, vault, view } = setup()
+    await view.ensure(key)
+    const calls = holdVault(vault)
+    const post = view.addComment(newComment('retry'))!
+    const writing = await letReadsGoUntilWrite(calls)
+    view.beginWriteBarrier()
+    view.getStateFor(key).orders = { later: 1 }
+    await view.persist(key)
+    const flushing = view.endWriteBarrier()
+    writing.fail(new DayStateUnreadableError(month))
+    await letAllGo(calls, 'the earliest call first')
+    await flushing
+    const kept = await view.wasKept(post)
+    const beforeRetry = textsOf(savedDays(store)[key]) ?? []
+    const retry = view.addComment(newComment('retry'))!
+    await letAllGo(calls, 'the earliest call first')
+    expect(await view.wasKept(retry)).toBe(true)
+    expect({ kept, beforeRetry, afterRetry: textsOf(savedDays(store)[key]) })
+      .toEqual({ kept: false, beforeRetry: [], afterRetry: ['retry'] })
+    expect(savedDays(store)[key].orders).toEqual({ later: 1 })
   })
 })

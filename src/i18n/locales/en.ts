@@ -730,6 +730,8 @@ export const en = {
       changeFolderChosen: "The log folder is set. The comment has not been changed yet. Save or delete it again.",
       changeUndecidedFolder: "The comment was not changed because the log folder is not decided. Choose the log data folder in the settings of this plugin, then save or delete the comment again.",
       keptOnDay: "The date has changed, and the comment has not been added yet. Your text is still in the comments for {date}. To add it today, copy it from there.",
+      unknownSave: "Could not confirm the save. Check the comment before trying again.",
+      copyEdit: "Copy your edit before closing this window.",
       keptText: "This text is not saved, and the place it was written in is no longer in the list. Copy it if you need it.",
       copy: "Copy",
       copied: "Copied",
@@ -1897,6 +1899,7 @@ export const en = {
     },
   },
   dayState: {
+    syncSaveFailed: 'Could not save the combined records for {month}.',
     folderMovedSkipWrite:
       "The log folder has changed, so this change was not saved. Check the list and make it again.",
     unreadableSkipWrite:

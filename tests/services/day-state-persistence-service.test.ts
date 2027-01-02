@@ -1102,7 +1102,7 @@ describe('DayStatePersistenceService local write tracking', () => {
     expect(vault.modify).toHaveBeenCalled()
   })
 
-  it('keeps local write marker when adapter throws after content was already written', async () => {
+  it.each(['saveDay', 'updateDay', 'mergeDayState'] as const)('%s keeps the marker and rejects when the adapter throws after writing', async method => {
     const { plugin, store, vault } = createPlugin()
     const service = new DayStatePersistenceService(plugin)
 
@@ -1137,15 +1137,15 @@ describe('DayStatePersistenceService local write tracking', () => {
     })
 
     const date = new Date('2026-03-01T00:00:00.000Z')
-    await expect(
-      service.saveDay(date, {
-        hiddenRoutines: [{ path: 'TASKS/foo.md', instanceId: null }],
-        deletedInstances: [],
-        duplicatedInstances: [],
-        slotOverrides: {},
-        orders: {},
-      }),
-    ).rejects.toThrow('post-write failure')
+    const state = {
+      hiddenRoutines: [{ path: 'TASKS/foo.md', instanceId: null }],
+      deletedInstances: [],
+      duplicatedInstances: [],
+      slotOverrides: {},
+      orders: {},
+    }
+    const saving = method === 'updateDay' ? service.updateDay(date, () => state) : service[method](date, state)
+    await expect(saving).rejects.toThrow('post-write failure')
 
     expect(writtenContent).not.toBe('')
     expect(service.consumeLocalStateWrite('LOGS/2026-03-state.json', writtenContent)).toBe(true)

@@ -1,5 +1,6 @@
 import { type App, Notice, Platform, TFile } from 'obsidian'
 import { getCurrentLocale, t } from '@/i18n'
+import { UnconfirmedDayWrite } from '@/services/DayStatePersistenceService'
 import type { DayComment, TaskChutePluginLike } from '@/types'
 import { formatDate, formatTime } from '@/utils/date'
 import { DayCommentsButton, createCommentsWindow } from '@/features/comments/ui/DayCommentsWindow'
@@ -65,6 +66,7 @@ export class ProjectCommentsWindow {
   private draftProject?: TFile
   private activeInput?: { draft: Draft; refresh: () => void }
   private updates = 0
+  private readonly pendingPosts = new Map<string, DayComment>()
 
   constructor(private readonly host: ProjectCommentsHost) {
     this.button = new DayCommentsButton(host.root, () => (this.isOpen ? this.close() : this.open()))
@@ -275,7 +277,7 @@ export class ProjectCommentsWindow {
 
   private async add(tab: Tab, project: TFile, text: string): Promise<void> {
     const now = new Date()
-    if (tab === 'today') await this.dayComments(formatDate(now)).add(text)
+    if (tab === 'today') await this.dayComments(formatDate(now)).add(text, this.pendingPosts)
     else {
       if (this.host.getProject() !== project) throw new Error('The project note changed before submission')
       await this.notes().changeProjectComment(project.path, 'add', { date: formatDate(now), time: formatTime(now), text })
@@ -407,6 +409,10 @@ export class ProjectCommentsWindow {
   }
 
   private reportFailed(error: unknown): void {
+    if (error instanceof UnconfirmedDayWrite && !error.observed) {
+      new Notice(t('taskChuteView.comments.unknownSave', 'Could not confirm the save. Check the comment before trying again.'))
+      return
+    }
     console.error('[ProjectScreen] Could not save a comment', error)
     new Notice(t('projectScreen.dialog.commentFailed', 'Could not save the comment.'))
   }

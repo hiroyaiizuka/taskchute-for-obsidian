@@ -227,7 +227,7 @@ describe('CommentsController', () => {
       type(dayInput(), 'written before midnight, sent after')
       jest.setSystemTime(new Date(2026, 9, 8, 0, 1))
       dayInput().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
-      await flush()
+      await jest.advanceTimersByTimeAsync(0)
       expect(store.getComments({ dateKey: '2026-10-08' }).map((c) => c.text)).toEqual(['written before midnight, sent after'])
       expect(store.getComments({ dateKey: DATE })).toEqual([])
       expect(dayTexts()).toEqual([])
@@ -857,7 +857,7 @@ describe('CommentsController', () => {
       const composer = list.querySelector<HTMLTextAreaElement>('.taskchute-day-comments-window__input textarea')!
       type(composer, 'initial note')
       composer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }))
-      await flush()
+      await jest.advanceTimersByTimeAsync(0)
 
       expect(onRunningCommentChanged).toHaveBeenCalledTimes(1)
       expect(onRunningCommentChanged).toHaveBeenLastCalledWith(
@@ -879,6 +879,7 @@ describe('CommentsController', () => {
       editInput = list.querySelector<HTMLTextAreaElement>('li.is-editing textarea')!
       type(editInput, 'updated note')
       editInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }))
+      await jest.advanceTimersByTimeAsync(0)
       expect(onRunningCommentChanged).toHaveBeenCalledTimes(2)
       expect(onRunningCommentChanged).toHaveBeenLastCalledWith(
         expect.objectContaining({
@@ -892,7 +893,7 @@ describe('CommentsController', () => {
       // Delete emits delete
       ;(showConfirmModal as jest.Mock).mockResolvedValueOnce(true)
       list.querySelector<HTMLButtonElement>('.taskchute-comment-delete')!.click()
-      await flush()
+      await jest.advanceTimersByTimeAsync(0)
       expect(onRunningCommentChanged).toHaveBeenCalledTimes(3)
       expect(onRunningCommentChanged).toHaveBeenLastCalledWith(
         expect.objectContaining({
@@ -909,6 +910,7 @@ describe('CommentsController', () => {
       const redraw = jest.fn()
 
       controller.updateRunningComment(added, 'edited in modal', redraw)
+      await jest.advanceTimersByTimeAsync(0)
       expect(redraw).toHaveBeenCalledTimes(1)
       expect(onRunningCommentChanged).toHaveBeenLastCalledWith(
         expect.objectContaining({

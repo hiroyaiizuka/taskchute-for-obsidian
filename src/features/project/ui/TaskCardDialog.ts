@@ -1,5 +1,6 @@
 import { Component, MarkdownRenderer, Modal, Notice, Platform, TFile, setIcon, type App } from 'obsidian'
 import { t } from '@/i18n'
+import { UnconfirmedDayWrite } from '@/services/DayStatePersistenceService'
 import type { DayComment } from '@/types'
 import { createCommentItem, createCommentTextarea } from '@/features/comments/ui/commentDom'
 import { showUndoNotice } from '@/ui/components/undoNotice'
@@ -41,6 +42,7 @@ export class TaskCardDialog extends Modal {
   private bodyShown: string | null = null
   private draft = ''
   private updates = 0
+  private readonly pendingPosts = new Map<string, DayComment>()
 
   constructor(private readonly host: TaskCardDialogHost) {
     super(host.app)
@@ -273,7 +275,7 @@ export class TaskCardDialog extends Modal {
       input.value = ''
       this.draft = ''
       try {
-        await target.add(text)
+        await target.add(text, this.pendingPosts)
       } catch (error) {
         this.reportFailed(error)
         // Unless something else was typed meanwhile.
@@ -314,6 +316,10 @@ export class TaskCardDialog extends Modal {
   }
 
   private reportFailed(error: unknown): void {
+    if (error instanceof UnconfirmedDayWrite && !error.observed) {
+      new Notice(t('taskChuteView.comments.unknownSave', 'Could not confirm the save. Check the comment before trying again.'))
+      return
+    }
     console.error('[ProjectScreen] Could not save a comment', error)
     new Notice(t('projectScreen.dialog.commentFailed', 'Could not save the comment.'))
   }

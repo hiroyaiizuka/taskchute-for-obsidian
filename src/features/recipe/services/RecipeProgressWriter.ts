@@ -100,7 +100,7 @@ export class RecipeProgressWriter {
         await store.mutateSnapshot(date, day => {
           if (!current()) throw new Error('Log folder changed')
           move(day)
-        })
+        }, 'recipe')
       }, date, sent)
       if (this.waiting.get(date) !== queue) return
       if (!moved || !current()) return this.cancel(date, queue)
