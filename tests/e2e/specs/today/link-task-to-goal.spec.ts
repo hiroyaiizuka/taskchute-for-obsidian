@@ -174,10 +174,10 @@ test("with goals off, no goal menu or mark shows", async ({ obsidian }) => {
 test("a task's goal can be picked in the phone layout", async ({ obsidian }) => {
   const { page } = obsidian
   await turnOnMobileLayout(page)
-  await page.waitForFunction(() => document.body.classList.contains("is-mobile"))
+  await page.waitForFunction(() => document.body?.classList.contains("is-mobile"))
   // Switching layouts reloads the plugins; wait until ours is back.
   await page.waitForFunction(
-    (id) => !!(window.app.plugins.plugins[id] as { settings?: unknown } | undefined)?.settings,
+    (id) => !!(window.app?.plugins?.plugins?.[id] as { settings?: unknown } | undefined)?.settings,
     PLUGIN_ID,
   )
   await setUp(page)

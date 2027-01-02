@@ -37,7 +37,7 @@ test.describe("Reorder the steps of an existing recipe", () => {
     }, PLUGIN_ID)
     await turnOnMobileLayout(page)
     await expect(page.locator("body")).toHaveClass(/is-phone/)
-    await page.waitForFunction((id) => window.app.workspace.layoutReady && !!window.app.plugins.plugins[id], PLUGIN_ID)
+    await page.waitForFunction((id) => window.app?.workspace?.layoutReady && !!window.app.plugins?.plugins?.[id], PLUGIN_ID)
     await openTaskChute(page)
     await page.locator(".taskchute-view-root .drawer-toggle").click()
     await page.locator('.navigation-nav-item[data-section="recipes"]').click()

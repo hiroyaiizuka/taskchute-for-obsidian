@@ -207,9 +207,9 @@ test("chips toggle on and off, and the panel closes with Escape, a click elsewhe
 test("on a phone the filter icon and its panel stay on the screen", async ({ obsidian }) => {
   const { page } = obsidian
   await turnOnMobileLayout(page)
-  await page.waitForFunction(() => document.body.classList.contains("is-mobile"))
+  await page.waitForFunction(() => document.body?.classList.contains("is-mobile"))
   await page.waitForFunction(
-    (id) => !!(window.app.plugins.plugins[id] as { settings?: unknown } | undefined)?.settings,
+    (id) => !!(window.app?.plugins?.plugins?.[id] as { settings?: unknown } | undefined)?.settings,
     PLUGIN_ID,
   )
   await page.setViewportSize({ width: 390, height: 844 })
