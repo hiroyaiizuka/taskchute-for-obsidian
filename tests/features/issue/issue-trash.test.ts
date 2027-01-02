@@ -1,5 +1,6 @@
 import { getFrontMatterInfo } from 'obsidian'
 import { IssueParentError, IssueRepository } from '@/features/issue/IssueRepository'
+import { planIssueMove } from '@/features/issue/IssueTreeMove'
 import { IssueHasChildrenError, IssueTrashError, type IssueTrashBackup } from '@/features/issue/IssueTrash'
 import { IssueVault } from './issueVault'
 
@@ -845,6 +846,130 @@ describe('IssueRepository.restore', () => {
       vault.add('Goals/g.md', '')
       expect(await issues.restore(backup)).toMatchObject({ unsureIssues: [CHILD] })
       expect(vault.text(CHILD)).toBe(text)
+    })
+  })
+
+  describe('pressed again, it tells what it wrote itself from what a person did', () => {
+    const X = 'Issues/Issue - x.md'
+    const X_2 = 'Issues/Issue - x 2.md'
+    const Y = 'Issues/Issue - y.md'
+    const G = 'Goals/g.md'
+    const H = 'Goals/h.md'
+    const TASK = 'Tasks/t.md'
+
+    /** x is for g, y is under x, and a task is for x. Each press gives the notes it reports, or why it failed. */
+    function openLinked(key: string) {
+      const opened = open({
+        [G]: 'the one',
+        [X]: `---\nnote_id: x\n${key}: "[[g]]"\nstatus: open\n---\n本文\n`,
+        [Y]: '---\nnote_id: y\nparent_issue: "[[Issue - x]]"\nparent_issue_id: x\n---\n',
+        [TASK]: '---\nissue: "[[Issue - x]]"\nissue_id: x\n---\n',
+      })
+      const press = (backup: IssueTrashBackup) =>
+        opened.issues.restore(backup).then(({ unsureIssues }) => unsureIssues, (error: Error) => error.message)
+      /** The same name, and another note. */
+      const replace = (path: string) => {
+        opened.vault.remove(path)
+        opened.vault.add(path, 'another one')
+      }
+      return { ...opened, press, replace }
+    }
+
+    describe.each(['goal', 'project'])('a %s', (key) => {
+      test.each<[string, (vault: IssueVault) => unknown, string | string[], string]>([
+        ['nothing failed', () => undefined, [X], X],
+        ['the next note could not be made', (vault) => vault.failOnce('create', Y), 'create failed', X],
+        ['a task could not be written', (vault) => {
+          vault.add(X, 'taken')
+          vault.failOnce('processFrontMatter', TASK)
+        }, 'processFrontMatter failed', X_2],
+        ['the note could not be written', (vault) => vault.failOnce('processFrontMatter', X), 'processFrontMatter failed', X],
+        ['the note was written, and that reported a failure', (vault) => vault.failOnce('processFrontMatter', X, true), 'processFrontMatter failed', X],
+      ])('that was left out is reported each time, when at first %s', async (_name, prepare, first, path) => {
+        const { vault, trash, press, replace } = openLinked(key)
+        const backup = await trash(X, Y)
+        replace(G)
+        prepare(vault)
+        expect(await press(backup)).toEqual(first)
+        for (let again = 0; again < 3; again += 1) expect(await press(backup)).toEqual([path])
+        expect(vault.fields(path)).toEqual({ note_id: 'x', status: 'open' })
+      })
+
+      test.each([
+        ['nothing failed', false],
+        ['its write reported a failure', true],
+      ])('that was followed to its new name, and then replaced, is reported each time, and the line stays: %s', async (_name, fails) => {
+        const { vault, trash, press, replace } = openLinked(key)
+        const backup = await trash(X, Y)
+        await vault.app.fileManager.renameFile(vault.file(G), H)
+        if (fails) vault.failOnce('processFrontMatter', X, true)
+        expect(await press(backup)).toEqual(fails ? 'processFrontMatter failed' : [])
+        replace(H)
+        for (let again = 0; again < 3; again += 1) expect(await press(backup)).toEqual([X])
+        expect(vault.fields(X)).toMatchObject({ [key]: '[[h]]' })
+      })
+
+      test('that led to its own at first, and was replaced since, is reported, and the line stays', async () => {
+        const { vault, trash, press, replace } = openLinked(key)
+        const backup = await trash(X, Y)
+        expect(await press(backup)).toEqual([])
+        const text = vault.text(X)
+        replace(G)
+        for (let again = 0; again < 3; again += 1) expect(await press(backup)).toEqual([X])
+        expect(vault.text(X)).toBe(text)
+      })
+
+      test.each([
+        ['left out', (replace: (path: string) => void) => replace(G), undefined],
+        ['followed to its new name', (_replace: (path: string) => void, vault: IssueVault) => vault.app.fileManager.renameFile(vault.file(G), H), '[[h]]'],
+      ])('chosen by hand after it was %s stays, and is not reported', async (_name, change, written) => {
+        const { vault, trash, press, replace } = openLinked(key)
+        vault.add('Goals/z.md', '')
+        const backup = await trash(X, Y)
+        await change(replace, vault)
+        await press(backup)
+        expect(vault.fields(X)?.[key]).toBe(written)
+        const byHand = vault.text(X).replace(new RegExp(`\\n${key}: .*`), '').replace('---\n', `---\n${key}: "[[z]]"\n`)
+        vault.write(X, byHand)
+        for (let again = 0; again < 3; again += 1) expect(await press(backup)).toEqual([])
+        expect(vault.text(X)).toBe(byHand)
+      })
+    })
+
+    test.each([
+      ['its parent was renamed', true],
+      ['its parent was renamed, and the links to it were not', false],
+    ])('a note that was put under another issue by hand stays there: %s', async (_name, updatesLinks) => {
+      const [A, B, C, D] = ['a', 'b', 'c', 'd'].map((name) => `Issues/Issue - ${name}.md`)
+      for (const [failing, reports] of [[null, []], [TASK, 'processFrontMatter failed']] as const) {
+        const { vault, issues, trash, under } = open({
+          [A]: '---\nnote_id: a\n---\n',
+          [B]: '---\nnote_id: b\nparent_issue: "[[Issue - a]]"\nparent_issue_id: a\n---\n',
+          [TASK]: '---\nissue: "[[Issue - b]]"\nissue_id: b\n---\n',
+        })
+        const backup = await trash(B)
+        await vault.app.fileManager.renameFile(vault.file(A), C)
+        vault.add(B, 'taken')
+        const b = 'Issues/Issue - b 2.md'
+        if (failing) vault.failOnce('processFrontMatter', failing)
+        const first = await issues.restore(backup).then(({ unsureIssues }) => unsureIssues, (error: Error) => error.message)
+        expect(first).toEqual(reports)
+        expect(under(b)).toBe(C)
+
+        // To one with the name its parent had: when it was trashed, or when it was put back.
+        vault.updatesLinks = updatesLinks
+        const name = updatesLinks ? A : C
+        if (!updatesLinks) await vault.app.fileManager.renameFile(vault.file(C), D)
+        vault.add(name, '---\nnote_id: n\n---\n')
+        await issues.move(planIssueMove(issues.readTree(), b, name, 'inside')!)
+        expect(under(b)).toBe(name)
+        const moved = vault.text(b)
+        for (let again = 0; again < 3; again += 1) {
+          expect(await issues.restore(backup)).toMatchObject({ unsureIssues: [] })
+          expect(vault.text(b)).toBe(moved)
+          expect(under(b)).toBe(name)
+        }
+      }
     })
   })
 

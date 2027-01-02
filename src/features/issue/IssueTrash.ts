@@ -18,6 +18,7 @@ import { ancestors, buildIssueTree, type IssueNode } from './IssueTreeModel'
 const LINK_KEYS = [ISSUE_PARENT_KEY, ISSUE_GOAL_KEY, ISSUE_PROJECT_KEY] as const
 
 type Frontmatter = Record<string, unknown>
+type LinkFields = Partial<Record<(typeof LINK_KEYS)[number], unknown>>
 
 export interface TrashedIssue {
   file: TFile
@@ -27,6 +28,8 @@ export interface TrashedIssue {
   links: Partial<Record<(typeof LINK_KEYS)[number], TFile>>
   /** The path of the last write that reported a failure: the note may be there all the same. */
   triedPath?: string
+  /** Its links as the first restore that got to them left them. Any other value since is a person's. */
+  settled?: LinkFields
 }
 
 /** What was trashed. Restoring marks in it what was tried, so keep and pass the same object. */
@@ -209,13 +212,23 @@ async function relinkNote(app: IssueApp, file: TFile, issue: TrashedIssue): Prom
   const written = parseFrontmatterFromContent(issue.content)
   const now = parseFrontmatterFromContent(await app.vault.read(file))
   if (written && !now) return true
-  const { isUnsure, isChanged } = relink(app, { ...now }, written, file.path, issue.links)
-  if (isChanged) {
-    await app.fileManager.processFrontMatter(file, (frontmatter: Frontmatter) => {
-      relink(app, frontmatter, written, file.path, issue.links)
-    })
+  let done = relink(app, { ...now }, written, file.path, issue)
+  if (done.isChanged) {
+    let after: Frontmatter | undefined
+    try {
+      await app.fileManager.processFrontMatter(file, (frontmatter: Frontmatter) => {
+        done = relink(app, frontmatter, written, file.path, issue)
+        after = { ...frontmatter }
+      })
+    } catch (error) {
+      // Written all the same? Else the next press would take it for a choice made by hand.
+      const there = after && parseFrontmatterFromContent(await app.vault.read(file).catch(() => ''))
+      if (there && LINK_KEYS.every((key) => isSameValue(there[key], after?.[key]))) issue.settled = done.settled
+      throw error
+    }
   }
-  return isUnsure
+  issue.settled = done.settled
+  return done.isUnsure
 }
 
 function relink(
@@ -223,28 +236,45 @@ function relink(
   frontmatter: Frontmatter,
   written: Frontmatter | undefined,
   path: string,
-  links: TrashedIssue['links'],
-): { isUnsure: boolean; isChanged: boolean } {
-  const done = { isUnsure: false, isChanged: false }
+  { links, settled }: TrashedIssue,
+): { isUnsure: boolean; isChanged: boolean; settled: LinkFields } {
+  const before = settled ?? written
+  const done = { isUnsure: false, isChanged: false, settled: {} as LinkFields }
   for (const key of LINK_KEYS) {
+    const value = frontmatter[key]
+    done.settled[key] = before?.[key]
     // Changed by hand since: that choice stays.
-    if (frontmatter[key] !== written?.[key]) continue
+    if (!isSameValue(value, before?.[key])) continue
+    const isParent = key === ISSUE_PARENT_KEY
+    // Under another issue of the same name by now. The mark is never changed here.
+    if (isParent && readId(frontmatter[PARENT_REF.id]) !== readId(written?.[PARENT_REF.id])) continue
+
     const linked = links[key]
     const target = linked ? fileToday(app, linked) : null
-    if (leadsTo(app, frontmatter[key], path) === target) continue
-    if (target) {
-      frontmatter[key] = linkTo(app, target, path)
+    const there = leadsTo(app, value, path)
+    const isLeftOut = settled !== undefined && linked !== undefined && isSameValue(value, undefined)
+    if (there === target && !isLeftOut) continue
+    // What the person has seen since is not rewritten: it may be their choice, and no mark tells.
+    const mayWrite = isParent || !settled || !there
+    if (target && mayWrite) {
+      frontmatter[key] = done.settled[key] = linkTo(app, target, path)
       done.isChanged = true
-    } else if (key !== ISSUE_PARENT_KEY) {
+    } else if (!isParent) {
       // Another note of that name, and no mark to tell them apart, as a parent has.
       done.isUnsure = true
-      if (linked) {
+      if (linked && !settled) {
         delete frontmatter[key]
+        done.settled[key] = undefined
         done.isChanged = true
       }
     }
   }
   return done
+}
+
+/** A field that is empty is as good as none. */
+function isSameValue(left: unknown, right: unknown): boolean {
+  return (left ?? null) === (right ?? null)
 }
 
 /**
