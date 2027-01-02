@@ -122,28 +122,11 @@ function toggleProjectPin(plugin: TaskChutePluginLike, path: string, pinned: boo
   const current = pruneMissingPinnedProjects(plugin.app, plugin.settings.pinnedProjects)
   projectOrder(plugin.app).confirmPin(path)
   plugin.settings.pinnedProjects = togglePinnedProject(pinned ? current : current.filter(p => p !== path), path)
-  saveProjectList(plugin)
-}
-
-function saveProjectList(plugin: TaskChutePluginLike): void {
   void plugin.saveSettings().catch((error: unknown) => {
-    console.error('[Project] Could not save the list of projects', error)
+    console.error('[Project] Could not save pin', error)
     new Notice(t('bot.saveFailed', 'Could not save it.'))
   })
   notifyProjectOrderChanged(plugin.app)
-}
-
-/** The projects taken off the list of the command center. */
-export function hiddenProjects(plugin: TaskChutePluginLike): Set<string> {
-  const order = projectOrder(plugin.app)
-  return new Set(normalizePinnedProjects(plugin.settings.hiddenProjects).filter((path) => !order.isReplaced(path)))
-}
-
-/** Takes a project off that list, or puts it back where it was. Only the settings change: no note is touched. */
-export function setProjectHidden(plugin: TaskChutePluginLike, path: string, hidden: boolean): void {
-  const others = pruneMissingPinnedProjects(plugin.app, plugin.settings.hiddenProjects).filter((p) => p !== path)
-  plugin.settings.hiddenProjects = hidden ? [...others, path] : others
-  saveProjectList(plugin)
 }
 
 type ShowProject = (options: ProjectShowOptions, allowed: () => boolean) => void

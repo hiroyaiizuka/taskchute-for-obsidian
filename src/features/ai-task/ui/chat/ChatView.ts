@@ -19,7 +19,7 @@ import { moveOrigin, threadKey, type ChatOrigin, type ChatThread } from '@/featu
 import type { SharedChat, SharedChatStore } from '@/features/ai-task/chat/SharedChatStore'
 import { wasCutOff } from '@/features/ai-task/chat/wasCutOff'
 import { splitReply } from '@/features/ai-task/chat/replyBlocks'
-import { defaultChatSessionArgs } from '@/features/ai-task/acp/acpAgents'
+import { defaultChatSessionArgs, getAcpAgent } from '@/features/ai-task/acp/acpAgents'
 import { chatAgentName, dayAndTime } from '@/features/ai-task/chat/chatWording'
 import type { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
 import { readAiTaskConfig } from '@/features/ai-task/services/AiTaskFrontmatterReader'
@@ -36,7 +36,7 @@ import { ChatQuota } from './ChatQuota'
 import { AcpSetupModal } from '../setup/AcpSetupModal'
 import { FoldedProjects } from './foldedProjects'
 import { interruptedCard, setupCard, signInCard, unreadCard, type ChatCardHost } from './ChatCards'
-import type { ChatChoice } from '@/features/ai-task/chat/chatLaunchSettings'
+import { choicesOf, type ChatChoice } from '@/features/ai-task/chat/chatLaunchSettings'
 import { promiseMode, startingMode } from './chatModeText'
 import { localChat, type LocalChat } from './LocalChat'
 import { ChatComposer } from './ChatComposer'
@@ -244,6 +244,8 @@ interface PaneChat {
   local?: LocalChat
   /** Only a new sidebar chat, until its first message. */
   blank?: BlankChat
+  /** Only of a chat with a Bot, while nothing was said in it: as it is kept on the device. */
+  unsaid?: BlankChat
   replaces?: PaneChat
   /** The picker opened another tab instead of switching the current one. */
   independent?: boolean
@@ -404,8 +406,6 @@ export class ChatView extends ItemView {
   private readonly closing = new Set<string>()
   /** What was pressed last, until it is on screen; `tab` when it was one. */
   private opening: { tab?: PaneChat; runId?: string } | null = null
-  /** What was on screen last, to go back to from the list: a tab, or the id of a chat of another device. */
-  private lastShown?: PaneChat | TerminalTab | string
   private shown: Shown | null = null
   private conversation: ChatConversation | null = null
   /** The chat of another device on screen, instead of `shown`. */
@@ -581,7 +581,6 @@ export class ChatView extends ItemView {
     if (rename) this.registerEvent(rename)
     this.strip = new PaneTabs(this.contentEl, {
       showList: () => this.showList(),
-      wayBack: () => this.wayBack(),
       open: (id) => void this.openPaneTab(id),
       close: (id) => void this.closePaneTab(id),
       add: (button) => this.openAddMenu(button),
@@ -652,7 +651,6 @@ export class ChatView extends ItemView {
       const { clientWidth } = this.contentEl
       const isWide = clientWidth >= WIDE
       this.contentEl.toggleClass('is-wide', isWide)
-      this.strip?.drawListToggle()
       if (isWide) applyWidth()
       if (clientWidth > 0 && (previousWidth === 0 || isWide !== (previousWidth >= WIDE))) this.refreshShownList()
       previousWidth = clientWidth
@@ -965,26 +963,8 @@ export class ChatView extends ItemView {
       this.showTabs(this.onlyBot.room)
       return
     }
-    this.noteShown()
     this.opening = null
     this.toList()
-  }
-
-  private noteShown(): void {
-    if (!this.contentEl.hasClass('is-chat')) return
-    this.lastShown = this.paneTabs.find(({ id }) => id === this.terminal) ?? this.chatTab ?? this.elsewhere?.id ?? this.opening?.tab ?? this.lastShown
-  }
-
-  /** As its tab is pressed, or the row of what has none. */
-  private wayBack(): (() => void) | undefined {
-    const { lastShown } = this
-    if (!lastShown) return undefined
-    if (typeof lastShown === 'string') {
-      const chat = this.sharedChat(lastShown)
-      return chat && chat.role !== 'coordinator' ? () => this.openElsewhere(lastShown) : undefined
-    }
-    if (this.paneTabs.includes(lastShown)) return () => void this.openPaneTab(lastShown.id)
-    return lastShown.kind === 'chat' && lastShown.beforeFirst ? this.activeChats().find(({ runId }) => runId === lastShown.runId)?.recover : undefined
   }
 
   private toList(): void {
@@ -1440,7 +1420,6 @@ export class ChatView extends ItemView {
   }
 
   private drawPaneTabs(): void {
-    this.noteShown()
     this.strip?.render(
       this.paneTabs.map((tab): PaneTab => (tab.kind === 'chat' ? this.drawnChat(tab) : this.drawnTerminal(tab))),
       this.selectedTab(),
@@ -1688,7 +1667,9 @@ export class ChatView extends ItemView {
       }
     }
     const run = this.runOf(id)
-    if (run) {
+    if (run && this.isUnsaid(id, run) && this.openUnsaid(id, run)) {
+      if (!this.isFollowing) this.refreshHomeAi()
+    } else if (run) {
       this.openRun(run.id)
       if (!this.isFollowing) this.refreshHomeAi()
     } else {
@@ -1698,6 +1679,75 @@ export class ChatView extends ItemView {
       void this.openPastTab(id, replay)
     }
     this.renderBotTabs()
+  }
+
+  /**
+   * Its AI has no conversation that could be gone on with: Obsidian ended before anything was said. Only when that was kept
+   * of the chat, and nothing that is on the device of it says otherwise.
+   */
+  private isUnsaid(id: string, record: AiRunRecord): boolean {
+    const chat = this.onlyBot && record.status === 'interrupted' && this.openTabs?.unsaid(id) && this.manager?.getConversation(record.id)
+    const threads = this.manager?.getChatThreads()
+    return !!chat && !record.taskPath && !record.undelivered && !record.waiting?.length &&
+      record.events.every(({ kind }) => kind === 'init' || kind === 'stderr') &&
+      !chat.undelivered && !chat.queue.length && chat.items.every(({ kind }) => kind === 'notice') &&
+      !!threads && !threads.mayKnow(record.id, chat.host, chat.sessionId)
+  }
+
+  /** As a new chat in the same place. False when that could not be saved, and everything is as it was. */
+  private openUnsaid(id: string, { id: runId, host }: AiRunRecord): boolean {
+    if (host === 'shell') return false
+    // The same in every pane, and however often it is opened.
+    const after = `new:${host}:${runId}`
+    try {
+      // First: without room on the device nothing else is touched.
+      this.openTabs?.replace(id, after, true)
+    } catch {
+      return false
+    }
+    this.replaceInput(id, after, { host, runId })
+    if (this.home?.id !== id) return true
+    this.openTabs?.replace(after, id, true)
+    return false
+  }
+
+  /** Until something is said, what this chat would start with is kept as it is now. */
+  private keepUnsaid(tab: PaneChat, chat: ChatConversation): void {
+    const { unsaid } = tab
+    if (!unsaid) return
+    if (hasMessages(chat) || chat.undelivered) return this.forgetUnsaid(tab)
+    const change = chat.permissionChange
+    if (change?.kind === 'unconfirmed') {
+      // Kept again once it is known.
+      tab.unsaid = {}
+      this.openTabs?.forgetUnsaid(tab.id)
+      return
+    }
+    const mode = change?.kind === 'pending'
+      ? chat.options.filter(({ category }) => category === 'mode').flatMap(choicesOf).find(({ value }) => value === change.value)
+      : chat.modeNow ?? unsaid.mode
+    const current = (category: string) => chat.options.find((option) => option.category === category)?.currentValue
+    const model = chat.pendingSettings?.model ?? current('model')
+    const effort = chat.pendingSettings?.thought_level ?? current('thought_level')
+    const next: BlankChat = {
+      unsaid: true,
+      // Full access is given by the person each time.
+      mode: mode && mode.value !== getAcpAgent(chat.host).modes?.['skip-permissions'] ? { value: mode.value, name: mode.name } : undefined,
+      selection: !chat.hasPickedSettings ? unsaid.selection : {
+        ...(typeof model === 'string' && { model, modelSource: 'saved' }),
+        ...(typeof effort === 'string' && { thought_level: effort, effortSource: 'saved' }),
+      },
+    }
+    if (JSON.stringify(next) === JSON.stringify(unsaid)) return
+    // One that is not true any more is worse than none.
+    if (this.openTabs?.keepUnsaid(tab.id, next)) tab.unsaid = next
+    else this.forgetUnsaid(tab)
+  }
+
+  private forgetUnsaid(tab: PaneChat): void {
+    if (!tab.unsaid) return
+    tab.unsaid = undefined
+    this.openTabs?.forgetUnsaid(tab.id)
   }
 
   private async openPastTab(id: string, replay: boolean): Promise<void> {
@@ -1747,6 +1797,12 @@ export class ChatView extends ItemView {
     const existing = this.paneTabs.find(tab => tab.id === id)
     const tab = existing?.kind === 'chat' ? existing : this.blankTab(id, host, { bot: this.onlyBot.room }, selection)
     if (!tab.local) return
+    const unsaid = existing ? undefined : this.openTabs?.unsaid(id)
+    if (unsaid?.mode) tab.local.startIn(unsaid.mode)
+    if (unsaid?.selection) {
+      const { model, thought_level } = unsaid.selection
+      tab.local.setWantedSettings(model === undefined && thought_level === undefined ? tab.local.pendingSettings ?? {} : unsaid.selection, true)
+    }
     // A parked input can predate a rename. Its draft belongs to the Bot, never the old path.
     if (tab.origin) tab.origin.bot = this.onlyBot.room
     tab.independent = true
@@ -1783,12 +1839,14 @@ export class ChatView extends ItemView {
   private replaceInput(before: string, after: string, blank?: {
     host: AiTaskHost; selection?: ChatModelSelection; runId?: string
   }): void {
-    const wasHome = this.home?.id === before
-    if (wasHome && !this.home.replace(before, after)) {
+    const isHome = this.home?.id === before
+    // As Home, a chat that was opened again is in every pane.
+    const wasHome = isHome || [before, after].some(id => this.openTabs?.unsaid(id))
+    if (isHome && !this.home.replace(before, after)) {
       new Notice(t('aiChat.unsent.readFailed'))
       return
     }
-    if (wasHome && blank) {
+    if (isHome && blank) {
       const launch = homeLaunch.get(this.drafts)
       const picked = !!blank.selection || (launch?.id === before && launch.picked)
       homeLaunch.set(this.drafts, { id: after, host: blank.host, picked })
@@ -2461,6 +2519,10 @@ export class ChatView extends ItemView {
     tab.initialTab = undefined
     if (pane.chatTab === tab) pane.fill(tab, { kind: 'run', runId: record.id, record }, chat)
     promiseMode(this.host.app, local, chat)
+    if (pane.onlyBot && !local.submitted.length) {
+      tab.unsaid = { mode: local.startsIn }
+      pane.keepUnsaid(tab, chat)
+    }
     // With nothing waiting, what is written next is written under the permission now shown.
     if (!local.submitted.length && chat.phase.kind === 'idle') chat.promisedMode = undefined
     for (const sent of local.submitted) pane.submitRight(tab, chat, sent)
@@ -4059,8 +4121,10 @@ export class ChatView extends ItemView {
       }
       // A live pick can finish before the next scheduled draw.
       if (tab.blank) this.rememberChoice(tab, conversation)
+      this.keepUnsaid(tab, conversation)
       this.scheduleDraw()
     }
+    if (shown.kind === 'run') tab.unsaid ??= this.openTabs?.unsaid(tab.id)
     if (this.chatTab === tab && (this.shown?.kind === 'new' || tab.checking === 'pending') && shown.kind === 'run' && this.screen) {
       // Keep the textarea, IME composition, pending file reads and selection intact.
       this.unwatchConversation?.()
@@ -4999,6 +5063,8 @@ export class ChatView extends ItemView {
       return
     }
     if (shown.kind === 'new') return this.startInput(tab, draft)
+    // Before the AI gets it: Obsidian may end at any time after that.
+    this.forgetUnsaid(tab)
     this.screen?.messages.showEnd()
     // The one before is not with the AI yet, though it may run already.
     if (tab.resuming || tab.sendingThreadDraft) {

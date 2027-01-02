@@ -1092,11 +1092,6 @@ export const ja = {
       openMemory: "記憶を開く",
       pin: "ピン留め",
       unpin: "ピン留めを外す",
-      hide: "一覧から外す",
-      unhide: "一覧に戻す",
-      hideTitle: "「{name}」を一覧から外しますか？",
-      hideAbout: "ノートとタスクはそのまま残ります。",
-      hideConfirm: "外す",
     },
     rulesMemory: {
       rulesTitle: "ルール",
@@ -1924,8 +1919,6 @@ export const ja = {
     title: "AI の会話",
     newChat: "新しい会話",
     back: "会話の一覧に戻る",
-    showList: "一覧を出す",
-    backToChat: "会話に戻る",
     screenToday: "今日の一覧",
     screenDay: "{date} の一覧",
     open: "新しい会話やターミナルを開く",
@@ -2292,7 +2285,6 @@ export const ja = {
     archive: "アーカイブ",
     archived: "アーカイブ済み",
     archivedNotice: "「{name}」をアーカイブしました",
-    hiddenProjects: "一覧から外したプロジェクト {count}件",
     change: {
       new: "追加",
       applied: "この内容にしました",

@@ -24,7 +24,8 @@ export function onStartedMode(app: object, redraw: () => void): () => void {
 }
 
 /** The permission a new chat will start in; undefined for an agent that tells its own only once connected. */
-export function startingMode(app: object | undefined, { host, pendingSettings }: ChatConversation): ChatChoice | undefined {
+export function startingMode(app: object | undefined, { host, pendingSettings, startsIn }: ChatConversation): ChatChoice | undefined {
+  if (startsIn) return { ...startsIn, name: agentText(startsIn.name) }
   const known = app && startedModes.get(app)?.get(`${host} ${pendingSettings?.model ?? ''}`)
   if (known) return known
   const { mode } = chatLaunchSettings(host, defaultChatSessionArgs(host))
@@ -41,6 +42,8 @@ function modeLabel(chat: ChatConversation, { name }: ChatChoice): string {
 /** Holds what was written in `asked` for the permission it showed, never one looked up anew, and learns the one its agent starts `chat` in. */
 export function promiseMode(app: object, asked: ChatConversation, chat: ChatConversation): void {
   const { host } = chat
+  // It is of this chat alone, as one that the person chose.
+  if (asked.startsIn) return chat.startIn(asked.startsIn)
   let model = asked.pendingSettings?.model
   const promised = asked.promisedMode
   if (!promised) return
