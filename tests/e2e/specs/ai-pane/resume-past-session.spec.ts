@@ -137,7 +137,7 @@ test("a past chat opens to be read, and goes on as a chat of its own once a mess
   expect(await runs()).toEqual([{ host: "claude", taskPath: "", taskName: "引っ越しの準備", cwd: vault }])
   expect(agent.starts().slice(-1)[0]).toMatchObject({ taskId: null, runId: null })
   // One chat in the list, not the running one and the past one.
-  await page.locator(".ai-chat__toggle-list").click()
+  await page.locator(".ai-chat__back").click()
   await expect(page.locator(".ai-chat__row:visible", { hasText: "引っ越しの準備" })).toHaveCount(1)
 })
 
@@ -168,7 +168,7 @@ test("a past chat is read without its AI, which starts with the first message", 
     await expect(page.locator(".ai-chat__user-text")).toHaveText(`Question ${index}`)
     await expect(page.locator(".ai-chat__reply")).toHaveText(said[index])
     await expect(page.locator(".ai-chat__working")).toHaveCount(0)
-    await page.locator(".ai-chat__toggle-list").click()
+    await page.locator(".ai-chat__back").click()
   }
   expect(agent.starts()).toEqual([])
 

@@ -120,9 +120,8 @@ test("closing the tab of an AI task, or of a terminal that runs something, asks 
     await tab(page, "Install tco").locator(".ai-chat__open-tab-close").click()
     await page.locator(".taskchute-confirm-modal").getByRole("button", { name: answer }).click()
   }
-  await page.locator(".ai-chat__toggle-list").click()
-  await expect(page.locator(".ai-chat__terminal")).toBeHidden()
-  await page.locator(".ai-chat__toggle-list").click()
+  await page.locator(".ai-chat__back").click()
+  await tab(page, "Install tco").click()
   expect(await rowState(taskRow(page, TASK)), "looking at the list ends nothing").toBe("running")
   await close("Cancel")
   await expect(tab(page, "Install tco")).toBeVisible()
