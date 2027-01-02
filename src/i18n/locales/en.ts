@@ -251,6 +251,7 @@ export const en = {
     projectFolder: "Project folder",
     logDataFolder: "Log data folder",
     reviewDataFolder: "Review data folder",
+    issueFolder: "Issue folder",
     errors: {
       absoluteNotAllowed: "Absolute paths are not allowed",
       parentSegmentNotAllowed: "Paths cannot include '..'",

@@ -248,6 +248,7 @@ export const ja = {
     projectFolder: "プロジェクトフォルダ",
     logDataFolder: "ログデータフォルダ",
     reviewDataFolder: "レビューデータフォルダ",
+    issueFolder: "問いのフォルダ",
     errors: {
       absoluteNotAllowed: "絶対パスは使用できません",
       parentSegmentNotAllowed: "パスに'..'を含めることはできません",
