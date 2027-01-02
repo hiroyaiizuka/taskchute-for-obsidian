@@ -208,7 +208,7 @@ async function hold(page: Page, name: string, onto: string, at: number): Promise
 test("616-tab: today's list is opened, and left for a note while it loads", async ({ obsidian: { page } }, testInfo) => {
   const task = `---\ntags: [task]\ntarget_date: "${await todayKey(page)}"\n---\n`
   await prepare(page, {
-    [NOTE]: "# 読書メモ\n\n今、このノートを読んでいます。\n\n- 第1章：朝の時間の使い方\n- 第2章：小さく始める\n",
+    [NOTE]: "---\nkind: memo\n---\n# 読書メモ\n\n今、このノートを読んでいます。\n\n- 第1章：朝の時間の使い方\n- 第2章：小さく始める\n",
     ...Object.fromEntries(["企画書の下書き", "メールの返信", "買い物リストを作る"].map((name) => [`${TASK_FOLDER}/${name}.md`, task])),
   })
   await page.evaluate(async (path) => {
@@ -237,7 +237,7 @@ test("616-tab: today's list is opened, and left for a note while it loads", asyn
 })
 
 test("616-drag: a goal is held while another note changes, and then let go", async ({ obsidian: { page } }, testInfo) => {
-  await prepare(page, { ...goalNotes(), [NOTE]: "# 読書メモ\n\n書きかけ\n" })
+  await prepare(page, { ...goalNotes(), [NOTE]: "---\nkind: memo\n---\n# 読書メモ\n\n書きかけ\n" })
   await openGoals(page)
 
   await hold(page, COURSE, RUN, 0.9)
