@@ -15253,7 +15253,7 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
 .tc-threads__slot > .workspace-leaf-content > .view-header,
 .bot-view__columns > .bot-view__shade,
 .bot-view__main:is(.is-bot, .has-threads):not(.is-side-open) > .bot-view__columns > .bot-view__side,
-.bot-view__main.is-bot:not(.is-wide.is-side-open) > .bot-view__columns > .taskchute-resize-handle {
+.bot-view__main:is(.is-bot, .has-threads):not(.is-wide.is-side-open) > .bot-view__columns > .taskchute-resize-handle {
   display: none;
 }
 
@@ -15420,7 +15420,7 @@ body:not(.is-mobile) .bot-view__tabs > button.bot-view__tab {
 }
 
 .bot-view__main.has-threads .bot-view__side {
-  flex: 0 0 min(350px, 48%);
+  flex: 0 0 min(var(--bot-threads-width), calc(100% - 320px));
   min-width: 0;
   border-inline-start: 1px solid var(--background-modifier-border);
   background: var(--background-primary);

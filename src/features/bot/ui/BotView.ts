@@ -52,7 +52,12 @@ const CLOCK_MS = 60_000
 const WIDE = 680
 const SIDE_CLOSED_STORAGE_KEY = 'taskchute-plus.bot-side-closed.v1'
 const WIDTHS_STORAGE_KEY = 'taskchute-plus.bot-widths.v1'
-const WIDTHS = { list: { min: 160, max: 420, usual: 245 }, side: { min: 280, max: 720, usual: 400 } }
+const WIDTHS = {
+  list: { min: 160, max: 420, usual: 245 },
+  side: { min: 280, max: 720, usual: 400 },
+  /** The right side of a project. */
+  threads: { min: 280, max: 720, usual: 350 },
+}
 /** What the columns beside a border leave to the middle. */
 const MIN_CHAT = 320
 
@@ -150,7 +155,7 @@ export class BotView extends ItemView {
     this.listEl = this.bodyEl.createDiv({ cls: 'bot-view__list' })
     this.resizeHandle(this.bodyEl, 'list')
     this.mainEl = this.bodyEl.createDiv({ cls: 'bot-view__main' })
-    for (const column of ['list', 'side'] as const) this.setWidth(column, this.savedWidths()[column])
+    for (const column of ['list', 'side', 'threads'] as const) this.setWidth(column, this.savedWidths()[column])
     this.bodyEl.toggleClass('is-list-closed', this.app.loadLocalStorage(COLLAPSED_STORAGE_KEY) === true)
     const resizing = new ResizeObserver(() => {
       const { clientWidth } = this.mainEl
@@ -719,7 +724,9 @@ export class BotView extends ItemView {
       if (!hasThreads) return
       this.mainEl.addClass('has-threads')
       columns.createDiv('bot-view__shade').addEventListener('click', () => this.toggleSide())
+      this.resizeHandle(columns, 'threads')
       const side = columns.createDiv('bot-view__side')
+      this.sideEl = side
       side.addEventListener('keydown', event => {
         if (event.key !== 'Escape' || !this.isDrawerOpen) return
         event.stopPropagation()
@@ -821,11 +828,12 @@ export class BotView extends ItemView {
     const elOf = (): HTMLElement | null => (column === 'list' ? this.listEl : this.sideEl)
     createResizeHandle(parent, {
       label: t('bot.resize', 'Change the width'),
-      isBefore: column === 'side',
+      isBefore: column !== 'list',
       width: () => elOf()?.offsetWidth ?? 0,
       onResize: (width) => {
         // The middle keeps its room.
-        const middle = column === 'list' ? this.mainEl : this.chat?.containerEl
+        const middle = column === 'list' ? this.mainEl
+          : column === 'side' ? this.chat?.containerEl : parent.querySelector<HTMLElement>('.project-conversation')
         const most = (elOf()?.offsetWidth ?? 0) + (middle?.offsetWidth ?? 0) - MIN_CHAT
         this.setWidth(column, Math.min(width, Math.max(most, WIDTHS[column].min)))
       },
@@ -841,7 +849,7 @@ export class BotView extends ItemView {
   private savedWidths(): Record<Column, number> {
     const saved = (this.app.loadLocalStorage(WIDTHS_STORAGE_KEY) ?? {}) as Partial<Record<Column, unknown>>
     const widthOf = (column: Column): number => (typeof saved[column] === 'number' ? saved[column] : WIDTHS[column].usual)
-    return { list: widthOf('list'), side: widthOf('side') }
+    return { list: widthOf('list'), side: widthOf('side'), threads: widthOf('threads') }
   }
 
   /** The tabs, and the one chosen. The chat stays as it is. */

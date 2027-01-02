@@ -702,3 +702,38 @@ test('the way to the threads is at the end of the row with the name', async () =
   expect(main.querySelector('.project-conversation__header')!.lastElementChild).toBe(toggle)
   await view.onClose()
 })
+
+test('the column of threads is made wider and narrower, and its width is kept apart from that of a bot', async () => {
+  const { app, view, main } = await openCenter()
+  const key = 'taskchute-plus.bot-widths.v1'
+  app.saveLocalStorage(key, { list: 200, side: 500 })
+  const width = (column: string) => view.contentEl.style.getPropertyValue(`--bot-${column}-width`)
+  const side = main.querySelector<HTMLElement>('.bot-view__side')!
+  const center = main.querySelector<HTMLElement>('.project-conversation')!
+  const handle = main.querySelector<HTMLElement>('.bot-view__columns > .taskchute-resize-handle')!
+  expect(handle?.nextElementSibling).toBe(side)
+  expect(width('threads')).toBe('350px')
+  const usual = width('side')
+  const room = 955
+  const sideWidth = () => parseInt(width('threads'))
+  Object.defineProperty(side, 'offsetWidth', { get: sideWidth })
+  Object.defineProperty(center, 'offsetWidth', { get: () => room - sideWidth() })
+  const press = (arrow: string, times = 1) => {
+    for (let i = 0; i < times; i++) handle.dispatchEvent(new KeyboardEvent('keydown', { key: arrow }))
+  }
+  press('ArrowLeft')
+  expect(width('threads')).toBe('366px')
+  expect(app.loadLocalStorage(key)).toEqual({ list: 200, side: 500, threads: 366 })
+  press('ArrowLeft', 40)
+  expect(width('threads')).toBe(`${room - 320}px`)
+  press('ArrowRight', 40)
+  expect(width('threads')).toBe('280px')
+  expect(width('side')).toBe(usual)
+
+  // The screen opened again.
+  await view.onClose()
+  await view.onOpen()
+  expect(width('threads')).toBe('280px')
+  expect(width('side')).toBe('500px')
+  await view.onClose()
+})
