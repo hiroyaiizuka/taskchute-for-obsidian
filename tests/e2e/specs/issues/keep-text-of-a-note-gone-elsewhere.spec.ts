@@ -183,3 +183,94 @@ test.describe("Keep what is typed when its note goes away elsewhere", () => {
     })
   }
 })
+
+test.describe("Keep what was typed when its note was written in elsewhere", () => {
+  const TRIED = "3日目のメールを、短くする"
+  const TRIED_NOTE = `Issues/Hypothesis - ${TRIED}.md`
+  const unsaved = (page: Page) => page.locator(".issues-view__unsaved")
+
+  /** Another app writes a section, and the screen has taken notice of it. */
+  async function writeElsewhere(page: Page, file: string, heading: string): Promise<void> {
+    fs.appendFileSync(file, `\n## ${heading}\n\n外で書いた文\n`)
+    // The list is drawn again a moment after Obsidian has read the note, and nothing on it says so.
+    await page.waitForTimeout(1500)
+  }
+
+  test("the row that is pressed opens while the text that is left is refused", async ({ obsidian }) => {
+    const { page, vaultDir } = obsidian
+    const file = path.join(vaultDir, noteOf(ASKED))
+    await openIssues(page, 1440)
+    await typeBackground(page)
+    await writeElsewhere(page, file, "背景")
+
+    // Held for as long as a finger or a slow hand does.
+    await row(page, OTHER).click({ delay: 150 })
+    await expect(page.locator('.issue-card [data-field="title"]')).toHaveValue(OTHER)
+    await expect(unsaved(page)).toContainText(ASKED)
+    expect(fs.readFileSync(file, "utf8")).not.toContain(TYPED)
+  })
+
+  for (const width of [1440, 300]) {
+    test(`a learning that an idea has no field for is there to copy until it is thrown away, ${width}px wide`, async ({ obsidian }, testInfo) => {
+      const { page, vaultDir } = obsidian
+      const file = path.join(vaultDir, TRIED_NOTE)
+      await openIssues(page, width)
+      await createNotes(page, {
+        [TRIED_NOTE]: `---\nissue_type: hypothesis\nnote_id: h1\nstatus: testing\nparent_issue: "[[Issue - ${ASKED}]]"\nparent_issue_id: q1\n---\n`,
+      })
+      await row(page, TRIED).click()
+      const card = page.locator(".issue-card")
+      const learning = card.locator('[data-field="learning"]')
+      await learning.click()
+      await learning.pressSequentially(TYPED)
+      await writeElsewhere(page, file, "学び")
+      await learning.blur()
+      await expect(card.getByRole("button", { name: "最新の内容を表示" })).toBeVisible()
+
+      await card.locator('[data-status="idea"]').click()
+      const discard = card.getByRole("button", { name: "この文を消す" })
+      await expect(discard).toBeVisible()
+      await expect(learning).toHaveValue(TYPED)
+      await expect(card.locator(".issue-gone__copy")).toHaveCount(1)
+      const [content, seen] = await page.locator(".issues-view__card").evaluate((el) => [el.scrollWidth, el.clientWidth])
+      expect(content).toBeLessThanOrEqual(seen)
+      await discard.scrollIntoViewIfNeeded()
+      await page.screenshot({ path: testInfo.outputPath(`no-field-${width}.png`) })
+
+      await discard.click()
+      await expect(learning).toHaveCount(0)
+      await expect(card.locator('[data-field="title"]')).toHaveValue(TRIED)
+      await card.locator(".issue-card__back").or(card.locator(".issue-card__close")).filter({ visible: true }).first().click()
+      await expect(unsaved(page)).toHaveCount(0)
+      const text = fs.readFileSync(file, "utf8")
+      expect([text.includes("外で書いた文"), text.includes(TYPED)]).toEqual([true, false])
+    })
+  }
+
+  test("a note moved out of the folder: its text is thrown away from the line in the list", async ({ obsidian }, testInfo) => {
+    const { page, vaultDir } = obsidian
+    await openIssues(page, 1440)
+    await typeBackground(page)
+    await writeElsewhere(page, path.join(vaultDir, noteOf(ASKED)), "背景")
+    await background(page).blur()
+    await expect(page.getByRole("button", { name: "最新の内容を表示" })).toBeVisible()
+    await page.evaluate(async (from) => {
+      const { vault, fileManager } = window.app as unknown as {
+        vault: { createFolder(path: string): Promise<unknown>; getAbstractFileByPath(path: string): object | null }
+        fileManager: { renameFile(file: object | null, path: string): Promise<void> }
+      }
+      await vault.createFolder("Archive")
+      await fileManager.renameFile(vault.getAbstractFileByPath(from), "Archive/Issue - しまった問い.md")
+    }, noteOf(ASKED))
+    await expect(page.locator(".issue-row")).toHaveCount(1)
+    await row(page, OTHER).click()
+    await unsaved(page).getByRole("button", { name: "開く" }).click()
+    await expect(background(page)).toHaveValue(TYPED)
+    await page.screenshot({ path: testInfo.outputPath("moved-out-of-the-folder.png") })
+
+    await page.getByRole("button", { name: "この文を消す" }).click()
+    await expect(unsaved(page)).toHaveCount(0)
+    await expect(page.locator(".issue-card")).toHaveCount(0)
+    expect(fs.readFileSync(path.join(vaultDir, "Archive/Issue - しまった問い.md"), "utf8")).not.toContain(TYPED)
+  })
+})
