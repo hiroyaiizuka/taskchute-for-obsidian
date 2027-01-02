@@ -21,7 +21,8 @@ import {
   reloadRendererOnce,
   retirePreviousReleaseAiTaskRuntime,
 } from "./features/ai-task/registerProcessCleanup"
-import { finishObsidianConfigSaves } from "./features/ai-task/finishObsidianConfigSaves"
+import { finishObsidianConfigSaves, waitUntilStarted } from "./features/ai-task/finishObsidianConfigSaves"
+import { probeBeforeSaves } from "./features/ai-task/reloadProbe864"
 import { createAiTaskAmbientScheduler } from "./features/ai-task/AiTaskAmbientRuntime"
 import type { AiTaskAmbientScheduler } from "./features/ai-task/services/AiTaskAmbientScheduler"
 import {
@@ -104,7 +105,6 @@ export default class TaskChutePlusPlugin extends Plugin {
     const previous = root.__taskchutePlusLatestStartV1__
     const retry = this.reloadDeferred || (previous?.app === this.app && previous.reloadDeferred)
     if ((retry || previousReleaseAiTaskRuntimeRemains(this.app)) && !isRendererReloadRequested(this.app)) {
-      const generation = this.aiTaskLifecycleGeneration
       // Switched off and on while Obsidian reads main.js, this plugin is loaded twice and the first instance is
       // never unloaded. The two share no module, so the window tells which one started last.
       previous?.cancelConfigSaveWait?.()
@@ -112,24 +112,9 @@ export default class TaskChutePlusPlugin extends Plugin {
       this.reloadDeferred = retry
       const wait = new AbortController()
       this.cancelConfigSaveWait = () => wait.abort()
-      const ready = await finishObsidianConfigSaves(this.app, this.manifest.id, wait)
-      // Switched off during the wait: leave the old runtime to its own timer. Loaded again: to that start.
-      if (this.aiTaskLifecycleGeneration !== generation || root.__taskchutePlusLatestStartV1__ !== this) return
-      this.cancelConfigSaveWait = undefined
-      if (!ready) {
-        releaseAfterConfigSaveTimeout(this.app)
-        this.reloadDeferred = true
-        this.aiTaskLifecycleActive = false
-        initializeLocaleManager()
-        const notice = new Notice(t('notices.configSaveTimeout', 'Settings are still being saved. You can no longer control AI tasks from the previous version here. AI tasks in a terminal may keep running for a while. Wait about a minute, then restart Obsidian.'), 0)
-        this.cancelConfigSaveWait = () => {
-          notice.hide()
-          this.cancelConfigSaveWait = undefined
-        }
-        return
-      }
-      this.reloadDeferred = false
-      if (retry && !previousReleaseAiTaskRuntimeRemains(this.app)) reloadRendererOnce(this.app)
+      // Start nothing here: the window reloads, and the next one starts this plugin.
+      void this.reloadOnceStarted(retry, wait)
+      return
     }
     retirePreviousReleaseAiTaskRuntime(this.app)
 
@@ -158,6 +143,35 @@ export default class TaskChutePlusPlugin extends Plugin {
     })
 
     this.startLicenseRefresh()
+  }
+
+  private async reloadOnceStarted(retry: boolean, wait: AbortController): Promise<void> {
+    const generation = this.aiTaskLifecycleGeneration
+    const root = window as { __taskchutePlusLatestStartV1__?: TaskChutePlusPlugin }
+    await waitUntilStarted(this.app, wait.signal)
+    if (wait.signal.aborted) return
+    const probe = await probeBeforeSaves(this.app)
+    if (wait.signal.aborted) return
+    const ready = await finishObsidianConfigSaves(this.app, this.manifest.id, wait)
+    // Switched off during the wait: leave the old runtime to its own timer. Loaded again: to that start.
+    if (this.aiTaskLifecycleGeneration !== generation || root.__taskchutePlusLatestStartV1__ !== this) return
+    this.cancelConfigSaveWait = undefined
+    if (!ready) {
+      releaseAfterConfigSaveTimeout(this.app)
+      this.reloadDeferred = true
+      this.aiTaskLifecycleActive = false
+      initializeLocaleManager()
+      const notice = new Notice(t('notices.configSaveTimeout', 'Settings are still being saved. You can no longer control AI tasks from the previous version here. AI tasks in a terminal may keep running for a while. Wait about a minute, then restart Obsidian.'), 0)
+      this.cancelConfigSaveWait = () => {
+        notice.hide()
+        this.cancelConfigSaveWait = undefined
+      }
+      return
+    }
+    this.reloadDeferred = false
+    if ((retry || probe.letGo) && !previousReleaseAiTaskRuntimeRemains(this.app)) reloadRendererOnce(this.app)
+    retirePreviousReleaseAiTaskRuntime(this.app)
+    probe.report()
   }
 
   /**

@@ -14,6 +14,26 @@ const QUICK_ROUND_MS = 400
 type ConfigStore = { requestSaveConfig?: Debouncer<[], Promise<void>>; enabledPlugins: Set<string> }
 
 /**
+ * Told to reload while a plugin is starting, the window crashes now and then
+ * (LEV-864). Call this from onload without awaiting it: it ends once that
+ * onload is over and the layout is there, or the wait is called off.
+ */
+export async function waitUntilStarted(app: App, signal: AbortSignal): Promise<void> {
+  let renew: number | undefined
+  const extendGrace = () => {
+    restartLegacyReleaseTimer(app)
+    renew = stableTimeoutSource.setTimeout(extendGrace, AI_TASK_RUNTIME_HANDOFF_GRACE_MS / 2)
+  }
+  extendGrace()
+  await new Promise<void>(resolve => {
+    signal.addEventListener('abort', () => resolve(), { once: true })
+    // With the layout there already, this calls back at once, inside the onload.
+    app.workspace.onLayoutReady(() => stableTimeoutSource.setTimeout(resolve, 0))
+  })
+  if (renew !== undefined) stableTimeoutSource.clearTimeout(renew)
+}
+
+/**
  * A window reload during a settings save leaves that file empty, and the next
  * window then saves a plugin list of `[]` (LEV-542). So run the saves Obsidian
  * has booked, and wait for those under way. Reload right after this, without

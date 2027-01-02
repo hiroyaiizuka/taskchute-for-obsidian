@@ -6,26 +6,50 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: verify-320-shots617
+  group: verify-320-way120
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: 262b9b46222463da0218e27101ae4002d9481c68
+  PRODUCT_SHA: 67dfcb493947e895fc97722fcdb16a85b082c85a
 jobs:
   full:
     name: probe-${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: linux, os: ubuntu-24.04, side: after }
-          - { name: linux-before, os: ubuntu-24.04, side: before }
+          - { name: way-now-1, os: ubuntu-24.04, pick: 'way now:', times: 20 }
+          - { name: way-wait-1, os: ubuntu-24.04, pick: 'way wait:', times: 20 }
+          - { name: way-let-go-1, os: ubuntu-24.04, pick: 'way let-go:', times: 20 }
+          - { name: way-let-go-wait-1, os: ubuntu-24.04, pick: 'way let-go-wait:', times: 20 }
+          - { name: way-now-2, os: ubuntu-24.04, pick: 'way now:', times: 20 }
+          - { name: way-wait-2, os: ubuntu-24.04, pick: 'way wait:', times: 20 }
+          - { name: way-let-go-2, os: ubuntu-24.04, pick: 'way let-go:', times: 20 }
+          - { name: way-let-go-wait-2, os: ubuntu-24.04, pick: 'way let-go-wait:', times: 20 }
+          - { name: way-now-3, os: ubuntu-24.04, pick: 'way now:', times: 20 }
+          - { name: way-wait-3, os: ubuntu-24.04, pick: 'way wait:', times: 20 }
+          - { name: way-let-go-3, os: ubuntu-24.04, pick: 'way let-go:', times: 20 }
+          - { name: way-let-go-wait-3, os: ubuntu-24.04, pick: 'way let-go-wait:', times: 20 }
+          - { name: way-now-4, os: ubuntu-24.04, pick: 'way now:', times: 20 }
+          - { name: way-wait-4, os: ubuntu-24.04, pick: 'way wait:', times: 20 }
+          - { name: way-let-go-4, os: ubuntu-24.04, pick: 'way let-go:', times: 20 }
+          - { name: way-let-go-wait-4, os: ubuntu-24.04, pick: 'way let-go-wait:', times: 20 }
+          - { name: way-now-5, os: ubuntu-24.04, pick: 'way now:', times: 20 }
+          - { name: way-wait-5, os: ubuntu-24.04, pick: 'way wait:', times: 20 }
+          - { name: way-let-go-5, os: ubuntu-24.04, pick: 'way let-go:', times: 20 }
+          - { name: way-let-go-wait-5, os: ubuntu-24.04, pick: 'way let-go-wait:', times: 20 }
+          - { name: way-now-6, os: ubuntu-24.04, pick: 'way now:', times: 20 }
+          - { name: way-wait-6, os: ubuntu-24.04, pick: 'way wait:', times: 20 }
+          - { name: way-let-go-6, os: ubuntu-24.04, pick: 'way let-go:', times: 20 }
+          - { name: way-let-go-wait-6, os: ubuntu-24.04, pick: 'way let-go-wait:', times: 20 }
     env:
-      SIDE: ${{ matrix.side }}
+      SIDE: after
+      PICK: ${{ matrix.pick }}
+      TIMES: ${{ matrix.times }}
       PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ github.workspace }}/proof/results.json
-      BEFORE_SHA: 79ae6c64ebe1d90bbaca3c74e575e9c3659bbf4a
+      BEFORE_SHA: 0000000000000000000000000000000000000000
       TZ: Asia/Tokyo
     steps:
       - uses: actions/checkout@v7
@@ -64,7 +88,7 @@ jobs:
           node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
           fi
           npm ci --no-fund --no-audit --ignore-scripts
-          [[ "$SIDE" == after ]] || git checkout "$BEFORE_SHA" -- src styles.css
+          [[ "$SIDE" == after ]] || git checkout "$BEFORE_SHA" -- src styles.css tests package.json package-lock.json
           grep -rn "AI_TASK_MANAGER_API_VERSION = " src/features/ai-task/services/AiTaskManagerApi.ts
           npm run build
           export TASKCHUTE_E2E_SKIP_BUILD=1
@@ -74,7 +98,7 @@ jobs:
           [[ "$SIDE" == after ]] || export TC_BEFORE=1
           code=0
           show=(env); [[ "$RUNNER_OS" != Linux ]] || show=(xvfb-run -a -s "-screen 0 1800x1100x24")
-          "${show[@]}" npm run test:e2e -- specs/bots/zz-shots-617.spec.ts --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
+          "${show[@]}" npm run test:e2e -- specs/upgrade/reload-after-update.spec.ts -g "$PICK" --repeat-each="$TIMES" --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
           find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
             d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
           done || true
