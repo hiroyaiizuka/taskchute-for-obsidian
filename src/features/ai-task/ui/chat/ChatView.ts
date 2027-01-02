@@ -300,9 +300,11 @@ const MIN_CHAT_WIDTH = 320
 /** Agents send many small pieces: the screen follows them at this pace. */
 const DRAW_EVERY_MS = 60
 
-/** Differs whenever the composer has another permission to show. */
-function shownPermission({ phase, permissionChange, modeNow, nextMode }: ChatConversation): string {
-  return JSON.stringify([phase.kind, phase.kind === 'signIn' && phase.state, permissionChange, modeNow, nextMode])
+/** Differs whenever the composer has another permission to show. None to hurry for while it is not connected. */
+function shownPermission({ phase, permissionChange, modeNow, nextMode }: ChatConversation): string | undefined {
+  const isConnected = phase.kind === 'idle' || phase.kind === 'working'
+  if (!isConnected && phase.kind !== 'signIn' && !permissionChange) return undefined
+  return JSON.stringify([isConnected || phase, permissionChange, modeNow, nextMode])
 }
 const LIVE = new Set<AiRunRecord['status']>(['starting', 'running', 'stopping'])
 /** See ChatView.closed. By what all panes of the kind share: in the middle, the drafts of its Bot. */
@@ -4086,7 +4088,7 @@ export class ChatView extends ItemView {
       if (permission !== now) {
         permission = now
         // Nothing may be sent under the name of another one while the draw waits for its time.
-        if (this.conversation === conversation) this.screen?.composer.setOptions(this.composerOptions(conversation))
+        if (now && this.conversation === conversation) this.screen?.composer.setOptions(this.composerOptions(conversation))
       }
       this.scheduleDraw()
     }
