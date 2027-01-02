@@ -33,6 +33,7 @@ export interface GoalTreePointerDragOptions {
 
 interface Session {
   pointerId: number
+  pointerType: string
   row: HTMLElement
   sourcePath: string
   startX: number
@@ -46,6 +47,8 @@ interface Session {
   /** Where the pointer last was: the edge scroll re-aims there as the list moves. */
   lastX: number
   lastY: number
+  /** What draws the rows again, asked for while they are needed here. */
+  redraw: (() => void) | null
   stopListening: () => void
 }
 
@@ -104,14 +107,25 @@ export class GoalTreePointerDrag {
     )
   }
 
-  /** Drops a drag in flight (the view redraws or closes under it). */
+  /** Drops a drag in flight (the view redraws or closes under it), and a redraw that waits for it. */
   cancel(): void {
     this.teardown()
+  }
+
+  /**
+   * Whether a row is held. Drawn again now, the rows would take it out of the
+   * hand, so `redraw` runs once it is let go instead, dropped or not.
+   */
+  deferRedraw(redraw: () => void): boolean {
+    if (!this.session) return false
+    this.session.redraw = redraw
+    return true
   }
 
   private begin(event: PointerEvent, row: HTMLElement, path: string): void {
     this.session = {
       pointerId: event.pointerId,
+      pointerType: event.pointerType,
       row,
       sourcePath: path,
       startX: event.clientX,
@@ -123,6 +137,7 @@ export class GoalTreePointerDrag {
       scrollFrame: null,
       lastX: event.clientX,
       lastY: event.clientY,
+      redraw: null,
       stopListening: () => {},
     }
     // On the document, not the row: before the drag starts nothing is captured,
@@ -131,21 +146,43 @@ export class GoalTreePointerDrag {
     const onMove = (e: PointerEvent): void => this.move(e)
     const onUp = (e: PointerEvent): void => this.finish(e)
     const onCancel = (e: PointerEvent): void => {
-      if (this.session?.pointerId === e.pointerId) this.teardown()
+      if (this.session?.pointerId === e.pointerId) this.abandon()
     }
+    // Let go where the page does not hear it (another window, a system menu),
+    // the row would be held for good: these, and a mouse that moves with no button down, end it.
+    const onPress = (e: PointerEvent): void => {
+      if (e.isPrimary && e.pointerType === this.session?.pointerType) this.abandon()
+    }
+    const onLeave = (): void => this.abandon()
+    const win = doc.defaultView
     doc.addEventListener('pointermove', onMove)
     doc.addEventListener('pointerup', onUp)
     doc.addEventListener('pointercancel', onCancel)
+    doc.addEventListener('pointerdown', onPress, true)
+    win?.addEventListener('blur', onLeave)
     this.session.stopListening = () => {
       doc.removeEventListener('pointermove', onMove)
       doc.removeEventListener('pointerup', onUp)
       doc.removeEventListener('pointercancel', onCancel)
+      doc.removeEventListener('pointerdown', onPress, true)
+      win?.removeEventListener('blur', onLeave)
     }
+  }
+
+  /** Ends the drag with nothing dropped. */
+  private abandon(): void {
+    const redraw = this.session?.redraw
+    this.teardown()
+    redraw?.()
   }
 
   private move(event: PointerEvent): void {
     const session = this.session
     if (!session || session.pointerId !== event.pointerId) return
+    if (event.pointerType !== 'touch' && event.buttons === 0) {
+      this.abandon()
+      return
+    }
     if (!session.started) {
       if (Math.hypot(event.clientX - session.startX, event.clientY - session.startY) < DRAG_THRESHOLD_PX) return
       this.start(session)
@@ -276,6 +313,7 @@ export class GoalTreePointerDrag {
     }
     this.teardown()
     if (target) this.options.onDrop(session.sourcePath, target.path, target.position)
+    session.redraw?.()
   }
 
   private teardown(): void {
