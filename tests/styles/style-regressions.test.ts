@@ -1250,3 +1250,20 @@ test('the letters and gaps of the Bot screen and the right sidebar are as the ow
   // The line under the tabs of the right column goes on from the one under the chats.
   expect(ruleOf(`${desktop}.bot-view__main.is-bot.is-wide .bot-view__side-top`)).toContain('height: max(28px, calc(var(--font-text-size) * 1.5 + 4px));')
 })
+
+test('the "n steps" row keeps its 11px while the AI works', () => {
+  const css = styles()
+  // While the AI works the row has this class too, and its later rule has a size of its own.
+  expect(readRule(css, '\n.ai-chat__working {')).toContain('font-size: var(--ai-chat-small);')
+  expect(readRule(css, '\nbody:not(.is-mobile) .ai-chat__fold-summary.ai-chat__working {')).toContain('font-size: 11px;')
+})
+
+test('a project dropped between two rows of the Bot list lands on the upper one', () => {
+  const css = styles()
+  const open = 'body:not(.is-mobile) .bot-view__row[data-project] > .bot-view__open'
+  expect(readRule(css, `\n${open} {`)).toContain('position: relative;')
+  // The name is 26px in a row of 28px, with 3px under the row: 1px above it, 1px + 3px below.
+  const reach = readRule(css, `\n${open}::after {`)
+  expect(reach).toContain('position: absolute;')
+  expect(reach).toContain('inset: -1px 0 -4px;')
+})

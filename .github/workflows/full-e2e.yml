@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: e28c2db3bd12d8a18b4baf1a2f82a7974eb0b601
+  PRODUCT_SHA: 26d90765390490d8af72d688f34c095e98b3fe66
 jobs:
   full:
     name: shots-${{ matrix.side }}
@@ -402,6 +402,23 @@ jobs:
             check(wide, "閉じた見出しの次の間隔", "13px", [...new Set(more.folded)].join(" / ") || "出せない", more.folded.length > 0 && more.folded.every((gap) => gap === "13px"), more.folded.length)
             check(wide, "閉じた見出しが2つ続く所の間隔", "13px", [...new Set(more.foldedPairs)].join(" / ") || "出せない", more.foldedPairs.length > 0 && more.foldedPairs.every((gap) => gap === "13px"), more.foldedPairs.length)
             check(wide, "検索欄の虫めがねの縦の位置", "真ん中（±1px）", `ずれ ${more.glassOffset}（top ${more.glassTop}）`, Math.abs(more.glassOffset) <= 1)
+            // 並べ替えで落とす所。プロジェクトの行の名前の上で、行とすき間を1pxごとに見る。
+            const gaps = await view.evaluate((el) => {
+              const found = Array.from(el.querySelectorAll<HTMLElement>(".bot-view__row[data-project]"))
+              const missed: string[] = []
+              let count = 0
+              found.slice(0, -1).forEach((row, index) => {
+                const { top, left } = row.getBoundingClientRect()
+                const end = found[index + 1].getBoundingClientRect().top
+                for (let y = Math.ceil(top); y < Math.floor(end); y += 1) {
+                  count += 1
+                  const open = document.elementFromPoint(left + 40, y)?.closest(".bot-view__open")
+                  if (open?.parentElement !== row) missed.push(`${row.dataset.project} の上から ${y - top}px`)
+                }
+              })
+              return { count, missed }
+            })
+            check(wide, "プロジェクトの行とすき間で、落とせない高さ", "0", gaps.count ? gaps.missed.join("、") || "0" : "出せない", gaps.count > 0 && gaps.missed.length === 0, gaps.count)
             await shoot(page, testInfo, "01-folded-headings", { side: side.locator(".bot-view__content") })
 
             // 4. 暗い画面。
@@ -473,11 +490,23 @@ jobs:
             await measure(pane, "右のサイドバー・まとまり", [20, 21])
             await letters(pane, "右のサイドバー・まとまり", { まとまりの見出し: ".ai-chat__group-name" })
 
+            // この会話だけは、作業2件の後で20秒待つ。その間に「作業中」の行を計る。
+            writeFakeAgent(home!, { readable: true, turns: [[...WORKED.slice(0, 2), { waitMs: 20_000 }, ...WORKED.slice(2)]] })
             await pane.locator(".ai-chat__new").click()
             await page.locator(".menu-item", { hasText: "Claude" }).first().click()
             await pane.locator("textarea.ai-chat__input").fill(RIGHT_PROMPT)
             await pane.locator("textarea.ai-chat__input").press("Enter")
             await expect(pane.locator(".ai-chat__user-text")).toHaveText(RIGHT_PROMPT)
+            const working = pane.locator(".ai-chat__work > .ai-chat__fold-summary.ai-chat__working")
+            await expect(working).toBeVisible()
+            const during = await working.evaluate((el) => {
+              const { fontSize, minHeight } = getComputedStyle(el)
+              return { fontSize, minHeight, label: getComputedStyle(el.querySelector(".ai-chat__work-label")!).fontSize }
+            })
+            check("右のサイドバー・作業中", "作業中の「作業 n件」の文字", "11px", `${during.fontSize}（中の文字 ${during.label}）`, during.fontSize === "11px" && during.label === "11px")
+            check("右のサイドバー・作業中", "作業中の「作業 n件」の高さ", "24px", during.minHeight, during.minHeight === "24px")
+            await shoot(page, testInfo, "04-right-working", { row: working })
+            await expect(working).toHaveCount(0, { timeout: 40_000 })
             await expect(pane.locator(".ai-chat__work > .ai-chat__fold-summary")).toBeVisible()
             await shoot(page, testInfo, "04-right-chat", { ...paneCrops, chat: pane.locator(".ai-chat__chat") })
             await measure(pane, "右のサイドバー・会話", [22, 23, 24, 25])
