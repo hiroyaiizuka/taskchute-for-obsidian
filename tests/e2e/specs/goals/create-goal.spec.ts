@@ -139,7 +139,7 @@ test("goals can be created in the phone layout too", async ({ obsidian }) => {
   await page.waitForFunction(() => document.body.classList.contains("is-mobile"))
   // Switching layouts reloads the plugins; wait until ours is back.
   await page.waitForFunction(
-    (id) => !!(window.app.plugins.plugins[id] as { settings?: unknown } | undefined)?.settings,
+    (id) => !!(window.app?.plugins?.plugins?.[id] as { settings?: unknown } | undefined)?.settings,
     PLUGIN_ID,
   )
   await setGoalSettings(page, true, GOALS)

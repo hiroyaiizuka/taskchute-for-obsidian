@@ -209,7 +209,7 @@ test("on a phone the filter icon and its panel stay on the screen", async ({ obs
   await turnOnMobileLayout(page)
   await page.waitForFunction(() => document.body.classList.contains("is-mobile"))
   await page.waitForFunction(
-    (id) => !!(window.app.plugins.plugins[id] as { settings?: unknown } | undefined)?.settings,
+    (id) => !!(window.app?.plugins?.plugins?.[id] as { settings?: unknown } | undefined)?.settings,
     PLUGIN_ID,
   )
   await page.setViewportSize({ width: 390, height: 844 })

@@ -127,7 +127,7 @@ test("on a phone, no upgrade prompt shows", async ({ obsidian }) => {
   await turnOnMobileLayout(page)
   await page.waitForFunction(() => document.body.classList.contains("is-mobile"))
   await page.waitForFunction(
-    (id) => !!(window.app.plugins.plugins[id] as { settings?: unknown } | undefined)?.settings,
+    (id) => !!(window.app?.plugins?.plugins?.[id] as { settings?: unknown } | undefined)?.settings,
     PLUGIN_ID,
   )
   await setUp(page)
