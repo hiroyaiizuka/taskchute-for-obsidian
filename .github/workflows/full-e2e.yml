@@ -6,23 +6,24 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: verify-320-hears
+  group: verify-320-leftf2
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: fab5d26c3a89ec39fcdf03c07eb7fa87c9e9628c
+  PRODUCT_SHA: 3a2681b53788d7e2f64d91792b58cbbe0ff07376
 jobs:
   full:
-    name: shots-${{ matrix.side }}
+    name: probe-${{ matrix.cond }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        side: [before, after]
+        cond: [left-home, left-day, left-side, left-wait, left-typed]
     env:
-      SIDE: ${{ matrix.side }}
-      BEFORE_SHA: cf93aa18681a72b57e3538c24b8c2a05428c55fc
+      SIDE: after
+      PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ github.workspace }}/proof/results.json
+      BEFORE_SHA: 0000000000000000000000000000000000000000
       TZ: Asia/Tokyo
     steps:
       - uses: actions/checkout@v7
@@ -53,11 +54,13 @@ jobs:
           npm run build
           export TASKCHUTE_E2E_SKIP_BUILD=1
           sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
-          true
+          git show 79b0969580b15a4b62fd638ee981533d705483a5:tests/e2e/specs/upgrade/zz-probe-left.spec.ts > tests/e2e/specs/upgrade/zz-probe-left.spec.ts
+          git status --short -- src tests styles.css
           mkdir -p proof
           [[ "$SIDE" == after ]] || export TC_BEFORE=1
           code=0
-          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- specs/docs/what-a-new-tab-hears.spec.ts --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
+          export TASKCHUTE_E2E_STDERR=1
+          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- specs/upgrade/zz-probe-left.spec.ts -g "${{ matrix.cond }}:" --repeat-each=2 --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
           find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
             d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
           done || true
@@ -65,7 +68,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: shots-${{ matrix.side }}
+          name: probe-${{ matrix.cond }}
           path: proof/
           retention-days: 14
           if-no-files-found: error

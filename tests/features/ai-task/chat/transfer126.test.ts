@@ -23,7 +23,8 @@ function endpoint() {
       else if (method === 'session/resume') {
         for(const role of ['user','agent'])input({method:'session/update',params:{sessionId:'s',
           update:{sessionUpdate:role+'_message_chunk',content:{type:'text',text:'REPLAY'}}}})
-        input({ id, result: {} })
+        // As Claude Code does, it says which permission it is in.
+        input({ id, result: { configOptions: [{ id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'default', options: [{ value: 'default', name: 'Manual' }] }] } })
       }
       else if (method === 'session/prompt') {
         prompts.push({ id, session: params.sessionId, text: params.prompt[0].text })

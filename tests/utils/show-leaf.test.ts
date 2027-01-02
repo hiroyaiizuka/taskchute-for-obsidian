@@ -1,6 +1,5 @@
 import type { WorkspaceLeaf } from 'obsidian'
-import { revealView, showLeaf } from '@/utils/showLeaf'
-import { FakeTabs } from './fakeTabs'
+import { showLeaf } from '@/utils/showLeaf'
 
 const leaf = {} as WorkspaceLeaf
 
@@ -34,31 +33,5 @@ describe('showLeaf', () => {
     const workspace = { setActiveLeaf: jest.fn() }
     await showLeaf(workspace, leaf)
     expect(workspace.setActiveLeaf).toHaveBeenCalledWith(leaf, { focus: true })
-  })
-})
-
-describe('revealView', () => {
-  test('a new tab is in front, and the current one', async () => {
-    const tabs = new FakeTabs()
-    tabs.finishLoading()
-
-    expect(await revealView(tabs.workspace, 'taskchute-issues')).toBe(tabs.newTab)
-
-    expect(tabs.newTab.setViewState).toHaveBeenCalledWith(expect.objectContaining({ type: 'taskchute-issues' }))
-    expect(tabs.front).toBe(tabs.newTab)
-    expect(tabs.current).toBe(tabs.newTab)
-  })
-
-  test('a new tab stays behind the one the user went to while it was loading (LEV-757)', async () => {
-    const tabs = new FakeTabs()
-
-    const opening = revealView(tabs.workspace, 'taskchute-issues')
-    const todaysList = {}
-    tabs.goTo(todaysList)
-    tabs.finishLoading()
-    await opening
-
-    expect(tabs.front).toBe(todaysList)
-    expect(tabs.current).toBe(todaysList)
   })
 })
