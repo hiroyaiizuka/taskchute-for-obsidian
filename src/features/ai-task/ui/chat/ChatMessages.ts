@@ -111,7 +111,9 @@ export class ChatMessages extends Component {
 
   render(waiting = false): void {
     const { phase } = this.conversation
-    const source = this.threadPermission ? withoutPlans(this.conversation.items) : this.conversation.items
+    const { unsentLines } = this.conversation
+    const said = unsentLines?.size ? this.conversation.items.filter(({ id }) => !unsentLines.has(id)) : this.conversation.items
+    const source = this.threadPermission ? withoutPlans(said) : said
     const { items, rows, lastReplies, active } = workGroups(source, phase.kind === 'working', waiting)
     this.reading.newQuestion(items, waiting)
     const restore = readingPosition(this.el, this.atEnd && !this.reading.paused())

@@ -36,7 +36,8 @@ function agent(history: string[], delay: boolean) {
           chunk('user', text)
           chunk('agent', text === 'Before' ? 'Old reply' : text + ' reply')
         }
-        input({ id, result: {} })
+        // As Claude Code does, it says which permission it is in.
+        input({ id, result: { configOptions: [{ id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'default', options: [{ value: 'default', name: 'Manual' }] }] } })
       } else if (method === 'session/prompt') {
         prompts.push({ id, text: params.prompt[0].text })
       } else if (method !== 'session/cancel') throw Error(method)
