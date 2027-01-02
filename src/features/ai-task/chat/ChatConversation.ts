@@ -831,6 +831,21 @@ export class ChatConversation {
     if (this.chosenMode !== undefined) this.chosenMode = actualMode(this.host, this.modeNow?.value)
   }
 
+  /**
+   * What is known of the permission now: what the person chose, also while the AI is not in it yet, or else what an AI
+   * that is there says. An AI that starts, ends or is gone says nothing: what it said before may not be what was chosen.
+   */
+  get knownMode(): { by: 'person' | 'agent' | 'nobody'; value?: string } | undefined {
+    if (this.ended) return undefined
+    const { kind } = this.phase
+    const isThere = kind === 'idle' || kind === 'working'
+    const chosen = this.changingMode?.value ?? (this.openingMode?.explicit ? this.openingMode.value
+      : !isThere && this.promisedMode?.isPicked ? this.promisedMode.value : undefined)
+    if (chosen !== undefined) return { by: 'person', value: chosen }
+    if (this.modeUnconfirmed) return { by: 'nobody' }
+    return isThere ? { by: 'agent', value: this.modeNow?.value } : undefined
+  }
+
   get allowsEverything(): boolean {
     return !this.deps.isReplyOnly && this.deps.allowsEverything === true
   }

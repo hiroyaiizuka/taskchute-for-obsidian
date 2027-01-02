@@ -34,6 +34,8 @@ export interface FakeAgentOptions {
   signedIn?: boolean
   /** Answers nothing before this file is there: the chat stays at its start. */
   startsWith?: string
+  /** Does not answer a change of its permission mode before this file is there. */
+  changesModeWith?: string
   /** Conversations it knows from before, by id. */
   past?: Readonly<Record<string, readonly SessionUpdate[]>>
   /** The models it offers, the first one chosen. */
@@ -88,7 +90,7 @@ export const writes = (file: string, text: string): FakeStep[] => [
 const AGENT_SOURCE = String.raw`
 const fs = require("node:fs")
 const path = require("node:path")
-const { commands, readable, turns, answersTo, signedIn, steers, log, sessions, projects, models, mode: firstMode, quota, startsWith, cursorHome, host } = JSON.parse(fs.readFileSync(CONFIG, "utf8"))
+const { commands, readable, turns, answersTo, signedIn, steers, log, sessions, projects, models, mode: firstMode, quota, startsWith, changesModeWith, cursorHome, host } = JSON.parse(fs.readFileSync(CONFIG, "utf8"))
 const record = (entry) => fs.appendFileSync(log, JSON.stringify(entry) + "\n")
 const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n")
 record({
@@ -207,6 +209,7 @@ if (process.argv.includes("login")) {
       return { sessionId, configOptions: config }
     }
     if (method === "session/set_config_option") {
+      if (params.configId === "mode" && changesModeWith) while (!fs.existsSync(changesModeWith)) await new Promise((resolve) => setTimeout(resolve, 20))
       config.find((option) => option.id === params.configId).currentValue = params.value
       return { configOptions: config }
     }
@@ -270,6 +273,7 @@ export function writeFakeAgent(home: string, options: FakeAgentOptions = {}): Fa
       mode: options.mode ?? "default",
       quota: options.quota,
       startsWith: options.startsWith,
+      changesModeWith: options.changesModeWith,
       version: options.version ?? "2.9.0",
       commands: options.commands ?? [{ name: "review", description: "Reviews the changes" }, { name: "compact", description: "Shortens the conversation" }],
       log,
