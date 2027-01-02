@@ -6,11 +6,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: verify-320-rel1
+  group: verify-320-rel2
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: b44fbf941082ce748b341412c75e02cce0db984a
+  PRODUCT_SHA: f1b2426ba8b7167c0f04969f003649694004e39e
 jobs:
   full:
     name: probe-${{ matrix.name }}
@@ -26,10 +26,14 @@ jobs:
           - { name: linux-terminals-4, os: ubuntu-24.04, pick: '3.1.15, with terminals:', times: 20 }
           - { name: linux-terminals-5, os: ubuntu-24.04, pick: '3.1.15, with terminals:', times: 20 }
           - { name: linux-terminals-6, os: ubuntu-24.04, pick: '3.1.15, with terminals:', times: 20 }
-          - { name: linux-idle-1, os: ubuntu-24.04, pick: '3.1.15, with AI idle:', times: 20 }
-          - { name: linux-idle-2, os: ubuntu-24.04, pick: '3.1.15, with AI idle:', times: 20 }
           - { name: linux-chat19-1, os: ubuntu-24.04, pick: '3.2.0-beta.19, with a chat:', times: 20 }
           - { name: linux-chat19-2, os: ubuntu-24.04, pick: '3.2.0-beta.19, with a chat:', times: 20 }
+          - { name: linux-chat19-3, os: ubuntu-24.04, pick: '3.2.0-beta.19, with a chat:', times: 20 }
+          - { name: linux-chat19-4, os: ubuntu-24.04, pick: '3.2.0-beta.19, with a chat:', times: 20 }
+          - { name: linux-chat19-5, os: ubuntu-24.04, pick: '3.2.0-beta.19, with a chat:', times: 20 }
+          - { name: linux-chat19-6, os: ubuntu-24.04, pick: '3.2.0-beta.19, with a chat:', times: 20 }
+          - { name: linux-idle-1, os: ubuntu-24.04, pick: '3.1.15, with AI idle:', times: 20 }
+          - { name: linux-idle-2, os: ubuntu-24.04, pick: '3.1.15, with AI idle:', times: 20 }
           - { name: mac-terminals-1, os: macos-15, pick: '3.1.15, with terminals:', times: 20 }
           - { name: mac-terminals-2, os: macos-15, pick: '3.1.15, with terminals:', times: 20 }
           - { name: mac-idle-1, os: macos-15, pick: '3.1.15, with AI idle:', times: 20 }
