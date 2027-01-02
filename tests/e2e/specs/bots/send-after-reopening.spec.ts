@@ -113,6 +113,44 @@ test.describe("Send in a chat that was only begun when Obsidian closed", () => {
     })
   }
 
+  test("a message goes out once from chats that were begun before the update, and both go on later", async ({ obsidian, home }, testInfo) => {
+    const agent = writeFakeAgent(home!, { turns: [[reply("Hello.")]], readable: true, mode: "auto" })
+    await enableAiTasks(obsidian.page, agent.cli)
+    await makeBot(obsidian.page)
+    await chat(obsidian.page).locator(".ai-chat__new").click()
+    await obsidian.page.locator(".menu .menu-item-title").filter({ hasText: /^Claude$/ }).first().click()
+    await expect(tabs(obsidian.page)).toHaveCount(2)
+    await begin(obsidian.page, 0, "Begun at home")
+    await begin(obsidian.page, 1, "Begun beside it")
+    await expect(permission(obsidian.page)).toHaveText("Auto")
+    // Takes away what 3.2.0-beta.19 does not keep. The records of the chats have the same form there.
+    await obsidian.page.evaluate(() => {
+      const app = window.app as unknown as { loadLocalStorage(key: string): unknown; saveLocalStorage(key: string, value: unknown): void }
+      const key = "taskchute-plus.bot-chat-tabs.v1"
+      const bots = app.loadLocalStorage(key) as Record<string, { blanks?: unknown }>
+      for (const open of Object.values(bots)) delete open.blanks
+      app.saveLocalStorage(key, bots)
+      app.saveLocalStorage("taskchute-plus.bot-unsaid-chats-found.v1", null)
+    })
+
+    await openAgain(obsidian, "quit", agent.cli)
+    await expect(tabs(obsidian.page)).toHaveCount(2)
+    await showTab(obsidian.page, 0)
+    await expect(permission(obsidian.page)).toHaveText("Auto")
+    await obsidian.page.screenshot({ path: testInfo.outputPath("after-the-update.png") })
+    expect(agent.messages()).toEqual([])
+    await send(obsidian.page, 0, "From home", 1)
+    await send(obsidian.page, 1, "From beside it", 1)
+
+    await openAgain(obsidian, "quit", agent.cli)
+    await send(obsidian.page, 0, "More from home", 2)
+    await send(obsidian.page, 1, "More from beside it", 2)
+    const prompts = agent.received().filter(({ method }) => method === "session/prompt")
+    expect(prompts).toHaveLength(4)
+    const sessions = prompts.map(({ params }) => params.sessionId)
+    expect([sessions[2], sessions[3]]).toEqual([sessions[0], sessions[1]])
+  })
+
   test("the permission chosen before Obsidian closed is on screen again, and the message goes out under it", async ({ obsidian, home }, testInfo) => {
     const agent = writeFakeAgent(home!, { turns: [[reply("Hello.")]], mode: "auto" })
     await enableAiTasks(obsidian.page, agent.cli)

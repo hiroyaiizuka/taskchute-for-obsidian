@@ -1609,6 +1609,7 @@ export class ChatView extends ItemView {
     for (const id of this.openTabs?.ids ?? []) if (ids.has(id)) this.openTabs?.close(id)
     const last = this.openTabs?.isUntouched ? this.lastChatWith(room, (status) => LIVE.has(status) || status === 'interrupted') : undefined
     if (this.home) this.openTabs?.pinHome(this.home.id)
+    this.findUnsaid()
     if (last) this.openRun(last.id)
     else this.openTab(this.openTabs?.active ?? NEW_CHAT)
   }
@@ -1667,7 +1668,7 @@ export class ChatView extends ItemView {
       }
     }
     const run = this.runOf(id)
-    if (run && this.isUnsaid(id, run) && this.openUnsaid(id, run)) {
+    if (run && this.openTabs?.unsaid(id) && this.hasNothingSaid(run) && this.openUnsaid(id, run)) {
       if (!this.isFollowing) this.refreshHomeAi()
     } else if (run) {
       this.openRun(run.id)
@@ -1685,13 +1686,26 @@ export class ChatView extends ItemView {
    * Its AI has no conversation that could be gone on with: Obsidian ended before anything was said. Only when that was kept
    * of the chat, and nothing that is on the device of it says otherwise.
    */
-  private isUnsaid(id: string, record: AiRunRecord): boolean {
-    const chat = this.onlyBot && record.status === 'interrupted' && this.openTabs?.unsaid(id) && this.manager?.getConversation(record.id)
+  private hasNothingSaid(record: AiRunRecord): boolean {
+    const chat = record.status === 'interrupted' && this.manager?.getConversation(record.id)
     const threads = this.manager?.getChatThreads()
     return !!chat && !record.taskPath && !record.undelivered && !record.waiting?.length &&
       record.events.every(({ kind }) => kind === 'init' || kind === 'stderr') &&
       !chat.undelivered && !chat.queue.length && chat.items.every(({ kind }) => kind === 'notice') &&
       !!threads && !threads.mayKnow(record.id, chat.host, chat.sessionId)
+  }
+
+  /**
+   * Chats that were only begun before this was kept of them. Their record says it as surely when the AI had opened its
+   * conversation and nothing came after that. One of a schedule has a name from its start. Their permission is not known.
+   */
+  private findUnsaid(): void {
+    if (!this.manager?.getChatThreads()) return
+    this.openTabs?.findUnsaid((id) => {
+      const run = this.runOf(id)
+      return run?.id === id && run.taskName === '' && this.hasNothingSaid(run) &&
+        run.events.some((event) => event.kind === 'init' && !!event.sessionId && event.sessionId === run.sessionId)
+    })
   }
 
   /** As a new chat in the same place. False when that could not be saved, and everything is as it was. */

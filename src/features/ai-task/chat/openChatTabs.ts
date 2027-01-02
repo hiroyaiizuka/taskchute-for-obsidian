@@ -5,6 +5,8 @@ import { moveOrigin } from './ChatThreadStore'
 
 const RIGHT_TABS = 'taskchute-plus.right-chat-tabs.v1'
 const STORAGE_KEY = 'taskchute-plus.bot-chat-tabs.v1'
+/** The Bots whose chats from before `unsaid` was kept were looked through. */
+const LOOKED_THROUGH = 'taskchute-plus.bot-unsaid-chats-found.v1'
 
 export interface BlankChat {
   independent?: true
@@ -101,6 +103,20 @@ export class OpenChatTabs {
   /** False when it is not as asked on the device. It is then opened again as a chat that something was said in. */
   keepUnsaid(id: string, { mode, selection }: BlankChat): boolean {
     return this.changeBlanks(blanks => { blanks[id] = { unsaid: true, mode, selection } }, id)
+  }
+
+  /** Once for each Bot, and never again when that cannot be saved: a later chat without the mark has lost it. */
+  findUnsaid(isUnsaid: (id: string) => boolean): void {
+    if (this.owner === undefined) return
+    try {
+      const saved: unknown = this.app.loadLocalStorage(LOOKED_THROUGH)
+      const bots: unknown[] = Array.isArray(saved) ? saved : []
+      if (bots.includes(this.owner)) return
+      this.app.saveLocalStorage(LOOKED_THROUGH, [...bots, this.owner])
+    } catch {
+      return
+    }
+    for (const id of this.ids) if (!this.unsaid(id) && isUnsaid(id)) this.keepUnsaid(id, {})
   }
 
   /** Of this chat, or of all. */
