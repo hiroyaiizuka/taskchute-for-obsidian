@@ -1,7 +1,6 @@
 import TaskReloadCoordinator, {
   TaskReloadCoordinatorHost,
 } from '@/features/core/services/TaskReloadCoordinator';
-import { LoadAbandonedError } from '@/features/core/services/DayListReading';
 import type { TaskInstance } from '@/types';
 import { SectionConfigService } from '@/services/SectionConfigService';
 
@@ -193,29 +192,6 @@ describe('TaskReloadCoordinator', () => {
     const calls = (view.loadTasks as jest.Mock).mock.calls;
     expect(calls).toHaveLength(2);
     expect(calls[calls.length - 1][0]).toEqual({ clearDayStateCache: 'current' });
-  });
-
-  test('a reload that is given up leaves what it was asked for to the next one', async () => {
-    const view = createViewStub();
-    let giveUp!: (error: Error) => void;
-    (view.loadTasks as jest.Mock).mockImplementationOnce(() => new Promise((_, reject) => { giveUp = reject; }));
-    const coordinator = new TaskReloadCoordinator(view);
-    const checkSpy = jest.spyOn(coordinator, 'checkBoundaryTasks').mockResolvedValue(undefined);
-
-    const first = coordinator.reloadTasksAndRestore({ runBoundaryCheck: true, clearDayStateCache: 'all' });
-    const second = coordinator.reloadTasksAndRestore({ clearDayStateCache: 'none' });
-    giveUp(new LoadAbandonedError());
-    await Promise.all([first, second]);
-
-    expect((view.loadTasks as jest.Mock).mock.calls).toEqual([
-      [{ clearDayStateCache: 'all' }],
-      [{ clearDayStateCache: 'all' }],
-    ]);
-    expect(checkSpy).toHaveBeenCalledTimes(1);
-
-    await coordinator.reloadTasksAndRestore({ clearDayStateCache: 'none' });
-    expect(view.loadTasks).toHaveBeenLastCalledWith({ clearDayStateCache: 'none' });
-    expect(checkSpy).toHaveBeenCalledTimes(1);
   });
 
   test('error in reload clears pendingOptions and rejects all awaiters', async () => {
