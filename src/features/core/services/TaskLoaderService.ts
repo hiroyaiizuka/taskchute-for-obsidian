@@ -81,11 +81,6 @@ interface VaultStat {
   mtime?: number | Date
 }
 
-interface ListedNote {
-  path: string
-  frontmatter: TaskFrontmatterWithLegacy | undefined
-}
-
 export interface TaskLoaderHost {
   app: Pick<App, 'vault' | 'metadataCache'> & {
     vault: App['vault'] & {
@@ -110,8 +105,6 @@ export interface TaskLoaderHost {
   /** What the list misses of its day; see DayListReading. */
   listReading?: DayListReading
   noteReads?: NoteReads
-  /** What each task note said when the list was last made; only while the view does not listen for changes yet. */
-  listedFrom?: { notes?: Map<TFile, ListedNote> }
   /** The log and the day are read, or one more note is. `moves`: nothing held the place of its rows. */
   onNoteRead?: (moves: boolean) => void
   /** Non-due linked AI routines kept out of the visible daily list. */
@@ -313,9 +306,6 @@ export async function loadTasksForContext(context: TaskLoaderHost): Promise<void
   try {
     const executions = await loadTodayExecutions(context, dateKey, reading)
     const taskFiles = getTaskFiles(context)
-    const listed = context.listedFrom &&
-      new Map(taskFiles.map((file) => [file, { path: file.path, frontmatter: getFrontmatter(context, file) }]))
-    if (context.listedFrom) context.listedFrom.notes = listed
 
     const filesByPath = new Map(taskFiles.map(file => [file.path, file]))
     const processedPaths = new Set<string>()
@@ -448,8 +438,6 @@ export async function loadTasksForContext(context: TaskLoaderHost): Promise<void
       }
       const cached = getFrontmatter(context, file)
       const frontmatter = cached ?? parseFrontmatterFromContent(content)
-      const entry = listed?.get(file)
-      if (entry) entry.frontmatter ??= frontmatter
       if (!isTaskFile(content, frontmatter)) return 'done'
 
       const place = known ?? await placeOnDay(context, file, frontmatter, dateKey)
@@ -498,8 +486,6 @@ export async function loadTasksForContext(context: TaskLoaderHost): Promise<void
         copied.add(record)
         missed = !await seated(copySeat(record), () => addDuplicatedInstance(context, dateKey, record, executions, reading, reads)) || missed
       }
-      const entry = listed?.get(file)
-      if (entry && !entry.frontmatter) entry.frontmatter = await fieldsOf(context, file, reading, reads)
       if (missed) reading.miss(file.path)
       else reading.arrive(file.path, context.taskInstances.slice(before))
       context.onNoteRead?.(awaited.get(file)?.rows === undefined)
@@ -546,29 +532,6 @@ async function placeOnDay(
 
 function isActiveRoutine(frontmatter: TaskFrontmatterWithLegacy): boolean {
   return frontmatter.isRoutine === true && (frontmatter as Record<string, unknown>).routine_enabled !== false
-}
-
-/**
- * Whether a task note came, went, or says something else in its properties than
- * when the list was made. What the metadata cache has not read says nothing.
- * Reads no file.
- */
-export function haveNotesChanged(context: TaskLoaderHost): boolean {
-  const notes = context.listedFrom?.notes
-  if (!notes) return false
-  const files = getTaskFiles(context)
-  return files.length !== notes.size || files.some((file) => {
-    const listed = notes.get(file)
-    if (listed?.path !== file.path) return true
-    const cache = context.app.metadataCache.getFileCache(file)
-    return !!cache && cache.frontmatter !== listed.frontmatter && propertiesOf(cache.frontmatter) !== propertiesOf(listed.frontmatter)
-  })
-}
-
-/** Older versions of Obsidian add where the properties stand in the note. */
-function propertiesOf(frontmatter: object | undefined): string {
-  return JSON.stringify(frontmatter ?? null, (key, value: unknown) =>
-    key === 'position' && typeof value === 'object' && value !== null && 'start' in value ? undefined : value)
 }
 
 /** What a note says of itself, read once per load. Undefined when it cannot be read; see readTaskFrontmatter. */

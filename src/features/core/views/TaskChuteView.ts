@@ -136,7 +136,7 @@ import { AiTaskEditService } from "@/features/ai-task/services/AiTaskEditService
 import { AiTaskObsidianLinkCoordinator } from "@/features/ai-task/services/AiTaskObsidianLinkCoordinator"
 import { AiTaskLinkSync } from "@/features/ai-task/services/AiTaskLinkSync"
 import { readTaskFrontmatter } from "@/utils/taskFrontmatter"
-import { baseInstanceId, haveNotesChanged, loadTaskCandidateForDate, occupiesPastBase, rememberSeparateRow, taskDataFromNote } from "@/features/core/services/TaskLoaderService"
+import { baseInstanceId, loadTaskCandidateForDate, occupiesPastBase, rememberSeparateRow, taskDataFromNote } from "@/features/core/services/TaskLoaderService"
 import { createTaskActionRunner, findTaskFileByTaskId } from "@/features/task-actions/createTaskActionRunner"
 import type { TaskActionRunner } from "@/features/task-actions/TaskActionRunner"
 import {
@@ -366,7 +366,6 @@ export class TaskChuteView
   private readonly unreadTimers = new Map<string, Date>()
   private activeHumanStarts?: Set<ActiveHumanStart>
   private retryInitialFolders?: () => Promise<boolean>
-  public listedFrom?: TaskLoaderHost['listedFrom']
   private initialWatch?: { active: () => boolean; needsRender: boolean }
 
   // Debug helper flag
@@ -1156,17 +1155,12 @@ export class TaskChuteView
     // The initial load can finish between beforeunload and a cancelled exit.
     const initial = { active, needsRender: false }
     this.initialWatch = initial
-    this.listedFrom = {}
     let loaded = false
     const startWatching = () => {
       if (!loaded || !active()) return
       resumeWatch?.()
       this.initialWatch = undefined
       this.setupEventListeners()
-      // The list may be made from what the metadata cache said before; nobody told of a change until now.
-      const isBehind = haveNotesChanged(this)
-      this.listedFrom = undefined
-      if (isBehind) void this.reloadTasksAndRestore({ runBoundaryCheck: true, clearDayStateCache: 'none' })
       if (initial.needsRender) this.renderTaskList()
     }
     const resumeWatch = paths.onWindowRestored?.(startWatching)

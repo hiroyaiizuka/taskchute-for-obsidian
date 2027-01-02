@@ -1,12 +1,12 @@
 import type { Page, TestInfo } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { TASK_FOLDER, openTaskChute, readRunningTaskPaths, rowState, taskRow, todayKey } from "../../helpers/aiTask"
-import { letIn, makeSlow } from "../../helpers/slowFiles"
 import { createNotes, useFinger } from "../../helpers/taskRows"
 import { reindexVault } from "../../helpers/vault"
 
 // LEV-863: one note still on its way from a cloud drive used to keep the whole
-// list empty. All names are made up. Each picture is taken light and dark.
+// list empty. The notes are made slow here, by the vault's `read`; the plugin has
+// no switch for it. All names are made up. Each picture is taken light and dark.
 
 const SIZES = { wide: undefined, phone: { width: 390, height: 844 } } as const
 
@@ -28,6 +28,32 @@ const WORDS = {
     nothing: "今日の一覧を読んでいます",
   },
 } as const
+
+type Slow = Window & { slowFiles?: Map<string, (() => void)[]> }
+
+/** From now on these files take until `letIn`, as a file does that a cloud drive has yet to fetch. */
+async function makeSlow(page: Page, paths: string[]): Promise<void> {
+  await page.evaluate((slow) => {
+    const vault = window.app.vault as unknown as { read(file: { path: string }): Promise<string> }
+    const read = vault.read.bind(vault)
+    const files = new Map(slow.map((path) => [path, [] as (() => void)[]]))
+    ;(window as Slow).slowFiles = files
+    vault.read = async (file) => {
+      const waiting = files.get(file.path)
+      if (waiting) await new Promise<void>((resolve) => waiting.push(resolve))
+      return read(file)
+    }
+  }, paths)
+}
+
+async function letIn(page: Page, path: string): Promise<void> {
+  await page.evaluate((wanted) => {
+    const files = (window as Slow).slowFiles
+    const waiting = files?.get(wanted) ?? []
+    files?.delete(wanted)
+    waiting.forEach((go) => go())
+  }, path)
+}
 
 async function picture(page: Page, testInfo: TestInfo, name: string): Promise<void> {
   for (const color of ["dark", "light"] as const) {
