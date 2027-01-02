@@ -83,7 +83,7 @@ import { moveOrigin, threadKey, type ChatOrigin, type ChatThread, type PassedNot
 import type { ChatRecorder } from '../chat/chatRecorder'
 import { ChatOutputTurns, bound, finishedTurn, identified, learningClaims } from '../chat/ChatLearner'
 import { chatName } from '../chat/chatName'
-import { allowsEverything, chatLaunchSettings } from '../chat/chatLaunchSettings'
+import { allowsEverything, chatLaunchSettings, type ChatChoice } from '../chat/chatLaunchSettings'
 import type { FollowUpLogInfo } from './AiTaskLogWriter'
 import { readAiTaskConfig } from './AiTaskFrontmatterReader'
 import { getAiAgent } from '../agents'
@@ -2428,7 +2428,7 @@ export class AiTaskManager {
       picked = {value:chosen,snapshot:JSON.stringify(chosen),generation,rows:chosen.rows.slice()}
       return chosen
     }
-    const prepareFirst = (value: BeforeFirst, obj: object, row: BeforeFirst['rows'][number]) => {
+    const prepareFirst = (value: BeforeFirst, obj: object, row: BeforeFirst['rows'][number], shown?: ChatChoice) => {
       invalidate?.()
       const selection = picked
       const store = this.deps.sessionState
@@ -2474,7 +2474,7 @@ export class AiTaskManager {
       const send = async () => {
         if (used || !owns()) return
         used = true
-        try { await start() } finally { giveBack() }
+        try { return await start() } finally { giveBack() }
       }
       const start = async () => {
         const reserved:BeforeFirst = {...value,revision:value.revision + 1,rows:value.rows.map(r=>r === row ?
@@ -2551,6 +2551,13 @@ export class AiTaskManager {
         const session = target.sessionId
         if (!session || target.phase.kind !== 'idle' || !currentRun() || !owns() ||
             this.deps.chatThreads?.find(host,session) || !store.absentThread?.({...owner,sessionId:session})) return
+        // Compared before the copy is tied to this chat: until then it can say again that nothing was sent.
+        target.promisedMode = shown
+        const reason = target.brokenPromise
+        if (reason) {
+          this.stopRun(record.id)
+          return { reason, started: target.modeNow ?? { value: '', name: '' } }
+        }
         const linked:BeforeFirst = {...reserved,revision:reserved.revision + 1,targetRun:record.id}
         if (!store.changeBeforeFirst?.(reserved,linked)) return
         giveBack = () => {}

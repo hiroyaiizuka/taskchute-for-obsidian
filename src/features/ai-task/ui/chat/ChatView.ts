@@ -35,7 +35,8 @@ import { ChatQuota } from './ChatQuota'
 import { AcpSetupModal } from '../setup/AcpSetupModal'
 import { FoldedProjects } from './foldedProjects'
 import { interruptedCard, setupCard, signInCard, type ChatCardHost } from './ChatCards'
-import { promiseMode } from './chatModeText'
+import type { ChatChoice } from '@/features/ai-task/chat/chatLaunchSettings'
+import { promiseMode, startingMode } from './chatModeText'
 import { localChat, type LocalChat } from './LocalChat'
 import { ChatComposer } from './ChatComposer'
 import { chatModelDefaults, type ChatModelSelection } from './ChatModelPicker'
@@ -175,9 +176,11 @@ interface DraftSurface {
   projects?(): readonly string[]
   pending?(scope: { host: string; project?: string }): readonly InitialItem[] | undefined
   recover?(item: InitialItem): Recovery | undefined
-  prepareFirst?(recovered: Recovery, tab: object, row: Row): {
+  /** `shown` is the permission a new chat shows when this is pressed. The copy does not say which one it was written under. */
+  prepareFirst?(recovered: Recovery, tab: object, row: Row, shown?: ChatChoice): {
     cancel(): void
-    send(): Promise<void>
+    /** Why it was not handed over, and the permission its AI started in. */
+    send(): Promise<{ reason: string; started: ChatChoice } | undefined>
     cancelBeforeHandoff?(): 'saved' | 'unsaved' | 'unavailable'
   } | undefined
   select(tab: object, record: AiRunRecord): object | undefined
@@ -2621,6 +2624,7 @@ export class ChatView extends ItemView {
             this.contentEl.addClass('is-chat')
             const body = this.chatEl.createDiv({ cls: 'ai-chat__bottom' })
             const reserved = !waitingFirst(value)
+            if (this.heldFirst?.runId === runId) body.createDiv({ cls: 'ai-chat__notice', text: this.heldFirst.reason })
             if (reserved) body.createDiv({ text: t('aiChat.unsent.onHold', 'Delivery of one message is unconfirmed. Other messages are on hold.') })
             for (const row of personalRows(value)) {
               const line = body.createDiv({ cls: 'ai-chat__queued' })
@@ -2642,6 +2646,9 @@ export class ChatView extends ItemView {
     return true
   }
 
+  /** The first message that was last held for its permission. To send it again is to go on in the one that its line names. */
+  private heldFirst?: { runId: string; reason: string; started: ChatChoice }
+
   private async sendFirst(tab: PaneChat, value: Recovery, row: Row, button: HTMLButtonElement): Promise<void> {
     const surface = this.surface
     const { host, project } = value.owner
@@ -2655,7 +2662,8 @@ export class ChatView extends ItemView {
     this.cancelResend?.()
     button.disabled = true
     let choice: ReturnType<NonNullable<DraftSurface['prepareFirst']>>
-    try { choice = surface.prepareFirst(value, tab, row) } catch { choice = undefined }
+    const shown = this.heldFirst?.runId === value.owner.runId ? this.heldFirst.started : startingMode(this.host.app, this.blankTab('', tab.host).local)
+    try { choice = surface.prepareFirst(value, tab, row, shown) } catch { choice = undefined }
     if (!choice) {
       new Notice(t('aiChat.unsent.destinationUnknown', 'Could not verify the destination. No message was sent.'))
       return
@@ -2701,15 +2709,20 @@ export class ChatView extends ItemView {
         }
         tab.closeFirst = close
       }
+      let held: Awaited<ReturnType<typeof choice.send>>
       try {
-        await choice.send()
+        held = await choice.send()
       } finally {
         if (!closing) {
           tab.sendingFirst = false
           tab.closeFirst = undefined
         }
       }
-      if (!closing && valid()) this.showList()
+      if (!closing && valid()) {
+        this.showList()
+        this.heldFirst = held && { ...held, runId: value.owner.runId }
+        if (held) this.activeChats().find(({ runId }) => runId === value.owner.runId)?.recover?.()
+      }
     } catch {
       new Notice(t('aiChat.unsent.deliveryUnknownSaved', 'Could not verify delivery. Check your saved messages.'))
     } finally {

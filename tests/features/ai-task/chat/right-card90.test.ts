@@ -98,7 +98,7 @@ async function exercise(stage:Stage){
             if(method==='session/new' && !issued && generation===1)late=()=>input({id,result:{sessionId:'ignored-session'}})
             if(method==='session/new' && (issued||generation>1))window.queueMicrotask(()=>{
               w.sessions.set(sid,{host:'claude',id:sid,said:[{by:'agent',text:'fixture history'}],at:Date.now()})
-              input({id,result:{sessionId:sid}})
+              input({id,result:{sessionId:sid,configOptions:[{id:'mode',name:'Mode',category:'mode',type:'select',currentValue:'auto',options:[{value:'auto',name:'Auto'}]}]}})
             })
             if(method==='session/resume'||method==='session/load')window.queueMicrotask(()=>input({id,result:{}}))
             if(method==='session/prompt'){
