@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: verify-320-rel5
+  group: verify-320-rel3
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
@@ -20,27 +20,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: linux-chat19-1, os: ubuntu-24.04, pick: '3.2.0-beta.19, with a chat:', times: 20 }
-          - { name: linux-chat19-2, os: ubuntu-24.04, pick: '3.2.0-beta.19, with a chat:', times: 20 }
-          - { name: linux-chat19-3, os: ubuntu-24.04, pick: '3.2.0-beta.19, with a chat:', times: 20 }
-          - { name: linux-chat19-4, os: ubuntu-24.04, pick: '3.2.0-beta.19, with a chat:', times: 20 }
-          - { name: linux-chat19-5, os: ubuntu-24.04, pick: '3.2.0-beta.19, with a chat:', times: 20 }
-          - { name: linux-chat19-6, os: ubuntu-24.04, pick: '3.2.0-beta.19, with a chat:', times: 20 }
-          - { name: linux-chatterm-1, os: ubuntu-24.04, pick: '3.2.0-beta.19, with a chat and a terminal:', times: 20 }
-          - { name: linux-chatterm-2, os: ubuntu-24.04, pick: '3.2.0-beta.19, with a chat and a terminal:', times: 20 }
-          - { name: linux-terminals, os: ubuntu-24.04, pick: '3.1.15, with terminals:', times: 20 }
-          - { name: linux-idle, os: ubuntu-24.04, pick: '3.1.15, with AI idle:', times: 20 }
-          - { name: linux-old313-1, os: ubuntu-24.04, pick: '3.1.3, with', times: 20 }
-          - { name: linux-old313-2, os: ubuntu-24.04, pick: '3.1.3, with', times: 20 }
-          - { name: windows-chat19-1, os: windows-2025, pick: '3.2.0-beta.19, with a chat:', times: 20 }
-          - { name: windows-chat19-2, os: windows-2025, pick: '3.2.0-beta.19, with a chat:', times: 20 }
-          - { name: windows-terminals, os: windows-2025, pick: '3.1.15, with terminals:', times: 20 }
-          - { name: windows-idle, os: windows-2025, pick: '3.1.15, with AI idle:', times: 20 }
+          - { name: linux, os: ubuntu-24.04, pick: 'from|while|the', times: 1 }
+          - { name: mac, os: macos-15, pick: 'from|while|the', times: 1 }
+          - { name: windows, os: windows-2025, pick: 'from|while|the', times: 1 }
     env:
       SIDE: after
       PICK: ${{ matrix.pick }}
       TIMES: ${{ matrix.times }}
-      TASKCHUTE_E2E_MEASURE_RELOAD: '1'
       PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ github.workspace }}/proof/results.json
       BEFORE_SHA: 0000000000000000000000000000000000000000
       TZ: Asia/Tokyo
@@ -91,7 +77,7 @@ jobs:
           [[ "$SIDE" == after ]] || export TC_BEFORE=1
           code=0
           show=(env); [[ "$RUNNER_OS" != Linux ]] || show=(xvfb-run -a -s "-screen 0 1800x1100x24")
-          "${show[@]}" npm run test:e2e -- specs/upgrade/reload-after-update.spec.ts -g "$PICK" --repeat-each="$TIMES" --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
+          "${show[@]}" npm run test:e2e -- specs/upgrade/hand-over-terminals-on-update.spec.ts specs/upgrade/update-from-chat-release.spec.ts --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
           find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
             d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
           done || true
