@@ -23,6 +23,8 @@ export class FakeMenuItem {
       if (this.disabled || this.submenu) return
       this.callback?.(event)
       this.menu.hide()
+      if (FakeMenu.rowsCloseAll === 'by hide()') this.menu.root.hide()
+      if (FakeMenu.rowsCloseAll === 'another way') FakeMenu.prototype.hide.call(this.menu.root)
     })
   }
 
@@ -76,6 +78,11 @@ export class FakeMenuItem {
 }
 
 export class FakeMenu {
+  /**
+   * A row closes every menu itself, not the click on its way to the window: by
+   * `hide()`, as in Obsidian 1.16.2, or in some way of a later one.
+   */
+  static rowsCloseAll: false | 'by hide()' | 'another way' = false
   readonly dom = document.createElement('div')
   /** Whether the click now on its way chose a row of a submenu. */
   choosing = false

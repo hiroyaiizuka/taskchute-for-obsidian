@@ -68,3 +68,4 @@ The plugin
 - [Work from outside with tco](./tco.md)
 
 `specs/docs/take-docs-screenshots.spec.ts` takes pictures for the documentation and is no check.
+`specs/app/reload-while-saving.spec.ts` checks how the specs themselves reload the window (`tests/e2e/helpers/reloadWindow.ts`), not the plugin.
