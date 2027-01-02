@@ -2,7 +2,7 @@ import fs from "node:fs"
 import path from "node:path"
 import type { Locator, Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
-import { PLUGIN_ID, TASK_FOLDER, activateProLicense, enableAiTasks, openTaskChute, rowState, showBoard, taskRow, todayKey } from "../../helpers/aiTask"
+import { PLUGIN_ID, activateProLicense, enableAiTasks, openTaskChute, rowState, showBoard, taskRow, todayKey } from "../../helpers/aiTask"
 import { botView, makeBot } from "../../helpers/bots"
 import { type FakeAgent, reply, writeFakeAgent } from "../../helpers/fakeAgent"
 import { installAndReload, releasedMainJs } from "../../helpers/pluginUpdate"
@@ -19,8 +19,9 @@ import { pluginArtifactsDir } from "../../obsidian/paths"
 
 const OLD = "3.2.0-beta.19"
 const WAIT_MS = 30_000
-const DONE_TASK = `${TASK_FOLDER}/Pack the box.md`
-const RUNNING_TASK = `${TASK_FOLDER}/Write the letter.md`
+// Where makeBot puts its tasks: the first of the two folders there is the one that is read.
+const DONE_TASK = "TaskChute/Task/Pack the box.md"
+const RUNNING_TASK = "TaskChute/Task/Write the letter.md"
 const COMMENT = "Finish the letter before lunch"
 const QUESTION = "How are things?"
 const ANSWER = "The build has started"
