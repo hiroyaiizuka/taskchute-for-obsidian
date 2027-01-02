@@ -137,6 +137,8 @@ export class ChatTranscript {
   }
 
   remove(id: number | undefined): void {
+    // Whoever looks whether the list is still the same one would take a copy for a change.
+    if (id === undefined) return
     this.list = this.list.filter((item) => item.id !== id)
   }
 

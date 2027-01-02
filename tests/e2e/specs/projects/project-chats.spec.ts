@@ -113,7 +113,7 @@ test("a chat of another computer is listed, and shows the files it wrote", async
     .toBe("Docs/Prices.md")
 
   // Back at the list, what is written of another chat does not bring it up again.
-  await page.locator(".ai-chat__back").click()
+  await page.locator(".ai-chat__toggle-list").click()
   fs.writeFileSync(
     path.join(vaultDir, CHATS, "second.json"),
     JSON.stringify({ version: 1, id: "second", host: "codex", name: "Count the seats", startedAt: at, updatedAt: at, project: PROJECT, outputs: [] }),

@@ -32,7 +32,8 @@ import { RUN_ID_ENV } from '../services/AiRunEnv'
 import type { AiRunExitOutcome, AiRunProcessHandle } from '../services/dispatchers/Dispatcher'
 import { ChatTranscript, addEvents, type ChatAttachment, type ChatItem } from './ChatTranscript'
 import { choicesOf, missingSettings, nextSetting, type ChatChoice, type ChatLaunchSettings, type ChatSettingCategory } from './chatLaunchSettings'
-import { agentText, heldForPermission } from './chatWording'
+import { agentText, heldForPermission, notFoundText } from './chatWording'
+import { reopenedItems, type KeptItems } from './reopenedItems'
 import { isWithin, unlistedModeName } from './startPermission'
 import { unseen } from './unseen'
 import { getCurrentLocale, t } from '@/i18n'
@@ -145,7 +146,8 @@ export type ChatPhase =
   | { kind: 'idle' }
   | { kind: 'working' }
   /** The agent's process ended by itself; without a message, the user stopped it while it started. */
-  | { kind: 'interrupted'; message?: string }
+  /** `isNotFound`: its agent has no such conversation. */
+  | { kind: 'interrupted'; message?: string; isNotFound?: true }
   /** The conversation is over; nothing can be sent to it. */
   | { kind: 'ended' }
 
@@ -219,6 +221,8 @@ const isSignInNotice = (reply: string): boolean => reply.trim().length <= AUTH_R
 const ONLY_NOTICE = /^(?:(?:not logged in|(?:session|login|oauth token)(?: has)? expired|invalid api key|failed to authenticate|(?:please )?run \/login(?: to sign in again)?)(?:[\s.:·]+|$))+$/iu
 /** What an agent answers when it has no such conversation (ACP: resource not found). */
 const NO_SUCH_SESSION = -32002
+/** Its words for that say nothing to a person; any others stay. */
+const NOT_FOUND = /^resource not found\b/iu
 /** What an agent also says of a conversation in which it does nothing. All else counts as work, drawn in the chat or not. */
 const IDLE_UPDATES: ReadonlySet<SessionUpdate['sessionUpdate']> = new Set([
   'user_message_chunk', 'available_commands_update', 'current_mode_update', 'config_option_update', 'session_info_update', 'usage_update', 'notice',
@@ -328,6 +332,8 @@ export class ChatConversation {
   private owesRecheck = true
   /** Bumped when the agent is started or left, so that what an earlier one still does is dropped. */
   private generation = 0
+  /** What was kept of a run whose process is gone, and what is on screen of it. */
+  private kept?: KeptItems & { shown: readonly ChatItem[] }
   private reopeningGeneration?: number
   private modeSelection = 0
   private modeForTask?: string
@@ -840,7 +846,12 @@ export class ChatConversation {
     let waits = left?.text ?? ''
     let sent = said.length
     for (let last = said[sent - 1]; waits && last?.kind === 'user-text' && waits.endsWith(last.text); last = said[--sent - 1]) waits = waits.slice(0, -last.text.length).trimEnd()
-    addEvents(this.transcript, said.slice(0, sent))
+    // What its AI answered it got. Of a message with nothing behind it that is not known.
+    let answered = sent
+    while (answered > 0 && (said[answered - 1].kind === 'user-text' || said[answered - 1].kind === 'stderr')) answered -= 1
+    addEvents(this.transcript, said.slice(0, answered))
+    const uncertain = this.items.length
+    addEvents(this.transcript, said.slice(answered, sent))
     const request = holdsRequest ? said.find((event) => event.kind === 'user-text' && event.request) : undefined
     if (holdsRequest) {
       // Taken away, it has no line, and is still not asked by itself.
@@ -852,6 +863,7 @@ export class ChatConversation {
     // A turn that ended left a result behind its message.
     const last = said[sent - 1]
     if (last?.kind === 'user-text' && last !== request && !waiting.some(({ shown, text }) => shown && text === last.text)) this.transcript.add({ kind: 'notice', tone: 'error', text: deliveryWarning() })
+    const unsent = this.items.length
     addEvents(this.transcript, said.slice(sent))
     if (sent < said.length) this.transcript.add({ kind: 'notice', tone: 'info', text: t('aiChat.held', 'Not sent') })
     for (const { id, attempt, text, notes = [], evidence, shown, hasImage } of waiting) {
@@ -859,8 +871,24 @@ export class ChatConversation {
       this.record(draft, { id, attempt, evidence, handed: evidence === 'unknown', intent: 'stopped' })
       this.queue_ = [...this.queue_, { ...draft, id: this.nextDraftId++, isHeld: true, stopped: true, shown, isLeft: true, ...(hasImage ? { hadImages: true } : {}), ...(evidence === 'unknown' ? { deliveryWarning: deliveryWarning() } : {}) }]
     }
+    this.kept = { items: this.items, uncertain, unsent, shown: this.items }
     this.phase_ = { kind: 'ended' }
     this.changed()
+  }
+
+  /** What its AI kept of it, around what only is known here. Too late once it went on, or says something else. */
+  showRecord(items: readonly ChatItem[]): void {
+    const { kept } = this
+    if (!kept || !this.isUntouched || this.phase_.kind !== 'ended' || kept.shown !== this.items) return
+    const unconfirmed = this.queue_.flatMap(({ deliveryWarning, text }) => (deliveryWarning ? [text] : []))
+    this.transcript.replace(reopenedItems(kept, items, unconfirmed))
+    kept.shown = this.items
+    this.changed()
+  }
+
+  /** All of it, once its AI's own record is on screen. */
+  get recordShown(): readonly ChatItem[] | undefined {
+    return this.kept && this.kept.shown !== this.kept.items && this.kept.shown === this.items ? this.items : undefined
   }
 
   /** Shows a past conversation without its agent. */
@@ -871,8 +899,8 @@ export class ChatConversation {
 
   /** Starts the agent and opens the conversation; `draft` is its first message, which the user did not write. */
   start(draft?: ChatDraft, queueFirst = false, previous?: readonly AiStreamEvent[]): void {
-    if (previous?.length && !this.items.length) {
-      addEvents(this.transcript, previous)
+    if (previous?.length) {
+      if (!this.items.length) addEvents(this.transcript, previous)
       this.isOutdated = true
     }
     this.queueFirst = queueFirst
@@ -1859,7 +1887,11 @@ export class ChatConversation {
         this.askSignIn(error, checkingSignIn)
       } else if (error instanceof AcpRequestError && this.client?.isRunning) {
         // The agent works but refused the conversation, such as one it does not know.
-        this.addError(error)
+        const isNotFound = isNoSuchSession(error)
+        // With nothing else on screen, what is shown of the phase says it.
+        if (!isNotFound || this.deps.coordinatorCurrent || this.queue_.length || this.items.some(({ kind }) => kind === 'user')) {
+          this.addError(NOT_FOUND.test(error.message) ? new Error(notFoundText(this.host)) : error)
+        }
         if (this.mayStartAnew && error.code === NO_SUCH_SESSION) {
           this.mayStartAnew = undefined
           this.isBlank = true
@@ -1867,7 +1899,7 @@ export class ChatConversation {
         }
         this.isUnknown = !this.isBlank && !this.isAnswered
         this.leaveClient()
-        this.setPhase({ kind: 'interrupted', message: '' })
+        this.setPhase({ kind: 'interrupted', message: '', ...(isNotFound && { isNotFound }) })
       } else {
         this.leaveClient()
         await this.checkSetup(error)
@@ -2298,7 +2330,7 @@ export class ChatConversation {
     }
     // Everything is there and it still did not start: starting it over and over would not help.
     if (cause !== undefined) {
-      this.setPhase({ kind: 'interrupted', message: messageOf(cause) })
+      this.setPhase(isNoSuchSession(cause) ? { kind: 'interrupted', message: notFoundText(this.host), isNotFound: true } : { kind: 'interrupted', message: messageOf(cause) })
       return
     }
     await this.open()
@@ -2811,6 +2843,10 @@ export class ChatConversation {
   private changed(): void {
     for (const listener of [...this.listeners]) listener()
   }
+}
+
+function isNoSuchSession(error: unknown): boolean {
+  return (error instanceof AcpRequestError && error.code === NO_SUCH_SESSION) || NOT_FOUND.test(messageOf(error))
 }
 
 function messageOf(error: unknown): string {

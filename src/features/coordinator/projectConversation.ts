@@ -375,6 +375,17 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
         view.rows.some(row => row.state === 'waiting')) showWarning(t('aiChat.unsent.projectOnHold'))
     renderRows()
   }
+  function isLastSaid(text: string) {
+    const said = chat?.items.filter(item => item.kind === 'user') ?? []
+    const last = said[said.length - 1]
+    return last?.kind === 'user' && last.text.trim() === text.trim()
+  }
+  /** Obsidian was closed on it: what its AI has in its file comes after what was kept here. */
+  function readInterrupted() {
+    const reopened = chat
+    if (!link || !reopened) return
+    void manager?.readInterrupted?.(link.id)?.then(() => { if (!disposed && mounted() && chat === reopened) renderRows() })
+  }
   function renderRows() {
     if (visibleSend && (visibleSend.phase !== chat?.phase || !log.contains(visibleSend.bubble))) visibleSend = undefined
     shownApplying = applyingRow()
@@ -386,10 +397,12 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
       const resend = row.state === 'unconfirmed'
       const sending = resend && chat?.phase.kind === 'working'
       const applying = shownApplying === row.id
+      // Its AI has the same words last, and had something new since: they are above. Whether they are this message is not known.
+      const isAbove = resend && !!chat?.isUntouched && isLastSaid(row.text) && view?.target.history !== historyOf(chat.items)
       const label = sending ? t('aiChat.sending') : resend ? t('aiChat.unsent.unconfirmed')
         : applying ? t('projectConversation.applying') : t('aiChat.held')
-      el.createSpan({ cls: 'ai-chat__queued-label', text: label })
-      el.createSpan({ cls: 'ai-chat__queued-text', text: row.text, attr: { title: row.text } })
+      el.createSpan({ cls: 'ai-chat__queued-label', text: label, attr: isAbove ? { title: row.text } : {} })
+      if (!isAbove) el.createSpan({ cls: 'ai-chat__queued-text', text: row.text, attr: { title: row.text } })
       if (sending) continue
       if (applying) {
         const active = chat
@@ -606,6 +619,12 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     const items = ordered.filter((item): item is ChatItem => item.kind !== 'work')
     let keep = 0
     while (drawn[keep] && drawn[keep].item === items[keep] && (items[keep].kind !== 'permission' || !drawn[keep].el)) keep++
+    // What came before these may be new, as when the file of the chat was read.
+    const rest = new Set(items.slice(keep))
+    const moved = new Map<ChatItem, typeof drawn[number]>()
+    for (let i = drawn.length - 1; i >= keep; i--) {
+      if (drawn[i].item.kind === 'reply' && rest.has(drawn[i].item)) moved.set(drawn[i].item, drawn.splice(i, 1)[0])
+    }
     const before = drawn[keep]
     const update = items[keep]
     const streaming = chat && before?.chat === chat && before.item.kind === 'reply' &&
@@ -613,6 +632,8 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     trim(streaming ? keep + 1 : keep)
     for (let i = keep; i < items.length; i++) {
       const item = items[i]
+      const known = moved.get(item)
+      if (known) { drawn[i] = known; continue }
       if (item.kind === 'permission') {
         drawn.push({ item, el: chat && permission(chat, item) })
         continue
@@ -803,6 +824,7 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
       chat = active
       off = (chat ?? local).onChange(draw)
       draw()
+      readInterrupted()
     }
     if (!unsaved && wasReadOnly && latest.status === 'missing') fail(t('aiChat.unsent.readOnly'))
   }
@@ -810,6 +832,7 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
   const unsubscribe = store.onReceipt(id => { if (id === link?.id) refresh(id) })
   off = (chat ?? local).onChange(draw)
   draw()
+  readInterrupted()
   return {
     containerEl,
     dispose() {
