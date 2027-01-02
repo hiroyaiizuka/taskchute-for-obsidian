@@ -39,10 +39,6 @@ export interface ChatComposerOptions extends ChatModelPickerOptions {
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024
 const MAX_INPUT_HEIGHT = 240
-/** Between a menu and the input under it, and as much over the menu. */
-const MENU_GAP = 8
-/** In a menu lower than this, its keys and its button would push the first row out of sight. */
-const LOW_MENU = 230
 
 export class ChatComposer {
   static recoveredText(parent: HTMLElement, text: string): void {
@@ -66,7 +62,6 @@ export class ChatComposer {
   private readonly stopClearance: () => void
   private readonly cssChange?: EventRef
   private readonly resizing: ResizeObserver
-  private readonly menuRoom: ResizeObserver
   private attachments: ChatAttachment[] = []
   private destroyed = false
   private imageRequest?: symbol
@@ -170,21 +165,7 @@ export class ChatComposer {
     this.resizing = new ResizeObserver(refit)
     this.resizing.observe(this.boxEl)
     this.cssChange = options.app.workspace?.on?.('css-change', refit)
-    // In the Bot screen a menu over the input is cut off at the top of the part beside the list.
-    const fitMenus = () => {
-      const main = this.boxEl.closest('.bot-view__main')
-      if (!main) return
-      const room = Math.floor(this.boxEl.getBoundingClientRect().top - main.getBoundingClientRect().top) - MENU_GAP
-      this.boxEl.style.setProperty('--ai-chat-menu-room', `${Math.max(0, room)}px`)
-      this.boxEl.toggleClass('has-low-menu', room < LOW_MENU)
-    }
-    this.menuRoom = new ResizeObserver(fitMenus)
-    this.menuRoom.observe(this.boxEl)
-    this.menuRoom.observe(parent.closest('.ai-chat__chat') ?? parent)
-    this.stopClearance = observeClearance(this.boxEl, options.app, () => {
-      fitMenus()
-      onResize?.()
-    })
+    this.stopClearance = observeClearance(this.boxEl, options.app, onResize)
     this.render()
   }
 
@@ -194,7 +175,6 @@ export class ChatComposer {
     this.modelPicker.close()
     this.modePicker.close()
     this.resizing.disconnect()
-    this.menuRoom.disconnect()
     if (this.cssChange) this.options.app.workspace?.offref(this.cssChange)
     this.stopClearance()
   }

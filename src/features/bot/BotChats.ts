@@ -19,7 +19,6 @@ import { dayAndClock, stateText } from './ui/botText'
 
 const ANSWERED_STORAGE_KEY = 'taskchute-plus.bot-changes.v1'
 const WRITTEN_STORAGE_KEY = 'taskchute-plus.bot-notes.v1'
-const SIGNED_IN_STORAGE_KEY = 'taskchute-plus.bot-signed-in.v1'
 const KEPT = 200
 const MAX_CHOICES = 4
 const MAX_CHOICE = 60
@@ -63,15 +62,6 @@ export class BotChats implements ChatBots {
 
   isOfSchedule(botId: string, chatRunId: string): boolean {
     return this.store.runs(botId).some((run) => run.aiTask === true && run.chatRunId === chatRunId)
-  }
-
-  needsSignIn(chatRunId: string, host: AiTaskHost, isConnected: boolean): boolean {
-    const runs = this.store.bots.flatMap(({ id }) => this.store.runs(id)).filter((run) => run.aiTask)
-    const run = runs.find((one) => one.chatRunId === chatRunId && one.status === 'failed')
-    const since = this.saved<string>(SIGNED_IN_STORAGE_KEY)[host] ?? ''
-    if (!run?.endedAt || run.endedAt <= since || !run.text.endsWith(t('bot.run.signIn', 'The AI is signed out'))) return false
-    if (isConnected) this.keep(SIGNED_IN_STORAGE_KEY, host, new Date().toISOString())
-    return !isConnected && !runs.some((later) => later.kind === run.kind && later.status === 'done' && later.startedAt > run.startedAt)
   }
 
   onBotsChanged(update: () => void): () => void {

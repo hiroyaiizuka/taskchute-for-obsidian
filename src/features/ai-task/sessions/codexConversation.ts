@@ -3,13 +3,13 @@
  *
  * The same updates, in the same order, as codex-acp sends when it replays the
  * session. Only the paginated history keeps every item as it is replayed (its
- * `item_completed` lines); the one before it is left to the agent. An item in
- * a form that is not known leaves a gap. Verified on Codex 0.178.0.
+ * `item_completed` lines); the one before it is left to the agent. Verified on
+ * Codex 0.178.0.
  */
 
 import type { SessionUpdate, ToolCall, ToolCallContent, ToolCallStatus } from '@agentclientprotocol/sdk'
-import { GAP, mayHoldWords, orGap, recordAt, recordsAt, shown, stringAt, textChunk, unknownForm, UnknownPlace } from './conversationRecords'
-import { isRecord, type JsonRecord } from './jsonLines'
+import { recordAt, recordsAt, shown, stringAt, textChunk, unknownForm } from './conversationRecords'
+import type { JsonRecord } from './jsonLines'
 
 /** Lines that are never part of what is replayed. */
 const QUIET_ROWS = new Set<unknown>([
@@ -26,41 +26,37 @@ export function codexUpdates(lines: readonly JsonRecord[]): SessionUpdate[] {
   const [first, ...rows] = lines
   if (first?.['type'] !== 'session_meta') return unknownForm('session_meta')
   const meta = recordAt(first, 'payload')
-  if (meta['history_mode'] !== 'paginated') throw new UnknownPlace('history_mode')
+  if (meta['history_mode'] !== 'paginated') unknownForm('history_mode')
   // The start of a fork is in the file of the session it comes from.
-  if (Object.keys(meta).some((key) => /fork|parent|inherit/u.test(key) && meta[key])) throw new UnknownPlace('fork')
-  // Which items went with the turn that was taken back is not read here.
-  if (rows.some(({ type, payload }) => type === 'event_msg' && isRecord(payload) && payload['type'] === 'thread_rolled_back')) unknownForm('thread_rolled_back')
+  if (Object.keys(meta).some((key) => /fork|parent|inherit/u.test(key) && meta[key])) unknownForm('fork')
 
-  const seen = new Map<string, string>()
-  return rows.flatMap((row) => orGap(() => {
-    const { type, payload } = row
-    if (QUIET_ROWS.has(type)) return []
-    const event = type === 'event_msg' ? recordAt(row, 'payload') : undefined
-    if (QUIET_EVENTS.has(event?.['type'])) return []
-    if (event?.['type'] !== 'item_completed') return mayHoldWords(payload) ? [GAP] : []
+  const seen = new Set<string>()
+  return rows.flatMap((row) => {
+    if (QUIET_ROWS.has(row['type'])) return []
+    if (row['type'] !== 'event_msg') return unknownForm(String(row['type']))
+    const event = recordAt(row, 'payload')
+    if (QUIET_EVENTS.has(event['type'])) return []
+    if (event['type'] !== 'item_completed') return unknownForm(String(event['type']))
     const item = recordAt(event, 'item')
     const id = stringAt(item, 'id') ?? unknownForm('id')
-    const form = JSON.stringify(item)
-    const before = seen.get(id)
-    if (before !== undefined) return before === form ? [] : [GAP]
-    seen.set(id, form)
+    if (seen.has(id)) unknownForm('id')
+    seen.add(id)
     return itemUpdates(item, id)
-  }))
+  })
 }
 
 function itemUpdates(item: JsonRecord, toolCallId: string): SessionUpdate[] {
   const call = (facts: Omit<ToolCall, 'toolCallId'>): SessionUpdate[] => [{ sessionUpdate: 'tool_call', toolCallId, ...facts }]
   switch (item['type']) {
     case 'UserMessage':
-      return recordsAt(item, 'content').flatMap((part) => orGap(() => saidUpdates(part)))
+      return recordsAt(item, 'content').flatMap(saidUpdates)
     case 'AgentMessage':
-      return recordsAt(item, 'content').flatMap((part) => orGap(() => {
+      return recordsAt(item, 'content').flatMap((part) => {
         const text = part['type'] === 'Text' ? stringAt(part, 'text') : undefined
         // The adapter rewrites the text of either.
         if (text === undefined || /<heartbeat>|codex-file-citation/u.test(text)) return unknownForm('AgentMessage')
         return textChunk('agent_message_chunk', text)
-      }))
+      })
     case 'Reasoning': {
       const summary = stringsAt(item, 'summary_text')
       return (summary.length > 0 ? summary : stringsAt(item, 'raw_content'))

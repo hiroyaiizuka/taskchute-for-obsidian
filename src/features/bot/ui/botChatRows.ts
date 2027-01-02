@@ -31,7 +31,7 @@ export function drawBotChats(row: HTMLElement, chat: Chat, folded: boolean, togg
   button.setAttribute('aria-expanded', String(!folded))
   button.addClass('bot-view__fold')
   const list = row.parentElement!.createDiv({ cls: 'bot-view__chats' })
-  for (const { id, title, at, selected, home, working, waiting } of chats) {
+  for (const { id, title, at, selected, home, working } of chats) {
     if (folded && !home) continue
     const line = home ? list : list.createDiv({ cls: 'bot-view__chat-line' })
     const open = textButton(line, '', () => chat.openBotChat(id), 'bot-view__chat')
@@ -46,7 +46,6 @@ export function drawBotChats(row: HTMLElement, chat: Chat, folded: boolean, togg
     }
     open.createSpan({ cls: 'bot-view__name', text: title })
     if (working) open.createSpan({ cls: 'bot-view__time is-working', text: t('bot.homeChat.working', 'Working') })
-    else if (waiting) open.createSpan({ cls: 'bot-view__time is-waiting', text: t('bot.task.waiting', 'Needs permission') })
     else if (at) open.createSpan({ cls: 'bot-view__time', text: timeAgo(at) })
     if (!home) iconButton(line, 'x', t('aiChat.closeTab', 'Close'), () => void chat.closeBotChat(id)).addClass('bot-view__chat-close')
   }

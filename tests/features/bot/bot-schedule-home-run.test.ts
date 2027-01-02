@@ -1,6 +1,5 @@
 /** From the time of a schedule to its chat, with the real runner, chats and screens. */
 import { Notice } from 'obsidian'
-import { AcpAuthRequiredError } from '@/features/ai-task/acp/AcpClient'
 import { BotChats } from '@/features/bot/BotChats'
 import { BotRunner } from '@/features/bot/BotRunner'
 import type { BotPlugin, BotService } from '@/features/bot/BotService'
@@ -106,7 +105,6 @@ async function open({ modes = ['default', 'auto'], ...schedule }: Partial<BotJob
     waiting: () => find<HTMLButtonElement>('[data-section="items"] [data-chat]'),
     counts: () => [find('[data-section="items"] .bot-section__fold > span:nth-child(2)')?.textContent, buttons.querySelector('.bot-badge')?.textContent],
     run: () => ({ icon: find('.bot-run__icon')?.dataset['icon'], text: find('.bot-run__text')?.textContent, link: find('.bot-run__open')?.textContent }),
-    again: () => Array.from(side.querySelectorAll<HTMLButtonElement>('.bot-run button')).find(({ textContent }) => textContent === 'もう一度動かす')!,
     openRun: async () => {
       find('.bot-run__open')!.click()
       await world.pass(500)
@@ -198,56 +196,4 @@ test('one whose permission could not be set says so', async () => {
   await until(at(8, 59))
   expect(world.processes.map(({ messages }) => messages)).toEqual([[]])
   expect(run()).toMatchObject({ icon: 'circle-alert', text: '選んだ権限に切り替えられなかったので、始めませんでした' })
-})
-
-describe('"Run again" of one whose AI had begun', () => {
-  const dialogs = () => Array.from(document.querySelectorAll<HTMLElement>('.taskchute-confirm-modal'))
-  const press = (label: string) => Array.from(world.confirm!.querySelectorAll('button')).find(({ textContent }) => textContent === label)!.click()
-
-  async function cutOff() {
-    const opened = await open()
-    await opened.until(at(8, 59))
-    world.processes[0].events.onUpdate({ sessionUpdate: 'tool_call', toolCallId: 't-1', title: 'Move a note', status: 'in_progress' })
-    world.processes[0].fail(new AcpAuthRequiredError('', []))
-    await world.pass(500)
-    expect(opened.run()).toMatchObject({ text: 'AI にログインしていません', link: '会話を開く ›' })
-    return opened
-  }
-
-  test('asks first, and does nothing when it is cancelled', async () => {
-    const { store, bot, again } = await cutOff()
-    const before = store.runs(bot().id)
-    again().click()
-    await world.pass(500)
-    expect(world.confirm?.textContent).toContain('再送すると重複する可能性があります')
-    press('キャンセル')
-    await world.pass(2 * MINUTE)
-    expect(store.runs(bot().id)).toEqual(before)
-    expect(world.processes).toHaveLength(1)
-  })
-
-  test('asks once and runs once, however often it is pressed', async () => {
-    const { store, bot, again } = await cutOff()
-    again().click()
-    again().click()
-    await world.pass(500)
-    expect(dialogs()).toHaveLength(1)
-    press('もう一度動かす')
-    await world.pass(2 * MINUTE)
-    expect(dialogs()).toHaveLength(0)
-    expect(store.runs(bot().id).map(({ status }) => status).sort()).toEqual(['failed', 'running'])
-    expect(world.processes.map(({ messages }) => messages)).toEqual([['Close what is finished.'], ['Close what is finished.']])
-  })
-
-  test('does not ask when its AI was given nothing', async () => {
-    const { store, bot, until, again } = await open()
-    jest.spyOn(AgentProcess.prototype, 'authState').mockResolvedValue('unauthenticated')
-    await until(at(8, 59))
-    expect(store.runs(bot().id)).toMatchObject([{ status: 'failed', text: 'AI にログインしていません' }])
-    again().click()
-    await world.pass(500)
-    expect(dialogs()).toHaveLength(0)
-    expect(store.runs(bot().id)).toHaveLength(2)
-    expect(world.processes.flatMap(({ messages }) => messages)).toEqual([])
-  })
 })
