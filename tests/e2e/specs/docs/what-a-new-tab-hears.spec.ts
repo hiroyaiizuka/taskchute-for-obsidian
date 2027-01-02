@@ -118,7 +118,8 @@ const FROM_A_PROJECT = [
     ready: ".goals-view__message",
     open: async (page: Page) => {
       await page.locator(".project-screen .taskchute-screen-menu").click()
-      await page.locator('.project-screen .navigation-nav-item[data-section="goals"]').click()
+      // Only the menu of today's list has data-section.
+      await page.locator(".project-screen .taskchute-screen-menu__panel .navigation-nav-item", { hasText: "Goals" }).click()
     },
   },
   {
