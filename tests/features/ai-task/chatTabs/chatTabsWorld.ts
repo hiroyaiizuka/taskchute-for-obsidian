@@ -17,7 +17,6 @@ import type { AgentSessionSource, SessionFileSystem } from '@/features/ai-task/s
 import { SessionArchiveStore } from '@/features/ai-task/sessions/SessionArchiveStore'
 import type { AiTaskHost } from '@/features/ai-task/types'
 import { ChatView, type ChatViewHost } from '@/features/ai-task/ui/chat/ChatView'
-import { BOT_WORDS_STORAGE_KEY } from '@/features/bot/BotWords'
 import { drawBotChats, redrawBotList } from '@/features/bot/ui/botChatRows'
 import type { TaskChuteSettings } from '@/types'
 import { FakeAcpClient, READY, startingModeOf } from '../chat/fakeAcpClient'
@@ -249,9 +248,6 @@ const clone = (value: unknown): unknown => (value === undefined || value === nul
  */
 export type Leave = 'handled' | 'quit' | 'killed'
 
-/** What is in memory of the messages to a Bot, see BotDrafts. */
-const WRITTEN = Symbol.for('taskchute-plus.bot-words')
-
 export class World {
   static leave = (process.env['TC_LEAVE'] ?? 'handled') as Leave
   /** Of a window that is gone nothing is saved. */
@@ -281,14 +277,6 @@ export class World {
   rename!: (file: { path: string }, old: string) => void
   reopenBotThread(): void {
     this.storage.set('taskchute-plus.bot-chat-tabs.v1', { [this.bot.id]: { ids: ['bot-run'], active: 'bot-run' } })
-  }
-  /** Messages to the Bot that wait in the chat of `reopenBotThread`, as this device has them. */
-  leaveInBotThread(...words: { id: string; text: string; isUnknown?: boolean }[]): void {
-    const { id, createdAt = '' } = this.bot
-    this.storage.set(BOT_WORDS_STORAGE_KEY, { version: 1, words: words.map((word, at) => ({
-      id: word.id, rev: 1, writer: 'an earlier start', order: at + 1, chat: { id: 'bot-run', host: 'claude', sessionId: 'past-bot' }, bot: { id, createdAt },
-      text: word.text, attempt: 1, state: { kind: word.isUnknown ? 'unconfirmed' : 'waiting' },
-    })) })
   }
   /** The action whose waits are kept until they are answered. */
   holding: string | null = null
@@ -499,7 +487,6 @@ export class World {
 
   private newManager(): AiTaskManager {
     const { window } = this
-    const app = this.app as App & Record<typeof WRITTEN, unknown>
     const storage = {
       loadLocalStorage: (key: string) => clone(this.storage.get(key)),
       saveLocalStorage: (key: string, value: unknown) => void (window === this.window && this.storage.set(key, clone(value))),
@@ -567,7 +554,6 @@ export class World {
         },
       },
     }
-    Object.defineProperty(deps.app, WRITTEN, { get: () => app[WRITTEN], set: (memory: unknown) => { app[WRITTEN] = memory } })
     const manager = new AiTaskManager(deps)
     const start = manager.startAgentSession.bind(manager)
     // A delayed switch used to wait for the other pane's instructions.

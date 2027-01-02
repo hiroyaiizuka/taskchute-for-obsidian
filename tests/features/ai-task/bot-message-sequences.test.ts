@@ -265,7 +265,7 @@ async function exercise(path: string, exit: string) {
     for (let i = 0; i <= words.length; i++) {
       if (box(pane).trim()) enter(pane)
       else {
-        const button = buttons(pane, 'Send now').find(b => !b.closest('.ai-chat__queued.has-warning'))
+        const button = buttons(pane, 'Send now').find(b => !b.closest('.has-warning'))
         if (!button) break
         button.click()
       }

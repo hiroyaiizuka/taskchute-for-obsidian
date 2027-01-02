@@ -1,6 +1,6 @@
 import { AcpAuthRequiredError } from '@/features/ai-task/acp/AcpClient'
 import type { ChatDraft } from '@/features/ai-task/chat/ChatConversation'
-import { World, type Leave, type Pane } from '@tests/features/ai-task/chatTabs/chatTabsWorld'
+import type { Pane } from '@tests/features/ai-task/chatTabs/chatTabsWorld'
 import { itemsOfMenu } from '@tests/features/ai-task/chatTabs/fakeObsidian'
 import { FakeLocks, TASK, createHarness, leaveWorld } from './scheduleHarness'
 
@@ -41,7 +41,7 @@ async function begin(stage: Stage, panes: number) {
   let isHeld = stage === 'opening'
   const harness = await createHarness(new Date(2027, 0, 4, 9, 5), () => (isHeld ? begun : Promise.resolve()))
   const { world, store, runner, bot } = harness
-  world.bot = { ...world.bot, id: bot.id, room: bot.room, createdAt: bot.createdAt }
+  world.bot = { ...world.bot, id: bot.id, room: bot.room }
   for (let i = 0; i < panes; i += 1) {
     world.openPane(true)
     await world.pass(500)
@@ -96,42 +96,7 @@ function send(pane: Pane, text: string): void {
   pane.input!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
 }
 
-/** Obsidian is closed and opened again, and nothing of the plugin is left in memory. */
-async function restart(world: World, how: Leave): Promise<Pane> {
-  World.leave = how
-  while (world.panes.length) world.closePane()
-  world.reload()
-  jest.isolateModules(() => {
-    const fresh = jest.requireActual<typeof import('@tests/features/ai-task/chatTabs/chatTabsWorld')>('@tests/features/ai-task/chatTabs/chatTabsWorld')
-    world.panes.push(new fresh.Pane(world, world['host'](), true))
-  })
-  await world.pass(1500)
-  return world.pane!
-}
-
 describe('what the user wrote in the chat of a schedule that did not start is in the home chat, once', () => {
-  test.each((['handled', 'quit', 'killed'] as const).flatMap((how) => [true, false].map((wasOpened) => [how, wasOpened] as const)))(
-    'also when Obsidian is closed before a pane of the Bot is opened (%s, the Bot was opened before: %s)',
-    async (how, wasOpened) => {
-      const { world, conversation, turnOff } = await begin('signed out', wasOpened ? 1 : 0)
-      const home = wasOpened ? homeOf(world.pane!) : undefined
-      if (wasOpened) world.closePane()
-      conversation.send({ text: 'What happened?', attachments: [] }, 'user')
-      conversation.send({ text: 'And why?', attachments: [] }, 'user')
-      await world.pass(100)
-      await turnOff()
-      const pane = await restart(world, how)
-      if (home) expect(homeOf(pane)).toBe(home)
-      expect(pane.shown).toBe(homeOf(pane))
-      expect(draftOf(pane)).toEqual({ text: 'What happened?\nAnd why?', attachments: [] })
-      expect(pane.el.querySelectorAll('.ai-chat__queued, .ai-chat__user-text')).toHaveLength(0)
-      expect(rows(pane)).toEqual([])
-      expect(world.processes.flatMap(({ messages }) => messages)).toEqual([TASK.prompt])
-      // Nor does it come a second time.
-      expect(draftOf(await restart(world, how))).toEqual({ text: 'What happened?\nAnd why?', attachments: [] })
-    },
-  )
-
   test.each([
     ['no pane is open', 0, []],
     ['a pane shows the home', 1, []],
@@ -165,22 +130,6 @@ describe('what the user wrote in the chat of a schedule that did not start is in
     world.openPane(true)
     await world.pass(500)
     expect(draftOf(world.pane!)).toEqual(WRITTEN)
-  })
-
-  test('and not with another Bot, whose pane is the only one that is open', async () => {
-    const { world, conversation, turnOff } = await begin('signed out', 0)
-    const { bot } = world
-    world.bot = { ...bot, id: 'other', room: 'Bots/Other' }
-    world.openPane(true)
-    await world.pass(500)
-    conversation.send(WRITTEN, 'user')
-    await turnOff()
-    await world.pass(500)
-    expect(draftOf(world.pane!)).toEqual({ text: '', attachments: [] })
-    world.bot = bot
-    world.openPane(true)
-    await world.pass(500)
-    expect(world.panes.map(draftOf)).toEqual([{ text: '', attachments: [] }, WRITTEN])
   })
 
   test('after what was being written there, as it is joined elsewhere', async () => {

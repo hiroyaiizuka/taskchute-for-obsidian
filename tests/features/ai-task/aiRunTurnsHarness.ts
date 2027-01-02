@@ -164,18 +164,6 @@ export class Clock {
   }
 }
 
-/** What is in memory of the messages to a Bot, see BotDrafts. */
-const WRITTEN = Symbol.for('taskchute-plus.bot-words')
-
-/** A pane and the runs are in one app, which has one place for the messages to a Bot: that of `app` here. */
-export function shareBotWords(app: Pick<App, 'loadLocalStorage' | 'saveLocalStorage'> & { [WRITTEN]?: unknown }, deps: Pick<AiTaskManagerDeps, 'app'>): void {
-  Object.assign(deps.app, {
-    loadLocalStorage: (key: string) => app.loadLocalStorage(key) as unknown,
-    saveLocalStorage: (key: string, value: unknown) => app.saveLocalStorage(key, value),
-  })
-  Object.defineProperty(deps.app, WRITTEN, { get: () => app[WRITTEN], set: (memory: unknown) => { app[WRITTEN] = memory } })
-}
-
 /** What outlives one Obsidian window: the vault, localStorage and the clock. */
 export class Device {
   readonly notes = new Notes()

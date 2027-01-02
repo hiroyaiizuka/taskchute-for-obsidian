@@ -972,14 +972,13 @@ test.each(firstMessages)('first Bot messages after closing during $stage second=
   }
   await add(pane)
   const sent = () => world.processes.flatMap(agent => agent.messages)
-  const rows = () => Array.from(pane.el.querySelectorAll('.ai-chat__queued-text'), row => row.textContent)
+  const text = second ? 'FIRST\nSECOND' : 'FIRST'
   expect(sent()).toEqual([])
-  expect([rows(), pane.input!.value]).toEqual(second ? [['FIRST', 'SECOND'], ''] : [[], 'FIRST'])
-  if (second) Array.from(pane.el.querySelectorAll('button')).find(button => button.textContent === 'Send now')!.click()
-  else pane.input!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
+  expect(pane.input!.value).toBe(text)
+  pane.input!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
   await world.pass(500)
-  expect(sent()).toEqual(['FIRST'])
-  expect([rows(), pane.input!.value]).toEqual([second ? ['SECOND'] : [], ''])
+  expect(sent()).toEqual([text])
+  expect(pane.input!.value).toBe('')
   expect(world['storage'].get('taskchute-plus.ai-chat-drafts.v1')).toBeUndefined()
 })
 

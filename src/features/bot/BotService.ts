@@ -1,7 +1,6 @@
 import { isAiTaskLicensed, isAiTaskSettingEnabled } from '@/features/ai-task/availability'
 import type { TaskChutePluginLike } from '@/types'
 import { BotChats } from './BotChats'
-import { knowBots } from './BotDrafts'
 import { BotRunner } from './BotRunner'
 import { BotStore } from './BotStore'
 
@@ -17,7 +16,7 @@ export class BotService {
   readonly runner: BotRunner
   readonly chats: BotChats
 
-  constructor(private readonly plugin: BotPlugin) {
+  constructor(plugin: BotPlugin) {
     this.store = new BotStore(plugin.app, plugin.pathManager)
     this.runner = new BotRunner(plugin, this.store)
     this.chats = new BotChats(plugin, this.store)
@@ -26,17 +25,11 @@ export class BotService {
   /** Returns how to stop. */
   start(): () => void {
     const unwatch = this.store.watch()
-    const know = (): void => {
-      knowBots(this.plugin.app, this.store.bots)
-      this.plugin.aiTaskManager?.botsKnown?.()
-    }
-    const unknow = this.store.onChange(know)
-    void this.store.reload().then(know).catch((error: unknown) => console.error('[Bot] Could not read the notes', error))
+    void this.store.reload().catch((error: unknown) => console.error('[Bot] Could not read the notes', error))
     const stop = this.runner.start()
     return () => {
       stop()
       unwatch()
-      unknow()
     }
   }
 }

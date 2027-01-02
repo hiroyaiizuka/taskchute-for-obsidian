@@ -117,7 +117,7 @@ export class ChatPane {
   /** What becomes of the task a past chat was of: its run, undefined when it was of none, null when it did not start. */
   taskOutcome: string | undefined | null
   view!: ChatView
-  protected readonly app = {
+  private readonly app = {
     vault: { adapter: {} },
     metadataCache: { on: (_name: string, listener: () => void) => (notesChanged.add(listener), () => notesChanged.delete(listener)) },
     workspace: { on: () => ({}), offref: () => undefined, getMostRecentLeaf: () => null, iterateAllLeaves: () => undefined, getLeavesOfType: () => (this.isOpen ? [{ view: this.view }] : []) },

@@ -52,11 +52,6 @@ import type {
   AiTaskHost,
   AiTurnCliReport,
 } from '../types'
-import { botWords, botWordsWaiting, isHalfWritten, roomOfWordsIn, takeWordsBefore } from '@/features/bot/BotDrafts'
-import { readBotWordsBefore, rowsLeftIn } from '@/features/bot/botWordsBefore'
-import { botChatWords } from '@/features/bot/botChatWords'
-import { bringHome } from '@/features/bot/unstartedBotChat'
-import type { BotWord, BotWordOwner } from '@/features/bot/botWord'
 import { waitForIndexed } from '@/features/goal/GoalLinks'
 import { TaskIdManager, extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
 import { lateIds } from '@/services/observedRename'
@@ -81,7 +76,7 @@ import {
 import type { AcpSetupItem } from '../acp/acpSetup'
 import { getAcpAgent } from '../acp/acpAgents'
 import { AiAskError, answerOf, type AiAskOptions } from '../chat/askOnce'
-import { deliveryWarning, joinDrafts, runHandle, type ChatConversation, type ChatConversationDeps, type ChatDraft, type WrittenWords } from '../chat/ChatConversation'
+import { deliveryWarning, joinDrafts, runHandle, type ChatConversation, type ChatConversationDeps, type ChatDraft } from '../chat/ChatConversation'
 import { ChosenModes } from '../chat/ChosenModes'
 import { PastChats, type PastRecord, type PastSession } from '../chat/PastChats'
 import type { ChatItem } from '../chat/ChatTranscript'
@@ -496,19 +491,10 @@ export type ChatSetupCheck = (
   onChange: (items: readonly AcpSetupItem[]) => void,
 ) => Promise<readonly AcpSetupItem[]>
 
-/** Without the messages at its end that wait in a row of their own: only there something can be done with them. */
-function withoutWaiting(events: readonly AiStreamEvent[], texts: readonly string[]): AiStreamEvent[] {
-  let end = events.length
-  while (end > 0 && (events[end - 1].kind === 'user-text' || events[end - 1].kind === 'stderr')) end -= 1
-  const waits = (said: string): boolean => texts.some((text) =>
-    `\n${text}\n`.includes(`\n${said}\n`) || (said.endsWith('…') && text.startsWith(said.slice(0, -1))))
-  return events.filter((event, at) => at < end || event.kind !== 'user-text' || event.request || !waits(event.text))
-}
-
 /** What a conversation is made from; the rest of its deps are the same for all. */
 export type ChatConversationOptions = Pick<
   ChatConversationDeps,
-  'host' | 'cwd' | 'env' | 'settings' | 'allowsEverything' | 'isReplyOnly' | 'isOnce' | 'instructions' | 'sessionId' | 'mode' | 'findMode' | 'chosenModes' | 'shown' | 'recheckShown' | 'onEvent' | 'onUsed' | 'onWaiting' | 'words' | 'coordinatorCurrent' | 'onUserPrompt'
+  'host' | 'cwd' | 'env' | 'settings' | 'allowsEverything' | 'isReplyOnly' | 'isOnce' | 'instructions' | 'sessionId' | 'mode' | 'findMode' | 'chosenModes' | 'shown' | 'recheckShown' | 'onEvent' | 'onUsed' | 'onWaiting' | 'coordinatorCurrent' | 'onUserPrompt'
 >
 
 /**
@@ -1921,7 +1907,6 @@ export class AiTaskManager {
         if (this.scheduledRuns.has(internal.record)) this.keepThread(internal.record, conversation, sessionId === undefined)
         return this.keepWaiting(internal)
       },
-      words: this.wordsOf(internal),
     })
     if (sessionId !== undefined) internal.record.sessionId = sessionId
     internal.chat = conversation
@@ -2064,12 +2049,11 @@ export class AiTaskManager {
   }
 
   /** Ends the chat of a schedule whose agent was given nothing. Nothing leads to it any more; what the user wrote there was taken out before. */
-  dropUnstarted(runId: string, bot?: { id: string; createdAt?: string }): void {
+  dropUnstarted(runId: string): void {
     const run = this.runs.get(runId)
     const thread = run && this.deps.chatThreads?.find(run.record.host, run.chat?.sessionId)
     this.stopRun(runId)
     if (thread?.id === runId) this.deps.chatThreads?.forget(thread)
-    if (run && bot && run.record.host !== 'shell') bringHome(this.deps.app as App, bot, runId, run.record.host)
   }
 
   /** A history send can start a timed run, or continue on its own after ■ released the run. */
@@ -3308,12 +3292,10 @@ export class AiTaskManager {
   /** Obsidian can end without a word: what waits is on this device as soon as it is another, or its AI is about to get it. */
   private keepWaiting({ chat, record }: InternalRun): boolean | undefined {
     if (record.origin?.role === 'coordinator' || !chat || this.disposed || this.isLeaving) return
-    const now = JSON.stringify([chat.waiting.map(({ id, isUnknown, shown }) => [id, isUnknown, shown]), chat.queue.some(({ isHeld }) => isHeld), chat.mayBeUnknown, chat.sessionId])
+    const now = JSON.stringify([(record.origin?.bot ? chat.waitingForSave(true) : chat.waiting).map(({ id, isUnknown, shown }) => [id, isUnknown, shown]), chat.queue.some(({ isHeld }) => isHeld), chat.mayBeUnknown, chat.sessionId])
     if (now === (this.keptWaiting.get(chat) ?? '[[],false,true]')) return
     this.keptWaiting.set(chat, now)
     const saved = this.persistSessionStateNow()
-    // What waits is on this device already. This is for its chat to be found.
-    if (this.isWithBot(record)) return saved
     if (saved) this.leaveOldNumber(chat)
     else if (!this.closedRuns.has(record.id) && !this.pendingClose.has(record.id) && chat.queue.some(({ isHeld }) => isHeld)) {
       new Notice(t('aiChat.unsent.notSaved', 'Not saved. Copy your text before leaving this pane.'))
@@ -3336,9 +3318,8 @@ export class AiTaskManager {
   /** What waits in it and is in no copy. */
   private waitingOf({ chat, record }: InternalRun): readonly Waiting[] | undefined {
     if (record.origin?.role === 'coordinator') return
-    // Of a Bot only what an earlier release left here. It stays until its message is over.
-    if (!chat || this.disposed || this.isLeaving || this.isWithBot(record)) return record.waiting
-    const waiting = this.closedRuns.has(record.id) ? [] : chat.waiting.filter(({ id }) => !this.wasCopied(chat, id))
+    if (!chat || this.disposed || this.isLeaving) return record.waiting
+    const waiting = this.closedRuns.has(record.id) ? [] : (record.origin?.bot ? chat.waitingForSave(true) : chat.waiting).filter(({ id }) => !this.wasCopied(chat, id))
     const kept = waiting.length ? [...this.deps.sessionState?.readClosed?.() ?? [], ...this.deps.sessionState?.readBeforeFirst?.() ?? []] : []
     const rows = waiting.filter(({ id }) => !kept.some(each => 'owner' in each && (!each.owner.sessionId || each.owner.sessionId === chat.sessionId) && each.rows.some(row => row.id === id))).map((draft): Waiting => ({
       id: draft.id, attempt: draft.attempt, text: draft.text, evidence: draft.isUnknown ? 'unknown' : 'notDelivered', intent: 'stopped',
@@ -3346,107 +3327,10 @@ export class AiTaskManager {
     return rows.length ? rows : undefined
   }
 
-  /** Of a run that an earlier release left, only the list of the chats may know it. */
-  private botOf({ mode, host, sessionId, origin }: AiRunRecord): string | undefined {
-    if (mode !== 'chat' || origin?.role === 'coordinator') return undefined
-    return origin?.bot ?? this.deps.chatThreads?.find(host, sessionId)?.bot
-  }
-
-  /** Its AI did not know of the chat before Obsidian was gone: what was written in it is all that tells that it is with a Bot. */
-  private readonly knownByWords = new WeakSet<AiRunRecord>()
-
-  isWithBot(record: AiRunRecord): boolean {
-    return this.botOf(record) !== undefined || this.knownByWords.has(record)
-  }
-
-  /** The Bots of this vault were read: those chats are with one of them again. */
-  botsKnown(): void {
-    for (const { record } of this.runs.values()) {
-      const room = this.knownByWords.has(record) ? roomOfWordsIn(this.deps.app as App, record.id) : undefined
-      if (room === undefined || record.origin?.bot === room) continue
-      // Its tab has the same one.
-      Object.assign(record.origin ??= {}, { bot: room })
-      this.notifyChange(record)
-    }
-  }
-
-  private ownerOfWords(record: AiRunRecord): BotWordOwner {
-    const room = this.botOf(record)
-    if (room === undefined) return botWords(this.deps.app as App).all().find(({ chat }) => chat.id === record.id)?.bot ?? { room: '' }
-    const thread = this.deps.chatThreads?.find(record.host, record.sessionId)
-    return { room, at: thread ? thread.startedAt : record.startedAt }
-  }
-
-  private wordsOf({ record }: InternalRun): WrittenWords | undefined {
-    if (!this.isWithBot(record) || record.host === 'shell') return undefined
-    const { host } = record
-    return botChatWords(this.deps.app as App, (isGiven) => {
-      const { chat } = this.runs.get(record.id) ?? {}
-      const sessionId = chat?.sessionId ?? record.sessionId
-      // Before its AI was given anything, nothing leads to the chat by that number.
-      return { id: this.deps.chatThreads?.find(host, sessionId)?.id ?? record.id, host, ...(sessionId && (isGiven || !chat?.isBlank) ? { sessionId } : {}) }
-    }, () => this.ownerOfWords(record))
-  }
-
-  /** The messages that an earlier release left, and that are over now, are not in its places any more. */
-  private withoutOver(snapshots: AiRunSessionSnapshot[]): BotWord[] {
-    const store = this.deps.sessionState
-    const over = snapshots.some(({ record }) => this.isWithBot(record)) || this.unplaced.some(({ copy }) => copy.owner.bot)
-      ? botWords(this.deps.app as App).all().filter(({ state }) => state.kind === 'done') : []
-    if (!store || !over.length) return []
-    const isOverRow = ({ id }: Row): boolean => over.some(({ from }) => from?.rowId === id)
-    for (const { record } of snapshots) {
-      const left = record.waiting?.filter((row) => !isOverRow(row))
-      record.waiting = left?.length ? left : undefined
-      if (over.some(({ from }) => from?.kind === 'undelivered' && from.runId === record.id)) record.undelivered = undefined
-      const run = this.runs.get(record.id)
-      if (run) Object.assign(run.record, { waiting: record.waiting, undelivered: record.undelivered })
-    }
-    const unplaced = this.unplaced.flatMap((each) => {
-      const rows = each.copy.rows.filter((row) => !isOverRow(row))
-      return rows.length === each.copy.rows.length ? [each] : rows.length || each.copy.draft ? [{ ...each, copy: { ...each.copy, rows } }] : []
-    })
-    store.copies = [...unplaced, ...(store.copies ?? []).filter((each) => !this.unplaced.includes(each))]
-    this.unplaced = unplaced
-    return over
-  }
-
-  /** What an earlier release left with the runs of the Bots, for as long as it is not with the words to them on this device. */
-  private leftWithRuns: KeptCopy[] = []
-
-  /** Of that, what would be gone with the run: it was let go of, or there is no room for it. Every save comes through here. */
-  private keepLeftWithRuns(snapshots: AiRunSessionSnapshot[], store: NonNullable<AiTaskManagerDeps['sessionState']>): void {
-    const words = botWords(this.deps.app as App)
-    this.leftWithRuns = this.leftWithRuns.filter(({ copy }) => copy.rows.some(({ id }) => !words.isKept(id)))
-    if (!this.leftWithRuns.length) return
-    let saved: { runs?: { record: AiRunRecord }[] } = {}
-    const trial = new AiRunSessionStateStore({ loadLocalStorage: () => null, saveLocalStorage: (_key, value) => void (saved = value as typeof saved) }, { putOnDisk: () => undefined })
-    const copies = store.copies ?? []
-    trial.copies = [...copies, ...this.leftWithRuns]
-    trial.renames = store.renames ?? []
-    trial.saveNow(snapshots.map((snapshot) => ({ ...snapshot, record: { ...snapshot.record } })))
-    const there = new Set((saved.runs ?? []).flatMap(({ record }) => rowsLeftIn(record).map(({ id }) => id)))
-    store.copies = [...copies, ...this.leftWithRuns.flatMap(({ runId, copy }) => {
-      const rows = copy.rows.filter(({ id }) => !there.has(id) && !words.isKept(id))
-      return rows.length ? [{ runId, copy: { ...copy, rows } }] : []
-    })]
-  }
-
-  /** Before anything can become of the runs. Whose the words are is known later, and they are in their chats until then. */
-  private takeLeftToBots(snapshots: AiRunSessionSnapshot[]): void {
-    this.leftWithRuns = snapshots.flatMap(({ record }): KeptCopy[] => {
-      const bot = this.botOf(record)
-      const rows = bot === undefined ? [] : rowsLeftIn(record)
-      const owner = { runId: record.id, tabId: record.id, surface: 'bot' as const, host: record.host, bot, sessionId: record.sessionId }
-      return rows.length ? [{ runId: record.id, copy: { owner, revision: 1, rows } }] : []
-    })
-    if (this.leftWithRuns.length || this.deps.sessionState?.copies?.some(({ copy }) => copy.owner.bot)) takeWordsBefore(this.deps.app as App)
-  }
-
   /** The copy that leaving would write for this chat now, where its record alone could not lead back to its words. */
   private drawCopy(run: InternalRun): KeptCopy[] {
     const { chat, record } = run
-    if (record.origin?.role === 'coordinator' || this.isWithBot(record)) return []
+    if (record.origin?.role === 'coordinator') return []
     const rows = this.waitingOf(run)
     const isStopped = this.stopped.has(run) && record.status === 'stopped'
     // Its AI may have nothing of a chat that it did not answer in, and a stopped run has no record.
@@ -3505,7 +3389,7 @@ export class AiTaskManager {
     const placed = new Set<string>()
     this.unplaced = kept.filter(each => {
       const cutOff = snapshots.find(({ record }) => record.id === each.runId)?.record
-      if (!this.placeCopy(each, !!cutOff, placed.has(copyKey(each.copy.owner)))) return !cutOff || !!each.copy.owner.bot
+      if (!this.placeCopy(each, !!cutOff, placed.has(copyKey(each.copy.owner)))) return !cutOff
       placed.add(copyKey(each.copy.owner))
       if (cutOff) {
         cutOff.waiting = undefined
@@ -3862,7 +3746,6 @@ export class AiTaskManager {
     const internal = this.runs.get(runId)
     if (!internal || internal.record.mode !== 'chat') return undefined
     if (!internal.chat && this.deps.chat && internal.record.host !== 'shell') {
-      const words = this.wordsOf(internal)
       // Restored after Obsidian closed: only what was kept of it.
       internal.chat = this.deps.chat.createConversation({
         host: internal.record.host,
@@ -3870,14 +3753,15 @@ export class AiTaskManager {
         sessionId: internal.record.sessionId,
         chosenModes: this.chosenModes,
         onWaiting: () => this.keepWaiting(internal),
-        words,
       })
-      const { events, waiting = [], undelivered, requestHeld, host, sessionId, id } = internal.record
-      if (words) {
-        const rows = botWordsWaiting(this.deps.app as App, this.deps.chatThreads?.find(host, sessionId)?.id ?? id)
-        internal.chat.showEvents(withoutWaiting(events, [...rows.flatMap(({ isUnknown, draft }) => (isUnknown ? [] : draft.text)), ...waiting.flatMap(({ evidence, text }) => (evidence === 'notDelivered' ? text : [])), undelivered?.text ?? '']), undefined, requestHeld)
-        internal.chat.showWaiting(rows)
-      } else internal.chat.showEvents(events, undelivered, requestHeld, waiting)
+      const { events, waiting, origin, undelivered, requestHeld, taskPath, host, sessionId } = internal.record
+      // A crash during preparation left a provisional line as well as the actionable Bot row.
+      const last = events.at(-1)
+      const row = waiting?.[0]
+      const queued = !taskPath && !undelivered && row?.shown && row.evidence === 'notDelivered' &&
+        last?.kind === 'user-text' && !last.request && row.text === last.text &&
+        (origin?.bot ?? this.deps.chatThreads?.find(host, sessionId)?.bot)
+      internal.chat.showEvents(queued ? events.slice(0, -1) : events, undelivered, requestHeld, waiting)
       internal.chat.onChange(() => this.keepWaiting(internal))
     }
     return internal.chat
@@ -3897,9 +3781,8 @@ export class AiTaskManager {
     // What it showed stays until its agent has said it again.
     const before = this.takeViewed(options.host, options.sessionId)
     this.viewed?.end()
-    const thread = this.deps.chatThreads?.find(options.host, options.sessionId)
     this.viewed = chat.createConversation({
-      ...options, words: thread?.bot === undefined ? undefined : botChatWords(this.deps.app as App, () => ({ id: thread.id, host: options.host, sessionId: options.sessionId }), () => ({ room: thread.bot ?? '', at: thread.startedAt })), mode: found?.mode ?? this.pastChats.modeWithoutRecord({ host: options.host, id: options.sessionId }), chosenModes: this.chosenModes, ...before,
+      ...options, mode: found?.mode ?? this.pastChats.modeWithoutRecord({ host: options.host, id: options.sessionId }), chosenModes: this.chosenModes, ...before,
     })
     this.pastChats.open(this.viewed, found)
     return this.viewed
@@ -5376,6 +5259,14 @@ export class AiTaskManager {
   /** What a stopped chat left is kept now or never, also where another run goes on with that chat. */
   private isLastKeep = false
 
+  private keepBotPictures(): void {
+    for (const run of this.runs.values()) {
+      if (!run.chat || !run.record.origin?.bot) continue
+      const rows = this.waitingOf(run)
+      run.record.waiting = rows?.some(r => r.hasImage && r.evidence === 'unknown') ? rows : undefined
+    }
+  }
+
   private leaveChats(): void {
     // Renderer reload retires the manager before the view. Only a successful
     // ticket write suppresses the ordinary interrupted-run snapshot below.
@@ -5385,6 +5276,7 @@ export class AiTaskManager {
     }
     this.isLastKeep = true
     this.captureStopped(true)
+    this.keepBotPictures()
     this.isLeaving = true
     this.receiptCleanup.clear()
     this.closeViewedConversation()
@@ -5400,7 +5292,7 @@ export class AiTaskManager {
   /** What still waits goes back to the box when the chat goes on, unless the copy of an earlier run has it. */
   private keepQueued(chat: ChatConversation, record: AiRunRecord): void {
     if (record.origin?.role === 'coordinator') return chat.end()
-    if (this.isWithBot(record)) return chat.finishReply()
+    if (record.origin?.bot && record.waiting) return chat.finishReply()
     const thread = this.deps.chatThreads?.find(record.host, record.sessionId)
     try {
       const rows = thread && thread.id !== record.id ? this.chatRecovery(thread.id, record.sessionId)?.rows : undefined
@@ -5419,6 +5311,7 @@ export class AiTaskManager {
     this.captureStopped()
     for (const conversation of [...this.asking]) conversation.end()
     if (this.disposed) return
+    this.keepBotPictures()
     for (const { chat, record } of this.runs.values()) {
       if (chat && !this.closedRuns.has(record.id)) this.keepQueued(chat, record)
     }
@@ -5437,7 +5330,12 @@ export class AiTaskManager {
     // SIGTERM sweep below, but once disposed they must not overwrite these
     // snapshots with `stopped`; the next manager restores them safely as
     // interrupted and preserves their replay/history in the pane.
-    this.persistSessionStateNow()
+    if (this.persistSessionStateNow()) {
+      // A surviving pane must not transfer the same queue back into its restored run.
+      for (const { chat, record } of this.runs.values()) {
+        if (record.origin?.bot && record.waiting && record.status !== 'stopped') chat?.takeUndelivered()
+      }
+    }
 
     const activeHandles: AiRunProcessHandle[] = []
     for (const internal of this.runs.values()) {
@@ -6337,7 +6235,6 @@ export class AiTaskManager {
     let isPlaced = false
     try {
       snapshots = state?.load() ?? []
-      this.takeLeftToBots(snapshots)
       const isMoved = this.finishRenames()
       isPlaced = this.placeCopies(snapshots) || isMoved
       this.moveSentCopies()
@@ -6368,8 +6265,12 @@ export class AiTaskManager {
           return restored
         }),
       }
-      // Of a Bot it stays as it was left: `takeWordsBefore` reads it there.
-      const pictured = this.botOf(record) ? [] : record.waiting?.filter(r => r.hasImage) ?? []
+      // Older snapshots omit origin. The Bot thread still identifies the chat.
+      const bot = record.mode === 'chat' && record.waiting?.some(r => r.hasImage && r.evidence === 'unknown') &&
+        (record.origin?.bot ?? this.deps.chatThreads?.find(record.host, record.sessionId)?.bot)
+      if (bot) record.origin = { ...record.origin, bot }
+      // Only a picture that may already have arrived must stay out of the composer in a Bot chat.
+      const pictured = record.waiting?.filter(r => r.hasImage && !(bot && r.evidence === 'unknown')) ?? []
       if (pictured.length) {
         record.undelivered = joinDrafts([record.undelivered, ...pictured.map(({ text, notes = [] }) => ({ text, attachments: notes, hadImages: true }))])
         record.events.push(...pictured.flatMap(({ shown, text }) => (shown ? [] : [{ kind: 'user-text' as const, text }])))
@@ -6448,7 +6349,6 @@ export class AiTaskManager {
         else void files?.remove(files.path(record.id))
       }
       this.runs.set(record.id, internal)
-      if (record.mode === 'chat' && !this.botOf(record) && isHalfWritten(this.deps.app as App, record.id)) this.knownByWords.add(record)
       this.runSequence += 1
       if (snapshot.receiptOwner) this.owners.set(internal, snapshot.receiptOwner)
       if (record.mode === 'chat' && record.status === 'interrupted' && record.sessionId) {
@@ -6509,7 +6409,6 @@ export class AiTaskManager {
         }
       }
     }
-    this.botsKnown()
     // A run kept only for the terminals beside it goes when none came back.
     for (const [runId, internal] of this.runs) {
       if (internal.record.viewClosed && !this.hasChildRuns(runId)) {
@@ -6709,7 +6608,6 @@ export class AiTaskManager {
           : {}),
       })
     }
-    if (this.deps.sessionState && this.leftWithRuns.length) this.keepLeftWithRuns(snapshots, this.deps.sessionState)
     return snapshots
   }
 
@@ -6730,16 +6628,7 @@ export class AiTaskManager {
 
   private persistSessionStateNow(): boolean {
     try {
-      const snapshots = this.createSessionSnapshots()
-      const over = this.withoutOver(snapshots)
-      if (this.deps.sessionState?.saveNow(snapshots) === false) return false
-      const words = botWords(this.deps.app as App)
-      for (const { id } of over) words.finish(id)
-      if (words.all().some(({ from, state }) => from && state.kind !== 'done')) {
-        const before = readBotWordsBefore(this.deps.app as App, [])
-        if (before) words.letGoOfPlaces(before.has)
-      }
-      return true
+      return this.deps.sessionState?.saveNow(this.createSessionSnapshots()) !== false
     } catch (error) {
       this.deps.log?.('warn', '[AiTaskManager] Failed to save run state', error)
       return false

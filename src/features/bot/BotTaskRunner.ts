@@ -1,5 +1,6 @@
 import { t } from '@/i18n'
 import { agentLabel } from '@/features/ai-task/chat/chatWording'
+import { leaveUnstarted } from '@/features/ai-task/chat/wordsLeftInBotChats'
 import { getEnabledAiHosts } from '@/features/ai-task/config/enabledAgents'
 import { getAiQuotas } from '@/features/ai-task/quota/AiQuotas'
 import { isUsedUp } from '@/features/ai-task/quota/aiQuota'
@@ -369,7 +370,9 @@ export class BotTaskRunner {
       this.plugin.aiTaskManager?.stopRun(record.id)
       return
     }
-    this.plugin.aiTaskManager?.dropUnstarted(record.id, this.store.bot(botId))
+    const words = conversation.takeUndelivered()
+    this.plugin.aiTaskManager?.dropUnstarted(record.id)
+    leaveUnstarted(botId, { runId: record.id, words })
   }
 
   /** Writes how it went, and ends its agent unless the user went on with the chat. */
