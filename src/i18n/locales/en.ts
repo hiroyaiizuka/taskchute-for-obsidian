@@ -1917,6 +1917,8 @@ export const en = {
       body: "Nothing was deleted from it. “Read again” reads it once more, and connects to {agent} to show it if that fails. No message is sent.",
       goneBody: "{agent} may have deleted its old record, or it may be from another computer. “Read again” looks for it once more, and connects to {agent} to show it if it is not found. No message is sent.",
       unknownBody: "“Read again” reads it once more, and connects to {agent} to show it if that fails. No message is sent.",
+      goneWhy: "{agent} may have deleted its old record, or it may be from another computer.",
+      notFound: "{agent} was asked too, and did not find it.",
       again: "Read again",
       reading: "Reading…",
     },
