@@ -4,6 +4,7 @@ import type { Locator, Page, TestInfo } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, TASK_FOLDER, openTaskChute, taskRow, todayKey } from "../../helpers/aiTask"
 import { readJsonFile } from "../../helpers/readJsonFile"
+import { reloadWindow } from "../../helpers/reloadWindow"
 import { createNotes } from "../../helpers/vault"
 
 // LEV-665: deleting the original row used to drop the saved records of its
@@ -80,7 +81,7 @@ test.describe("Duplicate a task and delete the original", () => {
     expect.soft(await rowIds(page)).toEqual(copies)
     expect.soft((await savedDay(vaultDir, today)).copies).toEqual(copies)
 
-    await page.reload()
+    await reloadWindow(page)
     await page.waitForFunction(() => window.app?.workspace?.layoutReady === true, undefined, { timeout: 60_000 })
     await page.waitForFunction((id) => !!window.app.plugins.plugins[id], PLUGIN_ID, { timeout: 60_000 })
     await openTaskChute(page)
