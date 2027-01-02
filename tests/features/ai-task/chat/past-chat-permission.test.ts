@@ -411,6 +411,14 @@ describe.each(WHERE)('a permission chosen in a past chat of $host in $place befo
     expect(label(pane)).toBe(names[next])
   })
 
+  test('is under the input before the chat is drawn again', async () => {
+    const pane = await openPast(place, host, WIDE[host])
+    shownMode(pane)!.click()
+    await pass()
+    choices().find((row) => nameOf(row) === names[ASKS[host]])!.click()
+    expect(label(pane)).toBe(names[ASKS[host]])
+  })
+
   test('the message waits when the agent does not take it', async () => {
     onChange = refuse
     const pane = await openPast(place, host, WIDE[host])

@@ -1996,6 +1996,19 @@ describe.each([
     await end()
   })
 
+  test('says once why a message is held, and no more once it was sent', async () => {
+    const { root, told, say, alert, click, agents, end } = await past(asks, client => { client.setConfigOption = async () => {} })
+    await say('first')
+    const held = () => root.textContent?.split('permissions started as').length
+    expect(held()).toBe(2)
+    click('Send now')
+    await flush()
+    agents[0].finish()
+    await flush()
+    expect([told, alert(), held()]).toEqual([[[wide, 'first']], '', 1])
+    await end()
+  })
+
   test.each(['not written down', 'not readable'])('says and asks for its narrow permission when the last one is %s', async why => {
     const { trigger, root, told, say, waiting, end } = await past(why === 'not readable' ? new Error('EACCES') : undefined)
     expect(trigger().textContent).toBe(nameOf(asks))

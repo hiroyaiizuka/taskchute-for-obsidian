@@ -327,6 +327,8 @@ export class ChatConversation {
   waitsElsewhere?: () => boolean
   /** The permission that was chosen, or the one the person was told of since. '' when the agent did not say; undefined when it is left to the agent. */
   private chosenMode?: string
+  /** It was looked up, not chosen or shown. */
+  private hasFoundMode = false
   /** Something was handed over on this connection, or is about to be written with its permission in sight. */
   private modeChecked = false
   private heldNotice?: number
@@ -712,7 +714,15 @@ export class ChatConversation {
     // The person may have chosen one meanwhile.
     if (!mode || this.promisedMode || this.chosenMode !== undefined) return
     this.chosenMode = mode
-    this.wantedSettings = { mode, ...this.wantedSettings }
+    this.hasFoundMode = true
+  }
+
+  /** The agent is left in the permission it came back in, unless that is a wider one than the chat had. */
+  private narrowToFound(): void {
+    if (!this.hasFoundMode) return
+    this.hasFoundMode = false
+    const { chosenMode: mode } = this
+    if (mode && !isWithin(this.host, mode, this.modeNow?.value)) this.wantedSettings = { mode, ...this.wantedSettings }
   }
 
   /** Why what was written under the promised permission waits: the agent is not in it. */
@@ -1980,6 +1990,7 @@ export class ChatConversation {
       if (!current()) return
       await this.openSession()
       if (!current()) return
+      this.narrowToFound()
       if (!this.client?.configOptions.some(option => option.category === 'mode')) {
         this.options_ = this.options_.filter(option => option.category !== 'mode')
       }

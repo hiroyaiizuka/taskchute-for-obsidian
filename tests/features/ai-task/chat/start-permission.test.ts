@@ -165,6 +165,7 @@ async function start(plan: Plan, route: Route | ((window: Window) => Promise<str
   const peers: Peer[] = []
   const wire = (window: Window) => {
     open.push(window)
+    Object.assign(window.deps.app, device.storage())
     window.deps.chatThreads = new ChatThreadStore(device.storage())
     window.deps.chat = {
       quietFolder: () => '/quiet', checkSetup: async () => READY, signIn: async () => undefined,
@@ -521,4 +522,112 @@ describe('a task that chooses no permission', () => {
     const { peer, notices } = await start({ host: 'claude', chosen: null, start: mode, how: 'applied' })
     expect([peer.prompts.length, notices()]).toEqual([1, []])
   })
+})
+
+/** A chat is opened again: the screen showed its permission and passes it on, or, as for the one of a task, nobody saw one. */
+describe.each(['shown', 'not shown'] as const)('a chat that is opened again, its permission %s', seen => {
+  const again = async ({ manager }: Window, host: AiTaskHost) => {
+    const mode = seen === 'shown' ? await manager.nextModeOf({ host, id: 'session' }) : undefined
+    const { id } = await manager.resumeAgentSession({ host, sessionId: 'session', cwd: '/vault', name: '', mode })
+    return manager.getConversation(id)!
+  }
+  const close = async ({ manager }: Window) => {
+    manager.stopRun(manager.getRuns()[0].id)
+    await settle()
+  }
+  const told = (chat: ChatConversation) => chat.items.flatMap(item => item.kind === 'notice' && item.text.includes('まだ送っていません') ? [item.text] : [])
+  /** Held with one reason, then sent once by the person, after which nothing says any more that it was not. */
+  const expectHeld = async (chat: ChatConversation, peer: Peer, actual: string, reason: string) => {
+    expect([peer.prompts, chat.queue.length, told(chat)]).toEqual([[], 1, [expect.stringContaining(reason)]])
+    await chat.sendNow(chat.queue[0].id)
+    await settle()
+    expect(peer.prompts).toMatchObject([{ mode: actual }])
+    peer.reply()
+    await settle()
+    expect([chat.queue, told(chat)]).toEqual([[], []])
+  }
+
+  test.each(['applied', 'refused', 'ignored'] as const)('P1: 毎回確認 was picked after the last reply, the agent comes back in 自動 and it is %s', async how => {
+    const { window, chat, peers, peer } = await start({ host: 'claude', chosen: 'auto', start: 'auto', how: 'applied' }, 'botChat', { how })
+    peer.reply()
+    await settle()
+    await chat.setOption('mode', 'default', 'picker')
+    await close(window)
+    const back = await again(window, 'claude')
+    back.send({ text: 'after', attachments: [] })
+    await settle()
+    if (how === 'applied') expect([peers[1].prompts, told(back)]).toEqual([[{ mode: 'default', text: expect.stringContaining('after') }], []])
+    else await expectHeld(back, peers[1], 'auto', '「毎回確認」ではなく「自動」')
+  })
+
+  test.each(['applied', 'refused', 'ignored'] as const)('P1b: a task in 毎回確認 after Obsidian was opened again, the agent comes up in 確認なし and it is %s', async how => {
+    const { window, peers, peer, reopen } = await start({ host: 'claude', chosen: 'manual', start: 'default', how: 'applied' }, 'task', { start: 'bypassPermissions', how })
+    peer.reply()
+    await settle()
+    window.manager.prepareForRendererReload()
+    const back = await again(reopen(), 'claude')
+    back.send({ text: 'sent while it opens', attachments: [] })
+    await settle()
+    if (how === 'applied') expect([peers[1].prompts, told(back)]).toEqual([[{ mode: 'default', text: 'sent while it opens' }], []])
+    else await expectHeld(back, peers[1], 'bypassPermissions', '「毎回確認」ではなく「確認なし」')
+  })
+
+  test('P17: a message that was held is sent from the chat that was opened again', async () => {
+    const { window, chat, peers, peer } = await start({ host: 'claude', chosen: 'auto', start: 'auto', how: 'applied' }, 'botChat', { start: 'bypassPermissions', how: 'refused' })
+    peer.reply()
+    await settle()
+    peer.die()
+    await settle()
+    chat.goOn('続けて')
+    chat.send({ text: 'held one', attachments: [] })
+    await settle()
+    expect(chat.queue).toMatchObject([{ text: 'held one', isHeld: true }])
+    await close(window)
+    const back = await again(window, 'claude')
+    back.takeQueue(chat)
+    await settle()
+    expect(peers[2].prompts).toEqual([])
+    await back.sendNow(back.queue[0].id)
+    await settle()
+    await expectHeld(back, peers[2], 'bypassPermissions', '「自動」ではなく「確認なし」')
+  })
+
+  test.each(['applied', 'refused'] as const)('P23: Codex, 毎回確認 was picked after the last reply and it is %s', async how => {
+    const { window, chat, peers, peer } = await start({ host: 'codex', chosen: 'auto', start: 'agent', how: 'applied' }, 'botChat', { how })
+    peer.reply()
+    await settle()
+    await chat.setOption('mode', 'workspace-write', 'picker')
+    await close(window)
+    const back = await again(window, 'codex')
+    back.send({ text: 'after', attachments: [] })
+    await settle()
+    if (how === 'applied') expect([peers[1].prompts, told(back)]).toEqual([[{ mode: 'workspace-write', text: expect.stringContaining('after') }], []])
+    else await expectHeld(back, peers[1], 'agent', '「作業フォルダへのアクセス」ではなく「自動で確認」')
+  })
+
+  test.each(['cursor', 'antigravity'] as const)('%s, which names no permission, goes on without a word', async host => {
+    const { window, peers, peer } = await start({ host, chosen: 'auto', start: null, how: 'applied' }, 'botChat')
+    peer.reply()
+    await settle()
+    await close(window)
+    const back = await again(window, host)
+    back.send({ text: 'after', attachments: [] })
+    await settle()
+    expect([peers[1].prompts.length, back.queue, told(back)]).toEqual([1, [], []])
+  })
+})
+
+test.each(['applied', 'refused'] as const)('P15: a task in 毎回確認 starts again in its own chat, the agent is in 自動 and it is %s', async how => {
+  const { window: { manager }, peers, peer } = await start({ host: 'claude', chosen: 'manual', start: 'default', how: 'applied' }, 'task', { start: 'auto', how })
+  peer.reply()
+  await settle()
+  manager.stopRun(manager.getRuns()[0].id)
+  await settle()
+  const prepared = await manager.prepareRun(FILE, { mode: 'chat', allowSkipPermissions: true })
+  const { id } = await manager.startPreparedRun({ ...prepared, resumeSessionId: 'session' })
+  await settle()
+  const back = manager.getConversation(id)!
+  const notices = back.items.flatMap(item => item.kind === 'notice' ? [item.text] : [])
+  if (how === 'applied') expect([peers[1].prompts.map(({ mode }) => mode), notices]).toEqual([['default'], []])
+  else expect([peers[1].prompts, back.queue.length, notices]).toEqual([[], 1, [expect.stringContaining('「毎回確認」ではなく「自動」で始まったため、まだ送っていません')]])
 })
