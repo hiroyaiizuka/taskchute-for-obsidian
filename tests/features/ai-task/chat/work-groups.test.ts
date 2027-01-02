@@ -91,3 +91,99 @@ test('all sequences of up to four items preserve order, failures, decisions and 
   }
   check([])
 })
+
+describe('reopened conversations with and without background tools', () => {
+  test('keeps replies after a background tool or subagent visible on reload while folding replies before it', async () => {
+    const { pastItems } = await import('@/features/ai-task/chat/ChatTranscript')
+    const items = pastItems([
+      { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'テストとビルドをお願い' } },
+      { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '先に確認します。' } },
+      {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'bg-1',
+        title: 'npm run build',
+        kind: 'execute',
+        status: 'completed',
+        rawInput: { command: 'npm run build', run_in_background: true },
+      },
+      { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'テストは失敗しました。' } },
+      { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'ビルドを確認' } },
+      { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ビルドは成功です。' } },
+      { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: '次のターン' } },
+      { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '見ます。' } },
+      {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'fg-agent',
+        title: 'Check sync',
+        kind: 'think',
+        status: 'completed',
+        _meta: { claudeCode: { toolName: 'Agent' } },
+        rawInput: { description: 'Check sync', prompt: 'Look', run_in_background: false },
+      },
+      { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '同期の下請けなので畳みます。' } },
+      {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'title-only',
+        title: 'Agent Task run_in_background',
+        kind: 'execute',
+        status: 'completed',
+        rawInput: { command: 'echo Agent' },
+      },
+      { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '完了しました。' } },
+    ])
+    const { rows } = workGroups(items, false)
+    const visibleReplies = rows.flatMap(r => r.kind === 'reply' ? [r.text] : [])
+    expect(visibleReplies).toEqual(['テストは失敗しました。', 'ビルドは成功です。', '完了しました。'])
+  })
+
+  test('folds 12 progress notes between ordinary tools on reload and preserves all 7 existing past-conversation fixtures', async () => {
+    const { readFileSync } = await import('node:fs')
+    const { join } = await import('node:path')
+    const { pastItems } = await import('@/features/ai-task/chat/ChatTranscript')
+    const { claudeUpdates } = await import('@/features/ai-task/sessions/claudeConversation')
+    const { codexUpdates } = await import('@/features/ai-task/sessions/codexConversation')
+
+    const updates = [
+      { sessionUpdate: 'user_message_chunk' as const, content: { type: 'text' as const, text: '12個のファイルを見て' } },
+      ...Array.from({ length: 12 }, (_, i) => [
+        { sessionUpdate: 'agent_message_chunk' as const, content: { type: 'text' as const, text: `${i + 1}件目を確認します。` } },
+        {
+          sessionUpdate: 'tool_call' as const,
+          toolCallId: `read-${i}`,
+          title: `Read file-${i}.md`,
+          kind: 'read' as const,
+          status: 'completed' as const,
+          rawInput: { file_path: `/vault/file-${i}.md` },
+        },
+      ]).flat(),
+      { sessionUpdate: 'agent_message_chunk' as const, content: { type: 'text' as const, text: '12件すべて確認しました。' } },
+    ]
+    const reloaded = workGroups(pastItems(updates), false)
+    expect(reloaded.rows.map(r => r.kind)).toEqual(['user', 'work', 'reply'])
+    expect(reloaded.rows.flatMap(r => r.kind === 'reply' ? [r.text] : [])).toEqual(['12件すべて確認しました。'])
+
+    const dir = join(__dirname, '../fixtures/past-conversations')
+    const expected: Record<string, { work: number; replies: number }> = {
+      'claude-branched': { work: 1, replies: 2 },
+      'claude-compacted': { work: 1, replies: 3 },
+      'claude-tools': { work: 25, replies: 26 },
+      'claude-words': { work: 1, replies: 8 },
+      'codex-commands': { work: 1, replies: 0 },
+      'codex-compacted': { work: 2, replies: 3 },
+      'codex-rich': { work: 10, replies: 13 },
+    }
+    for (const [name, counts] of Object.entries(expected)) {
+      const lines = readFileSync(join(dir, `${name}.jsonl`), 'utf8')
+        .trim()
+        .split('\n')
+        .map(line => JSON.parse(line) as Record<string, unknown>)
+      const sessionUpdates = name.startsWith('claude-') ? claudeUpdates(lines, '/work/vault') : codexUpdates(lines)
+      const { rows } = workGroups(pastItems(sessionUpdates), false)
+      expect({
+        name,
+        work: rows.filter(r => r.kind === 'work').length,
+        replies: rows.filter(r => r.kind === 'reply').length,
+      }).toEqual({ name, ...counts })
+    }
+  })
+})

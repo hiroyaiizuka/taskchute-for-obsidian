@@ -152,7 +152,8 @@ export abstract class ChatInputMenu {
     })
     if (!scroll) return
     const row = this.rows[index]?.el
-    if (index === 0 && row?.parentElement) row.parentElement.scrollTop = 0
+    // The heading over the first row too. The rows or the whole menu scroll.
+    if (index === 0 && row?.parentElement) this.el.scrollTop = row.parentElement.scrollTop = 0
     else row?.scrollIntoView({ block: 'nearest' })
   }
 }

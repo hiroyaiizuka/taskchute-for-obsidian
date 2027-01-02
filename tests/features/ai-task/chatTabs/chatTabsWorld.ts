@@ -19,7 +19,7 @@ import type { AiTaskHost } from '@/features/ai-task/types'
 import { ChatView, type ChatViewHost } from '@/features/ai-task/ui/chat/ChatView'
 import { drawBotChats, redrawBotList } from '@/features/bot/ui/botChatRows'
 import type { TaskChuteSettings } from '@/types'
-import { FakeAcpClient, READY } from '../chat/fakeAcpClient'
+import { FakeAcpClient, READY, startingModeOf } from '../chat/fakeAcpClient'
 import { chooseFirst, forgetElements } from './fakeObsidian'
 import { FakeBroker, xtermIn, type FakeShell, type FakeXterm } from './fakeShells'
 
@@ -510,6 +510,7 @@ export class World {
           ...options,
           createClient: (client) => {
             const process = new AgentProcess(this, options.host, client, options.cwd)
+            process.startingMode = startingModeOf(options)
             this.processes.push(process)
             return process as unknown as AcpClient
           },

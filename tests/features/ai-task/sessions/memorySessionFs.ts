@@ -16,7 +16,7 @@ export function memorySessionFs(
     folders.includes(path) || Array.from(bytes.keys()).some((file) => file.startsWith(`${path}/`))
   const readRange = jest.fn(async (path: string, position: number, length: number) => {
     const file = bytes.get(path)
-    if (!file) throw new Error(`missing ${path}`)
+    if (!file) throw Object.assign(new Error(`missing ${path}`), { code: 'ENOENT' })
     return new TextDecoder().decode(file.data.subarray(position, position + length))
   })
   const fs: SessionFileSystem = {

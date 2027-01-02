@@ -44,6 +44,8 @@ const SYNC_MS = 50_000
 interface Task {
   botId: string
   job: BotJob
+  /** The time of the schedule it is for; none when it was started by hand, or taken over. */
+  dueAt?: number
   permission: BotJobPermission
   /** Null until its run is a note. */
   botRunId: string | null
@@ -160,10 +162,13 @@ export class BotTaskRunner {
     const previous = this.tasks.get(key)
     try {
       if (previous) {
+        // Looked at again before the lock was given: the one that waits for it takes this time.
+        if (dueAt && previous.dueAt === dueAt.getTime()) return
         if (!dueAt || this.take(bot, job, dueAt)) await this.skip(bot, job, at, 'busy', previous.chat?.record.id)
         return
       }
       const task = newTask(bot.id, job)
+      task.dueAt = dueAt?.getTime()
       this.tasks.set(key, task)
       try {
         const release = await takeLock(lockOf(key))

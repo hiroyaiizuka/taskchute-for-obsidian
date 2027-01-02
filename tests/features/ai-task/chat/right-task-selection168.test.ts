@@ -137,7 +137,7 @@ async function exercise(stage:Stage) {
             if(method==='session/new')window.queueMicrotask(()=>{
               expect(params.cwd).toBe('/vault')
               w.sessions.set(sid,{host:'claude',id:sid,said:[{by:'agent',text:'fixture history'}],at:Date.now()})
-              input({id,result:{sessionId:sid}})
+              input({id,result:{sessionId:sid,configOptions:[{id:'mode',name:'Mode',category:'mode',type:'select',currentValue:'auto',options:[{value:'auto',name:'Auto'}]}]}})
             })
 
             if(method==='session/resume'||method==='session/load'){

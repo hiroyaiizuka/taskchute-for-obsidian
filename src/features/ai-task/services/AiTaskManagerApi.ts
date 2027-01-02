@@ -21,8 +21,9 @@
  * 11: Project conversations (openCoordinator, sendCoordinator).
  * 12: Project thread actions and confirmed follow-ups after resume.
  * 13: Chat commands, connection checks and permission changes (commandList, whenOpened).
+ * 14: A message waits when its chat starts in another permission than the one shown, and a planned one is not given twice.
  */
-export const AI_TASK_MANAGER_API_VERSION = 13
+export const AI_TASK_MANAGER_API_VERSION = 14
 
 /** Whether a retained manager satisfies this bundle's execution contract. */
 export function speaksCurrentManagerApi(manager: object): boolean {

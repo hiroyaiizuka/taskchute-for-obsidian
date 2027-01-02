@@ -1261,9 +1261,9 @@ describe('finishing Obsidian settings saves before the reload of an update', () 
     expect(warn).toHaveBeenCalledTimes(warnings)
   })
 
-  test('after retiring API 12 the next window and a plugin toggle request no more reloads', async () => {
+  test('after retiring API 13 the next window and a plugin toggle request no more reloads', async () => {
     const previous = new FakeObsidian()
-    leaveManager(previous, 12)
+    leaveManager(previous, 13)
     start(previous)
     await jest.advanceTimersByTimeAsync(1_500)
     expect(previous.events).toEqual(['detach', 'app:reload'])
@@ -1271,7 +1271,7 @@ describe('finishing Obsidian settings saves before the reload of an update', () 
     const next = new FakeObsidian()
     const Current = readAgain()
     await start(next, Current).loaded
-    leaveManager(next, 13)
+    leaveManager(next, AI_TASK_MANAGER_API_VERSION)
     toggleOff(next)
     await toggleOn(next, readAgain())
     await jest.advanceTimersByTimeAsync(12_000)

@@ -6,12 +6,14 @@ import { ChatModelPicker, type ChatModelPickerOptions } from './ChatModelPicker'
 import type { ChatDraft } from '@/features/ai-task/chat/ChatConversation'
 import type { ChatAttachment } from '@/features/ai-task/chat/ChatTranscript'
 import { ChatModePicker, modeState } from './ChatModePicker'
+import { onStartedMode } from './chatModeText'
 import { chatAgentName } from '@/features/ai-task/chat/chatWording'
 import { ChatMentionMenu } from './ChatMentionMenu'
 import { ChatSlashMenu } from './ChatSlashMenu'
 import { attachmentPreview } from './ChatMessages'
 import { iconButton } from './chatDom'
 import { observeClearance } from './composerClearance'
+import { observeRoom } from './composerRoom'
 import { openMenuAt } from './chatPicker'
 
 export interface ChatComposerOptions extends ChatModelPickerOptions {
@@ -60,8 +62,11 @@ export class ChatComposer {
   private readonly slash: ChatSlashMenu
   private readonly mention: ChatMentionMenu
   private readonly stopClearance: () => void
+  private readonly unfollowModes: () => void
+  private showsStartingMode = false
   private readonly cssChange?: EventRef
   private readonly resizing: ResizeObserver
+  private readonly stopRoom: () => void
   private attachments: ChatAttachment[] = []
   private destroyed = false
   private imageRequest?: symbol
@@ -165,7 +170,14 @@ export class ChatComposer {
     this.resizing = new ResizeObserver(refit)
     this.resizing.observe(this.boxEl)
     this.cssChange = options.app.workspace?.on?.('css-change', refit)
-    this.stopClearance = observeClearance(this.boxEl, options.app, onResize)
+    const room = observeRoom({ box: this.boxEl, input: this.input, toolbar, inBox: [this.attachmentsEl, this.signInHint] })
+    this.stopRoom = room.stop
+    this.stopClearance = observeClearance(this.boxEl, options.app, () => {
+      room.fit()
+      onResize?.()
+    })
+    // Only a chat with no agent yet shows it. Any other may have its menu open.
+    this.unfollowModes = onStartedMode(options.app, () => { if (this.showsStartingMode) this.renderPickers() })
     this.render()
   }
 
@@ -175,8 +187,10 @@ export class ChatComposer {
     this.modelPicker.close()
     this.modePicker.close()
     this.resizing.disconnect()
+    this.stopRoom()
     if (this.cssChange) this.options.app.workspace?.offref(this.cssChange)
     this.stopClearance()
+    this.unfollowModes()
   }
 
   focus(): void {
@@ -323,9 +337,12 @@ export class ChatComposer {
   }
 
   private fitHeight(): void {
-    // Measured with the height let go.
+    const messages = this.boxEl.closest('.ai-chat__body')?.querySelector(':scope > .ai-chat__messages')
+    const at = messages?.scrollTop
+    // Measured with the height let go. That can move the messages up from their end.
     this.input.style.setProperty('--ai-chat-input-height', 'auto')
     this.input.style.setProperty('--ai-chat-input-height', `${Math.min(this.input.scrollHeight, MAX_INPUT_HEIGHT)}px`)
+    if (messages && at !== undefined && messages.scrollTop !== at) messages.scrollTop = at
   }
 
   private updateMenus(): void {
@@ -444,7 +461,10 @@ export class ChatComposer {
   private renderPickers(): void {
     this.modelPicker.update(this.options)
     const { conversation } = this.options
-    const mode = modeState(conversation, this.options.connection ?? { kind: 'connected' })
+    const mode = modeState(conversation, this.options.connection ?? { kind: 'connected' }, this.options.app)
+    // What is written from here on is meant for the permission now on screen.
+    this.showsStartingMode = 'next' in mode
+    if ('next' in mode) conversation.promisedMode = mode.next
     this.signInHint.hidden = mode.kind !== 'signIn'
     this.modePicker.update(conversation, mode)
   }
