@@ -1,27 +1,28 @@
-name: Full desktop suite on Linux Obsidian
-# Runs every spec of tests/e2e once against the commit named below. Lives on verify/320-full only.
+name: Before and after shots of the chats
+# Draws made-up chats in the commit named below and in the one before it. Lives on verify/320-full only.
 on:
   push:
     branches: [verify/320-full]
 permissions:
   contents: read
 concurrency:
-  group: verify-320-full
+  group: verify-320-s858d
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
   PRODUCT_SHA: 3a2681b53788d7e2f64d91792b58cbbe0ff07376
 jobs:
   full:
-    name: full-${{ matrix.part }}
+    name: shots-${{ matrix.side }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6]
+        side: [before, after]
     env:
-      PART: ${{ matrix.part }}
+      SIDE: ${{ matrix.side }}
+      BEFORE_SHA: 470d4766826289c3f903c8665ae35bbaf5d3e18a
       TZ: Asia/Tokyo
     steps:
       - uses: actions/checkout@v7
@@ -48,41 +49,234 @@ jobs:
           unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
           node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
           npm ci --no-fund --no-audit --ignore-scripts
+          [[ "$SIDE" == after ]] || git checkout "$BEFORE_SHA" -- src styles.css tests package.json package-lock.json
           npm run build
           export TASKCHUTE_E2E_SKIP_BUILD=1
           sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
-          grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
+          cat > tests/e2e/specs/bots/shots858.spec.ts <<'SPEC'
+          // LEV-858・LEV-851 の撮影。コミットしない。AI は模擬。画像は e2e-results/output/ の下。
+          //   後：npm run test:e2e -- specs/bots/shots858.spec.ts
+          //   前：TASKCHUTE_E2E_BEFORE=1 npm run test:e2e -- specs/bots/shots858.spec.ts（直す前の製品コードの上で）
+          // 「前」では、直った事の確かめを飛ばして画像だけ撮る。
+          import fs from "node:fs"
+          import path from "node:path"
+          import type { Locator, Page, TestInfo } from "@playwright/test"
+          import { expect, test } from "../../fixtures"
+          import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, taskRow, todayKey } from "../../helpers/aiTask"
+          import { PROJECT, botView, makeBot } from "../../helpers/bots"
+          import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
+          import { createNotes } from "../../helpers/vault"
+
+          test.use({ isolatedHome: true, language: "ja" })
+
+          const BEFORE = process.env.TASKCHUTE_E2E_BEFORE === "1"
+          const PROMPT = "公開前に確認する事を3つ挙げて"
+          const ANSWER = "リンク、料金、問い合わせ先の3つです。"
+          const TASK = `${TASK_FOLDER}/公開前の確認.md`
+
+          /** 模擬の AI の台本を1か所だけ書き換える。 */
+          function rewrite(home: string, line: string, next: string): void {
+            const bin = path.join(home, ".local", "bin")
+            let changed = 0
+            for (const name of fs.readdirSync(bin)) {
+              const file = path.join(bin, name)
+              const source = fs.readFileSync(file, "utf8")
+              if (!source.includes(line)) continue
+              fs.writeFileSync(file, source.replace(line, next))
+              changed++
+            }
+            expect(changed).toBeGreaterThan(0)
+          }
+
+          /** 権限を頼んでも、始まった時の権限のままの AI。 */
+          function ignoreMode(home: string): void {
+            const line = "config.find((option) => option.id === params.configId).currentValue = params.value"
+            rewrite(home, line, `if (params.configId !== "mode") ${line}`)
+          }
+
+          /** 本物の Cursor のように、Agent と Plan を知らせる。 */
+          function cursorModes(home: string): void {
+            const line = `if (host === "codex") {`
+            rewrite(
+              home,
+              line,
+              `if (host === "cursor") {
+              const mode = config.find(item => item.id === "mode")
+              mode.currentValue = "agent"
+              mode.options = [{ value: "agent", name: "Agent" }, { value: "plan", name: "Plan" }]
+            }
+            ${line}`,
+            )
+          }
+
+          async function theme(page: Page, name: "dark" | "light"): Promise<void> {
+            await page.evaluate((wanted) => {
+              ;(window.app as unknown as { changeTheme: (theme: string) => void }).changeTheme(wanted === "dark" ? "obsidian" : "moonstone")
+            }, name)
+            await expect(page.locator("body")).toHaveClass(new RegExp(`theme-${name}`))
+          }
+
+          const shooter = (page: Page, chat: Locator, testInfo: TestInfo) => async (name: string): Promise<void> => {
+            for (const color of ["dark", "light"] as const) {
+              await theme(page, color)
+              await page.screenshot({ path: testInfo.outputPath(`${name}-page-${color}.png`), animations: "disabled" })
+              await chat.screenshot({ path: testInfo.outputPath(`${name}-chat-${color}.png`), animations: "disabled" })
+            }
+          }
+
+          async function startTask(page: Page, host: "claude" | "cursor", args: readonly string[]) {
+            await page.setViewportSize({ width: 1440, height: 900 })
+            await createNotes(page, {
+              [TASK]: [
+                "---", "tags: [task]", `target_date: "${await todayKey(page)}"`, "ai_task: true", `ai_task_host: ${host}`, "ai_task_args:",
+                ...args.map((arg) => `  - ${JSON.stringify(arg)}`), "---", "", "## Prompt", "", PROMPT, "",
+              ].join("\n"),
+            })
+            await openTaskChute(page)
+            await taskRow(page, TASK).locator(".play-stop-button").click()
+            const chat = page.locator(".ai-chat").filter({ has: page.locator("textarea.ai-chat__input") }).first()
+            await expect(chat).toBeVisible({ timeout: 30_000 })
+            return chat
+          }
+
+          test("task: 毎回確認を選んだのに、確認なしで始まった", async ({ obsidian: { page }, home }, testInfo) => {
+            test.setTimeout(120_000)
+            const agent = writeFakeAgent(home!, { turns: [[reply(ANSWER)]], mode: "bypassPermissions" })
+            ignoreMode(home!)
+            await enableAiTasks(page, agent.cli)
+            const chat = await startTask(page, "claude", ["--permission-mode", "manual"])
+            const shot = shooter(page, chat, testInfo)
+            if (BEFORE) {
+              await expect(chat).toContainText(ANSWER, { timeout: 30_000 })
+              await shot("task-wider-1-stopped")
+              return
+            }
+            await expect(chat).toContainText("権限が「毎回確認」ではなく「確認なし」で始まったため、まだ送っていません。", { timeout: 30_000 })
+            await expect(chat.locator(".ai-chat__queued-text")).toHaveText(PROMPT)
+            await expect(chat.locator(".ai-chat__user-text")).toHaveCount(0)
+            expect(agent.messages()).toEqual([])
+            await shot("task-wider-1-stopped")
+
+            await chat.locator(".ai-chat__queued").getByRole("button", { name: "今すぐ送る", exact: true }).click()
+            await expect(chat).toContainText(ANSWER, { timeout: 30_000 })
+            await expect(chat).not.toContainText("まだ送っていません")
+            await expect(chat.locator(".ai-chat__queued-text")).toHaveCount(0)
+            await expect(chat.locator(".ai-chat__user-text")).toHaveText(PROMPT)
+            expect(agent.messages()).toHaveLength(1)
+            await shot("task-wider-2-sent")
+          })
+
+          test("task: 自動を選んだのに、毎回確認で始まった", async ({ obsidian: { page }, home }, testInfo) => {
+            test.setTimeout(120_000)
+            const agent = writeFakeAgent(home!, { turns: [[reply(ANSWER)]] })
+            ignoreMode(home!)
+            await enableAiTasks(page, agent.cli)
+            const chat = await startTask(page, "claude", ["--permission-mode", "auto"])
+            await expect(chat).toContainText(ANSWER, { timeout: 30_000 })
+            expect(agent.messages()).toHaveLength(1)
+            if (!BEFORE) await expect(chat).toContainText("選んだ「自動」は使えないため、「毎回確認」で始めました。")
+            await shooter(page, chat, testInfo)("task-narrower")
+          })
+
+          test("task: Cursor で確認なしを選んだ時の、入力欄の下の表示", async ({ obsidian: { page }, home }, testInfo) => {
+            test.setTimeout(120_000)
+            await enableAiTasks(page, writeFakeAgent(home!).cli)
+            const cursor = writeFakeAgent(home!, { host: "cursor", turns: [[reply(ANSWER)]] })
+            cursorModes(home!)
+            await page.evaluate(
+              ([id, bin]) => {
+                const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
+                plugin.settings.aiTaskCursorPath = bin
+                ;(window.app as unknown as { saveLocalStorage(key: string, value: unknown): void }).saveLocalStorage("taskchute-plus-ai-skip-permissions", true)
+              },
+              [PLUGIN_ID, cursor.cli] as const,
+            )
+            const chat = await startTask(page, "cursor", ["--force"])
+            await expect(chat).toContainText(ANSWER, { timeout: 30_000 })
+            if (!BEFORE) await expect(chat.locator(".ai-chat-mode__trigger")).toHaveText(/^確認なし · /)
+            await shooter(page, chat, testInfo)("cursor-skip")
+          })
+
+          test("project: 知らせの文と入力欄の間、今すぐ送った後", async ({ obsidian: { page }, home }, testInfo) => {
+            test.setTimeout(120_000)
+            const agent = writeFakeAgent(home!, { readable: true, turns: [[reply(ANSWER)]] })
+            ignoreMode(home!)
+            await enableAiTasks(page, agent.cli)
+            await makeBot(page)
+            await page.evaluate(async (id) => {
+              const plugin = window.app.plugins.plugins[id] as { bots: { runner: { stopHere(): Promise<void> } } }
+              await plugin.bots.runner.stopHere()
+            }, PLUGIN_ID)
+            await botView(page).locator(`.bot-view__row[data-project="${PROJECT}"] .bot-view__open`).click()
+            const chat = botView(page).locator(".project-conversation")
+            const shot = shooter(page, chat, testInfo)
+            await expect(chat.locator("textarea.ai-chat__input")).toBeEditable()
+            await chat.locator("textarea.ai-chat__input").fill(PROMPT)
+            await chat.locator(".ai-chat__send").click()
+            const warning = chat.getByRole("alert").filter({ hasText: "まだ送っていません" })
+            await expect(warning).toBeVisible({ timeout: 30_000 })
+            expect(agent.messages()).toEqual([])
+            if (!BEFORE) {
+              const [notice, composer] = await Promise.all([warning.boundingBox(), chat.locator(".ai-chat__composer").boundingBox()])
+              expect(composer!.y - (notice!.y + notice!.height)).toBeGreaterThanOrEqual(4)
+            }
+            await shot("project-1-stopped")
+
+            await chat.getByRole("button", { name: "今すぐ送る", exact: true }).first().click()
+            await expect(chat).toContainText(ANSWER, { timeout: 30_000 })
+            expect(agent.messages()).toHaveLength(1)
+            if (!BEFORE) await expect(chat).not.toContainText("まだ送っていません")
+            await shot("project-2-sent")
+          })
+
+          test("task: 毎回確認を選んで止めた会話の、入力欄の下の権限", async ({ obsidian: { page }, home }, testInfo) => {
+            test.setTimeout(120_000)
+            const agent = writeFakeAgent(home!, { turns: [[reply(ANSWER)], [reply("続きです。")]], mode: "auto" })
+            await enableAiTasks(page, agent.cli)
+            const chat = await startTask(page, "claude", ["--permission-mode", "auto"])
+            const shot = shooter(page, chat, testInfo)
+            await expect(chat).toContainText(ANSWER, { timeout: 30_000 })
+            const permission = chat.locator(".ai-chat-mode__trigger")
+            await expect(permission).toHaveText("自動")
+            await permission.click()
+            await page.locator(".ai-chat-mode__row").filter({ hasText: /^毎回確認/ }).click()
+            await expect(permission).toHaveText("毎回確認")
+            await taskRow(page, TASK).locator(".play-stop-button").click()
+            if (BEFORE) {
+              await expect(permission).not.toHaveText("毎回確認")
+              await shot("task-stopped-1")
+              return
+            }
+            // 止めた後も名前が出たままで、つなぐ前の画面になっている事は、押した時の「接続して確認」で見る。
+            await permission.click()
+            await expect(page.locator(".ai-chat-mode")).toContainText("接続して確認する")
+            await page.keyboard.press("Escape")
+            await expect(permission).toHaveText("毎回確認")
+            await shot("task-stopped-1")
+
+            await chat.locator("textarea.ai-chat__input").fill("続けて")
+            await chat.locator(".ai-chat__send").click()
+            await expect(chat).toContainText("続きです。", { timeout: 30_000 })
+            await expect(permission).toHaveText("毎回確認")
+            await expect(chat).not.toContainText("まだ送っていません")
+            expect(agent.messages().filter((text) => text.includes("続けて"))).toHaveLength(1)
+            expect(agent.chosen("mode").at(-1)).toBe("default")
+            await shot("task-stopped-2-sent")
+          })
+          SPEC
+          true
           mkdir -p proof
-          npm run test:e2e -- --list > proof/all.txt
-          npm run test:e2e -- --list --shard="$PART/6" > proof/list.txt
-          tail -n 1 proof/all.txt
-          tail -n 1 proof/list.txt
-          grep -Eq '^Total: [1-9][0-9]* tests? in ' proof/list.txt
-          export PLAYWRIGHT_JSON_OUTPUT_NAME="$PWD/proof/results.json"
+          [[ "$SIDE" == after ]] || export TC_BEFORE=1 TASKCHUTE_E2E_BEFORE=1
           code=0
-          xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:e2e -- --shard="$PART/6" --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
-          mkdir -p proof/screens
-          find e2e-results/output -type f -name '*markdown.png' -exec cp {} proof/screens/ \; || true
-          if [ "$code" != 0 ]; then
-            mkdir -p proof/failed
-            cp -R e2e-results/output proof/failed/ || true
-            # What Obsidian had on disk once it had closed: whether a switch made in the failed test was saved.
-            (cd e2e-results/output && find . -type f \( -path '*/.obsidian/plugins/taskchute-plus/data.json' -o -path '*/.obsidian/community-plugins.json' \) -print0) |
-              while IFS= read -r -d '' file; do
-                root=${file#./}
-                root=${root%%/*}
-                [ -e "e2e-results/output/$root/error-context.md" ] || continue
-                mkdir -p "proof/saved-settings/$(dirname "$file")"
-                cp "e2e-results/output/$file" "proof/saved-settings/$file"
-                echo "SAVED $file $(tr -d '\n' < "e2e-results/output/$file" | cut -c1-2000)"
-              done || true
-            find proof/failed -type d \( -name run -o -name home \) -prune -exec rm -rf {} +
-          fi
+          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- tests/e2e/specs/bots/shots858.spec.ts $([[ "$SIDE" == after ]] && echo ) -g "task: " --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
+          find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
+            d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
+          done || true
           exit "$code"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: full-${{ matrix.part }}
+          name: shots-${{ matrix.side }}
           path: proof/
           retention-days: 14
           if-no-files-found: error
