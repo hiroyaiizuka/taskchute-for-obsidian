@@ -7,8 +7,11 @@ import type { SessionUpdate } from '@agentclientprotocol/sdk'
 import { AcpAuthRequiredError } from '@/features/ai-task/acp/AcpClient'
 import { AcpRequestError } from '@/features/ai-task/acp/AcpConnection'
 import { chatThreadStoreOf } from '@/features/ai-task/chat/ChatThreadStore'
+import { AcpSetupModal } from '@/features/ai-task/ui/setup/AcpSetupModal'
+import { BotChats } from '@/features/bot/BotChats'
 import { BotRunner } from '@/features/bot/BotRunner'
 import { AgentProcess as Agent, World, type AgentProcess, type Pane } from '@tests/features/ai-task/chatTabs/chatTabsWorld'
+import { FakeAcpClient } from '@tests/features/ai-task/chat/fakeAcpClient'
 import { FakeLocks, TASK, createHarness, leaveWorld } from './scheduleHarness'
 
 jest.mock('obsidian', () =>
@@ -58,6 +61,12 @@ async function begin() {
   const harness = await createHarness()
   const { world, store, runner, plugin, bot } = harness
   world.bot = { ...world.bot, id: bot.id, room: bot.room }
+  const chats = new BotChats(plugin, store)
+  const host = world['host'].bind(world)
+  world['host'] = () => {
+    const made = host()
+    return { ...made, bots: () => ({ ...made.bots!()!, needsSignIn: (...given) => chats.needsSignIn(...given) }) }
+  }
   world.openPane(true)
   await world.pass(500)
   const job = await store.addJob(bot, TASK)
@@ -335,5 +344,127 @@ describe('the chat of a schedule stays in the history', () => {
     world.processes[0].fail(new AcpAuthRequiredError('', []))
     await world.pass(500)
     expect(chatThreadStoreOf(world['app']).list().map(({ id }) => id)).toEqual(expect.arrayContaining(['of-the-other', chatRunId]))
+  })
+})
+
+describe('the way to sign in from the chat of a schedule', () => {
+  const card = (pane: Pane): string | undefined => pane.el.querySelector('.ai-chat__card.is-sign-in')?.textContent ?? undefined
+  const SIGN_IN = 'You need to sign in to ClaudeOpen setupCheck again'
+  let isSignedIn = true
+  beforeEach(() => {
+    isSignedIn = true
+    jest.spyOn(FakeAcpClient.prototype, 'authState').mockImplementation(() => Promise.resolve(isSignedIn ? 'authenticated' : 'unauthenticated'))
+  })
+
+  async function signedOut(how = 'at once') {
+    const begun = await begin()
+    const { world, chatRunId } = begun
+    BEGUN['after a tool'](world.processes[0])
+    isSignedIn = false
+    world.processes[0].fail(new AcpAuthRequiredError('', []))
+    await world.pass(500)
+    if (how !== 'at once') await begun.restart()
+    const pane = await open(world, chatRunId)
+    return { ...begun, pane, started: world.processes.length, press: async (label: string) => { button(pane, label)!.click(); await world.pass(60_000) } }
+  }
+
+  test.each(['at once', 'after Obsidian was closed'])('is there when the chat is opened %s, and no AI is started for it', async (how) => {
+    const { world, pane, started, heard, runs } = await signedOut(how)
+    expect(card(pane)).toBe(SIGN_IN)
+    await world.pass(60_000)
+    expect(world.processes).toHaveLength(started)
+    expect(heard()).toEqual([TASK.prompt])
+    expect(runs()).toMatchObject([{ status: 'failed', text: SIGNED_OUT }])
+  })
+
+  test('stays while nobody is signed in, and is gone once somebody is, with nothing sent', async () => {
+    const { world, pane, started, press, heard, runs, restart, chatRunId } = await signedOut()
+    await press('Check again')
+    expect(world.processes.length).toBe(started + 1)
+    expect(card(pane)).toBe(SIGN_IN)
+    isSignedIn = true
+    await press('Check again')
+    expect(card(pane)).toBeUndefined()
+    expect(waiting(pane)).toEqual([`Delivery unconfirmed: ${TASK.prompt}`])
+    expect(heard()).toEqual([TASK.prompt])
+    expect(runs()).toMatchObject([{ status: 'failed', text: SIGNED_OUT }])
+
+    await restart()
+    const again = await open(world, chatRunId)
+    await world.pass(60_000)
+    expect(card(again)).toBeUndefined()
+    expect(heard()).toEqual([TASK.prompt])
+  })
+
+  test('is gone once the setup says that somebody is signed in, with nothing sent', async () => {
+    const { pane, press, heard } = await signedOut()
+    jest.spyOn(AcpSetupModal.prototype, 'open').mockImplementation(function (this: AcpSetupModal) {
+      isSignedIn = true
+      this['options'].onDone?.('claude', true)
+    })
+    await press('Open setup')
+    expect(card(pane)).toBeUndefined()
+    expect(heard()).toEqual([TASK.prompt])
+  })
+
+  test('only connects once, however often it is pressed', async () => {
+    const { world, pane, started } = await signedOut()
+    isSignedIn = true
+    const pressed = button(pane, 'Check again')!
+    pressed.click()
+    pressed.click()
+    await world.pass(60_000)
+    expect(world.processes).toHaveLength(started + 1)
+  })
+
+  test('is not there any more after the user went on with the chat', async () => {
+    const { world, pane, heard, restart, chatRunId } = await signedOut()
+    isSignedIn = true
+    pane.input!.value = MINE
+    pane.input!.dispatchEvent(new Event('input', { bubbles: true }))
+    pane.input!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    await world.pass(1500)
+    expect(card(pane)).toBeUndefined()
+    world.processes.at(-1)!.reply()
+    await world.pass(1000)
+    await restart()
+    expect(card(await open(world, chatRunId))).toBeUndefined()
+    expect(heard()).toEqual([TASK.prompt, MINE])
+  })
+
+  test('is there for the user who looks on while the AI is signed out', async () => {
+    const { world, chatRunId } = await begin()
+    const pane = await open(world, chatRunId)
+    BEGUN['after a tool'](world.processes[0])
+    isSignedIn = false
+    world.processes[0].fail(new AcpAuthRequiredError('', []))
+    await world.pass(2000)
+    expect(card(pane)).toBe(SIGN_IN)
+    expect(world.processes).toHaveLength(1)
+  })
+
+  test('is not there when the AI is turned off', async () => {
+    const { world, chatRunId, restart } = await cutOff('after a tool')
+    Object.assign(world, { hosts: ['codex'] })
+    await restart()
+    expect(card(await open(world, chatRunId))).toBeUndefined()
+  })
+
+  test('is not there after a later run of the schedule went well', async () => {
+    const { world, chatRunId, again, runs } = await cutOff('after a tool')
+    await again()
+    world.processes.at(-1)!.say('I moved the notes.')
+    world.processes.at(-1)!.reply()
+    await world.pass(1000)
+    expect(runs().map(({ status }) => status).sort()).toEqual(['done', 'failed'])
+    expect(card(await open(world, chatRunId))).toBeUndefined()
+  })
+
+  test('is not there when the schedule failed for another reason', async () => {
+    const { world, chatRunId, runs } = await begin()
+    world.processes[0].fail(new AcpRequestError(-32603, 'It broke'))
+    await world.pass(500)
+    expect(runs()).toMatchObject([{ status: 'failed', chatRunId }])
+    expect(card(await open(world, chatRunId))).toBeUndefined()
   })
 })
