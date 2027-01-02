@@ -19,10 +19,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        side: [before, after]
+        side: [after]
     env:
       SIDE: ${{ matrix.side }}
-      BEFORE_SHA: 470d4766826289c3f903c8665ae35bbaf5d3e18a
+      BEFORE_SHA: 0000000000000000000000000000000000000000
       TZ: Asia/Tokyo
     steps:
       - uses: actions/checkout@v7
@@ -53,238 +53,346 @@ jobs:
           npm run build
           export TASKCHUTE_E2E_SKIP_BUILD=1
           sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
-          cat > tests/e2e/specs/bots/shots-fb1.spec.ts <<'SPEC'
-          // beta.19 の後の表示の直しの撮影。コミットしない。
-          //   npm run test:e2e -- specs/bots/shots-fb1.spec.ts
-          // 画像と、測った位置の layout.json は e2e-results/output/ の下。AI は模擬。
-          // 前の版でも最後まで動く：まだ無い部品（幅を動かす境目、「一覧から外す」）の所は飛ばし、良し悪しは確かめずに撮るだけ。
+          cat > tests/e2e/specs/bots/check-fb1.spec.ts <<'SPEC'
+          // LEV-859 の画像に無かった2つの確かめ。コミットしない。
+          //   npm run test:e2e -- specs/bots/check-fb1.spec.ts
+          // 画像（明暗）と、測った位置の layout.json は e2e-results/output/ の下。AI は模擬。
           import fs from "node:fs"
           import type { Page, TestInfo } from "@playwright/test"
           import { expect, test } from "../../fixtures"
-          import { PLUGIN_ID, enableAiTasks } from "../../helpers/aiTask"
+          import { PLUGIN_ID, enableAiTasks, openTaskChute } from "../../helpers/aiTask"
           import { PROJECT, botView, makeBot } from "../../helpers/bots"
-          import { writeFakeAgent } from "../../helpers/fakeAgent"
+          import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
           import { createNotes } from "../../helpers/vault"
 
           test.use({ isolatedHome: true, language: "ja" })
 
-          const LONG = "Projects/来年の春に公開する講座のサイトと申し込みの流れをまとめて作り直すプロジェクト.md"
-          const HIDDEN = "Projects/去年の合宿.md"
+          const LONG_NAME = "来年の春に公開する講座のサイトと申し込みの流れをまとめて作り直すプロジェクト"
+          const LONG = `Projects/${LONG_NAME}.md`
+          const QUESTION = "講座サイトの公開前に、まず何を確認すればいい？"
+          const ANSWER = "よくある質問に、受講開始日と動画の視聴期限を載せましょう。続けて、申し込みの流れと案内メールの文面、質問の受付先を順に確かめると、公開の前の直しが少なくなります。"
 
-          async function theme(page: Page, name: "dark" | "light"): Promise<void> {
-            await page.evaluate((wanted) => {
-              ;(window.app as unknown as { changeTheme: (theme: string) => void }).changeTheme(wanted === "dark" ? "obsidian" : "moonstone")
-            }, name)
-            await expect(page.locator("body")).toHaveClass(new RegExp(`theme-${name}`))
-          }
+          interface Box { x: number; y: number; width: number; height: number }
+          const right = (box: Box) => box.x + box.width
 
           async function bothThemes(page: Page, testInfo: TestInfo, name: string): Promise<void> {
             for (const color of ["dark", "light"] as const) {
-              await theme(page, color)
+              await page.evaluate((wanted) => {
+                ;(window.app as unknown as { changeTheme: (theme: string) => void }).changeTheme(wanted === "dark" ? "obsidian" : "moonstone")
+              }, color)
+              await expect(page.locator("body")).toHaveClass(new RegExp(`theme-${color}`))
               await page.screenshot({ path: testInfo.outputPath(`${name}-${color}.png`), animations: "disabled" })
             }
           }
 
-          async function openCenter(page: Page, home: string): Promise<void> {
-            await enableAiTasks(page, writeFakeAgent(home).cli)
-            await makeBot(page)
-            await createNotes(page, { [LONG]: "---\nstatus: todo\n---\n", [HIDDEN]: "---\nstatus: todo\n---\n" })
+          /** 左右のサイドバーを閉じて、司令塔に幅を全部渡す。 */
+          async function setWindow(page: Page, width: number): Promise<void> {
             await page.evaluate(() => {
               const workspace = window.app.workspace as unknown as Record<"leftSplit" | "rightSplit", { collapse(): void }>
               workspace.leftSplit.collapse()
               workspace.rightSplit.collapse()
             })
+            await page.setViewportSize({ width, height: 800 })
           }
 
-          const rowOf = (page: Page, note: string) => botView(page).locator(`.bot-view__row[data-project="${note}"]`)
+          /** Bot を1つ作って止める。見回りが質問を足したり、数を変えたりしない。 */
+          async function openCenter(page: Page, cli: string): Promise<void> {
+            await enableAiTasks(page, cli)
+            await makeBot(page)
+            await page.evaluate(async (id) => {
+              const plugin = window.app.plugins.plugins[id] as { bots: { runner: { stopHere(): Promise<void> } } }
+              await plugin.bots.runner.stopHere()
+            }, PLUGIN_ID)
+            await setWindow(page, 1200)
+          }
 
           async function openProject(page: Page, note: string): Promise<void> {
-            await rowOf(page, note).locator(".bot-view__open").click()
-            await expect(botView(page).locator(".project-conversation textarea.ai-chat__input")).toBeEditable()
+            const view = botView(page)
+            await view.locator(`.bot-view__row[data-project="${note}"] .bot-view__open`).click()
+            await expect(view.locator(".project-conversation strong")).toHaveText(note.replace(/^Projects\/|\.md$/g, ""))
+            await expect(view.locator(".project-conversation textarea.ai-chat__input")).toBeEditable()
           }
 
-          /** 画面の中の位置。前後の画像と並べて見る。 */
-          const layout = (page: Page) => page.evaluate(() => {
-            const of = (selector: string) => {
-              const box = document.querySelector(selector)?.getBoundingClientRect()
-              return box && { x: box.x, y: box.y, width: box.width, height: box.height }
+          /** 1つだけあるスレッドを一覧から開く。状態が変わると一覧が描き直されるので、畳みを開く所からやり直す。 */
+          async function openThread(page: Page): Promise<void> {
+            const list = botView(page).locator(".tc-threads__list")
+            const open = list.locator(".tc-threads__open")
+            await expect(open).toHaveCount(1)
+            const group = list.locator("details", { has: page.locator(".tc-threads__open") })
+            await expect(async () => {
+              if (!await open.isVisible()) await group.locator("summary").click({ timeout: 1_000 })
+              await open.click({ timeout: 1_000 })
+            }).toPass({ timeout: 10_000 })
+            await expect(botView(page).locator(".tc-threads__detail")).toBeVisible()
+          }
+
+          async function expectConversation(page: Page): Promise<void> {
+            const thread = botView(page).locator(".tc-threads__detail")
+            await expect(thread.locator(".ai-chat__reply")).toContainText(ANSWER)
+            await expect(thread.locator("textarea.ai-chat__input")).toBeVisible()
+          }
+
+          const widthOfSide = async (page: Page): Promise<number> =>
+            (await botView(page).locator(".bot-view__main .bot-view__side").boundingBox())!.width
+
+          /** Bot の画面の右の欄の幅。見終わると Bot の画面のまま。 */
+          async function widthOfBotSide(page: Page): Promise<number> {
+            await botView(page).locator(".bot-view__row[data-bot] .bot-view__open").first().click()
+            await expect(botView(page).locator(".bot-view__main.is-bot .bot-view__side")).toBeVisible()
+            return widthOfSide(page)
+          }
+
+          /** 右の欄と、その中のスレッドの部品の四角。 */
+          const threadLayout = (page: Page) => page.evaluate(() => {
+            const side = document.querySelector<HTMLElement>(".bot-view__main.has-threads .bot-view__side")!
+            const of = (el: Element) => {
+              const { x, y, width, height } = el.getBoundingClientRect()
+              return { x, y, width, height }
             }
+            const inside = (selector: string) => of(side.querySelector(`.tc-threads__detail ${selector}`)!)
+            const messages = side.querySelector<HTMLElement>(".tc-threads__detail .ai-chat__messages")!
             return {
-              main: of(".bot-view__main"), openList: of(".bot-view__open-list"), header: of(".project-conversation__header"),
-              chat: of(".project-conversation"), side: of(".bot-view__main .bot-view__side"), sideHeader: of(".bot-view__main .tc-threads__header"),
+              middle: of(document.querySelector(".bot-view__main .project-conversation")!),
+              side: of(side),
+              bar: inside(".tc-threads__bar"),
+              messages: inside(".ai-chat__messages"),
+              reply: inside(".ai-chat__reply"),
+              composer: inside(".ai-chat__composer"),
+              input: inside("textarea.ai-chat__input"),
+              /** 会話が横にはみ出した幅。 */
+              overflow: messages.scrollWidth - messages.clientWidth,
             }
           })
+          type ThreadLayout = Awaited<ReturnType<typeof threadLayout>>
 
-          test("a project with the list open and closed", async ({ obsidian: { page }, home }, testInfo) => {
-            test.setTimeout(180_000)
-            await openCenter(page, home!)
-            const view = botView(page)
-            const measured: Record<string, unknown> = {}
-            for (const [name, note] of [["short", PROJECT], ["long", LONG]] as const) {
-              await page.setViewportSize({ width: 1200, height: 800 })
-              await openProject(page, note)
-              for (const state of ["open", "closed"] as const) {
-                if (state === "closed") await view.locator(".bot-view__close-list").click()
-                for (const width of [1200, 600]) {
-                  await page.setViewportSize({ width, height: 800 })
-                  // 幅が変わった後の置き直しを待つ。
-                  await expect(view.locator(".bot-view__threads-toggle")).toBeVisible({ visible: width === 600 })
-                  await bothThemes(page, testInfo, `1-${name}-list-${state}-${width}`)
-                  measured[`${name}-${state}-${width}`] = await layout(page)
-                }
-              }
-              await view.locator(".bot-view__open-list").click()
+          /** 境目を左右へ動かす。正の数で右の欄が広がる。 */
+          async function dragBorder(page: Page, wider: number): Promise<void> {
+            const border = (await botView(page).locator(".bot-view__columns > .taskchute-resize-handle").boundingBox())!
+            const y = border.y + border.height / 2
+            await page.mouse.move(border.x, y)
+            await page.mouse.down()
+            await page.mouse.move(border.x - wider, y, { steps: 8 })
+            await page.mouse.up()
+            await page.mouse.move(border.x - wider - 200, y)
+          }
+
+          /** 中身が欄の中に収まり、左右の余白が動かす前と同じ。つまり欄の幅に付いて来ている。 */
+          function expectFollows(now: ThreadLayout, before: ThreadLayout, label: string): void {
+            for (const part of ["bar", "messages", "reply", "composer", "input"] as const) {
+              expect(now[part].x, `${label}: ${part} の左`).toBeGreaterThanOrEqual(now.side.x - 0.5)
+              expect(right(now[part]), `${label}: ${part} の右`).toBeLessThanOrEqual(right(now.side) + 0.5)
             }
-            fs.writeFileSync(testInfo.outputPath("layout.json"), JSON.stringify(measured, null, 2))
-          })
-
-          test("the column of threads, wide and narrow", async ({ obsidian: { page }, home }, testInfo) => {
-            test.setTimeout(180_000)
-            await openCenter(page, home!)
-            await page.setViewportSize({ width: 1440, height: 800 })
-            await openProject(page, PROJECT)
-            await bothThemes(page, testInfo, "2-usual")
-            const handle = botView(page).locator(".bot-view__columns > .taskchute-resize-handle")
-            if (await handle.count() === 0) return
-            const measured: Record<string, unknown> = { usual: await layout(page) }
-            const box = (await handle.boundingBox())!
-            for (const [name, to] of [["wide", box.x - 250], ["narrow", box.x + 200]] as const) {
-              const from = (await handle.boundingBox())!
-              await page.mouse.move(from.x, 400)
-              await page.mouse.down()
-              await page.mouse.move(to, 400, { steps: 5 })
-              await page.mouse.up()
-              await page.mouse.move(400, 300)
-              await bothThemes(page, testInfo, `2-${name}`)
-              measured[name] = await layout(page)
+            for (const part of ["bar", "messages", "composer", "input"] as const) {
+              expect(Math.abs((now.side.width - now[part].width) - (before.side.width - before[part].width)), `${label}: ${part} の余白`).toBeLessThanOrEqual(1)
             }
-            fs.writeFileSync(testInfo.outputPath("layout.json"), JSON.stringify(measured, null, 2))
-          })
+            expect(now.overflow, `${label}: 会話の横のはみ出し`).toBeLessThanOrEqual(0)
+            expect(right(now.middle), `${label}: 真ん中と右の欄の重なり`).toBeLessThanOrEqual(now.side.x + 0.5)
+            expect(now.middle.width, `${label}: 真ん中の幅`).toBeGreaterThanOrEqual(319.5)
+          }
 
-          test("the kinds of chats in a narrow sidebar", async ({ obsidian: { page }, home }, testInfo) => {
-            test.setTimeout(180_000)
-            await enableAiTasks(page, writeFakeAgent(home!, { readable: true }).cli)
-            await page.setViewportSize({ width: 1200, height: 800 })
-            // 開いたばかりの欄は会話の画面になる事がある。このコマンドは、いつも一覧を表に出す。
-            await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-session-history`)
-            // プロジェクトに属さない会話が1つあると、「セッション」が4つ目に出る。
-            const pane = page.locator(".mod-right-split .ai-chat")
-            await expect(pane.locator(".ai-chat__list")).toBeVisible()
-            await page.evaluate(() => {
-              const workspace = window.app.workspace as unknown as { rightSplit: { setSize(width: number): void } }
-              workspace.rightSplit.setSize(320)
-            })
-            await expect(pane).not.toHaveClass(/is-wide/)
-            await pane.locator(".ai-chat__list-nav-button").first().click()
-            const input = pane.locator("textarea.ai-chat__input")
-            await input.fill("今週を振り返る")
-            await input.press("Enter")
-            await expect(pane.locator(".ai-chat__reply").first()).toBeVisible({ timeout: 30_000 })
-            await pane.locator(".ai-chat__back").click()
-            const list = pane.locator(".ai-chat__list")
-            await expect(list.locator('.ai-chat__kinds [data-kind="sessions"]')).toBeVisible()
-            const isNew = await list.locator(".ai-chat__kind-icon").count() > 0
-            const marked = (marks: string) => list.evaluate((el, text) => {
-              el.querySelectorAll(".ai-chat__kind-mark").forEach((mark) => { mark.textContent = text })
-              return Array.from(el.querySelectorAll<HTMLElement>(".ai-chat__kinds > button, .ai-chat__list-rows")).filter((part) => part.offsetParent).map((part) => {
-                const box = part.getBoundingClientRect()
-                return { x: box.x, y: box.y, width: box.width }
-              })
-            }, marks)
-            // 260px までが縦の4つ、261px からが横の1行。印は、会話の状態によらず全部に付けて撮る。
-            const measured: Record<string, unknown> = {}
-            for (const width of [200, 260, 261, 300]) {
-              // サイドバーの下限に関わらず、一覧をこの幅にする。
-              await list.evaluate((el, px) => { el.style.width = `${px}px` }, width)
-              const plain = await marked("")
-              for (const [name, marks] of [["plain", ""], ["marks", "?!…"]] as const) {
-                for (const color of ["dark", "light"] as const) {
-                  await theme(page, color)
-                  const places = await marked(marks)
-                  measured[`${width}-${name}`] = places
-                  if (isNew) expect(places).toEqual(plain)
-                  await list.screenshot({ path: testInfo.outputPath(`3-kinds-${width}-${name}-${color}.png`), animations: "disabled" })
-                }
-              }
-              if (isNew) expect(new Set(plain.slice(0, -1).map((box) => box.y)).size).toBe(width > 260 ? 1 : plain.length - 1)
-            }
-            fs.writeFileSync(testInfo.outputPath("layout.json"), JSON.stringify(measured, null, 2))
-          })
-
-          test("a project taken off the list", async ({ obsidian: { page }, home }, testInfo) => {
+          test("the column of threads follows the drag with a thread open, and its width stays", async ({ obsidian, home }, testInfo) => {
             test.setTimeout(240_000)
-            await openCenter(page, home!)
-            const view = botView(page)
-            await openProject(page, PROJECT)
-            const menuOf = async (note: string) => {
-              await rowOf(page, note).hover()
-              await rowOf(page, note).locator(".bot-view__more").click()
-              await expect(page.locator(".menu")).toBeVisible()
-            }
-            const item = page.locator(".menu .menu-item", { hasText: "一覧から外す" })
-            for (const width of [1200, 600]) {
-              await page.setViewportSize({ width, height: 800 })
-              await menuOf(HIDDEN)
-              await bothThemes(page, testInfo, `4-menu-${width}`)
-              if (await item.count() === 0) {
-                await page.keyboard.press("Escape")
-                continue
+            const agent = writeFakeAgent(home!, { readable: true, turns: [[reply(ANSWER)]] })
+            const measured: Record<string, unknown> = {}
+            const save = () => fs.writeFileSync(testInfo.outputPath("layout.json"), JSON.stringify(measured, null, 2))
+            try {
+              let { page } = obsidian
+              await openCenter(page, agent.cli)
+              const botSide = await widthOfBotSide(page)
+              measured.botBefore = botSide
+
+              await openProject(page, PROJECT)
+              await page.evaluate(async ({ id, project, prompt }) => {
+                const { aiTaskManager } = window.app.plugins.plugins[id] as {
+                  aiTaskManager: { startAgentSession(options: Record<string, string>): Promise<unknown> }
+                }
+                const cwd = (window.app.vault.adapter as unknown as { getBasePath(): string }).getBasePath()
+                await aiTaskManager.startAgentSession({ project, host: "claude", name: "Review", cwd, prompt })
+              }, { id: PLUGIN_ID, project: PROJECT, prompt: QUESTION })
+              // 返事が終わって「ひと区切り」になってから開く。
+              await expect(botView(page).locator(".tc-threads__list .tc-threads__resting .tc-threads__open")).toHaveCount(1)
+              await openThread(page)
+              const thread = botView(page).locator(".tc-threads__detail")
+              await expectConversation(page)
+
+              // 作り直された時は、この印が消える。
+              await thread.evaluate((el) => { el.dataset.fb1 = "same" })
+              const usual = await threadLayout(page)
+              measured.usual = usual
+              await bothThemes(page, testInfo, "1-usual")
+
+              await dragBorder(page, -50)
+              const narrow = await threadLayout(page)
+              measured.narrow = narrow
+              expect(Math.abs(narrow.side.width - (usual.side.width - 50)), "狭めた幅").toBeLessThanOrEqual(2)
+              expectFollows(narrow, usual, "狭めた時")
+              await expect(thread).toHaveAttribute("data-fb1", "same")
+              await expectConversation(page)
+              await bothThemes(page, testInfo, "1-narrow")
+
+              await dragBorder(page, 200)
+              const wide = await threadLayout(page)
+              measured.wide = wide
+              expect(Math.abs(wide.side.width - (narrow.side.width + 200)), "広げた幅").toBeLessThanOrEqual(2)
+              expectFollows(wide, usual, "広げた時")
+              await expect(thread).toHaveAttribute("data-fb1", "same")
+              await expectConversation(page)
+              await bothThemes(page, testInfo, "1-wide")
+
+              const expectWidthKept = async (stage: string): Promise<void> => {
+                const width = await widthOfSide(page)
+                measured[stage] = width
+                expect(Math.abs(width - wide.side.width), stage).toBeLessThanOrEqual(1)
               }
-              await item.click()
-              const confirm = page.locator(".taskchute-confirm-modal")
-              await expect(confirm).toBeVisible()
-              await bothThemes(page, testInfo, `4-confirm-${width}`)
-              await confirm.getByRole("button", { name: "外す", exact: true }).click()
-              await expect(confirm).toHaveCount(0)
-              await bothThemes(page, testInfo, `4-hidden-${width}`)
-              const heading = view.locator(".bot-view__hidden-projects")
-              await heading.scrollIntoViewIfNeeded()
-              await bothThemes(page, testInfo, `4-folded-${width}`)
-              await heading.click()
-              await rowOf(page, HIDDEN).scrollIntoViewIfNeeded()
-              await bothThemes(page, testInfo, `4-unfolded-${width}`)
-              await heading.click()
-              await view.locator(".bot-view__search input").fill("合宿")
-              await rowOf(page, HIDDEN).scrollIntoViewIfNeeded()
-              await bothThemes(page, testInfo, `4-search-${width}`)
-              await menuOf(HIDDEN)
-              await page.locator(".menu .menu-item", { hasText: "一覧に戻す" }).click()
-              await view.locator(".bot-view__search input").fill("")
-              await expect(heading).toHaveCount(0)
+
+              // スレッドを閉じて一覧へ戻り、もう一度開く。
+              await thread.locator(".tc-threads__back").click()
+              await expect(thread).toHaveCount(0)
+              await expectWidthKept("list after the thread was closed")
+              await openThread(page)
+              await expectConversation(page)
+              await expectWidthKept("thread opened again")
+              expectFollows(await threadLayout(page), usual, "もう一度開いた時")
+
+              // Bot の右の欄は別の幅。
+              measured.botAfterDrag = await widthOfBotSide(page)
+              expect(measured.botAfterDrag, "Bot の右の欄の幅").toBe(botSide)
+
+              // 司令塔のタブを閉じて、開き直す。
+              await page.evaluate(() => window.app.workspace.detachLeavesOfType("taskchute-bot"))
+              await expect(botView(page)).toHaveCount(0)
+              await openTaskChute(page)
+              await page.locator('.taskchute-view-root [data-screen="bots"]').click()
+              await openProject(page, PROJECT)
+              await expectWidthKept("list after the tab was opened again")
+              await openThread(page)
+              await expectConversation(page)
+              await expectWidthKept("thread after the tab was opened again")
+              await bothThemes(page, testInfo, "1-tab-again")
+
+              // Obsidian を開き直す。
+              await obsidian.reopen()
+              page = obsidian.page
+              await enableAiTasks(page, agent.cli)
+              await setWindow(page, 1200)
+              // 前の並びで戻った今日の画面は、模擬の Pro が有効になる前の物なので、作り直す。
+              await page.evaluate(() => window.app.workspace.detachLeavesOfType("taskchute-view"))
+              await openTaskChute(page)
+              await page.locator('.taskchute-view-root [data-screen="bots"]').click()
+              await openProject(page, PROJECT)
+              await expectWidthKept("list after Obsidian was opened again")
+              await openThread(page)
+              await expectWidthKept("thread after Obsidian was opened again")
+              // 開き直した会話の中身は別の担当の所なので、ここでは出たかどうかを書くだけ。画像には写る。
+              measured.replyAfterObsidian = await botView(page).locator(".tc-threads__detail .ai-chat__reply")
+                .first().waitFor({ timeout: 10_000 }).then(() => true, () => false)
+              await bothThemes(page, testInfo, "1-obsidian-again")
+              measured.botAfterObsidian = await widthOfBotSide(page)
+              expect(measured.botAfterObsidian, "Obsidian を開き直した後の Bot の右の欄の幅").toBe(botSide)
+            } finally {
+              save()
             }
           })
 
-          test("the list over a narrow screen", async ({ obsidian: { page }, home }, testInfo) => {
-            test.setTimeout(240_000)
-            await openCenter(page, home!)
-            // 一覧が上限より長くなるだけの数。
-            await createNotes(page, Object.fromEntries(
-              Array.from({ length: 12 }, (_, index) => [`Projects/講座の準備 ${index + 1}.md`, "---\nstatus: todo\n---\n"]),
-            ))
-            const view = botView(page)
-            const measured: Record<string, unknown> = {}
-            for (const screen of ["bot", "project"] as const) {
-              await page.setViewportSize({ width: 1200, height: 800 })
-              if (screen === "bot") await view.locator(".bot-view__row[data-bot] .bot-view__open").first().click()
-              else await openProject(page, PROJECT)
-              for (const width of [600, 420]) for (const height of [800, 600]) {
-                await page.setViewportSize({ width, height })
-                await expect(view.locator(".bot-view__body")).toHaveCSS("flex-direction", "column")
-                await view.locator(".bot-view__list").evaluate((el) => { el.scrollTop = 0 })
-                await bothThemes(page, testInfo, `5-${screen}-${width}x${height}`)
-                measured[`${screen}-${width}x${height}`] = {
-                  list: await view.locator(".bot-view__list").boundingBox(), main: await view.locator(".bot-view__main").boundingBox(),
-                }
-              }
+          /** Bot が本人に聞く質問のノート。Bot や別の端末が書く形のまま。 */
+          const waitingNotes = (bot: string, from: number, to: number): Record<string, string> => Object.fromEntries(
+            Array.from({ length: to - from + 1 }, (_, index) => {
+              const id = `c-waiting${from + index}`
+              return [`TaskChute/AI/Items/${id}.md`, [
+                "---", "schemaVersion: 1", `itemId: ${id}`, "kind: card", "status: needs_you", 'createdAt: "2026-12-22T00:00:00.000Z"',
+                `bot: ${bot}`, `dedupeKey: "check:${id}"`, `question: 確認 ${from + index} を今週進めますか？`,
+                "options:", "  - 今週", "  - 来週", "answer:", "answeredAt:", "answeredVia:", "---", "公開が近いためです。", "",
+              ].join("\n")]
+            }),
+          )
+
+          /** 名前の段にある部品の四角。「スレッド」は、右の欄が横に出ている時は無い。 */
+          const headerLayout = (page: Page) => page.evaluate(() => {
+            const header = document.querySelector<HTMLElement>(".bot-view__main .project-conversation__header")!
+            const of = (selector: string) => {
+              const el = header.querySelector<HTMLElement>(selector)
+              if (!el || el.getClientRects().length === 0) return null
+              const { x, y, width, height } = el.getBoundingClientRect()
+              return { x, y, width, height, hidden: el.scrollWidth - el.clientWidth }
             }
-            fs.writeFileSync(testInfo.outputPath("layout.json"), JSON.stringify(measured, null, 2))
+            const { x, y, width, height } = header.getBoundingClientRect()
+            return {
+              header: { x, y, width, height },
+              button: of(".bot-view__open-list"),
+              badge: of(".bot-view__open-list .bot-badge"),
+              icon: of(":scope > span"),
+              name: of("strong"),
+              threads: of(".bot-view__threads-toggle"),
+            }
+          })
+
+          test("the count of what waits is in the row with a long name while the list is closed", async ({ obsidian: { page }, home }, testInfo) => {
+            test.setTimeout(240_000)
+            await openCenter(page, writeFakeAgent(home!).cli)
+            await createNotes(page, { [LONG]: "---\nstatus: todo\n---\n" })
+            const bot = await page.evaluate((id) => {
+              const { bots } = window.app.plugins.plugins[id] as { bots: { store: { bots: { id: string }[] } } }
+              return bots.store.bots[0].id
+            }, PLUGIN_ID)
+            const view = botView(page)
+            const measured: Record<string, Awaited<ReturnType<typeof headerLayout>>> = {}
+            try {
+              await openProject(page, LONG)
+              await view.locator(".bot-view__close-list").click()
+              const badge = view.locator(".project-conversation__header .bot-view__open-list .bot-badge")
+              for (const [count, from] of [[1, 1], [12, 2]] as const) {
+                await createNotes(page, waitingNotes(bot, from, count))
+                await expect(badge).toHaveText(String(count))
+                for (const width of [1200, 600, 420]) {
+                  await setWindow(page, width)
+                  // 右の欄が横に出ない幅になると、「スレッド」のボタンが名前の段に出る。
+                  await expect(view.locator(".bot-view__threads-toggle")).toBeVisible({ visible: width < 1200 })
+                  await expect(badge).toBeVisible()
+                  const label = `${count}件 幅${width}`
+                  const now = measured[`${count}-${width}`] = await headerLayout(page)
+                  await bothThemes(page, testInfo, `2-waiting-${count}-${width}`)
+
+                  // 左から順に並び、四角が重ならない。どれも名前の段の中で、縦の真ん中がそろう。
+                  const row = [["印のあるボタン", now.button], ["フォルダー", now.icon], ["名前", now.name], ["スレッド", now.threads]] as const
+                  const parts = row.filter((part): part is readonly [(typeof part)[0], NonNullable<(typeof part)[1]>] => part[1] !== null)
+                  expect(parts.map(([name]) => name), label).toEqual(width < 1200 ? row.map(([name]) => name) : row.slice(0, 3).map(([name]) => name))
+                  const middle = now.header.y + now.header.height / 2
+                  for (const [index, [name, box]] of parts.entries()) {
+                    expect(box.y, `${label}: ${name} の上`).toBeGreaterThanOrEqual(now.header.y - 0.5)
+                    expect(box.y + box.height, `${label}: ${name} の下`).toBeLessThanOrEqual(now.header.y + now.header.height + 0.5)
+                    expect(Math.abs(box.y + box.height / 2 - middle), `${label}: ${name} の縦の真ん中`).toBeLessThanOrEqual(2)
+                    expect(box.x, `${label}: ${name} の左`).toBeGreaterThanOrEqual(index ? right(parts[index - 1][1]) : now.header.x)
+                    expect(right(box), `${label}: ${name} の右`).toBeLessThanOrEqual(right(now.header))
+                  }
+                  // 数の印はボタンの中にあり、数字が切れない。
+                  expect(now.badge!.x, `${label}: 印の左`).toBeGreaterThanOrEqual(now.button!.x)
+                  expect(right(now.badge!), `${label}: 印の右`).toBeLessThanOrEqual(right(now.button!) + 0.5)
+                  expect(now.badge!.y, `${label}: 印の上`).toBeGreaterThanOrEqual(now.button!.y - 0.5)
+                  expect(now.badge!.y + now.badge!.height, `${label}: 印の下`).toBeLessThanOrEqual(now.button!.y + now.button!.height + 0.5)
+                  expect(now.badge!.hidden, `${label}: 印の数字`).toBeLessThanOrEqual(0)
+                }
+
+                // 縮むのは名前だけ。ほかは、どの幅でも同じ大きさ。
+                const [wide, middle, small] = [1200, 600, 420].map((width) => measured[`${count}-${width}`])
+                for (const part of ["button", "badge", "icon"] as const) {
+                  for (const other of [middle, small]) expect(Math.abs(other[part]!.width - wide[part]!.width), `${count}件: ${part} の幅`).toBeLessThanOrEqual(0.5)
+                }
+                expect(Math.abs(small.threads!.width - middle.threads!.width), `${count}件: 「スレッド」の幅`).toBeLessThanOrEqual(0.5)
+                expect(small.threads!.hidden, `${count}件: 「スレッド」の文字`).toBeLessThanOrEqual(0)
+                expect(small.name!.width, `${count}件: 名前の幅`).toBeLessThan(middle.name!.width)
+                expect(small.name!.hidden, `${count}件: 名前は「…」で切れる`).toBeGreaterThan(0)
+                await setWindow(page, 1200)
+              }
+            } finally {
+              fs.writeFileSync(testInfo.outputPath("layout.json"), JSON.stringify(measured, null, 2))
+            }
           })
           SPEC
           true
           mkdir -p proof
           [[ "$SIDE" == after ]] || export TC_BEFORE=1
           code=0
-          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- tests/e2e/specs/bots/shots-fb1.spec.ts $([[ "$SIDE" == after ]] && echo ) --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
+          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- tests/e2e/specs/bots/check-fb1.spec.ts $([[ "$SIDE" == after ]] && echo ) --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
           find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
             d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
           done || true
