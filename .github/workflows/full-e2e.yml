@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: verify-320-kept1
+  group: verify-320-kept
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
@@ -20,7 +20,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: kept-once, times: 1 }
+          - { name: kept-1, times: 40 }
+          - { name: kept-2, times: 40 }
+          - { name: kept-3, times: 40 }
     env:
       SIDE: after
       PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ github.workspace }}/proof/results.json
