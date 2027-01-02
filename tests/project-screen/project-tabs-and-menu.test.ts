@@ -660,7 +660,6 @@ describe('BotView left project list menu, pinning, Pro items, and deletion', () 
       'ルールを開く',
       '記憶を開く',
       'ピン留め',
-      '一覧から外す',
       '削除',
     ])
 
@@ -697,7 +696,7 @@ describe('BotView left project list menu, pinning, Pro items, and deletion', () 
 
     // Without Pro, Open rules and Open memory are omitted from the menu.
     setLicensed(false)
-    expect(openMenuFor('Projects/Alpha.md')).toEqual(['詳細を見る', 'ピン留め', '一覧から外す', '削除'])
+    expect(openMenuFor('Projects/Alpha.md')).toEqual(['詳細を見る', 'ピン留め', '削除'])
     document.querySelectorAll('.menu').forEach((m) => m.remove())
 
     // Deleting the currently shown project unpins it, clears selection, and removes it from the list.
@@ -1213,7 +1212,7 @@ describe('project menus beside the chats and in the command center', () => {
     expect(revealLeaf).not.toHaveBeenCalled()
     open()
     expect(Array.from(document.querySelectorAll('.menu-item-title'), el => el.textContent))
-      .toEqual(side === 'left' ? ['View details', 'Pin', 'Hide from the list', 'Delete'] : ['View details'])
+      .toEqual(side === 'left' ? ['View details', 'Pin', 'Delete'] : ['View details'])
     menuItem('taskchute-view-projects').click()
     await flushAsync()
     expect(view.getState().project).toBe(zeta)
@@ -2252,55 +2251,10 @@ test.each([
   await flush()
   expect(agents[0].prompts).toHaveLength(1)
   expect(agents[0].lastPrompt).toBe('first')
-  expect(root.querySelector('[role=alert]')?.textContent).toBe('')
   agents[0].finish()
   await flush()
   expect(agents[0].prompts).toHaveLength(1)
   expect(root.querySelector('.ai-chat__end .ai-chat__item')).toBeNull()
-  await view.onClose()
-  manager.dispose()
-})
-
-const noticesIn = (root: HTMLElement) => Array.from(root.querySelectorAll('[data-kind="notice"]'), ({ textContent }) => textContent)
-
-test.each(['refuses', 'ignores', 'does not offer'])('a project row that waits because the AI %s the permission is explained once, and no more once it is sent', async how => {
-  const { launch } = await throughManager('claude')
-  const { root, submit, click, agents, view, manager } = await launch(client => {
-    client.startingMode = 'default'
-    if (how === 'does not offer') return
-    client.configOptions = [{
-      id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'default',
-      options: [{ value: 'default', name: 'Manual' }, { value: 'auto', name: 'Auto' }],
-    }]
-    client.setConfigOption = async () => {
-      if (how === 'refuses') throw new AcpRequestError(-32602, 'Mode refused')
-      client.events.onConfig?.(client.configOptions)
-    }
-  })
-  submit('first')
-  await flush()
-  expect(agents[0].prompts).toEqual([])
-  expect(root.querySelector('[role=alert]')?.textContent).toMatch(/permissions started as (Manual|default), not Auto/)
-  expect(noticesIn(root)).toEqual([])
-  click('Send now')
-  await flush()
-  agents[0].finish()
-  await flush()
-  expect(agents[0].prompts).toHaveLength(1)
-  expect([root.querySelector('[role=alert]')?.textContent, noticesIn(root)]).toEqual(['', []])
-  await view.onClose()
-  manager.dispose()
-})
-
-test('a project chat connected with nothing to send still says that the permission could not be used', async () => {
-  const { launch } = await throughManager('claude')
-  const { root, agents, view, manager } = await launch(client => { client.startingMode = 'default' })
-  root.querySelector<HTMLButtonElement>('.ai-chat-mode__trigger')!.click()
-  document.querySelector<HTMLButtonElement>('.ai-chat-mode__actions .mod-cta')!.click()
-  await flush()
-  expect(agents[0].prompts).toEqual([])
-  expect(root.querySelector('[role=alert]')?.textContent).toBe('')
-  expect(noticesIn(root)).toEqual(['missing mode'])
   await view.onClose()
   manager.dispose()
 })
@@ -5531,27 +5485,4 @@ test('opening a previous project conversation keeps the reading position when th
   } finally {
     window.ResizeObserver = Observer
   }
-})
-
-test('the project on screen stays open with its draft when it is taken off the list', async () => {
-  const { root, view, input, write, plugin } = await center('claude')
-  jest.spyOn(confirmations, 'showConfirmModal').mockResolvedValue(true)
-  write('Half written')
-  const shown = input()
-  root.querySelector<HTMLElement>(`[data-project="${alpha}"] .bot-view__more`)!.click()
-  document.querySelector<HTMLElement>('.menu-item[data-icon="eye-off"]')!.click()
-  await flushAsync()
-  expect(plugin.settings.hiddenProjects).toEqual([alpha])
-  const toggle = root.querySelector<HTMLElement>('.bot-view__hidden-projects')!
-  expect(document.activeElement).toBe(toggle)
-  expect(view.getState().project).toBe(alpha)
-  expect(input()).toBe(shown)
-  expect(shown.value).toBe('Half written')
-  // Chosen again from among those off the list, it opens and stays off.
-  toggle.click()
-  root.querySelector<HTMLElement>(`[data-project="${alpha}"] .bot-view__open`)!.click()
-  await flushAsync()
-  expect(input().value).toBe('Half written')
-  expect(plugin.settings.hiddenProjects).toEqual([alpha])
-  await view.onClose()
 })

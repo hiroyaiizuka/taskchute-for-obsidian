@@ -273,8 +273,7 @@ test("what is missing is named in the chat, with its command in the setup window
 test("narrow, the pane shows the list or a chat; wide, both side by side", async ({ obsidian, home }) => {
   const { page } = obsidian
   await startTask(page, writeFakeAgent(home!).cli)
-  const [list, chat] = [".ai-chat__list", ".ai-chat__chat"].map((selector) => page.locator(selector))
-  const back = page.locator(".ai-chat").getByRole("button", { name: "Show the list" })
+  const [list, chat, back] = [".ai-chat__list", ".ai-chat__chat", ".ai-chat__back"].map((selector) => page.locator(selector))
   const resize = (width: number) =>
     page.evaluate((size) => {
       ;(window.app.workspace as unknown as { rightSplit: { setSize(width: number): void } }).rightSplit.setSize(size)

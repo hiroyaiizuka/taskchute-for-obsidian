@@ -37,7 +37,7 @@ async function stopTask(page: Page, taskPath: string): Promise<void> {
 
 /** × on the chat in the list of all chats, wherever its task is. */
 async function closeChat(page: Page, name: string): Promise<void> {
-  await page.locator(".ai-chat__toggle-list").click()
+  await page.locator(".ai-chat__back").click()
   await page.locator(".ai-chat__row[data-run]", { hasText: name }).getByRole("button", { name: "Stop and close" }).click()
   await page.locator(".modal-container .taskchute-confirm-modal").getByRole("button", { name: "Stop and close" }).click()
 }
@@ -312,7 +312,7 @@ test.describe("A conversation with AI about a goal or a project is a task of the
     await fromTreeRow(page, "goal", "brainstorm")
     await expect.poll(() => agent.messages().length, { timeout: 30_000 }).toBe(1)
 
-    await page.locator(".ai-chat__toggle-list").click()
+    await page.locator(".ai-chat__back").click()
     const list = page.locator(".ai-chat__list")
     await list.locator('.ai-chat__kinds [data-kind="goals"]').click()
     const goal = list.locator(`[data-section="goals"] [data-note="${GOAL_PATH}"]`)
@@ -325,7 +325,7 @@ test.describe("A conversation with AI about a goal or a project is a task of the
     await expect(page.locator(".menu .menu-item-title")).toHaveText(["Brainstorm", "Advance"])
     await page.locator(".menu .menu-item", { hasText: "Advance" }).click()
     await expect.poll(() => agent.messages().length, { timeout: 30_000 }).toBe(2)
-    await page.locator(".ai-chat__toggle-list").click()
+    await page.locator(".ai-chat__back").click()
     await expect(goal.locator(".ai-chat__row:visible")).toHaveCount(2)
   })
 

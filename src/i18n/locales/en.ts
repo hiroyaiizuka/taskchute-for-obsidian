@@ -251,6 +251,7 @@ export const en = {
     projectFolder: "Project folder",
     logDataFolder: "Log data folder",
     reviewDataFolder: "Review data folder",
+    issueFolder: "Issue folder",
     errors: {
       absoluteNotAllowed: "Absolute paths are not allowed",
       parentSegmentNotAllowed: "Paths cannot include '..'",
@@ -1099,11 +1100,6 @@ export const en = {
       openMemory: "Open memory",
       pin: "Pin",
       unpin: "Unpin",
-      hide: "Hide from the list",
-      unhide: "Back to the list",
-      hideTitle: "Hide \"{name}\" from the list?",
-      hideAbout: "The note and its tasks stay as they are.",
-      hideConfirm: "Hide",
     },
     rulesMemory: {
       rulesTitle: "Rules",
@@ -1922,8 +1918,6 @@ export const en = {
       body: "Nothing was deleted from it. “Read again” reads it once more, and connects to {agent} to show it if that fails. No message is sent.",
       goneBody: "{agent} may have deleted its old record, or it may be from another computer. “Read again” looks for it once more, and connects to {agent} to show it if it is not found. No message is sent.",
       unknownBody: "“Read again” reads it once more, and connects to {agent} to show it if that fails. No message is sent.",
-      goneWhy: "{agent} may have deleted its old record, or it may be from another computer.",
-      notFound: "{agent} was asked too, and did not find it.",
       again: "Read again",
       reading: "Reading…",
     },
@@ -1933,8 +1927,6 @@ export const en = {
     title: "AI chats",
     newChat: "New chat",
     back: "Back to the list",
-    showList: "Show the list",
-    backToChat: "Back to the chat",
     screenToday: "Today's tasks",
     screenDay: "Tasks of {date}",
     open: "New chat or terminal",
@@ -2210,7 +2202,6 @@ export const en = {
       effortUnavailable: "The selected effort is unavailable. Choose another effort.",
       thought_level: "The chosen effort is not available. The default one is used.",
       mode: "The permissions you chose are not available. Check the current permissions below the message box.",
-      startedIn: "\"{wanted}\" is not available, so it started in \"{startedIn}\".",
     },
   },
   aiSetup: {
@@ -2302,7 +2293,6 @@ export const en = {
     archive: "Archive",
     archived: "Archived",
     archivedNotice: "Archived \"{name}\"",
-    hiddenProjects: "Hidden projects ({count})",
     change: {
       new: "New",
       applied: "Changed to this",
