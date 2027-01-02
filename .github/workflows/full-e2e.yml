@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-part: [1, 2, 3]
+        part: [1, 2, 3]
         ver: [1.16.2, 1.13.7]
     env:
       PART: ${{ matrix.part }}
