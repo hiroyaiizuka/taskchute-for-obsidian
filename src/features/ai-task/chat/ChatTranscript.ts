@@ -67,8 +67,6 @@ const finalReplies = new WeakSet<ChatItem>()
 export const wasFinalReply = (item: ChatItem): boolean => finalReplies.has(item)
 const idleReplies = new WeakSet<ChatItem>()
 export const wasIdleReply = (item: ChatItem): boolean => idleReplies.has(item)
-const pastReplies = new WeakSet<ChatItem>()
-export const wasPastReply = (item: ChatItem): boolean => pastReplies.has(item)
 
 export class ChatTranscript {
   private list: ChatItem[] = []
@@ -76,7 +74,6 @@ export class ChatTranscript {
   /** Text that arrives next is added to this item rather than to a new one. */
   private open: number | null = null
   private planId: number | null = null
-  private replaying = false
 
   constructor(shown: readonly ChatItem[] = []) {
     // A question of the process before can no longer be answered.
@@ -104,19 +101,14 @@ export class ChatTranscript {
   startOver(): ChatTranscript {
     const next = new ChatTranscript()
     next.nextId = this.nextId
-    next.replaying = true
     return next
   }
 
   replace(items: readonly ChatItem[]): void {
-    for (const item of items) {
-      if (item.kind === 'reply' && !finalReplies.has(item) && !idleReplies.has(item)) pastReplies.add(item)
-    }
     this.list = [...items]
     this.nextId = Math.max(this.nextId, ...items.map((item) => item.id + 1))
     this.open = null
     this.planId = null
-    this.replaying = false
   }
 
   add(item: NewChatItem): number {
@@ -129,7 +121,6 @@ export class ChatTranscript {
   /** Text that arrives after this starts a new item. */
   endText(): void {
     this.open = null
-    this.replaying = false
   }
 
   /** The next plan is a new one instead of the last one's next state. */
@@ -143,7 +134,6 @@ export class ChatTranscript {
 
   /** Tool calls the agent will not report on any more. */
   failOpenTools(interrupted = false): void {
-    this.replaying = false
     this.list = this.list.map((item) => {
       if (item.kind !== 'tool' || (item.status !== 'pending' && item.status !== 'in_progress')) return item
       const closed: ChatItem = { ...item, status: 'failed' }
@@ -224,15 +214,12 @@ export class ChatTranscript {
         const next = { ...open, text: open.text + text }
         if (finalReplies.has(open)) finalReplies.add(next)
         if (idle || idleReplies.has(open)) idleReplies.add(next)
-        if (this.replaying || pastReplies.has(open)) pastReplies.add(next)
         return next
       })
       return true
     }
     const id = this.add(kind === 'user' ? { kind, text, attachments: [] } : { kind, text })
-    const added = this.list[this.list.length - 1]
-    if (idle) idleReplies.add(added)
-    if (this.replaying && kind === 'reply') pastReplies.add(added)
+    if (idle) idleReplies.add(this.list[this.list.length - 1])
     this.open = id
     return true
   }
@@ -286,17 +273,15 @@ export class ChatTranscript {
 
 /** What is shown of a conversation that is over, from everything the agent says of it. */
 export function pastItems(updates: readonly SessionUpdate[]): readonly ChatItem[] {
-  const transcript = new ChatTranscript().startOver()
+  const transcript = new ChatTranscript()
   for (const update of updates) transcript.apply(update)
   transcript.failOpenTools()
   return transcript.items
 }
 
 /** Claude's adapter tells it beside the title, which is for people. */
-function toolNameOf(update: ToolCall | ToolCallUpdate): string | undefined {
-  const direct = (update as { name?: unknown }).name
-  if (typeof direct === 'string' && direct) return direct
-  const name = (update._meta?.['claudeCode'] as { toolName?: unknown } | undefined)?.toolName
+function toolNameOf({ _meta }: ToolCall | ToolCallUpdate): string | undefined {
+  const name = (_meta?.['claudeCode'] as { toolName?: unknown } | undefined)?.toolName
   return typeof name === 'string' ? name : undefined
 }
 
@@ -317,7 +302,6 @@ export function addEvents(transcript: ChatTranscript, events: readonly AiStreamE
         break
       case 'assistant-text':
         transcript.add({ kind: 'reply', text: event.text })
-        pastReplies.add(transcript.items[transcript.items.length - 1])
         break
       case 'tool-use':
         transcript.add({
@@ -327,7 +311,6 @@ export function addEvents(transcript: ChatTranscript, events: readonly AiStreamE
           toolKind: 'other',
           status: 'completed',
           content: [],
-          ...(event.input === undefined ? {} : { input: event.input }),
         })
         break
       case 'stderr':
