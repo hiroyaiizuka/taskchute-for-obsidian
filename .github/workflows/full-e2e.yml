@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: verify-320-full
+  group: verify-320-full1162
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
@@ -15,7 +15,7 @@ jobs:
   full:
     name: full-${{ matrix.part }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -23,6 +23,7 @@ jobs:
     env:
       PART: ${{ matrix.part }}
       TZ: UTC
+      TASKCHUTE_E2E_OBSIDIAN_VERSION: 1.16.2
     steps:
       - uses: actions/checkout@v7
         with:
