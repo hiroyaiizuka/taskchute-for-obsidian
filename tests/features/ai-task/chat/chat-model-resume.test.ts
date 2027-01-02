@@ -706,11 +706,12 @@ test.each(['opening', 'replying', 'bot', 'disabled', 'stopped', 'another tab'])(
   for (const text of words) {
     expect(draft.text.split(text)).toHaveLength(2)
     expect(next.view['conversation']?.queue.some(row => row.text === text)).toBe(false)
-    expect([...world['storage'].values()].some(value => JSON.stringify(value)?.includes(text))).toBe(when !== 'bot')
+    expect([...world['storage'].values()].filter(value => JSON.stringify(value)?.includes(text))).toHaveLength(1)
   }
   if (when === 'bot') {
-    await reloadBotModule()
-    expect(world.pane!.input!.value).not.toContain('Waiting words')
+    expectHalfWritten(await reloadBotModule(), draft.text)
+    // The picture is not kept on this device, the note is.
+    expect(world.pane!.view['screen']!.composer.draft.attachments).toEqual([note])
     expect(world.processes.slice(start).flatMap(agent => [...agent.prompts, ...agent.steered])).toEqual([])
   }
 })
@@ -1460,6 +1461,21 @@ async function returnedBotMessage() {
 
 const storedBotDraft = () => world['storage'].get('taskchute-plus.ai-chat-drafts.v1')
 
+/** What is half written to the Bot is in the input, and nowhere else on screen or on this device. Empty: it is gone everywhere. */
+function expectHalfWritten(pane: Pane, text: string) {
+  expect(pane.input!.value).toBe(text)
+  const saved = world['storage'].get('taskchute-plus.bot-words.v1') as { words: { text: string; state: { kind: string } }[] } | undefined
+  expect((saved?.words ?? []).map(word => [word.text, word.state.kind])).toEqual(text ? [[text, 'draft']] : [])
+  if (!text) return
+  expect(Array.from(pane.el.querySelectorAll('.ai-chat__queued-text'), el => el.textContent)).not.toContain(text)
+  // In the chat it is only as often as it was sent before.
+  expect(Array.from(pane.el.querySelectorAll('.ai-chat__user-text'), el => el.textContent).filter(said => said === text))
+    .toHaveLength(world.processes.flatMap(agent => agent.messages).filter(message => message === text).length)
+  const { runs = [] } = (world['storage'].get('taskchute-plus.ai-run-session-state.v1') ?? {}) as { runs?: { record: object }[] }
+  expect(runs.flatMap(({ record }) => ['waiting', 'undelivered', 'copies'].map(kind => JSON.stringify((record as Record<string, unknown>)[kind]) ?? '')).join()).not.toContain(text)
+  expect(JSON.stringify(world['storage'].get('taskchute-plus.ai-chat-recovery.v1') ?? '')).not.toContain(text)
+}
+
 test.each(['send', 'erase', 'failure'])('a returned Bot draft is not sent automatically (%s)', async action => {
   const next = await returnedBotMessage()
   expect(storedBotDraft()).toBeUndefined()
@@ -1478,9 +1494,19 @@ test.each(['send', 'erase', 'failure'])('a returned Bot draft is not sent automa
   }
   await pass()
   const again = await reloadBotModule()
-  expect(again.input!.value).toBe('')
+  expectHalfWritten(again, action === 'failure' ? 'Waiting question\n/' : '')
   expect(storedBotDraft()).toBeUndefined()
   expect(world.processes.flatMap(a => a.messages)).toEqual(action === 'send' ? ['First question', 'Waiting question\n/'] : ['First question'])
+  if (action !== 'failure') return
+  // It goes out when the person sends it, once.
+  again.input!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+  enterCommand(again)
+  await pass()
+  world.processes.at(-1)!.reply()
+  await pass()
+  expect(world.processes.flatMap(a => a.messages)).toEqual(['First question', 'Waiting question\n/'])
+  expectHalfWritten(await reloadBotModule(), '')
+  expect(world.processes.flatMap(a => a.messages)).toEqual(['First question', 'Waiting question\n/'])
 })
 
 test('a returned Bot draft cannot appear under another Bot, creation date or chat', async () => {
@@ -1717,7 +1743,7 @@ test.each(['direct', 'automatic', 'Send now', 'stop preparing', 'Edit then send'
       await pass()
     }
     expect(world.processes.flatMap(a => a.messages).filter(text => text === returnedText)).toHaveLength(unsent ? 0 : 1)
-    expect(next.input!.value).toBe('')
+    expectHalfWritten(next, unsent ? returnedText : '')
     expect(next.view['conversation']!.queue).toHaveLength(0)
     expect(storedBotDraft()).toBeUndefined()
   })
@@ -1878,7 +1904,7 @@ test.each(['sent', 'before reply', 'before handoff', 'crash', 'failure', 'erase'
     if (action === 'before reply') {
       expect(next.find('.ai-chat__items')!.textContent).toContain('WAITSDelivery unconfirmed')
     }
-    expect(next.input!.value).toBe('')
+    expectHalfWritten(next, action.startsWith('erase') ? '' : 'SECOND')
     expect(storedBotDraft()).toBeUndefined()
   } finally {
     World.leave = previous
@@ -2131,7 +2157,7 @@ test.each(['', 'Later', 'WAITS'])('a Bot receipt does not resend "%s"', async la
   world.processes.at(-1)!.reply()
   await pass()
   const next = await reloadBotModule()
-  expect(next.input!.value).toBe('')
+  expectHalfWritten(next, later)
   expect(world.processes.flatMap(agent => agent.messages)).toEqual(['First question', 'WAITS'])
 })
 
@@ -2316,7 +2342,7 @@ test.each(['opening', 'preparing'].flatMap(stage => ['request', 'list'].map(stop
     const fresh = await reloadBotModule()
     fresh.view.openBotChat(id)
     await pass()
-    expect(fresh.input?.value).toBe('')
+    expectHalfWritten(fresh, 'WAITS')
     expect(world.processes.flatMap(agent => agent.messages)).toEqual(['First question'])
   },
 )
