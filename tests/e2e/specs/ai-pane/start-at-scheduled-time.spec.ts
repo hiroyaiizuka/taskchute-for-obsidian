@@ -31,6 +31,23 @@ function aiTaskNote(day: string, time: string): string {
 test("TaskChute opened while a due AI task starts in the background stays open", async ({ obsidian, home }) => {
   const { page } = obsidian
   await enableAiTasks(page, writeFakeAgent(home!).cli)
+  // TaskChute opens while the view the task starts in is being made. Before the note is there: the check that the
+  // plugin makes as it starts may find the note first, and a task starts only once.
+  await page.evaluate(([id, command]) => {
+    const { taskChuteViews: views } = window.app.plugins.plugins[id] as {
+      taskChuteViews: { createBackgroundView(...args: unknown[]): Promise<unknown> }
+    }
+    const make = views.createBackgroundView.bind(views)
+    const made = new Promise<void>((resolve) => {
+      views.createBackgroundView = (...args) => {
+        const making = make(...args)
+        resolve()
+        return making
+      }
+    })
+    const taskChuteAskedFor = made.then(() => void window.app.commands.executeCommandById(command))
+    Object.assign(window, { taskChuteAskedFor })
+  }, [PLUGIN_ID, `${PLUGIN_ID}:open-taskchute-view`] as const)
   const today = await todayKey(page)
   await page.evaluate(async ([folder, file, data]) => {
     const vault = window.app.vault as unknown as {
@@ -46,22 +63,11 @@ test("TaskChute opened while a due AI task starts in the background stays open",
     return !!app.metadataCache.getCache(file)?.frontmatter
   }, DUE)
 
-  // The scheduler checks when the window gets focus; TaskChute opens while the view the task starts in is being made.
-  await page.evaluate(async ([id, command]) => {
-    const { taskChuteViews: views } = window.app.plugins.plugins[id] as {
-      taskChuteViews: { createBackgroundView(...args: unknown[]): Promise<unknown> }
-    }
-    const make = views.createBackgroundView.bind(views)
-    await new Promise<void>((resolve) => {
-      views.createBackgroundView = (...args) => {
-        const made = make(...args)
-        resolve()
-        return made
-      }
-      window.dispatchEvent(new Event("focus"))
-    })
-    window.app.commands.executeCommandById(command)
-  }, [PLUGIN_ID, `${PLUGIN_ID}:open-taskchute-view`] as const)
+  // The scheduler also checks when the window gets focus.
+  await page.evaluate(async () => {
+    window.dispatchEvent(new Event("focus"))
+    await (window as unknown as { taskChuteAskedFor: Promise<void> }).taskChuteAskedFor
+  })
 
   await expect.poll(async () => (await aiRuns(page)).map((run) => run.taskPath)).toEqual([DUE])
   await page.waitForTimeout(1_000)
