@@ -6,11 +6,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: verify-320-noid21
+  group: verify-320-lateid
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: 8c124f3816877ba90c6fe95f025cebaa3e253ec8
+  PRODUCT_SHA: 513e996d537bbf96033bec2de674112701cacebd
 jobs:
   full:
     name: probe-${{ matrix.name }}
@@ -20,12 +20,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: win-new1, os: windows-2025, side: after, ver: '' }
-          - { name: win-old1, os: windows-2025, side: before, ver: '' }
-          - { name: win-new2, os: windows-2025, side: after, ver: '' }
-          - { name: win-old2, os: windows-2025, side: before, ver: '' }
-          - { name: win-new3, os: windows-2025, side: after, ver: '' }
-          - { name: win-old3, os: windows-2025, side: before, ver: '' }
+          - { name: win-new, os: windows-2025, side: after, ver: '' }
+          - { name: win-old, os: windows-2025, side: before, ver: '' }
+          - { name: lin-new, os: ubuntu-24.04, side: after, ver: '1.16.2' }
+          - { name: lin-old, os: ubuntu-24.04, side: before, ver: '1.16.2' }
     env:
       SIDE: ${{ matrix.side }}
       PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ github.workspace }}/proof/results.json
@@ -80,7 +78,7 @@ jobs:
           code=0
           [[ -z "$VER" ]] || export TASKCHUTE_E2E_OBSIDIAN_VERSION="$VER"
           show=(env); [[ "$RUNNER_OS" != Linux ]] || show=(xvfb-run -a -s "-screen 0 1800x1100x24")
-          "${show[@]}" npm run test:e2e -- specs/today/move-reset-and-rerun-task.spec.ts:146 specs/today/create-project-from-task.spec.ts:100 specs/today/run-task-actions.spec.ts:201 --repeat-each=20 --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
+          "${show[@]}" npm run test:e2e -- specs/today/late-ids.spec.ts --repeat-each=3 --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
           find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
             d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
           done || true
