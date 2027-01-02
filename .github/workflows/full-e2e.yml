@@ -6,11 +6,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: verify-320-lateprobe
+  group: verify-320-rel1162
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: 3610885ab77f072e9b8e81681f65c954088f18c3
+  PRODUCT_SHA: 20487560c9fbb43292df6cea0f8c5fe7bb8ba548
 jobs:
   full:
     name: probe-${{ matrix.name }}
@@ -20,16 +20,23 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: linux1162a, os: ubuntu-24.04, side: after, ver: 1.16.2 }
-          - { name: linux1162b, os: ubuntu-24.04, side: after, ver: 1.16.2 }
-          - { name: linux1162c, os: ubuntu-24.04, side: after, ver: 1.16.2 }
-          - { name: linux1137, os: ubuntu-24.04, side: after, ver: 1.13.7 }
+          - { name: u1162-chat19-1, os: ubuntu-24.04, pick: '3.2.0-beta.19, with a chat:', times: 20 }
+          - { name: u1162-chat19-2, os: ubuntu-24.04, pick: '3.2.0-beta.19, with a chat:', times: 20 }
+          - { name: u1162-chat19-3, os: ubuntu-24.04, pick: '3.2.0-beta.19, with a chat:', times: 20 }
+          - { name: u1162-terminals, os: ubuntu-24.04, pick: '3.1.15, with terminals:', times: 20 }
+          - { name: u1162-idle-1, os: ubuntu-24.04, pick: '3.1.15, with AI idle:', times: 20 }
+          - { name: u1162-idle-2, os: ubuntu-24.04, pick: '3.1.15, with AI idle:', times: 20 }
+          - { name: u1162-core-1, os: ubuntu-24.04, pick: '3.1.15, with a core plugin just switched on', times: 20 }
+          - { name: u1162-core-2, os: ubuntu-24.04, pick: '3.1.15, with a core plugin just switched on', times: 20 }
     env:
-      SIDE: ${{ matrix.side }}
+      SIDE: after
+      PICK: ${{ matrix.pick }}
+      TIMES: ${{ matrix.times }}
+      TASKCHUTE_E2E_MEASURE_RELOAD: '1'
+      TASKCHUTE_E2E_OBSIDIAN_VERSION: 1.16.2
       PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ github.workspace }}/proof/results.json
-      VER: ${{ matrix.ver }}
-      BEFORE_SHA: 7079bfd72f3a7e154e2082c46ad8114849979d99
-      TZ: UTC
+      BEFORE_SHA: 0000000000000000000000000000000000000000
+      TZ: Asia/Tokyo
     steps:
       - uses: actions/checkout@v7
         with:
@@ -67,7 +74,7 @@ jobs:
           node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
           fi
           npm ci --no-fund --no-audit --ignore-scripts
-          [[ "$SIDE" == after ]] || git checkout "$BEFORE_SHA" -- src styles.css
+          [[ "$SIDE" == after ]] || git checkout "$BEFORE_SHA" -- src styles.css tests package.json package-lock.json
           grep -rn "AI_TASK_MANAGER_API_VERSION = " src/features/ai-task/services/AiTaskManagerApi.ts
           npm run build
           export TASKCHUTE_E2E_SKIP_BUILD=1
@@ -76,9 +83,8 @@ jobs:
           mkdir -p proof
           [[ "$SIDE" == after ]] || export TC_BEFORE=1
           code=0
-          [[ -z "$VER" ]] || export TASKCHUTE_E2E_OBSIDIAN_VERSION="$VER"
           show=(env); [[ "$RUNNER_OS" != Linux ]] || show=(xvfb-run -a -s "-screen 0 1800x1100x24")
-          "${show[@]}" npm run test:e2e -- specs/ai-pane/zz-late-start-probe.spec.ts --repeat-each=60 --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
+          "${show[@]}" npm run test:e2e -- specs/upgrade/reload-after-update.spec.ts -g "$PICK" --repeat-each="$TIMES" --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
           find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
             d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
           done || true
