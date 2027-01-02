@@ -1194,7 +1194,7 @@ test('narrow Bot screens fit the stacked list and main pane in the viewport and 
   const list = readRule(narrow, '.bot-view__list {')
   expect(list).toMatch(/flex:\s*0 9999 auto;/)
   expect(list).toMatch(/min-height:\s*27px;/)
-  expect(list).toMatch(/max-height:\s*40%;/)
+  expect(list).toMatch(/max-height:\s*min\(176px, 40%\);/)
   expect(list).toMatch(/overflow-y:\s*auto;/)
 
   const mobileList = readRule(narrow, ':is(.is-mobile, .is-phone, .is-tablet) .bot-view__list {')
