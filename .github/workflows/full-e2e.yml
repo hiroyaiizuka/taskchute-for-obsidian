@@ -1,27 +1,34 @@
-name: Repeat one desktop spec on Linux Obsidian
-# Repeats the spec that failed once, against the commit named below. Lives on verify/320-full only.
+name: Before and after shots of the chats
+# Draws made-up chats in the commit named below and in the one before it. Lives on verify/320-full only.
 on:
   push:
     branches: [verify/320-full]
 permissions:
   contents: read
 concurrency:
-  group: verify-320-chrome
+  group: verify-320-t2
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
   PRODUCT_SHA: 927037cf75fff422c352528a8d7ad17f2c27677c
 jobs:
   full:
-    name: chrome-${{ matrix.part }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    name: probe-${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+        include:
+          - { name: windows-1162, os: windows-2025, side: after, ver: '' }
+          - { name: linux-1162, os: ubuntu-24.04, side: after, ver: 1.16.2 }
+          - { name: linux-1137, os: ubuntu-24.04, side: after, ver: 1.13.7 }
     env:
-      PART: ${{ matrix.part }}
+      SIDE: ${{ matrix.side }}
+      PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ github.workspace }}/proof/results.json
+      VER: ${{ matrix.ver }}
+      BEFORE_SHA: 7079bfd72f3a7e154e2082c46ad8114849979d99
+      TZ: UTC
     steps:
       - uses: actions/checkout@v7
         with:
@@ -31,7 +38,17 @@ jobs:
         with:
           node-version: "22"
           package-manager-cache: false
+      - name: Install Obsidian
+        if: runner.os == 'macOS'
+        run: brew install --cask obsidian
+      - name: Install Obsidian on Windows
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          choco install obsidian -y --no-progress
+          ls "$LOCALAPPDATA/Programs/Obsidian/Obsidian.exe" "$LOCALAPPDATA/Obsidian/Obsidian.exe" "/c/Program Files/Obsidian/Obsidian.exe" || true
       - name: Install display and libraries
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get -o Acquire::Retries=3 update -qq
           sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libnspr4 libasound2t64
@@ -42,25 +59,33 @@ jobs:
           [[ "$PRODUCT_SHA" =~ ^[0-9a-f]{40}$ ]]
           git diff --exit-code --stat "$PRODUCT_SHA" HEAD -- . ':(exclude).github/workflows/full-e2e.yml'
           export REAL_HOME="$HOME"
+          if [[ "$RUNNER_OS" != Windows ]]; then
           HOME=$(mktemp -d)
           export HOME SHELL=/bin/bash LANG=C.UTF-8
           unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
           node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
+          fi
           npm ci --no-fund --no-audit --ignore-scripts
-          f=tests/guardrails/e2e-illegal-access-chromium.integration.test.ts
-          sed -i "s|^ *const rejected = |    fs.writeFileSync(process.env.PROOF_OUT as string, stdout)\\n  const rejected = |" "$f"
-          grep -c PROOF_OUT "$f"
+          [[ "$SIDE" == after ]] || git checkout "$BEFORE_SHA" -- src styles.css
+          grep -rn "AI_TASK_MANAGER_API_VERSION = " src/features/ai-task/services/AiTaskManagerApi.ts
+          npm run build
+          export TASKCHUTE_E2E_SKIP_BUILD=1
+          [[ "$RUNNER_OS" != Linux ]] || sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
+          true
           mkdir -p proof
-          export PROOF_OUT="$PWD/proof/stdout.txt"
+          [[ "$SIDE" == after ]] || export TC_BEFORE=1
           code=0
-          HOME="$REAL_HOME" TASKCHUTE_TEST_REQUIRE_BINARIES=1 npm run test:integration > proof/jest.txt 2>&1 || code=$?
-          grep -a -E "chromium|^Tests:|FAIL|warm-up" proof/jest.txt
-          echo "---- stdout"; cat "$PROOF_OUT"
+          [[ -z "$VER" ]] || export TASKCHUTE_E2E_OBSIDIAN_VERSION="$VER"
+          show=(env); [[ "$RUNNER_OS" != Linux ]] || show=(xvfb-run -a -s "-screen 0 1800x1100x24")
+          "${show[@]}" npm run test:e2e -- specs/settings/turn-on-goals.spec.ts specs/app/reload-while-saving.spec.ts --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
+          find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
+            d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
+          done || true
           exit "$code"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: chrome-${{ matrix.part }}
+          name: probe-${{ matrix.name }}
           path: proof/
           retention-days: 14
           if-no-files-found: error
