@@ -18,6 +18,7 @@ import { localChat } from '@/features/ai-task/ui/chat/LocalChat'
 import { withoutPlans, workGroups, type Work } from '@/features/ai-task/chat/workGroups'
 import { arrange, image, readingPosition, WorkReading, WorkRows } from '@/features/ai-task/ui/chat/WorkRows'
 import { drawChatGreeting, workingRow } from '@/features/ai-task/ui/chat/ChatMessages'
+import { promiseMode } from '@/features/ai-task/ui/chat/chatModeText'
 import { copyButton, textButton } from '@/features/ai-task/ui/chat/chatDom'
 import { removeMarks, safeMarkdown } from '@/features/ai-task/ui/chat/safeMarkdown'
 import { signInCard, setupCard } from '@/features/ai-task/ui/chat/ChatCards'
@@ -531,9 +532,12 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     const settings = !chat || chat.phase.kind === 'ended' ? (chat ?? local).pendingSettings : undefined
     pending = rowId
     off?.()
+    const asked = chat ?? local
     chat = next
     if (previous && previous !== next) next.resumeCoordinatorSettings(previous)
     else if (settings?.model !== undefined || settings?.thought_level !== undefined) next.setWantedSettings(settings)
+    // A retry is held for what the chat before it was: the person saw no other permission since.
+    if (next !== asked) promiseMode(app, asked, next)
     off = next.onChange(draw)
     draw()
   }
@@ -689,7 +693,9 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
           ? 'aiChat.unsent.interruptedDelivery' : 'aiChat.interrupted.cause') })
         if (link && !readOnly && threads().length) offerChoice(status, link)
       }
-      if (phase.kind === 'idle' && row && view && !readOnly && current() && ready(row) && settingsReady(chat, row)) {
+      const notice = phase.kind === 'idle' && row ? chat.brokenPromise : undefined
+      if (notice) showWarning(notice)
+      else if (phase.kind === 'idle' && row && view && !readOnly && current() && ready(row) && settingsReady(chat, row)) {
         void deliver(chat, row, store.prepare(view, row, images.has(row)))
       }
     }

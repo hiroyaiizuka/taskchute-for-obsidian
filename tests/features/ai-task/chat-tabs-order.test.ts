@@ -226,6 +226,12 @@ if (isAll) {
           const manager = world.manager!
           const start = manager.startAgentSession.bind(manager)
           jest.spyOn(manager, 'startAgentSession').mockImplementationOnce((options) => start({ ...options, host: 'claude' }))
+          // In the permission that was shown, or the message waits and no fault is left to detect.
+          const newSession = AgentProcess.prototype.newSession
+          jest.spyOn(AgentProcess.prototype, 'newSession').mockImplementationOnce(function (this: AgentProcess) {
+            this.startingMode = 'agent'
+            return newSession.call(this)
+          })
         }
         if (fault === 'twice') {
           const prompt = AgentProcess.prototype.prompt
