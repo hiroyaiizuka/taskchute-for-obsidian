@@ -48,7 +48,7 @@ jobs:
           node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
           npm ci --no-fund --no-audit --ignore-scripts
           f=tests/guardrails/e2e-illegal-access-chromium.integration.test.ts
-          sed -i "s|^  const rejected = |  fs.writeFileSync(process.env.PROOF_OUT as string, stdout)\\n  const rejected = |" "$f"
+          sed -i "s|^ *const rejected = |    fs.writeFileSync(process.env.PROOF_OUT as string, stdout)\\n  const rejected = |" "$f"
           grep -c PROOF_OUT "$f"
           mkdir -p proof
           export PROOF_OUT="$PWD/proof/stdout.txt"
