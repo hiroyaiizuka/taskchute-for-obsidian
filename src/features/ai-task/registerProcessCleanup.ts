@@ -139,21 +139,8 @@ function legacyReleaseRanHere(root: object): boolean {
   return registry[REGISTRY_PROOF_MARK] !== true || registry[REGISTRY_LEGACY_MARK] === true
 }
 
-/**
- * The apps whose window was asked to reload, kept on the window: main.js is
- * read again each time the plugin is switched on, and forgets what it asked.
- */
-const RELOAD_ASKED_KEY = '__taskchutePlusReloadAskedV1__'
-type ReloadAskedRoot = { [RELOAD_ASKED_KEY]?: WeakSet<object> }
-
-/**
- * The trace of a release before LEV-391 stays until the window closes. Once a
- * reload was asked for and called off, by another plugin for example, it must
- * not keep this plugin from starting: only a runtime still held does.
- */
 export function previousReleaseAiTaskRuntimeRemains(app: object, root: object = window): boolean {
-  if (hasLegacyRetainedAiTaskManager(app)) return true
-  return Platform.isDesktop && legacyReleaseRanHere(root) && !(root as ReloadAskedRoot)[RELOAD_ASKED_KEY]?.has(app)
+  return hasLegacyRetainedAiTaskManager(app) || (Platform.isDesktop && legacyReleaseRanHere(root))
 }
 
 /**
@@ -164,7 +151,7 @@ export function previousReleaseAiTaskRuntimeRemains(app: object, root: object = 
  * A runtime can also have left every registry and slot and still keep
  * clients alive: one whose handoff expired while its plugin was off, for
  * example, after a hot reload had given its terminal handles their own
- * client. Nothing reaches those, so the window is reloaded, once, when a release
+ * client. Nothing reaches those, so the window is reloaded whenever a release
  * before LEV-391 ran in it at all. Only the desktop app runs a broker.
  */
 export function retirePreviousReleaseAiTaskRuntime(
@@ -197,8 +184,6 @@ export function isRendererReloadRequested(app: object): boolean {
 export function reloadRendererOnce(app: object): void {
   if (reloadRequested.has(app)) return
   reloadRequested.add(app)
-  const root = window as ReloadAskedRoot
-  ;(root[RELOAD_ASKED_KEY] ??= new WeakSet()).add(app)
   const commands = (app as { commands?: { executeCommandById?(id: string): unknown } }).commands
   window.setTimeout(() => {
     commands?.executeCommandById?.('app:reload')

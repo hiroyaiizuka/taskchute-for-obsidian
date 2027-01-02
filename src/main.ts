@@ -21,12 +21,14 @@ import {
   reloadRendererOnce,
   retirePreviousReleaseAiTaskRuntime,
 } from "./features/ai-task/registerProcessCleanup"
-import { finishObsidianConfigSaves, waitUntilStarted } from "./features/ai-task/finishObsidianConfigSaves"
+import { finishObsidianConfigSaves, waitUntilProcessesClosed, waitUntilStarted } from "./features/ai-task/finishObsidianConfigSaves"
 import { createAiTaskAmbientScheduler } from "./features/ai-task/AiTaskAmbientRuntime"
 import type { AiTaskAmbientScheduler } from "./features/ai-task/services/AiTaskAmbientScheduler"
 import {
   AI_TASK_RUNTIME_HANDOFF_GRACE_MS,
   releaseAfterConfigSaveTimeout,
+  retainsChatsOfEarlierRelease,
+  retireLegacyRetainedAiTaskManager,
   scheduleAiTaskManagerHotReloadHandoff,
 } from "./features/ai-task/services/AiTaskRuntimeLease"
 import { VIEW_TYPE_TASKCHUTE } from "./types"
@@ -62,6 +64,7 @@ export default class TaskChutePlusPlugin extends Plugin {
   aiTaskLifecycleGeneration = 0
   private cancelConfigSaveWait?: () => void
   private reloadDeferred = false
+  private reloadsOnceStarted = false
   /** Lease generation captured by this exact plugin instance. */
   aiTaskRuntimeLeaseGeneration?: number
   /** Plugin-owned Ambient routine clock (one instance, independent of views). */
@@ -109,11 +112,16 @@ export default class TaskChutePlusPlugin extends Plugin {
       previous?.cancelConfigSaveWait?.()
       root.__taskchutePlusLatestStartV1__ = this
       this.reloadDeferred = retry
-      const wait = new AbortController()
-      this.cancelConfigSaveWait = () => wait.abort()
-      // Start nothing here: the window reloads, and the next one starts this plugin.
-      void this.reloadOnceStarted(retry, wait)
-      return
+      // Once it is let go of, only the start before tells that there were chats.
+      this.reloadsOnceStarted = retainsChatsOfEarlierRelease(this.app) || (retry && previous?.reloadsOnceStarted === true)
+      if (this.reloadsOnceStarted) {
+        // Start nothing here: the window reloads, and the next one starts this plugin.
+        void this.reloadOnceStarted()
+        return
+      }
+      if (!(await this.finishConfigSaves(this.newConfigSaveWait()))) return
+      this.reloadDeferred = false
+      if (retry && !previousReleaseAiTaskRuntimeRemains(this.app)) reloadRendererOnce(this.app)
     }
     retirePreviousReleaseAiTaskRuntime(this.app)
 
@@ -144,14 +152,34 @@ export default class TaskChutePlusPlugin extends Plugin {
     this.startLicenseRefresh()
   }
 
-  private async reloadOnceStarted(retry: boolean, wait: AbortController): Promise<void> {
+  private async reloadOnceStarted(): Promise<void> {
+    const starting = this.newConfigSaveWait()
+    await waitUntilStarted(this.app, starting.signal)
+    if (starting.signal.aborted || !(await this.finishConfigSaves(starting))) return
+    // Switched off or loaded again from here on, nothing else tells the next start that a reload is due.
+    this.reloadDeferred = true
+    const closing = this.newConfigSaveWait()
+    retireLegacyRetainedAiTaskManager(this.app)
+    await waitUntilProcessesClosed(closing.signal)
+    // Once more: Obsidian may have booked a save meanwhile, and the old runtime has written its chats.
+    if (closing.signal.aborted || !(await this.finishConfigSaves(closing))) return
+    this.reloadDeferred = false
+    reloadRendererOnce(this.app)
+  }
+
+  private newConfigSaveWait(): AbortController {
+    const wait = new AbortController()
+    this.cancelConfigSaveWait = () => wait.abort()
+    return wait
+  }
+
+  /** False when this start must not go on to the reload. */
+  private async finishConfigSaves(wait: AbortController): Promise<boolean> {
     const generation = this.aiTaskLifecycleGeneration
     const root = window as { __taskchutePlusLatestStartV1__?: TaskChutePlusPlugin }
-    await waitUntilStarted(this.app, wait.signal)
-    if (wait.signal.aborted) return
     const ready = await finishObsidianConfigSaves(this.app, this.manifest.id, wait)
     // Switched off during the wait: leave the old runtime to its own timer. Loaded again: to that start.
-    if (this.aiTaskLifecycleGeneration !== generation || root.__taskchutePlusLatestStartV1__ !== this) return
+    if (this.aiTaskLifecycleGeneration !== generation || root.__taskchutePlusLatestStartV1__ !== this) return false
     this.cancelConfigSaveWait = undefined
     if (!ready) {
       releaseAfterConfigSaveTimeout(this.app)
@@ -163,11 +191,8 @@ export default class TaskChutePlusPlugin extends Plugin {
         notice.hide()
         this.cancelConfigSaveWait = undefined
       }
-      return
     }
-    this.reloadDeferred = false
-    if (retry && !previousReleaseAiTaskRuntimeRemains(this.app)) reloadRendererOnce(this.app)
-    retirePreviousReleaseAiTaskRuntime(this.app)
+    return ready
   }
 
   /**
