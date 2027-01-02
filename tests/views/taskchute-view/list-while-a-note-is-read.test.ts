@@ -104,7 +104,7 @@ describe('The list of the day while one note is still being read', () => {
     task('Pay the rent')
     holdBack('Pay the rent')
     await open()
-    void view.dayStateManager.addCommentAndPersist({ text: 'Left early' }, TODAY)
+    void view.dayStateManager.addCommentTo(TODAY, { text: 'Left early' })
     await pass(LONG_MS)
     const state = [...vault.files].find(([path]) => path.endsWith('2026-12-state.json'))?.[1].text ?? '{"days":{}}'
     const day = (JSON.parse(state) as { days: Record<string, DayState> }).days[TODAY]

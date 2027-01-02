@@ -2,7 +2,8 @@ import { ambiguousSlot, settleOwner, unverifiedRun, keepPathSlot, slotPathForDay
 import { Notice, TFile, TAbstractFile } from 'obsidian'
 import type { App, CachedMetadata } from 'obsidian'
 import { parseFrontmatterFromContent, readTaskFrontmatter } from '@/utils/taskFrontmatter'
-import { DayListReading } from './DayListReading'
+import { DayListReading, LoadAbandonedError } from './DayListReading'
+import { NoteReads } from './NoteReads'
 import { copyTaskProject, taskProjectFields, type TaskProjectContext } from '@/features/project/taskProject'
 import RoutineService from '@/features/routine/services/RoutineService'
 import { getScheduledTime } from '@/utils/fieldMigration'
@@ -296,9 +297,10 @@ export async function loadTasksForContext(context: TaskLoaderHost): Promise<void
   const dateKey = context.getCurrentDateString()
   const reading = context.listReading ??= new DayListReading()
   reading.begin(dateKey)
+  const reads = new NoteReads((file) => context.app.vault.read(file))
 
   try {
-    const executions = await loadTodayExecutions(context, dateKey)
+    const executions = await loadTodayExecutions(context, dateKey, reading)
     const taskFiles = getTaskFiles(context)
 
     const filesByPath = new Map(taskFiles.map(file => [file.path, file]))
@@ -312,7 +314,7 @@ export async function loadTasksForContext(context: TaskLoaderHost): Promise<void
       else groups.set(key, [execution])
     }
 
-    const { duplicatedInstances, deletedInstances } = await ensureDayState(context, dateKey)
+    const { duplicatedInstances, deletedInstances } = await reading.until(ensureDayState(context, dateKey))
     // The original may be saved among its copies, under the id it was given before any rename.
     const originalSuffix = baseInstanceId('', dateKey)
     const copies = new Set(duplicatedInstances
@@ -322,10 +324,10 @@ export async function loadTasksForContext(context: TaskLoaderHost): Promise<void
       const { taskPath, taskTitle, taskId } = group[0]
       const local = !taskId && linkedRun(context.app, taskPath, dateKey, group[0].instanceId)
       const unverified = !local && unverifiedRun(context.app, taskId)
-      const owner = local || !taskPath ? 'own' : await settleOwner(context.app, taskPath, taskId, !unverified)
+      const owner = local || !taskPath ? 'own' : await reading.until(settleOwner(context.app, taskPath, taskId, !unverified))
       const matchedFile = owner === 'other' ? null : filesByPath.get(taskPath) ??
         (taskId && taskPath ? null : taskFiles.find(file => file.basename === taskTitle) ?? null)
-      const hadVisibleInstance = await createTaskFromExecutions(context, group, matchedFile, dateKey)
+      const hadVisibleInstance = await createTaskFromExecutions(context, group, matchedFile, dateKey, (file) => fieldsOf(context, file, reading, reads))
       // Even if the path has been reused, another base row for that path
       // would share the completed instanceId and overwrite its execution.
       // Runs of its copies leave the base row to do; an unknown run may be its own.
@@ -365,52 +367,103 @@ export async function loadTasksForContext(context: TaskLoaderHost): Promise<void
       }
     }
 
+    const places = new Map<TFile, Place | undefined>()
     for (const file of taskFiles) {
       if (processedPaths.has(file.path)) continue
+      const cached = getFrontmatter(context, file)
+      const place = cached && isTaskFile('', cached) ? await placeOnDay(context, file, cached, dateKey) : undefined
+      places.set(file, place)
+    }
 
-      const content = await context.app.vault.read(file)
+    for (const [file, known] of places) {
+      let content: string
+      try {
+        content = await reading.until(reads.text(file))
+      } catch (error) {
+        if (error instanceof LoadAbandonedError) throw error
+        console.error('Failed to read a task note', file.path, error)
+        const cached = getFrontmatter(context, file)
+        const taskId = resolveTaskId(cached)
+        const place = known ?? (cached ? await placeOnDay(context, file, cached, dateKey) : 'row')
+        if (place === 'row' &&
+            isVisibleInstance(context, freeBaseId(context, file.path, dateKey, taskId), file.path, dateKey, taskId)) {
+          reading.miss(file.path, cached)
+        }
+        continue
+      }
       const cached = getFrontmatter(context, file)
       const frontmatter = cached ?? parseFrontmatterFromContent(content)
       if (!isTaskFile(content, frontmatter)) continue
 
-      // Only parse cached notes that will actually have a row on the board.
-      const note = () => cached ? parseFrontmatterFromContent(content) : frontmatter
-      const isActiveRoutine = frontmatter?.isRoutine === true &&
-        (frontmatter as Record<string, unknown>).routine_enabled !== false
-
-      if (isActiveRoutine) {
-        if (shouldShowRoutineTask(frontmatter, dateKey)) {
-          await createRoutineTask(context, file, frontmatter, dateKey, { note: note() })
-        } else if (isObsidianLinkedAiRoutine(frontmatter)) {
-          await createRoutineTask(context, file, frontmatter, dateKey, {
-            candidateOnly: true,
-            note: note(),
-          })
-        }
+      const place = known ?? await placeOnDay(context, file, frontmatter, dateKey)
+      if (place === 'none') continue
+      const note = cached ? parseFrontmatterFromContent(content) : frontmatter
+      if (frontmatter && isActiveRoutine(frontmatter)) {
+        await createRoutineTask(context, file, frontmatter, dateKey, { candidateOnly: place === 'candidate', note })
       } else {
-        let shouldShow: boolean
-        if (frontmatter?.isRoutine === true) {
-          shouldShow = await shouldShowDisabledRoutineTask(context, file, frontmatter, dateKey)
-        } else {
-          shouldShow = await shouldShowNonRoutineTask(context, file, frontmatter, dateKey)
-        }
-        if (shouldShow) {
-          await createNonRoutineTask(context, file, frontmatter, dateKey, { note: note() })
-        }
+        await createNonRoutineTask(context, file, frontmatter, dateKey, { note })
       }
     }
 
-    await addDuplicatedInstances(context, dateKey, executions)
+    await addDuplicatedInstances(context, dateKey, executions, reading, reads)
     reading.end()
     context.renderTaskList()
+    if (!reading.isWhole(dateKey)) notifyLoadFailed()
   } catch (error) {
+    reads.stop()
+    if (error instanceof LoadAbandonedError) throw error
     reading.fail()
     console.error('Failed to load tasks', error)
-    new Notice(t('taskChuteView.notices.taskLoadFailed', 'Failed to load tasks'))
+    notifyLoadFailed()
   }
 }
 
-async function loadTodayExecutions(context: TaskLoaderHost, dateKey: string): Promise<NormalizedExecution[]> {
+function notifyLoadFailed(): void {
+  new Notice(t('taskChuteView.notices.taskLoadFailed', 'Failed to load tasks'))
+}
+
+/** Where a note goes on a day: in the list, beside it as a linked AI routine, or nowhere. */
+type Place = 'row' | 'candidate' | 'none'
+
+async function placeOnDay(
+  context: TaskLoaderHost,
+  file: TFile,
+  frontmatter: TaskFrontmatterWithLegacy | undefined,
+  dateKey: string,
+): Promise<Place> {
+  if (frontmatter && isActiveRoutine(frontmatter)) {
+    if (shouldShowRoutineTask(frontmatter, dateKey)) return 'row'
+    return isObsidianLinkedAiRoutine(frontmatter) ? 'candidate' : 'none'
+  }
+  const shouldShow = frontmatter?.isRoutine === true ? shouldShowDisabledRoutineTask : shouldShowNonRoutineTask
+  return await shouldShow(context, file, frontmatter, dateKey) ? 'row' : 'none'
+}
+
+function isActiveRoutine(frontmatter: TaskFrontmatterWithLegacy): boolean {
+  return frontmatter.isRoutine === true && (frontmatter as Record<string, unknown>).routine_enabled !== false
+}
+
+/** What a note says of itself, read once per load. Undefined when it cannot be read; see readTaskFrontmatter. */
+async function fieldsOf(
+  context: TaskLoaderHost,
+  file: TFile,
+  reading: DayListReading,
+  reads: NoteReads,
+): Promise<TaskFrontmatterWithLegacy | undefined> {
+  try {
+    const content: unknown = await reading.until(reads.text(file))
+    return typeof content === 'string' ? parseFrontmatterFromContent(content) : getFrontmatter(context, file)
+  } catch (error) {
+    if (error instanceof LoadAbandonedError) throw error
+    return undefined
+  }
+}
+
+async function loadTodayExecutions(
+  context: TaskLoaderHost,
+  dateKey: string,
+  reading: DayListReading,
+): Promise<NormalizedExecution[]> {
   try {
     const logDataPath = context.plugin.pathManager.peekGroupFolderPath
       ? context.plugin.pathManager.peekGroupFolderPath('log')
@@ -423,7 +476,10 @@ async function loadTodayExecutions(context: TaskLoaderHost, dateKey: string): Pr
       return []
     }
 
-    const raw = await context.app.vault.read(abstract)
+    const raw = await reading.until(context.app.vault.read(abstract)).catch((error: unknown) => {
+      if (!(error instanceof LoadAbandonedError)) reading.missRuns()
+      throw error
+    })
     if (!raw) {
       return []
     }
@@ -472,6 +528,7 @@ async function loadTodayExecutions(context: TaskLoaderHost, dateKey: string): Pr
       }
     })
   } catch (error) {
+    if (error instanceof LoadAbandonedError) throw error
     console.warn('Failed to load today executions', error)
     return []
   }
@@ -482,6 +539,7 @@ async function createTaskFromExecutions(
   executions: NormalizedExecution[],
   file: TFile | null,
   dateKey: string,
+  read: (file: TFile) => Promise<TaskFrontmatterWithLegacy | undefined>,
 ): Promise<boolean> {
   if (executions.length === 0) {
     return false
@@ -489,7 +547,7 @@ async function createTaskFromExecutions(
 
   // A completed row is also the template for a new run.
   const { taskId, taskPath, taskTitle } = executions[0]
-  const loaded = file ? await loadRecordedTask(context, file, taskId) : undefined
+  const loaded = file ? loadRecordedTask(context, file, await read(file), taskId) : undefined
   const taskData: TaskData = loaded ?? {
     file: null,
     frontmatter: {},
@@ -582,9 +640,13 @@ function listedTaskData(
   return taskDataFromNote(context, file, current, true)
 }
 
-async function loadRecordedTask(context: TaskLoaderHost, file: TFile, recordedId?: string): Promise<TaskData | undefined> {
+function loadRecordedTask(
+  context: TaskLoaderHost,
+  file: TFile,
+  note: TaskFrontmatterWithLegacy | undefined,
+  recordedId?: string,
+): TaskData | undefined {
   const cached = getFrontmatter(context, file)
-  const note = await readTaskFrontmatter(context.app, file)
   if (recordedId && recordedId !== resolveTaskId(note ?? cached)) return undefined
   // A stale cache can still describe a different task at the same path.
   const metadata = recordedId && recordedId !== resolveTaskId(cached) ? note : cached
@@ -1115,7 +1177,9 @@ async function shouldShowNonRoutineTask(
 async function addDuplicatedInstances(
   context: TaskLoaderHost,
   dateKey: string,
-  executions: NormalizedExecution[] = [],
+  executions: NormalizedExecution[],
+  reading: DayListReading,
+  reads: NoteReads,
 ): Promise<void> {
   try {
     const dayState = await ensureDayState(context, dateKey)
@@ -1153,12 +1217,18 @@ async function addDuplicatedInstances(
 
       const createdMillis = record.createdMillis ?? record.timestamp ?? Date.now()
 
-      const linked = await settleOwner(context.app, originalPath, record.originalTaskId, true) !== 'other'
+      const linked = await reading.until(settleOwner(context.app, originalPath, record.originalTaskId, true)) !== 'other'
       let taskData = linked ? originalTasksByPath.get(originalPath) : undefined
       if (linked && (!taskData || (record.originalTaskId && record.originalTaskId !== taskData.taskId))) {
         const file = context.app.vault.getAbstractFileByPath(originalPath)
-        taskData = file instanceof TFile ? await loadRecordedTask(context, file, record.originalTaskId) : undefined
+        const note = file instanceof TFile ? await fieldsOf(context, file, reading, reads) : undefined
+        taskData = file instanceof TFile ? loadRecordedTask(context, file, note, record.originalTaskId) : undefined
         if (taskData) originalTasksByPath.set(originalPath, taskData)
+        else if (file instanceof TFile && reads.hasFailed(file)) {
+          // Not the copy of a lost note: nobody knows yet what it is a copy of.
+          reading.miss(originalPath)
+          continue
+        }
       }
 
       if (!taskData) {
@@ -1214,6 +1284,8 @@ async function addDuplicatedInstances(
       }
     }
   } catch (error) {
+    if (error instanceof LoadAbandonedError) throw error
+    reading.fail()
     console.error('Failed to restore duplicated instances', error)
   }
 }
