@@ -1,6 +1,6 @@
 /**
- * What this device has of the words written to a Bot. What is half written has a store of its own,
- * what waits is still with its run.
+ * What this device has of the words written to a Bot: those that are with no AI yet have a store of their own, and the
+ * runs have none of them.
  */
 import {
   AI_RUN_SESSION_MAX_RUNS,
@@ -108,11 +108,11 @@ describe('on the screen of a Bot', () => {
   }
 
   test.each([
-    ['only written', [], { sent: [], waits: [] }],
-    ['while another message is prepared', ['FIRST'], { sent: [], waits: ['FIRST'] }],
-    ['while a message waits for the reply', ['FIRST', 'SECOND'], { sent: ['FIRST'], waits: ['SECOND'] }],
-    ['while the AI has not answered', ['FIRST'], { sent: ['FIRST'], waits: [] }],
-  ])('a draft is on this device once, apart from what waits (%s)', async (stage, messages, { sent, waits }) => {
+    ['only written', [], { sent: [], kept: [] }],
+    ['while another message is prepared', ['FIRST'], { sent: [], kept: [['FIRST', 'preparing']] }],
+    ['while a message waits for the reply', ['FIRST', 'SECOND'], { sent: ['FIRST'], kept: [['FIRST', 'handed'], ['SECOND', 'waiting']] }],
+    ['while the AI has not answered', ['FIRST'], { sent: ['FIRST'], kept: [['FIRST', 'handed']] }],
+  ])('each is on this device once, and says how far it is (%s)', async (stage, messages, { sent, kept }) => {
     const pane = await open()
     if (stage.includes('prepared')) world.wait = () => new Promise(() => {})
     for (const message of messages) await send(pane, message)
@@ -120,13 +120,13 @@ describe('on the screen of a Bot', () => {
     await world.pass(1500)
     expect(world.processes.flatMap((agent) => agent.messages)).toEqual(sent)
     const { words } = storage().get(WORDS) as { words: { text: string; state: { kind: string } }[] }
-    expect(words.map((word) => [word.text, word.state.kind])).toEqual([['DRAFT', 'draft']])
+    expect(words.map((word) => [word.text, word.state.kind])).toEqual([...kept, ['DRAFT', 'draft']])
     expect(JSON.stringify([...storage()].filter(([key]) => key !== WORDS))).not.toContain('DRAFT')
-    const state = storage().get(AI_RUN_SESSION_STATE_STORAGE_KEY) as { runs: { record: { waiting?: { text: string }[] } }[] } | undefined
-    expect((state?.runs ?? []).flatMap(({ record }) => record.waiting ?? []).map(({ text }) => text)).toEqual(waits)
+    const state = storage().get(AI_RUN_SESSION_STATE_STORAGE_KEY) as { runs: { record: { waiting?: unknown[]; undelivered?: unknown } }[] } | undefined
+    expect((state?.runs ?? []).flatMap(({ record }) => [record.waiting, record.undelivered]).filter(Boolean)).toEqual([])
   })
 
-  test.each(['handled', 'quit', 'killed'] as const)('the key of the words is left as it is, and none of them is shown or sent (%s)', async (leave) => {
+  test.each(['handled', 'quit', 'killed'] as const)('what a later release has among them is left as it is, and is not shown or sent (%s)', async (leave) => {
     const words = { version: 1, words: [{ id: 'w1', text: 'Of a later release', state: { kind: 'waiting' } }, 'not a word'] }
     storage().set(WORDS, clone(words))
     await send(await open(), 'FIRST')
@@ -138,7 +138,7 @@ describe('on the screen of a Bot', () => {
     await world.pass(500)
     await world.turnOn()
     await world.pass(500)
-    expect(storage().get(WORDS)).toEqual(words)
+    expect((storage().get(WORDS) as typeof words).words).toEqual(expect.arrayContaining(words.words))
     expect(pane.el.textContent + pane.input!.value).not.toContain('Of a later release')
     expect(world.processes.flatMap((agent) => agent.messages).join()).not.toContain('Of a later release')
   })

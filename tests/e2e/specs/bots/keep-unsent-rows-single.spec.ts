@@ -9,13 +9,16 @@ import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
 const FIRST = "Plan the first lesson"
 /** Written twice on purpose: two messages, not one row too many. */
 const TWICE = "Then check the links"
-const UNSENT = [TWICE, TWICE, "Then write the FAQ"]
+const LAST = "Then write the FAQ"
+const UNSENT = [TWICE, TWICE, LAST]
+/** Enough of an answer to know that the AI has the message. */
+const ANSWER = "The first lesson is a tour of the course."
 
 const chat = (page: Page) => botView(page).locator(".ai-chat")
 const input = (page: Page) => chat(page).locator(".ai-chat__input")
 const rows = (page: Page) => chat(page).locator(".ai-chat__queued-text")
 
-/** Every message on screen: in a row that waits, as a line of the chat, or in the box. A quit may keep one in any of them. */
+/** Every message on screen: in a row that waits, as a line of the chat, or in the box. */
 async function messagesOnScreen(page: Page): Promise<string[]> {
   const texts = [
     ...(await rows(page).allTextContents()),
@@ -46,11 +49,11 @@ test.describe("Keep each message that was not sent to a Bot once", () => {
       // Obsidian starts four times.
       test.setTimeout(180_000)
       // The first answer never ends, so what is written next has to wait.
-      const agent = writeFakeAgent(home!, { turns: [[reply("Working on it."), "until-stopped"], [reply("Done.")]] })
+      const agent = writeFakeAgent(home!, { turns: [[reply(ANSWER), "until-stopped"], [reply("Done.")]] })
       await enableAiTasks(obsidian.page, agent.cli)
       await makeBot(obsidian.page)
       await say(obsidian.page, FIRST)
-      await expect(chat(obsidian.page).locator(".ai-chat__reply")).toHaveText("Working on it.")
+      await expect(chat(obsidian.page).locator(".ai-chat__reply")).toHaveText(ANSWER)
       for (const [index, text] of UNSENT.entries()) {
         await say(obsidian.page, text)
         await expect(rows(obsidian.page)).toHaveCount(index + 1)
@@ -70,11 +73,45 @@ test.describe("Keep each message that was not sent to a Bot once", () => {
         // Nothing says that no more is coming: time for a second row to be drawn, or for one to go out by itself.
         await page.waitForTimeout(3_000)
         expect(await messagesOnScreen(page), `each message once some time after start ${start}`).toEqual(all)
-        // Nothing closes a killed Obsidian in order: what waited is still a row.
-        if (how === "killed") await expect(rows(page)).toHaveText(UNSENT)
+        await expect(rows(page)).toHaveText(UNSENT)
+        await expect(chat(page).locator(".ai-chat__queued.has-warning")).toHaveCount(0)
         expect(agent.messages(), `sent after start ${start}`).toEqual(before)
         await page.screenshot({ path: testInfo.outputPath(`start-${start}.png`) })
       }
+    })
+
+    test(`after Obsidian is ${how} before the AI said anything, its message is marked as unconfirmed, and only the one that is chosen goes out`, async ({ obsidian, home }, testInfo) => {
+      const agent = writeFakeAgent(home!, { turns: [["until-stopped"], [reply("Done.")]] })
+      await enableAiTasks(obsidian.page, agent.cli)
+      await makeBot(obsidian.page)
+      await say(obsidian.page, FIRST)
+      await expect.poll(() => agent.messages()).toEqual([expect.stringContaining(FIRST)])
+      for (const [index, text] of [TWICE, LAST].entries()) {
+        await say(obsidian.page, text)
+        await expect(rows(obsidian.page)).toHaveCount(index + 1)
+      }
+      const before = agent.messages()
+      if (how === "killed") await putOnDisk(obsidian.page, "before the start")
+      await obsidian.reopen({ killed: how === "killed" })
+      const { page } = obsidian
+      await enableAiTasks(page, agent.cli)
+      await showBots(page)
+      await expect(rows(page)).toHaveText([FIRST, TWICE, LAST])
+      const unconfirmed = chat(page).locator(".ai-chat__queued.has-warning")
+      await expect(unconfirmed).toHaveCount(1)
+      await expect(unconfirmed).toContainText(FIRST)
+      await expect(unconfirmed).toContainText("Delivery unconfirmed")
+      expect(await messagesOnScreen(page)).toEqual([FIRST, TWICE, LAST].sort())
+      expect(agent.messages()).toEqual(before)
+      await page.screenshot({ path: testInfo.outputPath("unconfirmed.png") })
+
+      await chat(page).locator(".ai-chat__queued", { hasText: LAST }).getByRole("button", { name: "Send now" }).click()
+      await expect.poll(() => agent.messages()).toEqual([...before, expect.stringContaining(LAST)])
+      await expect(chat(page).locator(".ai-chat__reply").last()).toHaveText("Done.")
+      // Time for another one to go out by itself.
+      await page.waitForTimeout(3_000)
+      expect(agent.messages()).toHaveLength(before.length + 1)
+      await expect(rows(page)).toHaveText([FIRST, TWICE])
     })
   }
 })

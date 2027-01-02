@@ -106,7 +106,7 @@ describe.each(['quit', 'killed', 'handled'] as const)('right Bot after %s', exit
     expect(visible('.ai-chat__queued').some(r => r.textContent?.includes('picture'))).toBe(false)
   })
 
-  test('a queued picture never handed to the AI returns to the box with a notice', async () => {
+  test('a queued picture never handed to the AI stays in its row, and is not sent without the picture', async () => {
     await send('first')
     await send('picture', true)
     w.processes.at(-1)!.die()
@@ -116,8 +116,13 @@ describe.each(['quit', 'killed', 'handled'] as const)('right Bot after %s', exit
     ACTIONS.reply(w)
     await wait()
     expect(heard()).toEqual(['first', 'Continue'])
-    expect(w.pane!.input!.value).toBe('picture')
+    expect(w.pane!.input!.value).toBe('')
+    const rows = visible('.ai-chat__queued').filter(r => r.querySelector('.ai-chat__queued-text')?.textContent === 'picture')
+    expect(rows.map(r => r.querySelector('.ai-chat__queued-label')?.textContent)).toEqual(['Not sent'])
+    await press('button', 'Send now', rows[0])
     expect(jest.mocked(Notice).mock.calls.map(([text]) => text)).toContain('Images were not saved. Attach them again before sending.')
+    expect(visible('.ai-chat__queued-text').map(r => r.textContent)).toEqual(['first', 'picture'])
+    expect(heard()).toEqual(['first', 'Continue'])
   })
 })
 

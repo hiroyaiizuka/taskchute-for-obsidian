@@ -108,7 +108,7 @@ describe.each(Object.keys(CHATS))('%s', (chat) => {
     for (let start = 0; start < 3; start += 1) {
       const again = await restart(how)
       expect(again.input?.value).toBe('HALF')
-      expect(again.find('.ai-chat__queued')).toBeUndefined()
+      expect(Array.from(again.el.querySelectorAll('.ai-chat__queued-text'), (row) => row.textContent)).not.toContain('HALF')
       // A chat that had no number yet goes on as a new one.
       if (!before.shown.startsWith('new:') && before.sent.length) expect(again.shown).toBe(before.shown)
       expect(kept('HALF')).toBe(1)

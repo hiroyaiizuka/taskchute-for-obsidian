@@ -58,7 +58,7 @@ export class Life {
     }),
     unsure: () => this.on(['handed'], (word) => this.words.unsure(word.id)),
     resend: () => this.on(['unconfirmed'], (word) => {
-      if (this.words.resend(word.id)) this.allow(word)
+      if (this.words.prepare(word.id, this.run, true)) this.allow(word)
       else for (const each of this.textsOf(word)) each.mayBeAllowed = true
     }),
     edit: () => {
@@ -220,6 +220,8 @@ export class Life {
       if (given > allowed) throw new Error(`${value} is given ${given} times`)
       if (isOver) continue
       const [word] = at
+      // It goes again only when the person says so again.
+      if (word.state.kind === 'unconfirmed') this.texts.get(value)!.allowed = given
       if (word.chat.id !== chat) throw new Error(`${value} is in another chat`)
       if (given > 0 && given === allowed && word.state.kind !== 'handed' && word.state.kind !== 'unconfirmed') throw new Error(`${value} looks as if it was not sent`)
       if (placeOf(word, () => false).at === 'nowhere') throw new Error(`${value} is not shown`)
@@ -229,8 +231,13 @@ export class Life {
     }
     const inputs = all.flatMap((word) => { const place = placeOf(word, () => true); return place.at === 'input' ? [place.by] : [] })
     if (new Set(inputs).size !== inputs.length) throw new Error('two messages in one input')
-    const begun = all.map((word) => Number.parseInt(word.text.slice(1)))
-    if (begun.some((each, i) => i > 0 && each < begun[i - 1])) throw new Error('not in the order they were written')
+    // One that is edited goes before what is written there, and has the place of that.
+    let begun = 0
+    for (const word of all) {
+      const next = linesOf(word).map((each) => Number.parseInt(each.slice(1))).filter((each) => each >= begun)
+      if (!next.length) throw new Error('not in the order they were written')
+      begun = Math.min(...next)
+    }
     const saved = this.device.words
     if (!saved.some((each) => JSON.stringify(each) === JSON.stringify(STRANGE))) throw new Error('the strange one is gone')
     const onDevice = saved.filter(isBotWord).flatMap(linesOf)

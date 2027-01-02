@@ -5,7 +5,8 @@
 import { AI_RUN_SESSION_STATE_STORAGE_KEY } from '@/features/ai-task/services/AiRunSessionStateStore'
 import { BOT_WORDS_STORAGE_KEY, BotWords } from '@/features/bot/BotWords'
 import { readBotWordsBefore } from '@/features/bot/botWordsBefore'
-import { World } from '@tests/features/ai-task/chatTabs/chatTabsWorld'
+import { World, type Leave, type Pane } from '@tests/features/ai-task/chatTabs/chatTabsWorld'
+import { BOT_OF_BETA_20, LEFT_BY_BETA_20, LEFT_BY_BETA_20_AGAIN } from './botWords/beta20'
 
 jest.mock('obsidian', () =>
   jest.requireActual<typeof import('@tests/features/ai-task/chatTabs/fakeObsidian')>('@tests/features/ai-task/chatTabs/fakeObsidian')
@@ -160,7 +161,8 @@ describe('after the person', () => {
     expect(seen(start())).toEqual(expected)
     const words = start()
     // Asked again by the person, it is not put back to that at the next start.
-    expect(words.resend('m1')).toBe(true)
+    const by = words.enter()
+    expect([words.prepare('m1', by, true), words.hand('m1', by), words.notTaken('m1')]).toEqual([true, true, true])
     expect(seen(start())).toEqual([['SECOND', 'r1', 'bot-1', 'waiting'], expected[1]])
   })
 
@@ -218,12 +220,14 @@ describe('when it cannot be', () => {
   })
 })
 
-describe('what the product itself leaves', () => {
+describe('what beta.20 itself left', () => {
   let world: World
   beforeEach(() => {
     jest.useFakeTimers()
     world = new World()
     world.canRead = true
+    Object.assign(world.bot, BOT_OF_BETA_20)
+    world.sessions.set('new-1', { id: 'new-1', host: 'claude', said: [{ by: 'user', text: 'FIRST' }, { by: 'agent', text: 'Done' }], at: 1767603601500 })
   })
   afterEach(() => {
     while (world.pane) world.closePane()
@@ -231,24 +235,49 @@ describe('what the product itself leaves', () => {
     World.leave = 'handled'
     jest.useRealTimers()
   })
-
-  test.each([['killed', ['SECOND', 'THIRD']], ['quit', ['SECOND\nTHIRD']], ['handled', ['SECOND\nTHIRD']]] as const)('%s while two wait: both are there once, and its AI got only the first', async (how, expected) => {
-    world.openPane(true)
-    await world.pass(500)
-    for (const text of ['FIRST', 'SECOND', 'THIRD']) {
-      const input = world.pane!.input!
-      input.value = text
-      input.dispatchEvent(new Event('input', { bubbles: true }))
-      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
-      await world.pass(500)
-    }
-    const { shown } = world.pane!
+  const bring = (left: Record<string, unknown>): void => Object.entries(left).forEach(([key, value]) => world['storage'].set(key, value))
+  async function restart(how: Leave): Promise<Pane> {
     World.leave = how
+    world.reload()
+    if (!world.pane) world.openPane(true)
+    await world.pass(1000)
+    return world.pane!
+  }
+  const rows = (pane: Pane): HTMLElement[] => Array.from(pane.el.querySelectorAll('.ai-chat__queued'))
+  const texts = (pane: Pane) => [...rows(pane).map((each) => each.querySelector('.ai-chat__queued-text')?.textContent), pane.input?.value]
+  const sent = (): string[] => world.processes.flatMap(({ messages }) => messages)
+  const press = async (root: HTMLElement, label: string): Promise<void> => {
+    Array.from(root.querySelectorAll<HTMLElement>('button')).find((each) => each.textContent === label || each.getAttribute('aria-label') === label)!.click()
+    await world.pass(1000)
+  }
+
+  test.each([['killed', ['SECOND', 'THIRD']], ['quit', ['SECOND\nTHIRD']]] as const)('%s while two wait: both are there once after every start, and only what the person sends goes to the AI', async (how, expected) => {
+    bring(LEFT_BY_BETA_20[how])
+    for (const leave of ['killed', 'quit', 'handled'] as const) expect(texts(await restart(leave))).toEqual([...expected, ''])
+    expect(sent()).toEqual([])
+
+    await press(rows(world.pane!)[0], 'Send now')
+    world.processes.at(-1)!.reply()
+    await world.pass(500)
+    expect(sent()).toEqual([expected[0]])
+    for (const leave of ['killed', 'quit'] as const) expect(texts(await restart(leave))).toEqual([...expected.slice(1), ''])
+    expect(sent()).toEqual([expected[0]])
+  })
+
+  test('the person goes back to it for a while: what waits and what is half written is there once after that, and what was removed is not', async () => {
+    bring(LEFT_BY_BETA_20.killed)
+    const pane = await restart('killed')
+    await press(rows(pane)[0], 'Remove')
+    pane.input!.value = 'HALF'
+    pane.input!.dispatchEvent(new Event('input', { bubbles: true }))
+    await world.pass(1000)
+    expect(texts(await restart('killed'))).toEqual(['THIRD', 'HALF'])
+
+    // It does not touch what it does not know.
+    World.leave = 'killed'
     world.closePane()
-    if (how !== 'killed') world.turnOff()
-    for (const [key, value] of world['storage']) device.put(key, value)
-    const { id, room, createdAt } = world.bot
-    for (let time = 0; time < 2; time += 1) expect(seen(start([{ id, room, createdAt: createdAt ?? '' }]))).toEqual(expected.map((text) => [text, shown, id, 'waiting']))
-    expect(world.processes.flatMap(({ messages }) => messages)).toEqual(['FIRST'])
+    bring(LEFT_BY_BETA_20_AGAIN)
+    for (const leave of ['killed', 'quit'] as const) expect(texts(await restart(leave))).toEqual(['THIRD', 'HALF'])
+    expect(sent()).toEqual([])
   })
 })

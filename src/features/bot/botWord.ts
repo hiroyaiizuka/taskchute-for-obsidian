@@ -9,9 +9,9 @@ export type BotWordState =
   /** It goes out in its turn only while `by` is there, otherwise when the person says so. */
   | { kind: 'waiting'; by?: string }
   /** `back`: where it is again when it could not be handed over. */
-  | { kind: 'preparing'; by: string; back: { kind: 'draft'; by: string } | { kind: 'waiting' } }
-  /** The AI was given it, and nothing says yet that it arrived. */
-  | { kind: 'handed'; by: string }
+  | { kind: 'preparing'; by: string; back: { kind: 'draft'; by: string } | { kind: 'waiting' } | { kind: 'unconfirmed' } }
+  /** The AI was given it. `isAnswered`: it is at work on it, so it has it. Otherwise nothing says yet that it arrived. */
+  | { kind: 'handed'; by: string; isAnswered?: true }
   | { kind: 'unconfirmed' }
   /** Over, while the place it was taken from still has it. */
   | { kind: 'done' }
@@ -33,6 +33,8 @@ export interface BotWord {
   chat: BotWordChat
   bot?: { id: string; createdAt: string }
   text: string
+  /** A schedule asked it. */
+  isTask?: true
   notes?: readonly Note[]
   /** How many pictures it had. They are in memory only. A release before this one kept only that there were some. */
   images?: number | 'unknown'
@@ -55,12 +57,12 @@ type Loose<T> = { [key in keyof T]?: unknown }
 const fieldsOf = <T>(value: unknown): Loose<T> => (value && typeof value === 'object' ? value : {})
 
 function isState(value: unknown): boolean {
-  const { kind, by, back } = fieldsOf<{ kind: 1; by: 1; back: 1 }>(value)
+  const { kind, by, back, isAnswered } = fieldsOf<{ kind: 1; by: 1; back: 1; isAnswered: 1 }>(value)
   if (kind === 'draft' || kind === 'waiting') return isMaybe(by, isText)
-  if (kind === 'handed') return isText(by)
+  if (kind === 'handed') return isText(by) && isMaybe(isAnswered, (is) => is === true)
   if (kind !== 'preparing') return kind === 'unconfirmed' || kind === 'done'
   const was = fieldsOf<{ kind: 1; by: 1 }>(back)
-  return isText(by) && (was.kind === 'waiting' || (was.kind === 'draft' && isText(was.by)))
+  return isText(by) && (was.kind === 'waiting' || was.kind === 'unconfirmed' || (was.kind === 'draft' && isText(was.by)))
 }
 
 /** What it has beside these is of a later release, and stays with it. */
@@ -74,7 +76,7 @@ export function isBotWord(value: unknown): value is BotWord {
       const { kind, path, name } = fieldsOf<Note>(note)
       return kind === 'note' && isText(path) && typeof name === 'string'
     })) &&
-    isMaybe(word.images, (images) => images === 'unknown' || isCount(images, 1)) && isMaybe(word.withoutImages, (is) => is === true) &&
+    isMaybe(word.images, (images) => images === 'unknown' || isCount(images, 1)) && isMaybe(word.withoutImages, (is) => is === true) && isMaybe(word.isTask, (is) => is === true) &&
     isMaybe(word.from, (from) => {
       const { kind, runId, rowId } = fieldsOf<NonNullable<BotWord['from']>>(from)
       return (kind === 'waiting' || kind === 'undelivered' || kind === 'copies') && isText(runId) && isMaybe(rowId, isText)
@@ -82,13 +84,15 @@ export function isBotWord(value: unknown): value is BotWord {
     isState(word.state)
 }
 
+/** It did not get to the AI this time. An earlier time it may have. */
+export const notGiven = ({ back }: Extract<BotWordState, { kind: 'preparing' }>): BotWordState => ({ kind: back.kind === 'unconfirmed' ? 'unconfirmed' : 'waiting' })
+
 /** Who had it may be gone: its pane closed, its run ended, or Obsidian did. Nothing goes out by itself after that. */
 export function withoutOwner(word: BotWord, isHere: (by: string) => boolean): BotWord {
   const { state } = word
   if (!('by' in state) || state.by === undefined || isHere(state.by)) return word
-  const left: Record<'draft' | 'waiting' | 'preparing' | 'handed', BotWordState> = {
-    draft: { kind: 'draft' }, waiting: { kind: 'waiting' }, preparing: { kind: 'waiting' }, handed: { kind: 'unconfirmed' },
-  }
+  if (state.kind === 'preparing') return { ...word, state: notGiven(state) }
+  const left: Record<'draft' | 'waiting' | 'handed', BotWordState> = { draft: { kind: 'draft' }, waiting: { kind: 'waiting' }, handed: { kind: 'isAnswered' in state && state.isAnswered ? 'done' : 'unconfirmed' } }
   return { ...word, state: left[state.kind] }
 }
 

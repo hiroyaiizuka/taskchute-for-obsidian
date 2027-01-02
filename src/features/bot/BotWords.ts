@@ -2,7 +2,7 @@ import type { App } from 'obsidian'
 import type { ChatDraft } from '@/features/ai-task/chat/ChatConversation'
 import type { ChatAttachment } from '@/features/ai-task/chat/ChatTranscript'
 import type { BotWordBefore, BotWordsBefore } from './botWordsBefore'
-import { isBotWord, withoutOwner, type BotWord, type BotWordChat, type BotWordState } from './botWord'
+import { isBotWord, notGiven, withoutOwner, type BotWord, type BotWordChat, type BotWordState } from './botWord'
 
 export const BOT_WORDS_STORAGE_KEY = 'taskchute-plus.bot-words.v1'
 /** In letters. What does not fit is not saved, and nothing is let go of for it. */
@@ -16,6 +16,15 @@ interface Change { now?: BotWord; otherwise?: BotWord; takes?: readonly BotWord[
  * one now, with theirs. They go when this one is saved and not without it, or a text would be there twice or not at all.
  */
 interface Unsaved { base: number; now?: BotWord; takes: ReadonlyMap<string, number> }
+/** What is in memory only. */
+export interface BotWordsMemory {
+  /** This start of Obsidian. */
+  readonly start: string
+  entered: number
+  readonly here: Set<string>
+  readonly pictures: Map<string, readonly Picture[]>
+  unsaved: Map<string, Unsaved>
+}
 interface Saved { raw: readonly unknown[]; words: ReadonlyMap<string, BotWord> }
 
 /**
@@ -23,35 +32,31 @@ interface Saved { raw: readonly unknown[]; words: ReadonlyMap<string, BotWord> }
  * one state and one chat. Reading, changing, writing and reading back happen without a break, so the panes take turns.
  */
 export class BotWords {
-  private readonly pictures = new Map<string, readonly Picture[]>()
-  private readonly here = new Set<string>()
-  private unsaved = new Map<string, Unsaved>()
-  private entered = 0
-
+  /** `memory`: the plugin can be loaded again while an AI goes on with what it was given. Both of them have the same then. */
   constructor(
     private readonly storage: Pick<App, 'loadLocalStorage' | 'saveLocalStorage'>,
-    private readonly start: string = window.crypto.randomUUID(),
+    private readonly memory: BotWordsMemory = { start: window.crypto.randomUUID(), entered: 0, here: new Set(), pictures: new Map(), unsaved: new Map() },
   ) {}
 
   /** An input on screen or a run that can have words, until it leaves. Nobody of an earlier start is here. */
   enter(): string {
-    const by = `${this.start}/${(this.entered += 1)}`
-    this.here.add(by)
+    const by = `${this.memory.start}/${(this.memory.entered += 1)}`
+    this.memory.here.add(by)
     return by
   }
 
   leave(by: string): void {
-    this.here.delete(by)
+    this.memory.here.delete(by)
   }
 
   /** In the order they were written. */
   all(): BotWord[] {
     const words = new Map(this.read()?.words)
-    for (const [id, now] of this.wanted(this.unsaved, words)) {
+    for (const [id, now] of this.wanted(this.memory.unsaved, words)) {
       if (now) words.set(id, now)
       else words.delete(id)
     }
-    return [...words.values()].map((word) => withoutOwner(word, (by) => this.here.has(by))).sort((a, b) => a.order - b.order)
+    return [...words.values()].map((word) => withoutOwner(word, (by) => this.memory.here.has(by))).filter(({ id, from, state }) => from || state.kind !== 'done' || words.get(id)?.state.kind === 'done').sort((a, b) => a.order - b.order)
   }
 
   find(id: string): BotWord | undefined {
@@ -59,7 +64,7 @@ export class BotWords {
   }
 
   get isSaved(): boolean {
-    return this.unsaved.size === 0
+    return this.memory.unsaved.size === 0
   }
 
   /** Tries again what this device did not take. */
@@ -68,17 +73,17 @@ export class BotWords {
   }
 
   draftOf({ id, text, notes = [], images }: BotWord): ChatDraft {
-    const pictures = this.pictures.get(id) ?? []
+    const pictures = this.memory.pictures.get(id) ?? []
     return { text, attachments: [...notes, ...pictures], ...(images !== undefined && pictures.length !== images ? { hadImages: true } : {}) }
   }
 
   /** Its pictures are not here any more, and the person did not choose to send it without them. */
   lacksPictures({ id, images, withoutImages }: BotWord): boolean {
-    return images !== undefined && !withoutImages && (this.pictures.get(id)?.length ?? 0) !== images
+    return images !== undefined && !withoutImages && (this.memory.pictures.get(id)?.length ?? 0) !== images
   }
 
   /** What is in an input now: one word, until it is sent. Returns its number. */
-  write(by: string, chat: BotWordChat, draft: ChatDraft, bot?: BotWord['bot']): string | undefined {
+  write(by: string, chat: BotWordChat, draft: ChatDraft, bot?: BotWord['bot'], isTask = false): string | undefined {
     const was = this.writtenIn(by)
     const notes = draft.attachments.flatMap((each) => (each.kind === 'note' ? [each] : []))
     const pictures = draft.attachments.flatMap((each) => (each.kind === 'image' ? [each] : []))
@@ -88,16 +93,16 @@ export class BotWords {
     }
     const word = was ?? this.blank(chat, { kind: 'draft', by }, bot)
     // A picture that was lost is still missed until as many are there again.
-    const lost = was && (this.pictures.get(was.id)?.length ?? 0) !== was.images ? was.images : undefined
+    const lost = was && (this.memory.pictures.get(was.id)?.length ?? 0) !== was.images ? was.images : undefined
     const isLost = lost !== undefined && (lost === 'unknown' ? !pictures.length : pictures.length < lost)
-    this.pictures.set(word.id, pictures)
-    this.keep([{ ...word, chat: word.chat.id === chat.id ? chat : word.chat, text: draft.text, notes: notes.length ? notes : undefined, images: isLost ? lost : draft.hadImages ? 'unknown' : pictures.length || undefined, withoutImages: undefined }])
+    this.memory.pictures.set(word.id, pictures)
+    this.keep([{ ...word, chat: word.chat.id === chat.id ? chat : word.chat, text: draft.text, isTask: isTask || undefined, notes: notes.length ? notes : undefined, images: isLost ? lost : draft.hadImages ? 'unknown' : pictures.length || undefined, withoutImages: undefined }])
     return word.id
   }
 
   /** What nobody writes on in a chat comes into an input of it, behind what is there, and the same only once. Returns the number of all of it. */
   adopt(chatId: string, by: string): string | undefined {
-    return this.join(this.all().filter(({ chat, state }) => chat.id === chatId && state.kind === 'draft' && state.by === undefined), by, true)
+    return this.join(this.all().filter(({ chat, state }) => chat.id === chatId && state.kind === 'draft' && state.by === undefined), by, { isOnce: true })
   }
 
   /** All of `from` is one draft in `chat` now, which nobody writes on yet, and says `draft`. Without a text they are gone. */
@@ -116,23 +121,23 @@ export class BotWords {
   /** A message that waits goes back into an input. */
   edit(id: string, by: string): string | undefined {
     const word = this.find(id)
-    return word?.state.kind === 'waiting' ? this.join([word], by) : undefined
+    return word?.state.kind === 'waiting' ? this.join([word], by, { isBefore: true }) : undefined
   }
 
   private writtenIn(by: string): BotWord | undefined {
     return this.all().find(({ state }) => state.kind === 'draft' && state.by === by)
   }
 
-  private join(added: readonly BotWord[], by: string, isOnce = false): string | undefined {
+  private join(added: readonly BotWord[], by: string, { isOnce = false, isBefore = false } = {}): string | undefined {
     const there = this.writtenIn(by)
-    const all = there ? [there, ...added] : added
-    const [first, ...rest] = all
-    const sayOf = ({ id, text, notes, images }: BotWord): string => JSON.stringify([text, notes, images, this.pictures.get(id)])
+    const [first, ...rest] = there ? [there, ...added] : added
+    const all = !there ? added : isBefore ? [...added, there] : [there, ...added]
+    const sayOf = ({ id, text, notes, images }: BotWord): string => JSON.stringify([text, notes, images, this.memory.pictures.get(id)])
     const words = isOnce ? all.filter((word, at) => all.findIndex((other) => sayOf(other) === sayOf(word)) === at) : all
     if (!first || !added.length) return first?.id
     const notes = words.flatMap((word) => word.notes ?? [])
     const images = words.reduce<number | 'unknown'>((sum, { images: of = 0 }) => (sum === 'unknown' || of === 'unknown' ? 'unknown' : sum + of), 0)
-    const pictures = words.flatMap(({ id }) => this.pictures.get(id) ?? [])
+    const pictures = words.flatMap(({ id }) => this.memory.pictures.get(id) ?? [])
     return this.asOne({ ...first, state: { kind: 'draft', by }, text: words.map(({ text }) => text).filter(Boolean).join('\n'),
       notes: notes.length ? notes : undefined, images: images || undefined, withoutImages: undefined }, rest, pictures)
   }
@@ -140,8 +145,8 @@ export class BotWords {
   /** In one write: the others go when this one is saved. */
   private asOne(all: BotWord, takes: readonly BotWord[], pictures: readonly Picture[]): string {
     this.change(new Map([[all.id, { now: all, otherwise: all, takes }]]))
-    for (const { id } of takes) this.pictures.delete(id)
-    this.pictures.set(all.id, pictures)
+    for (const { id } of takes) this.memory.pictures.delete(id)
+    this.memory.pictures.set(all.id, pictures)
     return all.id
   }
 
@@ -157,16 +162,27 @@ export class BotWords {
     return !!word && this.lacksPictures(word) && this.keep([{ ...word, withoutImages: true }])
   }
 
-  /** The only way to an AI. Of two that ask for one message, one gets it, and nobody gets one whose pictures were lost. */
-  prepare(id: string, by: string): boolean {
+  /** `by` sends it in its turn. Without it, it waits for the person to say so. */
+  give(id: string, by?: string): boolean {
     const word = this.find(id)
-    if (!word || (word.state.kind !== 'draft' && word.state.kind !== 'waiting')) return false
+    return word?.state.kind === 'waiting' && (word.state.by === by || this.keep([{ ...word, state: { kind: 'waiting', by } }]))
+  }
+
+  /**
+   * The only way to an AI. Of two that ask for one message, one gets it, and nobody gets one whose pictures were lost.
+   * `isAgain`: the person was told that it may arrive twice.
+   */
+  prepare(id: string, by: string, isAgain = false): boolean {
+    const word = this.find(id)
+    // Its agent went away before it was given it.
+    if (word?.state.kind === 'preparing') return word.state.by === by
+    if (!word || (word.state.kind !== 'draft' && word.state.kind !== 'waiting' && !(isAgain && word.state.kind === 'unconfirmed'))) return false
     if (this.lacksPictures(word)) {
       if (word.state.kind === 'waiting') this.keep([{ ...word, state: { kind: 'waiting' } }])
       return false
     }
     const { state } = word
-    const back = state.kind === 'draft' && state.by !== undefined ? { kind: state.kind, by: state.by } : { kind: 'waiting' as const }
+    const back = state.kind === 'draft' && state.by !== undefined ? { kind: state.kind, by: state.by } : { kind: state.kind === 'unconfirmed' ? state.kind : 'waiting' as const }
     if (this.turn(word, { kind: 'preparing', by, back })) return true
     this.hold(word.chat.id)
     return false
@@ -190,22 +206,29 @@ export class BotWords {
     return (word?.state.kind === 'handed' || word?.state.kind === 'unconfirmed') && this.drop([word])
   }
 
+  /** Its AI is at work on it, or what looked like that was not. It is kept until the turn is over: nobody may be signed in after all. */
+  answered(id: string, isAnswered: boolean): void {
+    const word = this.find(id)
+    if (word?.state.kind === 'handed' && !!word.state.isAnswered !== isAnswered) this.keep([{ ...word, state: { kind: 'handed', by: word.state.by, ...(isAnswered ? { isAnswered } : {}) } }])
+  }
+
+  /** Lets go of those that arrived before Obsidian was gone. */
+  tidy(): void {
+    const over = [...this.read()?.words.values() ?? []].filter(({ state }) => state.kind === 'handed' && state.isAnswered && !this.memory.here.has(state.by))
+    if (over.length) this.drop(over)
+  }
+
   /** It was not given to the AI after all, or the AI did not take it. */
   notTaken(id: string): boolean {
     const word = this.find(id)
-    return (word?.state.kind === 'preparing' || word?.state.kind === 'handed') && this.keep([{ ...word, state: { kind: 'waiting' } }])
+    if (word?.state.kind === 'preparing') return this.keep([{ ...word, state: notGiven(word.state) }])
+    return word?.state.kind === 'handed' && this.keep([{ ...word, state: { kind: 'waiting' } }])
   }
 
   /** Nothing will say any more whether it arrived. */
   unsure(id: string): boolean {
     const word = this.find(id)
     return word?.state.kind === 'handed' && this.keep([{ ...word, state: { kind: 'unconfirmed' } }])
-  }
-
-  /** The person was told that it may arrive twice. */
-  resend(id: string): boolean {
-    const word = this.find(id)
-    return word?.state.kind === 'unconfirmed' && this.turn(word, { kind: 'waiting' })
   }
 
   /** What waits in the chat goes out only when the person says so. */
@@ -232,6 +255,11 @@ export class BotWords {
   remove(id: string): boolean {
     const word = this.find(id)
     return !!word && word.state.kind !== 'preparing' && word.state.kind !== 'handed' && this.drop([word])
+  }
+
+  /** This release lets go of the run that still had them: that it is gone does not tell that they were sent from there. */
+  letGoOf(runId: string): boolean {
+    return this.keep(this.all().flatMap((word) => (word.from?.runId === runId && word.state.kind !== 'done' ? [{ ...word, from: undefined }] : [])))
   }
 
   /** The place it was taken from does not have it any more. */
@@ -267,7 +295,7 @@ export class BotWords {
       changes.set(word.id, isOver || all ? keep() : keep({ ...word, from: undefined, state: { kind: 'unconfirmed' } }))
     }
     const order = this.lastOrder()
-    for (const word of taken.values()) changes.set(word.id, keep({ ...word, rev: 1, writer: this.start, order: order + changes.size + 1 }))
+    for (const word of taken.values()) changes.set(word.id, keep({ ...word, rev: 1, writer: this.memory.start, order: order + changes.size + 1 }))
     return !changes.size || this.change(changes)
   }
 
@@ -277,7 +305,7 @@ export class BotWords {
   }
 
   private blank(chat: BotWordChat, state: BotWordState, bot?: BotWord['bot']): BotWord {
-    return { id: window.crypto.randomUUID(), rev: 1, writer: this.start, order: this.lastOrder() + 1, chat, ...(bot ? { bot } : {}), text: '', attempt: 0, state }
+    return { id: window.crypto.randomUUID(), rev: 1, writer: this.memory.start, order: this.lastOrder() + 1, chat, ...(bot ? { bot } : {}), text: '', attempt: 0, state }
   }
 
   /** It is so on screen, whether this device takes it or not. */
@@ -286,7 +314,7 @@ export class BotWords {
   }
 
   private drop(words: readonly BotWord[]): boolean {
-    for (const { id } of words) this.pictures.delete(id)
+    for (const { id } of words) this.memory.pictures.delete(id)
     return this.change(new Map(words.map((word) => [word.id, { now: goneOf(word), otherwise: goneOf(word) }])))
   }
 
@@ -310,19 +338,19 @@ export class BotWords {
 
   private change(changes: ReadonlyMap<string, Change>): boolean {
     const saved = this.read()
-    const baseOf = (id: string): number => this.unsaved.get(id)?.base ?? saved?.words.get(id)?.rev ?? 0
-    const takenBy = (id: string): Iterable<[string, number]> => this.unsaved.get(id)?.takes ?? []
+    const baseOf = (id: string): number => this.memory.unsaved.get(id)?.base ?? saved?.words.get(id)?.rev ?? 0
+    const takenBy = (id: string): Iterable<[string, number]> => this.memory.unsaved.get(id)?.takes ?? []
     const mine = new Map([...changes].map(([id, { now, takes = [] }]): [string, Unsaved] =>
       [id, { base: baseOf(id), now, takes: new Map([...takenBy(id), ...takes.flatMap((each): [string, number][] => [[each.id, baseOf(each.id)], ...takenBy(each.id)])]) }]))
-    const others = new Map([...this.unsaved].filter(([id]) => !mine.has(id) && ![...mine.values()].some(({ takes }) => takes.has(id))))
+    const others = new Map([...this.memory.unsaved].filter(([id]) => !mine.has(id) && ![...mine.values()].some(({ takes }) => takes.has(id))))
     if (saved && this.put(saved, new Map([...others, ...mine]))) {
-      this.unsaved = new Map()
+      this.memory.unsaved = new Map()
       return true
     }
     // One that this device has no room for does not keep the others from it.
     const isSaved = !!saved && others.size > 0 && mine.size > 0 && this.put(saved, mine)
     if (!isSaved) for (const [id, each] of mine) others.set(id, { ...each, now: changes.get(id)?.otherwise })
-    this.unsaved = others
+    this.memory.unsaved = others
     return isSaved
   }
 
@@ -339,10 +367,10 @@ export class BotWords {
     const bases = new Map([...changes].flatMap(([id, { base, takes }]): [string, number][] => [...takes, [id, base]]))
     for (const [id, now] of this.wanted(changes, saved.words)) {
       const there = saved.words.get(id)
-      const isSame = (there?.rev ?? 0) === bases.get(id) || there?.writer === this.start
+      const isSame = (there?.rev ?? 0) === bases.get(id) || there?.writer === this.memory.start
       // Another one changed it. What was being written is kept beside that, the rest is as they say.
       if (!isSame && now?.state.kind !== 'draft') continue
-      const word = now && JSON.parse(JSON.stringify({ ...now, id: isSame || !there ? id : window.crypto.randomUUID(), rev: (there?.rev ?? 0) + 1, writer: this.start })) as BotWord
+      const word = now && JSON.parse(JSON.stringify({ ...now, id: isSame || !there ? id : window.crypto.randomUUID(), rev: (there?.rev ?? 0) + 1, writer: this.memory.start })) as BotWord
       if (there && isSame) next.set(there, word)
       else if (word) added.push(word)
     }

@@ -54,6 +54,19 @@ describe('who had it is gone', () => {
   })
 })
 
+test('its AI was at work on it when Obsidian was gone: it is not offered, and this device lets go of it', () => {
+  words = wordsOn(device)
+  const run = words.enter()
+  const id = words.write(words.enter(), CHAT, text('Sent'))!
+  expect(words.send(id, run) && words.prepare(id, run) && words.hand(id, run)).toBe(true)
+  words.answered(id, true)
+  expect(words.find(id)?.state).toEqual({ kind: 'handed', by: run, isAnswered: true })
+  const next = wordsOn(device)
+  expect(next.all()).toEqual([])
+  next.tidy()
+  expect(device.words).toEqual([])
+})
+
 describe('where it is shown', () => {
   test.each<[BotWordState, string, string]>([
     [{ kind: 'draft', by: 'x/1' }, 'input', 'input'],
@@ -103,8 +116,26 @@ describe('on its way to the AI', () => {
     words.hand(id, run)
     words.unsure(id)
     expect([words.prepare(id, run), words.edit(id, words.enter())]).toEqual([false, undefined])
-    expect([words.resend(id), words.prepare(id, run), words.hand(id, run)]).toEqual([true, true, true])
+    expect([words.prepare(id, run, true), words.hand(id, run)]).toEqual([true, true])
     expect(words.find(id)?.attempt).toBe(2)
+  })
+
+  test('asked for again, it is not said to be unsent when it does not get to the AI this time', () => {
+    const [run, next] = [words.enter(), words.enter()]
+    const id = words.write(words.enter(), CHAT, text('Lost?'))!
+    words.prepare(id, run)
+    words.hand(id, run)
+    words.unsure(id)
+    words.prepare(id, run, true)
+    words.notTaken(id)
+    expect(states()).toEqual([['Lost?', 'unconfirmed', false]])
+    words.prepare(id, next, true)
+    words.leave(next)
+    expect(states()).toEqual([['Lost?', 'unconfirmed', false]])
+    words.prepare(id, run, true)
+    device.fail = 'write'
+    expect(words.hand(id, run)).toBe(false)
+    expect(states()).toEqual([['Lost?', 'unconfirmed', false]])
   })
 
   test.each(['write', 'silent', 'read back'] as const)('this device does not take that it was handed over (%s): it is not, and is where it was', (fail) => {
@@ -209,7 +240,7 @@ test.each(['write', 'read back'] as const)('two are one now, and this device tak
   device.saveLocalStorage = failOnce(device.saveLocalStorage)
   words.write(other, OTHER, text('Later'))
   expect(wordsOn(device).all().flatMap((word) => word.text.split('\n')).sort()).toEqual(['Later', 'Waits', 'Written'])
-  expect([words.save(), words.find(id)?.text, device.words.map((word) => word.text)]).toEqual([true, 'Written\nWaits', ['Written\nWaits', 'Later']])
+  expect([words.save(), words.find(id)?.text, device.words.map((word) => word.text)]).toEqual([true, 'Waits\nWritten', ['Waits\nWritten', 'Later']])
 })
 
 describe('what this device has', () => {
@@ -279,7 +310,7 @@ describe('what this device has', () => {
     device.put(stored({ kind: 'unconfirmed' }, { from: { kind: 'waiting', runId: 'r1', rowId: 'w1' } }))
     words.received('w1')
     expect([words.find('w1')?.state, placeOf(words.find('w1')!, () => true).at]).toEqual([{ kind: 'done' }, 'nowhere'])
-    expect([words.prepare('w1', words.enter()), words.resend('w1'), words.edit('w1', words.enter())]).toEqual([false, false, undefined])
+    expect([words.prepare('w1', words.enter()), words.prepare('w1', words.enter(), true), words.edit('w1', words.enter())]).toEqual([false, false, undefined])
     expect([words.finish('w1'), device.value]).toEqual([true, undefined])
   })
 })
