@@ -310,14 +310,15 @@ test('the queued slash confirmation cannot open on a different chat', async () =
   expect(second.set).not.toHaveBeenCalled()
 })
 
-test.each([['claude', 'Auto'], ['codex', 'Auto review']] as const)('a new %s chat names its permission and still connects only when asked', (host, name) => {
+test.each([['claude', 'Auto'], ['codex', 'Auto review']] as const)('a new %s chat names its permission, offers others and still connects only when asked', (host, name) => {
   const chat = localChat(host)
   const connect = jest.fn()
   picker.update(chat, modeState(chat, { kind: 'disconnected', connect }))
   expect(trigger().textContent).toBe(name)
   trigger().click()
   expect(dialog().textContent).toContain('No message will be sent.')
-  expect(rows()).toHaveLength(0)
+  expect(rows()).toHaveLength(3)
+  expect(rows().filter(row => row.getAttribute('aria-pressed') === 'true')).toHaveLength(1)
   expect(connect).not.toHaveBeenCalled()
   action('Connect to check').click()
   expect(connect).toHaveBeenCalledTimes(1)

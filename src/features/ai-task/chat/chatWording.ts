@@ -38,6 +38,15 @@ export function modeNamed(host: AiTaskHost, value: string | undefined): ChatChoi
   return value && name ? { value, name: agentText(name) } : undefined
 }
 
+/** What a chat can be put in before its agent tells its own choices, `current` among them. Full access is the last one. */
+export function modesToStartIn(host: AiTaskHost, current: ChatChoice): ChatChoice[] {
+  const { modes } = getAcpAgent(host)
+  if (!modes) return []
+  const choices = [modes.manual, modes.auto, modes['skip-permissions']].flatMap((value) => modeNamed(host, value) ?? [])
+  if (current.value && !choices.some(({ value }) => value === current.value)) choices.splice(-1, 0, current)
+  return choices
+}
+
 /** The permission a past chat goes on in when its record does not say one. What a Bot does is set up beforehand; anything else asks. */
 export function modeWithoutRecord(host: AiTaskHost, isOfBot: boolean): ChatChoice {
   const { modes } = getAcpAgent(host)

@@ -24,7 +24,8 @@ export function onStartedMode(app: object, redraw: () => void): () => void {
 }
 
 /** The permission a new chat will start in. */
-export function startingMode(app: object | undefined, { host, pendingSettings }: ChatConversation): ChatChoice | undefined {
+export function startingMode(app: object | undefined, { host, pendingSettings, promisedMode }: ChatConversation): ChatChoice | undefined {
+  if (promisedMode?.isPicked) return promisedMode
   if (!getAcpAgent(host).modes) return modeWithoutRecord(host, false)
   const known = app && startedModes.get(app)?.get(`${host} ${pendingSettings?.model ?? ''}`)
   if (known) return known
@@ -45,6 +46,8 @@ export function promiseMode(app: object, asked: ChatConversation, chat: ChatConv
   let model = asked.pendingSettings?.model
   const promised = asked.promisedMode
   if (!promised) return
+  // It is for this chat alone, and says nothing of another new one.
+  if (promised.isPicked) return chat.pickMode(promised)
   chat.promisedMode = promised
   // What a past chat goes on in says nothing of a new one.
   if (asked.sessionId) return

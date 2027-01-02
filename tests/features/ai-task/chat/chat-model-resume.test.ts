@@ -1118,7 +1118,7 @@ test('a full-access confirmation belongs to the open tab and cannot grant permis
   expect(world.processes.flatMap(agent => agent.prompts)).toEqual([])
 })
 
-test('a past chat without a live agent never offers a permission change through either control', async () => {
+test('a past chat offers a permission change before it is connected, and none while it is or after that failed', async () => {
   const pane = await open()
   await history(pane, 'row:a')
   const check = (status: string, canConnect: boolean) => {
@@ -1128,7 +1128,7 @@ test('a past chat without a live agent never offers a permission change through 
     const button = pane.find<HTMLButtonElement>('.ai-chat-mode__trigger')!
     expect(button.textContent).toBe(status)
     button.click()
-    expect(document.querySelectorAll('.ai-chat-mode__row')).toHaveLength(0)
+    expect(document.querySelectorAll('.ai-chat-mode__row')).toHaveLength(status === 'Auto' ? 3 : 0)
     const connect = document.querySelector<HTMLButtonElement>('.ai-chat-mode__actions button')
     expect(!!connect).toBe(canConnect)
     connect?.click()

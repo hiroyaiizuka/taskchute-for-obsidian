@@ -545,7 +545,7 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     const previous = chat && manager?.getConversation(link.id) === chat ? chat : undefined
     // One that ran since Obsidian was opened hands over its own.
     const before = chat ?? local
-    const shown = before.isUntouched && before.sessionId && before.promisedMode ? before.nextMode : undefined
+    const shown = before.isUntouched && before.sessionId && before.promisedMode && !before.promisedMode.isPicked ? before.nextMode : undefined
     let next: ChatConversation | undefined
     try { next = manager?.openCoordinator({ id: link.id, project: path, host, sessionId: target.sessionId ?? undefined }) }
     catch { next = undefined }

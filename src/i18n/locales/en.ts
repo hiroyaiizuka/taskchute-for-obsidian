@@ -2099,6 +2099,7 @@ export const en = {
       title: "Permissions for this chat",
       disconnected: "Permissions: Not connected",
       checking: "Permissions: Checking…",
+      before: "Choices before connecting. They are checked once connected.",
       signInHint: "Follow the sign-in instructions at the end of the chat.",
       previous: "Previous choices. They may change when connected.",
       explain: "Connect to see the current permissions and choices.",

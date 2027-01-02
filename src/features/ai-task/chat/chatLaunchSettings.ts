@@ -53,6 +53,8 @@ export interface NextMode extends ChatChoice {
   recheck?(): Promise<ChatChoice | undefined>
   /** Asked for while the chat ran, and refused: it is still in a wider one. */
   isRefused?: true
+  /** The person chose it while nothing was connected, for this chat alone. */
+  isPicked?: true
 }
 
 /** How much is done without asking, from the least. Claude Code asks before each change in both of its first two. */

@@ -374,3 +374,164 @@ describe.each(WHERE)('a new chat of $host beside a past one in $place', ({ place
     expect(told).toEqual([['auto', 'hello']])
   })
 })
+
+const choices = () => Array.from(document.querySelectorAll<HTMLButtonElement>('.ai-chat-mode__row'))
+const nameOf = (row: HTMLElement) => row.querySelector('span > span')?.textContent
+
+/** Opens the choices and takes one, which is not connected to anything yet. */
+async function choose(pane: Pane, name: string): Promise<void> {
+  shownMode(pane)!.click()
+  await pass()
+  choices().find((row) => nameOf(row) === name)!.click()
+  await pass()
+}
+
+describe.each(WHERE)('a permission chosen in a past chat of $host in $place before it is connected', ({ place, host }) => {
+  const names = MODES[host]
+
+  test('offers what its agent can start in, and the one it is in', async () => {
+    const pane = await openPast(place, host, OTHER[host])
+    shownMode(pane)!.click()
+    await pass()
+    expect(choices().map(nameOf)).toEqual([ASKS[host], WIDE[host], OTHER[host], ALL[host]].map((mode) => names[mode]))
+    expect(choices().filter((row) => row.getAttribute('aria-pressed') === 'true').map(nameOf)).toEqual([names[OTHER[host]]])
+    expect(document.querySelector('.ai-chat-mode')?.textContent).toContain('Connect to check')
+    expect(world.processes).toHaveLength(0)
+  })
+
+  test.each([['wider', ASKS[host], WIDE[host]], ['narrower', WIDE[host], ASKS[host]]])('a %s one is on screen at once, starts nothing, and is what the message goes out in', async (_name, was, next) => {
+    const pane = await openPast(place, host, was)
+    await choose(pane, names[next])
+    expect(label(pane)).toBe(names[next])
+    expect(world.processes).toHaveLength(0)
+    await say(pane, 'next')
+    expect(told).toEqual([[next, 'next']])
+    expect(waiting(pane)).toEqual([])
+    expect(label(pane)).toBe(names[next])
+  })
+
+  test('the message waits when the agent does not take it', async () => {
+    onChange = refuse
+    const pane = await openPast(place, host, WIDE[host])
+    await choose(pane, names[ASKS[host]])
+    await say(pane, 'next')
+    expect(told).toEqual([])
+    expect(waiting(pane)).toEqual(['next'])
+    expect(label(pane)).toBe(names[WIDE[host]])
+  })
+
+  test('full access only after it was confirmed', async () => {
+    const pane = await openPast(place, host, ASKS[host])
+    await choose(pane, names[ALL[host]])
+    button({ el: document.body } as unknown as Pane, 'Back')!.click()
+    await pass()
+    expect(label(pane)).toBe(names[ASKS[host]])
+    choices().find((row) => nameOf(row) === names[ALL[host]])!.click()
+    button({ el: document.body } as unknown as Pane, 'Allow everything')!.click()
+    await pass()
+    expect(label(pane)).toBe(names[ALL[host]])
+    expect(isDanger(pane)).toBe(true)
+    expect(world.processes).toHaveLength(0)
+    await say(pane, 'next')
+    expect(told).toEqual([[ALL[host], 'next']])
+  })
+
+  test('connecting alone puts it in that one and sends nothing', async () => {
+    const pane = await openPast(place, host, WIDE[host])
+    await choose(pane, names[ASKS[host]])
+    await connect(pane)
+    expect(world.processes).toHaveLength(1)
+    expect(told).toEqual([])
+    expect(label(pane)).toBe(names[ASKS[host]])
+  })
+
+  test('another window does not take it back', async () => {
+    const pane = await openPast(place, host, ASKS[host])
+    await choose(pane, names[WIDE[host]])
+    const session = world.sessions.get(place === 'right' ? 'past-a' : 'past-bot')!
+    session.said.push({ by: 'user', text: 'Elsewhere' }, { by: 'agent', text: 'Done' })
+    await say(pane, 'next')
+    expect(told).toEqual([[WIDE[host], 'next']])
+  })
+
+  test('is used by Continue', async () => {
+    const pane = await openPast(place, host, WIDE[host])
+    await say(pane, 'one')
+    world.processes[0].reply()
+    await pass()
+    world.processes[0].die()
+    await pass()
+    await choose(pane, names[ASKS[host]])
+    button(pane, 'Continue')!.click()
+    await pass()
+    await say(pane, 'two')
+    expect(told).toEqual([[WIDE[host], 'one'], [ASKS[host], 'two']])
+  })
+})
+
+test('a permission chosen in a past chat stays with that chat', async () => {
+  const pane = await openPast('right', 'claude', 'auto')
+  await choose(pane, 'Manual')
+  expect(ACTIONS['row:b'](world, pane)).not.toBeNull()
+  await pass()
+  expect(pane.el.textContent).toContain('Question of past-b')
+  expect(label(pane)).toBe('Auto')
+  await say(pane, 'b')
+  expect(told).toEqual([['auto', 'b']])
+  expect(ACTIONS.new(world, pane)).not.toBeNull()
+  await pass()
+  expect(label(pane)).toBe('Auto')
+})
+
+describe.each(PLACES)('a permission chosen in a new chat in %s before it is connected', (place) => {
+  test.each([['Manual', 'default'], ['Bypass permissions', 'bypassPermissions']])('%s is what it starts in, and no other new chat', async (name, mode) => {
+    const pane = await openPast(place, 'claude', 'auto')
+    const start = async () => {
+      expect(ACTIONS.new(world, pane)).not.toBeNull()
+      await pass()
+    }
+    await start()
+    await choose(pane, name)
+    if (mode === 'bypassPermissions') {
+      expect(label(pane)).toBe('Auto')
+      button({ el: document.body } as unknown as Pane, 'Allow everything')!.click()
+      await pass()
+    }
+    expect(label(pane)).toBe(name)
+    expect(world.processes).toHaveLength(0)
+    await say(pane, 'hello')
+    expect(told).toEqual([[mode, 'hello']])
+    expect(label(pane)).toBe(name)
+    world.processes[0].reply()
+    await pass()
+    await start()
+    expect(label(pane)).toBe('Auto')
+    await say(pane, 'other')
+    expect(told.slice(1)).toEqual([['auto', 'other']])
+  })
+
+  test('connecting alone puts it in that one', async () => {
+    const pane = await openPast(place, 'claude', 'auto')
+    expect(ACTIONS.new(world, pane)).not.toBeNull()
+    await pass()
+    await choose(pane, 'Manual')
+    await connect(pane)
+    expect(world.processes).toHaveLength(1)
+    expect(told).toEqual([])
+    expect(label(pane)).toBe('Manual')
+    await say(pane, 'hello')
+    expect(told).toEqual([['default', 'hello']])
+  })
+
+  test('the message waits when the agent does not take it', async () => {
+    onChange = (_agent, value) => (value === 'default' ? refuse() : undefined) as Promise<void>
+    const pane = await openPast(place, 'claude', 'auto')
+    expect(ACTIONS.new(world, pane)).not.toBeNull()
+    await pass()
+    await choose(pane, 'Manual')
+    await say(pane, 'hello')
+    expect(told).toEqual([])
+    expect(waiting(pane)).toEqual(['hello'])
+    expect(label(pane)).toBe('Auto')
+  })
+})

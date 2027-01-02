@@ -2021,6 +2021,56 @@ describe.each([
     await end()
   })
 
+  const choose = async (trigger: HTMLElement, mode: string) => {
+    trigger.click()
+    Array.from(document.querySelectorAll<HTMLButtonElement>('.ai-chat-mode__row')).find(row => row.querySelector('span > span')?.textContent === nameOf(mode))!.click()
+    await flush()
+  }
+
+  test.each([[asks, wide], [wide, asks]])('a permission chosen before connecting starts nothing and is what the row goes out in: %s to %s', async (was, chosen) => {
+    const { trigger, told, say, waiting, agents, end } = await past(was)
+    await choose(trigger(), chosen)
+    expect(trigger().textContent).toBe(nameOf(chosen))
+    expect(agents).toHaveLength(0)
+    await say('next')
+    expect(told).toEqual([[chosen, 'next']])
+    expect(waiting()).toEqual([])
+    await end()
+  })
+
+  test('full access is chosen before connecting only once it was confirmed', async () => {
+    const { trigger, told, say, agents, end } = await past(asks)
+    await choose(trigger(), all)
+    expect(trigger().textContent).toBe(nameOf(asks))
+    document.querySelector<HTMLButtonElement>('.ai-chat-mode__actions .mod-warning')!.click()
+    await flush()
+    expect(trigger().textContent).toBe(nameOf(all))
+    expect(trigger().matches('.is-danger')).toBe(true)
+    expect(agents).toHaveLength(0)
+    await say('next')
+    expect(told).toEqual([[all, 'next']])
+    await end()
+  })
+
+  test('a new one starts in the permission chosen for it', async () => {
+    const { launch } = await throughManager(host)
+    const { root, submit, agents, view, manager } = await launch(client => {
+      client.configOptions = [{ id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: wide,
+        options: Object.entries(names).map(([value, name]) => ({ value, name })) }]
+    })
+    const trigger = () => root.querySelector<HTMLElement>('.ai-chat-mode__trigger')!
+    await choose(trigger(), asks)
+    expect(trigger().textContent).toBe(nameOf(asks))
+    expect(agents).toHaveLength(0)
+    submit('start')
+    await flush()
+    expect(agents[0].lastPrompt).toBe('start')
+    expect(agents[0].configOptions[0].currentValue).toBe(asks)
+    expect(trigger().textContent).toBe(nameOf(asks))
+    await view.onClose()
+    manager.dispose()
+  })
+
   test.each([true, false])('connecting sends nothing and does not widen it (possible=%s)', async possible => {
     const { trigger, told, say, waiting, agents, end } = await past(asks, client => {
       if (!possible) client.setConfigOption = async () => { throw new AcpRequestError(-32602, 'Not allowed') }

@@ -641,6 +641,14 @@ export class ChatConversation {
     this.changed()
   }
 
+  /** The person chose `next` for a chat that is not connected, or is only now being. */
+  pickMode(next: ChatChoice): void {
+    this.openingMode = undefined
+    this.modeUnconfirmed = false
+    this.chooseForCoordinator('mode', next.value)
+    this.goOnIn({ ...next, isPicked: true })
+  }
+
   private takeMode(next: NextMode): void {
     if (!getAcpAgent(this.host).modes) {
       this.asksAlways = true

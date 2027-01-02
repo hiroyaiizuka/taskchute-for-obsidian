@@ -3,7 +3,7 @@ import { createIconSpan } from '@/ui/icons'
 import type { ChatConnectionState } from '@/features/ai-task/chat/ChatCommandStore'
 import type { ChatConversation } from '@/features/ai-task/chat/ChatConversation'
 import { getAcpAgent, MANUAL_MODE_OPTION } from '@/features/ai-task/acp/acpAgents'
-import { agentText } from '@/features/ai-task/chat/chatWording'
+import { agentText, modesToStartIn } from '@/features/ai-task/chat/chatWording'
 import { choicesOf, type ChatChoice } from '@/features/ai-task/chat/chatLaunchSettings'
 import { pickerButton } from './chatPicker'
 import { modeChoice, modeText, startingMode } from './chatModeText'
@@ -159,8 +159,12 @@ export class ChatModePicker {
     this.showChoices = undefined
     if (state.kind === 'hidden') return
 
-    const choices = option && chat ? choicesOf(option).map(choice => modeChoice(chat.host, choice)) : []
-    const current = state.kind === 'current' ? choices.find(choice => choice.value === option?.currentValue) : undefined
+    // Known before there is an agent to ask: what the chat can start in.
+    const { next } = state
+    const offered = next && chat ? next.value ? modesToStartIn(chat.host, next) : [] : option ? choicesOf(option) : []
+    const choices = chat ? offered.map(choice => modeChoice(chat.host, choice)) : []
+    const chosen = next ? next.value : state.kind === 'current' ? option?.currentValue : undefined
+    const current = choices.find(choice => choice.value === chosen)
     const label = state.kind === 'current' && option && !choices.length
       ? modeText('empty', 'Permissions: No choices')
       : triggerLabel(state, choices, current)
@@ -168,7 +172,7 @@ export class ChatModePicker {
     const button = pickerButton(this.parent, label, `${title()} · ${label}`, enabled ? 'dialog' : undefined)
     this.trigger = button
     button.addClass('ai-chat-mode__trigger')
-    if (current?.full || state.kind === 'fixedFullAccess' || (chat && state.next && modeChoice(chat.host, state.next).full)) button.addClass('is-danger')
+    if (current?.full || state.kind === 'fixedFullAccess') button.addClass('is-danger')
     if (focused) button.focus()
     if (!enabled) return
     this.refresh?.(current?.value)
@@ -191,6 +195,19 @@ export class ChatModePicker {
         this.close()
         this.trigger.focus()
         if (this.isCurrent(chat)) apply()
+      }
+      if (next && chat && choices.length) {
+        list.createDiv({ cls: 'ai-chat-mode__description ai-chat-mode__detail', text: modeText('before', 'Choices before connecting. They are checked once connected.') })
+        drawChoices(list.createDiv(), choices, current, value => finish(() => {
+          const pick = offered.find(choice => choice.value === value)
+          if (pick && value !== next.value) chat.pickMode(pick)
+        }), confirm)
+        if (connect) {
+          list.createDiv({ cls: 'ai-chat-mode__description ai-chat-mode__detail', text: modeText('noSend', 'No message will be sent.') })
+          const actions = list.createDiv({ cls: 'ai-chat-mode__actions' })
+          textButton(actions, modeText('connect', 'Connect to check'), () => finish(() => this.connect?.()), 'mod-cta')
+        }
+        return
       }
       if (connect) {
         const failed = state.kind !== 'disconnected'
