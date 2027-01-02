@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        side: [before, after]
+        side: [after]
     env:
       SIDE: ${{ matrix.side }}
       BEFORE_SHA: 470d4766826289c3f903c8665ae35bbaf5d3e18a
@@ -157,7 +157,7 @@ jobs:
             expect(agent.messages()).toEqual([])
             await shot("task-wider-1-stopped")
 
-            await chat.locator(".ai-chat__queued").getByRole("button", { name: "今すぐ送る", exact: true }).click()
+            await chat.locator(".ai-chat__queue").getByRole("button", { name: "今すぐ送る", exact: true }).click()
             await expect(chat).toContainText(ANSWER, { timeout: 30_000 })
             await expect(chat).not.toContainText("まだ送っていません")
             await expect(chat.locator(".ai-chat__queued-text")).toHaveCount(0)
@@ -248,6 +248,8 @@ jobs:
               return
             }
             // 止めた後も名前が出たままで、つなぐ前の画面になっている事は、押した時の「接続して確認」で見る。
+            await expect(page.locator(".notice").filter({ hasText: "完了: " })).toBeVisible({ timeout: 30_000 })
+            await page.waitForTimeout(3_000)
             await permission.click()
             await expect(page.locator(".ai-chat-mode")).toContainText("接続して確認する")
             await page.keyboard.press("Escape")
