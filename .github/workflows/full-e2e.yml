@@ -1,5 +1,5 @@
-name: Update from beta.18
-# Updates a real window from beta.18, with the manager's number raised and put back. Lives on verify/320-full only.
+name: Full desktop suite on Linux Obsidian
+# Runs every spec of tests/e2e once against the commit named below. Lives on verify/320-full only.
 on:
   push:
     branches: [verify/320-full]
@@ -10,19 +10,18 @@ concurrency:
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: 982ec27a6beafede9f8818ebe9bb7c37e73f192c
+  PRODUCT_SHA: 1fb8f6f98a6a99fddcf3a73ef10cd716750caa1f
 jobs:
   full:
-    name: update-${{ matrix.side }}
+    name: full-${{ matrix.part }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        side: [before, after]
+        part: [1, 2, 3, 4, 5, 6]
     env:
-      SIDE: ${{ matrix.side }}
-      BEFORE_SHA: f17187911b6a397d191c7003fcdab6853498ab6e
+      PART: ${{ matrix.part }}
       TZ: Asia/Tokyo
     steps:
       - uses: actions/checkout@v7
@@ -49,23 +48,41 @@ jobs:
           unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
           node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
           npm ci --no-fund --no-audit --ignore-scripts
-          [[ "$SIDE" == after ]] || { sed -i 's/AI_TASK_MANAGER_API_VERSION = 14/AI_TASK_MANAGER_API_VERSION = 13/' src/features/ai-task/services/AiTaskManagerApi.ts; grep -q 'AI_TASK_MANAGER_API_VERSION = 13' src/features/ai-task/services/AiTaskManagerApi.ts; }
           npm run build
           export TASKCHUTE_E2E_SKIP_BUILD=1
           sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
-          true
+          grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
           mkdir -p proof
-          [[ "$SIDE" == after ]] || export TC_BEFORE=1
+          npm run test:e2e -- --list > proof/all.txt
+          npm run test:e2e -- --list --shard="$PART/6" > proof/list.txt
+          tail -n 1 proof/all.txt
+          tail -n 1 proof/list.txt
+          grep -Eq '^Total: [1-9][0-9]* tests? in ' proof/list.txt
+          export PLAYWRIGHT_JSON_OUTPUT_NAME="$PWD/proof/results.json"
           code=0
-          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- specs/upgrade --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
-          find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
-            d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
-          done || true
+          xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:e2e -- --shard="$PART/6" --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
+          mkdir -p proof/screens
+          find e2e-results/output -type f -name '*markdown.png' -exec cp {} proof/screens/ \; || true
+          if [ "$code" != 0 ]; then
+            mkdir -p proof/failed
+            cp -R e2e-results/output proof/failed/ || true
+            # What Obsidian had on disk once it had closed: whether a switch made in the failed test was saved.
+            (cd e2e-results/output && find . -type f \( -path '*/.obsidian/plugins/taskchute-plus/data.json' -o -path '*/.obsidian/community-plugins.json' \) -print0) |
+              while IFS= read -r -d '' file; do
+                root=${file#./}
+                root=${root%%/*}
+                [ -e "e2e-results/output/$root/error-context.md" ] || continue
+                mkdir -p "proof/saved-settings/$(dirname "$file")"
+                cp "e2e-results/output/$file" "proof/saved-settings/$file"
+                echo "SAVED $file $(tr -d '\n' < "e2e-results/output/$file" | cut -c1-2000)"
+              done || true
+            find proof/failed -type d \( -name run -o -name home \) -prune -exec rm -rf {} +
+          fi
           exit "$code"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: update-${{ matrix.side }}
+          name: full-${{ matrix.part }}
           path: proof/
           retention-days: 14
           if-no-files-found: error
