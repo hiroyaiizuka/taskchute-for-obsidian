@@ -6,11 +6,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: verify-320-full
+  group: verify-320-i757k
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: 79ae6c64ebe1d90bbaca3c74e575e9c3659bbf4a
+  PRODUCT_SHA: 2ec11c2c769356efc911190436eca2e9f1c64b2c
 jobs:
   full:
     name: shots-${{ matrix.side }}
@@ -57,7 +57,7 @@ jobs:
           mkdir -p proof
           [[ "$SIDE" == after ]] || export TC_BEFORE=1
           code=0
-          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e --  $([[ "$SIDE" == after ]] && echo specs/upgrade/update-from-chat-release.spec.ts specs/upgrade/hand-over-terminals-on-update.spec.ts) --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
+          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e --  $([[ "$SIDE" == after ]] && echo specs/issues) --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
           find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
             d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
           done || true

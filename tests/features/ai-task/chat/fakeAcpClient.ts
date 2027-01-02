@@ -11,14 +11,6 @@ export const READY: AcpSetupItem[] = [
   { id: 'signIn', state: { kind: 'ok' } },
 ]
 
-/** The permissions Claude Code and Codex offer. */
-const OFFERED = [['default', 'auto', 'acceptEdits', 'plan', 'bypassPermissions'], ['read-only', 'workspace-write', 'agent', 'agent-full-access']]
-
-/** What an agent answers as it opens a past chat again that goes on in Auto. */
-export const IN_AUTO = {
-  configOptions: [{ id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'auto', options: [{ value: 'auto', name: 'Auto' }] }],
-}
-
 /** An agent that answers when the test says so. */
 export class FakeAcpClient {
   readonly prompts: ContentBlock[][] = []
@@ -67,11 +59,10 @@ export class FakeAcpClient {
     return 'session-1'
   }
 
-  /** For a chat it opens again it offers the others, too. */
-  sayMode(isPast = false): void {
+  private sayMode(): void {
     const { startingMode: mode } = this
     if (mode && !this.configOptions.some(({ category }) => category === 'mode')) {
-      this.configOptions = [...this.configOptions, { id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: mode, options: [...new Set([mode, ...(isPast && OFFERED.find((all) => all.includes(mode)) || [])])].map((value) => ({ value, name: value })) }]
+      this.configOptions = [...this.configOptions, { id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: mode, options: [{ value: mode, name: mode }] }]
     }
     this.events.onConfig?.(this.configOptions)
   }
@@ -79,7 +70,7 @@ export class FakeAcpClient {
   async resumeSession(id: string): Promise<{ replayed: boolean }> {
     if (this.failSession) throw this.failSession
     this.sessions.push(id)
-    this.sayMode(true)
+    this.sayMode()
     if (this.replayed) this.history.forEach((update) => this.events.onUpdate(update))
     return { replayed: this.replayed }
   }
@@ -172,8 +163,9 @@ export class FakeAcpClient {
   }
 }
 
-/** The permission a chat or a task asks for when it is new, and is still in when it is opened again. Its agent says so, as Claude Code and Codex do. */
-export function startingModeOf({ settings, host, sessionId }: Pick<ChatConversationDeps, 'settings' | 'host' | 'sessionId'>): string | undefined {
+/** The permission a chat asks for when it is new, and is still in when it is opened again. Its agent says so. A new run of a task is not asked here. */
+export function startingModeOf({ settings, env, host, sessionId }: Pick<ChatConversationDeps, 'settings' | 'env' | 'host' | 'sessionId'>): string | undefined {
+  if (!sessionId && Object.keys(env ?? {}).length) return undefined
   return settings?.mode ?? (sessionId ? chatLaunchSettings(host, defaultChatSessionArgs(host)).mode : undefined)
 }
 
@@ -191,7 +183,7 @@ export function fakeConversation(
     checkSetup: async () => READY,
     noteUri: (path) => `file:///vault/${path}`,
     readNote: async (path) => `text of ${path}`,
-    noticeText: (notice) => (typeof notice === 'string' ? notice : 'missing' in notice ? `missing ${notice.missing}` : `${notice.startedIn} instead of ${notice.wanted}`),
+    noticeText: (notice) => (typeof notice === 'string' ? notice : `missing ${notice.missing}`),
     createClient: (options) => {
       const client = new FakeAcpClient(options, history)
       setUp?.(client)
