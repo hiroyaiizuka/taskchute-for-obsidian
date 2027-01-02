@@ -1316,3 +1316,115 @@ test('conflicting TaskChute/Project and TaskChute/Projects keep saved order unto
   await v3.close()
   expect(v3.listenerCounts()).toEqual({ verified: 0, chosen: 0 })
 })
+
+/** The list on the left, with its projects that are taken off it. */
+async function openHiding(f: Fixture) {
+  const ui = await open(f)
+  const root = ui.view.contentEl
+  const notice = document.body.createDiv()
+  jest.mocked(Notice).mockImplementation(() => {
+    notice.empty()
+    return { messageEl: notice, hide: () => notice.empty() } as unknown as Notice
+  })
+  const row = (name: string) => root.querySelector<HTMLElement>(`[data-project="${path(name)}"]`)!
+  const heading = () => root.querySelector<HTMLElement>('.bot-view__hidden-projects')
+  const choose = async (name: string, icon: string) => {
+    row(name).querySelector<HTMLElement>('.bot-view__more')!.click()
+    document.querySelector<HTMLElement>(`.menu-item[data-icon="${icon}"]`)!.click()
+    await f.settle()
+  }
+  const settings = f.settings as typeof f.settings & { hiddenProjects?: string[] }
+  return {
+    ...ui, root, row, heading, settings,
+    hide: (name: string) => choose(name, 'eye-off'),
+    show: (name: string) => choose(name, 'eye'),
+    undo: async () => {
+      notice.querySelector('button')!.click()
+      await f.settle()
+    },
+    focused: () => document.activeElement?.closest<HTMLElement>('[data-project]')?.dataset.project,
+  }
+}
+
+const inOrder = (names: string[]) => ({ [orderKey]: JSON.stringify(names.map(path)) })
+
+test('a project taken off the list keeps its pin and its place, and no note is written', async () => {
+  const f = fixture(inOrder(['A', 'B', 'P', 'Q', 'R']), [], 'P', [path('P')])
+  const ui = await openHiding(f)
+  const texts = f.texts()
+  const before = ui.snapshot()
+  expect(before.center).toEqual(['P', 'A', 'B', 'Q'])
+
+  await ui.hide('P')
+  expect(ui.focused()).toBe(path('A'))
+  await ui.hide('B')
+  expect(ui.focused()).toBe(path('Q'))
+  expect(ui.snapshot()).toEqual({ center: ['A', 'Q'], right: before.right, pinned: [] })
+  ui.key('center', 'Q', 'ArrowUp')
+  expect(ui.snapshot().center).toEqual(['Q', 'A'])
+
+  await ui.undo()
+  expect(ui.focused()).toBe(path('B'))
+  expect(ui.snapshot().center).toEqual(['Q', 'B', 'A'])
+  ui.heading()!.click()
+  await ui.show('P')
+  expect(ui.focused()).toBe(path('P'))
+  expect(ui.snapshot()).toMatchObject({ center: ['P', 'Q', 'B', 'A'], pinned: ['P'] })
+  expect(ui.heading()).toBeNull()
+  expect(f.texts()).toEqual(texts)
+  await ui.close()
+})
+
+test('the projects off the list are at its end, folded, and a search finds them', async () => {
+  const f = fixture(inOrder(['A', 'B', 'P', 'Q', 'R']))
+  const ui = await openHiding(f)
+  expect(ui.heading()).toBeNull()
+  await ui.hide('B')
+  await ui.hide('Q')
+  expect(ui.focused()).toBe(path('P'))
+  expect(ui.heading()!.textContent).toContain('2')
+  expect(ui.heading()!.getAttribute('aria-expanded')).toBe('false')
+  expect(ui.snapshot().center).toEqual(['A', 'P'])
+
+  ui.heading()!.click()
+  expect(document.activeElement).toBe(ui.heading())
+  expect(ui.heading()!.getAttribute('aria-expanded')).toBe('true')
+  expect(ui.snapshot().center).toEqual(['A', 'P', 'B', 'Q'])
+  ui.heading()!.click()
+
+  ui.search('center', 'b')
+  expect(ui.snapshot().center).toEqual(['B'])
+  expect(ui.heading()!.getAttribute('aria-expanded')).toBe('true')
+  ui.search('center', 'a')
+  expect(ui.snapshot().center).toEqual(['A'])
+  expect(ui.heading()).toBeNull()
+  ui.search('center', '')
+  expect(ui.snapshot().center).toEqual(['A', 'P'])
+  await ui.close()
+})
+
+test('a project stays off the list after a reload, and the mark follows its note', async () => {
+  const f = fixture(inOrder(['A', 'Old/P', 'B', 'Q', 'R']), [], 'Old/P')
+  const ui = await openHiding(f)
+  await ui.hide('Old/P')
+  f.renameFolder()
+  await f.settle()
+  expect(ui.settings.hiddenProjects).toEqual([path('New/P')])
+  expect(ui.snapshot().center).toEqual(['A', 'B', 'Q'])
+  await ui.close()
+
+  const next = fixture(f.local(), [], 'New/P')
+  Object.assign(next.settings, f.stored())
+  const again = await openHiding(next)
+  expect(again.snapshot().center).toEqual(['A', 'B', 'Q'])
+  next.renameP()
+  await next.settle()
+  expect(again.settings.hiddenProjects).toEqual([path('Z')])
+  next.removeFile(next.p)
+  await next.settle()
+  expect(again.settings.hiddenProjects).toEqual([])
+  next.add('Z', 'Another note')
+  jest.advanceTimersByTime(300)
+  expect(again.snapshot().center).toEqual(['Z', 'A', 'B', 'Q'])
+  await again.close()
+})

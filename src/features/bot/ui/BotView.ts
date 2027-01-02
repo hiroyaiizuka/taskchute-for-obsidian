@@ -16,7 +16,10 @@ import {
   listOpenProjects,
   syncPinnedProjectsOnDelete,
 } from '@/features/project/openProjects'
-import { bindProjectMove, onProjectPinsChanged, orderedProjects, projectMenu } from '@/features/project/projectMenuActions'
+import {
+  bindProjectMove, hiddenProjects, onProjectPinsChanged, orderedProjects, projectMenu, setProjectHidden,
+} from '@/features/project/projectMenuActions'
+import { projectOrder } from '@/features/project/projectOrder'
 import { ProjectView, type ProjectShowOptions } from '@/features/project/ui/ProjectView'
 import { createNameModal } from '@/ui/components/NameModal'
 import { createResizeHandle } from '@/ui/components/resizeHandle'
@@ -95,6 +98,7 @@ export class BotView extends ItemView {
   private pendingProjectOptions: ProjectShowOptions | undefined = undefined
   private chat: ChatView | null = null
   private readonly folded = new Set<string>()
+  private showsHidden = false
   /** What is beside the chat, or in a drawer over it. */
   private sideEl: HTMLElement | null = null
   private sideButton: HTMLElement | null = null
@@ -345,32 +349,76 @@ export class BotView extends ItemView {
       openCreateProject(this.plugin, (file) => this.showProject(file.path)),
     )
     const { files, pins } = orderedProjects(this.plugin)
-    for (const file of files) {
-      const name = projectDisplayName(this.plugin, file)
-      if (!name.toLowerCase().includes(this.query)) continue
-      const pinned = pins.has(file.path)
-      const row = this.row(el, `📁 ${name}`, file.path === this.projectPath, () => this.showProject(file))
-      row.dataset.project = file.path
-      bindProjectMove(this.plugin, el, row, row.querySelector<HTMLElement>('.bot-view__open')!, file.path, () => !this.query)
-      if (pinned) {
-        row.dataset.pinned = 'true'
-        const pinMark = row.createSpan({
-          cls: 'tc-project-pin-mark',
-          attr: { 'aria-label': t('projectScreen.materials.pinned', 'Pinned'), title: t('projectScreen.materials.pinned', 'Pinned') },
-        })
-        setIcon(pinMark, 'pin')
-      }
-      this.menuButton(row, () => this.projectMenu(file, name, row))
-    }
+    const found = files.filter((file) => projectDisplayName(this.plugin, file).toLowerCase().includes(this.query))
+    const hidden = hiddenProjects(this.plugin)
+    for (const file of found) if (!hidden.has(file.path)) this.projectRowOf(file, pins.has(file.path), false)
     const archived = store.bots.filter((bot) => bot.archived)
-    if (archived.length === 0) return
-    el.createDiv({ cls: 'bot-view__heading' }).createSpan({ text: t('bot.archived', 'Archived') })
+    if (archived.length > 0) el.createDiv({ cls: 'bot-view__heading' }).createSpan({ text: t('bot.archived', 'Archived') })
     for (const bot of archived) {
       const row = el.createDiv({ cls: 'bot-view__row is-archived', attr: { 'data-bot': bot.id } })
       createIconSpan(row, 'bot')
       row.createSpan({ cls: 'bot-view__name', text: bot.name })
       this.menuButton(row, () => this.archivedMenu(bot))
     }
+    this.drawHiddenProjects(found.filter((file) => hidden.has(file.path)), pins)
+  }
+
+  private projectRowOf(file: TFile, pinned: boolean, hidden: boolean): void {
+    const el = this.rowsEl
+    const name = projectDisplayName(this.plugin, file)
+    const row = this.row(el, `📁 ${name}`, file.path === this.projectPath, () => this.showProject(file))
+    row.dataset.project = file.path
+    if (!hidden) {
+      bindProjectMove(this.plugin, el, row, row.querySelector<HTMLElement>('.bot-view__open')!, file.path, () => !this.query)
+    }
+    if (pinned) {
+      row.dataset.pinned = 'true'
+      const pinMark = row.createSpan({
+        cls: 'tc-project-pin-mark',
+        attr: { 'aria-label': t('projectScreen.materials.pinned', 'Pinned'), title: t('projectScreen.materials.pinned', 'Pinned') },
+      })
+      setIcon(pinMark, 'pin')
+    }
+    this.menuButton(row, () => this.projectMenu(file, name, row, hidden))
+  }
+
+  /** Folded at the end of the list. A search looks in here as well. */
+  private drawHiddenProjects(files: TFile[], pins: Set<string>): void {
+    if (files.length === 0) return
+    const isOpen = this.showsHidden || this.query !== ''
+    const text = t('bot.hiddenProjects', 'Hidden projects ({count})', { count: files.length })
+    const heading = this.rowsEl.createDiv({ cls: 'bot-view__heading' })
+    const toggle = textButton(heading, text, () => {
+      if (this.query) return
+      this.showsHidden = !this.showsHidden
+      this.drawList()
+      this.rowsEl.querySelector<HTMLElement>('.bot-view__hidden-projects')?.focus()
+    }, 'bot-view__hidden-projects')
+    toggle.setAttribute('aria-expanded', String(isOpen))
+    createIconSpan(toggle, isOpen ? 'chevron-down' : 'chevron-right')
+    if (isOpen) for (const file of files) this.projectRowOf(file, pins.has(file.path), true)
+  }
+
+  /** Off the list, or back where it was. The note, its tasks and its chats stay as they are. */
+  private hideProject(file: TFile, name: string): void {
+    const rows = Array.from(this.rowsEl.querySelectorAll<HTMLElement>('[data-order-path]'))
+    const index = rows.findIndex((row) => row.dataset.project === file.path)
+    const beside = (rows[index + 1] ?? rows[index - 1])?.dataset.project
+    setProjectHidden(this.plugin, file.path, true)
+    if (beside) this.focusProject(beside)
+    else this.rowsEl.querySelector<HTMLElement>('.bot-view__hidden-projects')?.focus()
+    showUndoNotice(t('projectScreen.menu.hidden', '"{name}" is hidden from the list', { name }), () => this.unhideProject(file))
+  }
+
+  private unhideProject(file: TFile): void {
+    if (this.plugin.aiTaskLifecycleActive === false || this.app.vault.getFileByPath(file.path) !== file) return
+    setProjectHidden(this.plugin, file.path, false)
+    this.focusProject(file.path)
+  }
+
+  private focusProject(path: string): void {
+    const rows = Array.from(this.rowsEl.querySelectorAll<HTMLElement>('[data-project]'))
+    rows.find((row) => row.dataset.project === path)?.querySelector<HTMLElement>('.bot-view__open')?.focus()
   }
 
   private heading(parent: HTMLElement, text: string, add: string, onAdd: () => void): void {
@@ -406,7 +454,7 @@ export class BotView extends ItemView {
     iconButton(row, 'more-horizontal', t('bot.more', 'More'), (button) => openMenuAt(menu(), button)).addClass('bot-view__more')
   }
 
-  private projectMenu(file: TFile, name: string, row: HTMLElement): Menu {
+  private projectMenu(file: TFile, name: string, row: HTMLElement, hidden: boolean): Menu {
     const path = row.dataset.project ?? file.path
     const rows = this.rowsEl
     const doc = rows.ownerDocument
@@ -414,6 +462,19 @@ export class BotView extends ItemView {
       rows.isConnected && rows.ownerDocument === doc && file.path === path
     const details = this.conversationHosts() ? t('projectScreen.menu.projectDetails') : undefined
     const menu = projectMenu(this.plugin, file, (options) => this.showProject(path, options), active, details)
+    if (hidden || !projectOrder(this.app).isReplaced(path)) {
+      menu.addItem((item) =>
+        item
+          .setTitle(hidden ? t('projectScreen.menu.unhide', 'Back to the list') : t('projectScreen.menu.hide', 'Hide from the list'))
+          .setIcon(hidden ? 'eye' : 'eye-off')
+          .onClick(() => {
+            if (!active() || this.app.vault.getFileByPath(path) !== file) return
+            if (hidden) this.unhideProject(file)
+            else this.hideProject(file, name)
+          }),
+      )
+    }
+    menu.addSeparator()
     menu.addItem((item) =>
       item
         .setTitle(t('bot.delete', 'Delete'))

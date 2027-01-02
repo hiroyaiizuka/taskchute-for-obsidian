@@ -660,6 +660,7 @@ describe('BotView left project list menu, pinning, Pro items, and deletion', () 
       'ルールを開く',
       '記憶を開く',
       'ピン留め',
+      '一覧から外す',
       '削除',
     ])
 
@@ -696,7 +697,7 @@ describe('BotView left project list menu, pinning, Pro items, and deletion', () 
 
     // Without Pro, Open rules and Open memory are omitted from the menu.
     setLicensed(false)
-    expect(openMenuFor('Projects/Alpha.md')).toEqual(['詳細を見る', 'ピン留め', '削除'])
+    expect(openMenuFor('Projects/Alpha.md')).toEqual(['詳細を見る', 'ピン留め', '一覧から外す', '削除'])
     document.querySelectorAll('.menu').forEach((m) => m.remove())
 
     // Deleting the currently shown project unpins it, clears selection, and removes it from the list.
@@ -1212,7 +1213,7 @@ describe('project menus beside the chats and in the command center', () => {
     expect(revealLeaf).not.toHaveBeenCalled()
     open()
     expect(Array.from(document.querySelectorAll('.menu-item-title'), el => el.textContent))
-      .toEqual(side === 'left' ? ['View details', 'Pin', 'Delete'] : ['View details'])
+      .toEqual(side === 'left' ? ['View details', 'Pin', 'Hide from the list', 'Delete'] : ['View details'])
     menuItem('taskchute-view-projects').click()
     await flushAsync()
     expect(view.getState().project).toBe(zeta)
@@ -5485,4 +5486,27 @@ test('opening a previous project conversation keeps the reading position when th
   } finally {
     window.ResizeObserver = Observer
   }
+})
+
+test('the project on screen stays open with its draft when it is taken off the list', async () => {
+  const { root, view, input, write, plugin } = await center('claude')
+  jest.mocked(Notice).mockImplementation(() => ({ messageEl: document.createElement('div'), hide: jest.fn() }) as unknown as Notice)
+  write('Half written')
+  const shown = input()
+  root.querySelector<HTMLElement>(`[data-project="${alpha}"] .bot-view__more`)!.click()
+  document.querySelector<HTMLElement>('.menu-item[data-icon="eye-off"]')!.click()
+  await flushAsync()
+  expect(plugin.settings.hiddenProjects).toEqual([alpha])
+  const toggle = root.querySelector<HTMLElement>('.bot-view__hidden-projects')!
+  expect(document.activeElement).toBe(toggle)
+  expect(view.getState().project).toBe(alpha)
+  expect(input()).toBe(shown)
+  expect(shown.value).toBe('Half written')
+  // Chosen again from among those off the list, it opens and stays off.
+  toggle.click()
+  root.querySelector<HTMLElement>(`[data-project="${alpha}"] .bot-view__open`)!.click()
+  await flushAsync()
+  expect(input().value).toBe('Half written')
+  expect(plugin.settings.hiddenProjects).toEqual([alpha])
+  await view.onClose()
 })

@@ -14891,6 +14891,38 @@ body:not(.is-mobile) .bot-view__search input {
   font-size: 11px;
 }
 
+/* The whole heading is the button. */
+.bot-view__heading > button.bot-view__hidden-projects {
+  flex: 1 1 auto;
+  justify-content: space-between;
+  gap: 4px;
+  min-width: 0;
+  height: auto;
+  min-height: 24px;
+  margin-inline: -4px;
+  padding: 0 4px;
+  background: transparent;
+  box-shadow: none;
+  color: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+  text-align: start;
+  white-space: normal;
+  cursor: pointer;
+}
+
+.is-mobile .bot-view__heading > button.bot-view__hidden-projects {
+  min-height: var(--input-height);
+}
+
+.bot-view__heading > button.bot-view__hidden-projects:hover {
+  color: var(--text-normal);
+}
+
+.bot-view__heading > button.bot-view__hidden-projects:focus-visible {
+  box-shadow: var(--tc-focus-ring);
+}
+
 .bot-view__heading:first-child {
   margin-top: 0;
 }
