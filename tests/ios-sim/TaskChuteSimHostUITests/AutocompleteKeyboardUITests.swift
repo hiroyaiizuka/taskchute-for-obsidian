@@ -5,6 +5,19 @@ final class AutocompleteKeyboardUITests: XCTestCase {
         continueAfterFailure = true
     }
 
+    override func tearDownWithError() throws {
+        if (testRun?.failureCount ?? 0) > 0 { logPage() }
+    }
+
+    /// What became of the page, and the last that it told, in the log of a test that failed.
+    private func logPage() {
+        let app = XCUIApplication()
+        let isRunning = app.state == .runningForeground || app.state == .runningBackground
+        let node = app.otherElements["tc-page-log"]
+        let page = isRunning && node.exists ? node.value as? String : nil
+        print("TC_IOS_PAGE [\(name)] \(ISO8601DateFormatter().string(from: Date())) appState=\(app.state.rawValue) \(page ?? "no page log")")
+    }
+
     private struct RectMetric {
         let top: CGFloat
         let bottom: CGFloat
