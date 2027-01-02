@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
+import type { SettingsVault } from '@tests/e2e/helpers/reloadWindow'
 import { testWithBinaries } from '@tests/support/platform'
 
 // What Playwright tells of an error, such as where it came from, is only known with a real browser.
@@ -14,9 +15,18 @@ const withChrome = testWithBinaries([CHROME])
 // The first start of Chrome on a new machine can take most of the 30 s a Playwright test has.
 const WARM_UP_LIMIT_MS = 60_000
 
+// The vault the launcher needs to reload the window, as code. tsc fails here when it comes to need more of it.
+const inCode = (members: Record<string, string>) => `{ ${Object.entries(members).map(([name, code]) => `${name}: ${code}`).join(', ')} }`
+const ADAPTER: Record<'basePath' | keyof SettingsVault['adapter'], string> = {
+  basePath: 'decodeURIComponent(location.hash.slice(1))',
+  exists: 'async () => false',
+  read: 'async () => ""',
+}
+const VAULT: Record<keyof SettingsVault, string> = { configDir: '".obsidian"', adapter: inCode(ADAPTER) }
+
 const PAGE = `<script>
 window.app = {
-  vault: { adapter: { basePath: decodeURIComponent(location.hash.slice(1)) } },
+  vault: ${inCode(VAULT)},
   workspace: { layoutReady: true },
   plugins: { plugins: { "taskchute-plus": {} } },
 }

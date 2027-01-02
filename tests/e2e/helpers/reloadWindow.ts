@@ -8,12 +8,12 @@ const SETTINGS = ["app", "appearance", "core-plugins", "community-plugins"]
 interface SettingsStore {
   requestSaveConfig: { run(): Promise<void> | undefined; cancel(): unknown }
 }
-type SettingsStores = Record<"internalPlugins" | "plugins", SettingsStore> & {
-  vault: SettingsStore & {
-    configDir: string
-    adapter: { exists(file: string): Promise<boolean>; read(file: string): Promise<string> }
-  }
+/** What even a window that is still starting must have. */
+export interface SettingsVault {
+  configDir: string
+  adapter: { exists(file: string): Promise<boolean>; read(file: string): Promise<string> }
 }
+type SettingsStores = Record<"internalPlugins" | "plugins", SettingsStore> & { vault: SettingsStore & SettingsVault }
 
 /**
  * Obsidian saves its own settings by emptying a file and then writing it, half a second to a second after it starts

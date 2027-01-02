@@ -156,7 +156,7 @@ test("with the folder taken out, goals ask for one, the notes stay, and turning 
   else await onRow(page, FOLDER, { kind: "type", value: "" })
   await expect.poll(() => settings(page)).toEqual({ enabled: true, folder: null })
   await expect.poll(() => savedFolder(vaultDir)).toBeNull()
-  await expect.poll(() => onRow<string>(page, FOLDER, { kind: "shown" })).not.toContain("TaskChute/Goals")
+  await expect.poll(() => onRow<string>(page, FOLDER, { kind: "shown" })).not.toMatch(/TaskChute\/Goals|^no such row$/)
   expect(fs.existsSync(path.join(vaultDir, goal))).toBe(true)
 
   await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-goal-tree`)
