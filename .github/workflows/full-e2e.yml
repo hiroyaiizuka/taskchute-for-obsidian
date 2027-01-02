@@ -6,11 +6,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: verify-320-p1162
+  group: verify-320-mac1162
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: 92c3d81566cacb92a105a25f58b7ee39e46bd27d
+  PRODUCT_SHA: 7325fc8757f2642b4f97a9bffd063c139ee9927d
 jobs:
   full:
     name: probe-${{ matrix.name }}
@@ -20,9 +20,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: windows-1162, os: windows-2025, side: after, ver: '' }
-          - { name: linux-1162, os: ubuntu-24.04, side: after, ver: 1.16.2 }
-          - { name: linux-1137, os: ubuntu-24.04, side: after, ver: 1.13.7 }
+          - { name: mac-1162, os: macos-15, side: after, ver: '' }
     env:
       SIDE: ${{ matrix.side }}
       PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ github.workspace }}/proof/results.json
@@ -40,7 +38,12 @@ jobs:
           package-manager-cache: false
       - name: Install Obsidian
         if: runner.os == 'macOS'
-        run: brew install --cask obsidian
+        run: |
+          brew update --quiet
+          brew install --cask obsidian
+          v=$(defaults read /Applications/Obsidian.app/Contents/Info.plist CFBundleShortVersionString)
+          echo "installed Obsidian $v"
+          [[ "$v" == 1.16.2 ]]
       - name: Install Obsidian on Windows
         if: runner.os == 'Windows'
         shell: bash
@@ -77,7 +80,7 @@ jobs:
           code=0
           [[ -z "$VER" ]] || export TASKCHUTE_E2E_OBSIDIAN_VERSION="$VER"
           show=(env); [[ "$RUNNER_OS" != Linux ]] || show=(xvfb-run -a -s "-screen 0 1800x1100x24")
-          "${show[@]}" npm run test:e2e -- specs/settings/zz-1162-picker-probe.spec.ts --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
+          "${show[@]}" npm run test:e2e -- specs/tree/browse-goal-tree.spec.ts specs/tree/zz-picker-probe.spec.ts specs/goals/brainstorm-with-ai.spec.ts --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
           find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
             d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
           done || true
