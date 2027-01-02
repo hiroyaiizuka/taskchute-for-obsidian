@@ -23,9 +23,10 @@ import {
 } from './IssueConfig'
 import { issueFileName, issueTitle, splitIssueName, titlePrefix } from './IssueFileName'
 import { isGoalOfOwnProject, pickOwnLink, type GoalOfProject, type OwnLink } from './IssueLinks'
-import { moveIssue } from './IssueMove'
+import { IssueMoveError, moveIssue } from './IssueMove'
 import {
   createNumbered,
+  fileAt,
   folderOf,
   inTurn,
   isAlreadyThere,
@@ -48,7 +49,7 @@ import {
   type TypeAndHeadings,
 } from './IssueNoteSections'
 import { listPlacements, placeIssues, type IssuePlacement, type IssuePlacementResult } from './IssuePlacement'
-import { cachedIds, newId, newRef, PARENT_REF, writeRef, type SeenIssue } from './IssueRefs'
+import { cachedIds, clearRef, newId, newRef, PARENT_REF, readId, writeRef, type SeenIssue } from './IssueRefs'
 import { linkTask, readTaskIssue, type TaskIssue } from './IssueTasks'
 import { restoreIssues, trashIssues, type IssueRestoreResult, type IssueTrashBackup } from './IssueTrash'
 import { buildIssueTree, compareIssues, type IssueTree } from './IssueTreeModel'
@@ -76,6 +77,14 @@ export type CreateIssueInput = TypeAndHeadings & {
   parent: SeenIssue | null
   target?: IssueTarget | null
   fields?: IssueChanges
+}
+
+/** One note, all from one read: what a card shows, and what a save from it is compared with. */
+export interface ShownCard {
+  note: IssueNote
+  sections: Partial<Record<SectionKey, string>>
+  /** Why nothing of the note can be saved, or null. */
+  problem: FieldsProblem | null
 }
 
 /** Another note already has the name. */
@@ -171,8 +180,13 @@ export class IssueRepository {
   /**
    * Gives a note another title, with the prefix it has (or without one). The
    * title it has already is no change, even one that a new note could not get.
+   * `shown` is as in {@link update}.
    */
-  async rename(file: TFile, title: string): Promise<void> {
+  async rename(file: TFile, title: string, shown?: IssueNote): Promise<void> {
+    if (shown) {
+      this.checkSeen(shown, await readFreshFrontmatter(this.app, file))
+      settleEdit({ shown: shown.title, entered: title, now: issueTitle(file.basename) })
+    }
     if (title.trim() === issueTitle(file.basename).trim()) return
     const name = issueFileName(splitIssueName(file.basename).prefix, title)
     const path = normalizePath(`${folderOf(file.path)}/${name}`)
@@ -189,10 +203,11 @@ export class IssueRepository {
    * Writes the fields given. With `shown` (the note as the screen opened it),
    * one that is still as shown is not written, so an unknown status stays;
    * one that was edited here and elsewhere throws ChangedElsewhereError, with
-   * nothing saved.
+   * nothing saved. So does another issue that is in the file by now.
    */
   async update(file: TFile, changes: IssueChanges, shown?: IssueNote): Promise<void> {
     await this.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
+      if (shown) this.checkSeen(shown, frontmatter)
       applyChanges(frontmatter, changes, shown)
     })
   }
@@ -224,14 +239,25 @@ export class IssueRepository {
     return readSections(content, typeOf(content))
   }
 
+  /** One note as its file has it now: the metadata cache learns of a write only a moment later. */
+  async readCard(file: TFile): Promise<ShownCard> {
+    const content = await this.app.vault.read(file)
+    return {
+      note: this.read(file, parseFrontmatterFromContent(content)),
+      sections: readSections(content, typeOf(content)),
+      problem: fieldsProblem(content),
+    }
+  }
+
   /** Why no section can be saved, to say so before anything is typed; null when each of them can. */
   async readFieldsProblem(file: TFile): Promise<FieldsProblem | null> {
     return fieldsProblem(await this.app.vault.read(file))
   }
 
-  /** Writes one section; `heading` is for a note without it. `shown` is as in {@link update}. */
-  async writeSection(file: TFile, key: SectionKey, value: string, heading: string, shown?: string): Promise<void> {
+  /** Writes one section; `heading` is for a note without it. `shown` and `seen`, the note it is of, are as in {@link update}. */
+  async writeSection(file: TFile, key: SectionKey, value: string, heading: string, shown?: string, seen?: SeenIssue): Promise<void> {
     await this.app.vault.process(file, (content) => {
+      if (seen && !fieldsProblem(content)) this.checkSeen(seen, parseFrontmatterFromContent(content))
       const type = typeOf(content)
       if (!hasSection(type, key)) throw new IssueFieldError(key)
       if (shown !== undefined) {
@@ -246,6 +272,28 @@ export class IssueRepository {
   /** See {@link moveIssue}. */
   move(plan: IssueMovePlan): Promise<void> {
     return moveIssue(this.app, this.folder, plan)
+  }
+
+  /**
+   * Puts an issue at the top for good that is there only because the parent
+   * it names is no parent: both lines that name it go. {@link move} is for
+   * one that is under another issue.
+   */
+  clearParent(shown: IssueNote): Promise<void> {
+    const { file } = shown
+    return inTurn(this.app, () =>
+      this.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
+        this.checkSeen(shown, frontmatter)
+        const now = this.read(file, frontmatter)
+        const isAsShown =
+          now.type === 'question' &&
+          now.parent?.link === shown.parent?.link &&
+          now.parentPath === shown.parentPath &&
+          now.parentProblem?.reason === shown.parentProblem?.reason
+        if (!isAsShown) throw new IssueMoveError()
+        clearRef(frontmatter, PARENT_REF)
+      }),
+    )
   }
 
   /** See {@link listPlacements}. */
@@ -276,6 +324,12 @@ export class IssueRepository {
   /** See {@link restoreIssues}. */
   restore(backup: IssueTrashBackup): Promise<IssueRestoreResult> {
     return restoreIssues(this.app, backup)
+  }
+
+  /** By its mark, or by its file while it had none: it may have got one since. */
+  private checkSeen({ file, id }: SeenIssue, frontmatter: Record<string, unknown> | undefined): void {
+    const isSeen = id === null ? fileAt(this.app, file.path) === file : readId(frontmatter?.[ISSUE_ID_KEY]) === id
+    if (!isSeen) throw new ChangedElsewhereError()
   }
 
   private async checkParent(type: IssueType, parent: TFile | null): Promise<void> {
