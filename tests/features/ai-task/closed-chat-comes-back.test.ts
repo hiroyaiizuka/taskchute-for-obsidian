@@ -4380,7 +4380,7 @@ describe('what is written in a stopped chat of a task goes out in the permission
   let asked: string[] = []
   let got: string[] = []
   const modeOf = (process: FakeAcpClient) => String(process.configOptions.find(({ category }) => category === 'mode')?.currentValue)
-  const stopped = async (kind: string, chosen: string | undefined, how: 'stopped' | 'started again', real: string, refuses: boolean) => {
+  const stopped = async (kind: string, chosen: string | undefined, how: 'stopped' | 'started again' | 'closed', real: string, refuses: boolean, refused?: string) => {
     asked = []
     got = []
     // The other one than the chosen, as the note of the task may ask for either.
@@ -4397,7 +4397,17 @@ describe('what is written in a stopped chat of a task goes out in the permission
     const chat = w.manager!.getConversation(id)!
     if (chosen) await chat.setOption('mode', chosen)
     await w.pass(500)
-    if (how === 'started again') await restart()
+    if (refused) {
+      w.processes.at(-1)!.setConfigOption = () => Promise.reject(new AcpRequestError(-32603, 'refused'))
+      await chat.setOption('mode', refused)
+      await w.pass(500)
+    }
+    // Something was said in it since.
+    if (chosen === 'bypassPermissions' && !refused) for (const session of w['sessions'].values()) session.mode = chosen
+    if (how === 'closed') {
+      await type('Next')
+      await close()
+    } else if (how === 'started again') await restart()
     else {
       w.manager!.stopRun(id)
       await w.pass(500)
@@ -4448,13 +4458,18 @@ describe('what is written in a stopped chat of a task goes out in the permission
     expect(got).toEqual(['Next in bypassPermissions'])
   })
 
-  test.each(HOW)('a new chat of a task that was %s: an AI that stays in a narrower one than Auto gets it', async (how) => {
-    await stopped('a new chat of a task', 'auto', how, 'default', true)
-    await say('Next')
-    await w.pass(1000)
-    await answer()
-    expect(got).toEqual(['Next in default'])
-  })
+  test.each([...TASKS, 'a past chat of a project'].flatMap((kind) => HOW.flatMap((how) => ([['Auto', 'default'], ['Auto', 'plan'], ['Manual', 'plan']] as const).map(([choice, real]) => [kind, how, choice, real] as const))))(
+    '%s that was %s: with %s on screen, an AI that stays in %s gets it once the person was told', async (kind, how, choice, real) => {
+      await stopped(kind, CHOICES[choice], how, real, true)
+      expect(label().map((name) => name?.toLowerCase())).toEqual([expect.stringMatching(new RegExp(`^(${choice}|${CHOICES[choice]})$`, 'i'))])
+      await say('Next')
+      await w.pass(1000)
+      expect({ got, notice: notice() }).toEqual({ got: [], notice: [expect.stringContaining(`permissions started as ${real}, not `)] })
+      await press(button('Send now'), 'Send now')
+      await w.pass(1000)
+      await answer()
+      expect(got).toEqual([`Next in ${real}`])
+    })
 
   test.each(each(['nothing', 'Bypass permissions']).filter(([kind]) => kind === 'a new chat of a task'))('%s that was %s after %s was chosen: the task has its own settings, as before', async (kind, how, choice) => {
     await stopped(kind, CHOICES[choice], how, 'bypassPermissions', false)
@@ -4465,11 +4480,110 @@ describe('what is written in a stopped chat of a task goes out in the permission
     expect({ asked, got }).toEqual({ asked: ['auto'], got: ['Next in auto'] })
   })
 
+  test.each(TASKS.flatMap((kind) => HOW.map((how) => [kind, how] as const)))('%s that was %s after full access and then a refused Manual: goes out in Manual', async (kind, how) => {
+    await stopped(kind, 'bypassPermissions', how, 'bypassPermissions', false, 'default')
+    expect(label()).toEqual(['Manual'])
+    await say('Next')
+    await w.pass(1000)
+    await answer()
+    expect({ asked, got }).toEqual({ asked: ['default'], got: ['Next in default'] })
+  })
+
+  test.each(HOW.flatMap((how) => [false, true].map((refuses) => [how, refuses] as const)))('a past chat of a task that was %s after full access does not go on in that (the AI refuses another: %s)', async (how, refuses) => {
+    await stopped('a past chat of a task', 'bypassPermissions', how, 'bypassPermissions', refuses)
+    expect(label()).toEqual(['Permissions: Not connected'])
+    await say('Next')
+    await w.pass(1000)
+    expect({ asked: new Set(asked), got, notice: notice() }).toEqual(refuses
+      ? { asked: new Set(['default']), got: [], notice: [expect.stringContaining('permissions started as bypassPermissions, not Manual')] }
+      : { asked: new Set(['default']), got: ['Next in default'], notice: [] })
+    if (refuses) await press(button('Send now'), 'Send now')
+    await w.pass(1000)
+    await answer()
+    expect(got).toEqual([`Next in ${refuses ? 'bypassPermissions' : 'default'}`])
+  })
+
+  test.each(['a past chat of a task', 'a new chat of a task'])('%s: a draft that was kept after full access does not go out in that', async (kind) => {
+    await stopped(kind, 'bypassPermissions', 'closed', 'bypassPermissions', false)
+    await openRow()
+    await press(button('Resume conversation'), 'Resume conversation')
+    await w.pass(1000)
+    if (!button('Send draft')) await openRow()
+    await press(button('Send draft'), 'Send draft')
+    if (w.confirm) await press(button('Send text only', w.confirm), 'the confirmation')
+    await w.pass(1000)
+    // The task starts again, with its own settings.
+    expect(got).toEqual(['Next in auto'])
+  })
+
   test.each(HOW)('the task is started anew after Manual was chosen in its chat that was %s: it has its own settings', async (how) => {
     await stopped('a new chat of a task', 'default', how, 'default', false)
     const options = { host: 'claude', modelId: '', effort: 'automatic', mode: 'brainstorm', session: { prompt: 'Once more', cwd: '/vault' } }
     await w.manager!.startPreparedRun(await w.manager!.prepareSessionRun(note, options as never))
     await w.pass(1000)
     expect({ asked, got }).toEqual({ asked: ['auto'], got: ['Once more in auto'] })
+  })
+})
+
+describe('what was kept of the chat of a task in which no other permission was taken is not sent in a wider one than that on screen', () => {
+  const FULL = 'bypassPermissions'
+  const RANK = ['plan', 'default', 'auto', FULL]
+  const modeOf = (process: FakeAcpClient) => String(process.configOptions.find(({ category }) => category === 'mode')?.currentValue)
+  /** How the chat was before it was closed: what its note asks for, and what came of a wish for full access. */
+  const BEFORE = { 'begun in plan': 'plan', 'begun in Manual': 'default', 'begun in Auto': 'auto', 'full access was refused': 'auto', 'full access was not answered': 'auto' }
+  const CASES = ['a past chat of a task', 'a new chat of a task'].flatMap((kind) => (Object.keys(BEFORE) as (keyof typeof BEFORE)[]).flatMap((before) =>
+    [false, true].flatMap((again) => ['default', 'auto', FULL].flatMap((real) => [false, true].map((refuses) => [kind, before, again, real, refuses] as const)))))
+
+  test.each(CASES)('%s, %s (Obsidian started again=%s), and the AI comes back in %s (refuses another: %s)', async (kind, before, again, real, refuses) => {
+    const mode = BEFORE[before]
+    const got: string[] = []
+    const begin = (startingMode: string, answer: 'takes' | 'refuses' | 'says nothing') => {
+      w.prepare = (process) => {
+        process.startingMode = startingMode
+        const tell = process.sayMode.bind(process)
+        process.sayMode = () => tell(true)
+        const prompt = process.prompt.bind(process)
+        process.prompt = (blocks, done) => {
+          const [first] = blocks
+          got.push(`${first.type === 'text' ? first.text : ''} in ${modeOf(process)}`)
+          return prompt(blocks, done)
+        }
+        if (answer === 'refuses') process.setConfigOption = () => Promise.reject(new AcpRequestError(-32603, 'refused'))
+        if (answer === 'says nothing') process.setConfigOption = () => new Promise(() => undefined)
+      }
+    }
+    meta = { ...meta, ai_task_args: ['--permission-mode', mode] }
+    for (const session of w['sessions'].values()) session.mode = mode
+    begin(mode, before.endsWith('refused') ? 'refuses' : before.endsWith('answered') ? 'says nothing' : 'takes')
+    await start(kind)
+    await say('sent')
+    await answer()
+    expect(got).toEqual([`sent in ${mode}`])
+    if (before.startsWith('full')) void w.manager!.getConversation(live()!.id)!.setOption('mode', FULL)
+    await w.pass(500)
+    await type('Keep')
+    await close()
+    if (again) await restart()
+    for (const session of w['sessions'].values()) session.mode = mode
+    got.length = 0
+    begin(real, refuses ? 'refuses' : 'takes')
+    const send = async () => {
+      jest.mocked(Notice).mockClear()
+      if (!button('Send draft')) await openRow()
+      await press(button('Send draft'), 'Send draft')
+      if (w.confirm) await press(button('Send text only', w.confirm), 'the confirmation')
+      await w.pass(1000)
+      return jest.mocked(Notice).mock.calls.flatMap(([text]) => (typeof text === 'string' && text.startsWith('Not sent yet') ? [text] : []))
+    }
+    await openRow()
+    await press(button('Resume conversation'), 'Resume conversation')
+    await w.pass(1000)
+    const said = await send()
+    if (refuses && RANK.indexOf(real) > RANK.indexOf(mode)) {
+      expect({ said, got }).toEqual({ said: [expect.stringContaining(`permissions started as ${real}, not `)], got: [] })
+      expect(await send()).toEqual([])
+    }
+    await answer()
+    expect(got).toEqual([`Keep in ${refuses ? real : mode}`])
   })
 })
