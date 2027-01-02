@@ -125,7 +125,7 @@ test("with a license, nothing changes", async ({ obsidian, home }) => {
 test("on a phone, no upgrade prompt shows", async ({ obsidian }) => {
   const { page } = obsidian
   await turnOnMobileLayout(page)
-  await page.waitForFunction(() => document.body.classList.contains("is-mobile"))
+  await page.waitForFunction(() => document.body?.classList.contains("is-mobile"))
   await page.waitForFunction(
     (id) => !!(window.app?.plugins?.plugins?.[id] as { settings?: unknown } | undefined)?.settings,
     PLUGIN_ID,
