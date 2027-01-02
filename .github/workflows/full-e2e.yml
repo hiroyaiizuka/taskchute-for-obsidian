@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: verify-320-all4
+  group: verify-320-all5
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
@@ -20,7 +20,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: linux1162-all, os: ubuntu-24.04, side: after, ver: '1.16.2', who: 'with Update all,', times: 1 }
+          - { name: open-all-1162-1, os: ubuntu-24.04, side: after, ver: '1.16.2', who: 'with Update all, onload kept open:', times: 10 }
+          - { name: open-all-1162-2, os: ubuntu-24.04, side: after, ver: '1.16.2', who: 'with Update all, onload kept open:', times: 10 }
+          - { name: asis-all-1162-1, os: ubuntu-24.04, side: after, ver: '1.16.2', who: 'with Update all, as it is:', times: 10 }
+          - { name: asis-all-1162-2, os: ubuntu-24.04, side: after, ver: '1.16.2', who: 'with Update all, as it is:', times: 10 }
     env:
       SIDE: ${{ matrix.side }}
       PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ github.workspace }}/proof/results.json
