@@ -317,7 +317,20 @@ async function brokenFiles(vaultDir: string, names: string[]): Promise<string[]>
   }
 }
 
-async function lookAtRecords(page: Page, vaultDir: string, { day }: Before, broken: string[]): Promise<Findings> {
+/**
+ * The states of every row of a task, once one of them is `state` or 15 seconds have
+ * passed. A timer that 3.1.15 started on a note without an ID gets a row of its own,
+ * beside that of the note, when another note was added to the folder after the start.
+ */
+async function statesOf(page: Page, task: string, state: string): Promise<string[]> {
+  const rows = page.locator(`.taskchute-view-root .task-item[data-task-path="${task}"]`)
+  for (const until = Date.now() + 15_000; ; await sleep(200)) {
+    const states: string[] = await Promise.all((await rows.all()).map((row) => rowState(row)))
+    if (states.includes(state) || Date.now() > until) return states
+  }
+}
+
+async function lookAtRecords(page: Page, vaultDir: string, { day }: Before, broken: string[], after: Record<string, unknown>): Promise<Findings> {
   const records = new Findings()
   // A reload in the middle of a save once left this list empty.
   await records.look("the plugin in the list of those that are on", () => fs.readFileSync(path.join(vaultDir, ".obsidian", "community-plugins.json"), "utf8").includes(PLUGIN_ID))
@@ -329,8 +342,9 @@ async function lookAtRecords(page: Page, vaultDir: string, { day }: Before, brok
     [day.running, "running"],
   ]) {
     await records.look(`the row of the ${state} task`, async () => {
-      if (!(await appears(taskRow(page, task)))) return false
-      return (await rowState(taskRow(page, task))) === state
+      const states = await statesOf(page, task, state)
+      if (state === "running") after.timerRows = states
+      return states.filter((found) => found === state).length === 1
     })
   }
   return records
@@ -412,7 +426,8 @@ test.describe("Update the plugin while Obsidian is open", () => {
           await now.setViewportSize({ width: 1920, height: 900 })
           await showList(now, "human")
           broken.push(...(await brokenFiles(vaultDir, files)))
-          records = await lookAtRecords(now, vaultDir, before, broken)
+          records = await lookAtRecords(now, vaultDir, before, broken, after)
+          if (testInfo.repeatEachIndex === 0) await now.screenshot({ path: testInfo.outputPath("records.png") })
           // Only noted: what becomes of a terminal is for the notes of the release to say.
           if (before.day.ai) {
             await showBoard(now, "ai")
