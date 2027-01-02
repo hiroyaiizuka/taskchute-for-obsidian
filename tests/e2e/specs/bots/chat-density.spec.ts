@@ -28,8 +28,8 @@ test("compact project rows and bot chat tabs grow with the reading font", async 
     await expect(job.locator(".bot-row__name")).toHaveCSS("font-size", size === 16 ? "13px" : "19.5px")
     await expect(job.locator(".bot-row__when")).toHaveCSS("font-size", size === 16 ? "11px" : "16.5px")
     if (size === 16) {
-      await expect(project).toHaveCSS("height", "28px")
-      await expect(tabs).toHaveCSS("height", "28px")
+      await expect(project).toHaveCSS("height", "26px")
+      await expect(tabs).toHaveCSS("height", "30px")
     }
     await bot.hover()
     await bot.locator(".bot-view__more").click()

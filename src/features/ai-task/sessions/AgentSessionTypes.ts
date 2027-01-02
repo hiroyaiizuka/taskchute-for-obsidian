@@ -84,8 +84,7 @@ export interface AgentSessionSource {
   /**
    * The updates the agent sends when it replays the session in `cwd`, taken
    * from the file. null when the file holds something the reader does not
-   * know: then only the agent can show the conversation. Rejects when the
-   * file cannot be read, or does not say where the conversation is.
+   * know: then only the agent can show the conversation.
    */
   conversationUpdates?(fs: SessionFileSystem, file: AgentSessionFile, cwd: string): Promise<SessionUpdate[] | null>
   /** A file beside the session's own that changes what the agent says of the session. */

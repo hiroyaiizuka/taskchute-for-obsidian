@@ -1,5 +1,5 @@
-name: Full desktop suite on Linux Obsidian
-# Runs every spec of tests/e2e once against the commit named below. Lives on verify/320-full only.
+name: Before and after shots of the chats
+# Draws made-up chats in the commit named below and in the one before it. Lives on verify/320-full only.
 on:
   push:
     branches: [verify/320-full]
@@ -10,18 +10,19 @@ concurrency:
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: 54d456509496c1297e843562628de9009d8425da
+  PRODUCT_SHA: 4a9d1cad352a7070c1ce404f75461e88455ad3e1
 jobs:
   full:
-    name: full-${{ matrix.part }}
+    name: shots-${{ matrix.side }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6]
+        side: [before, after]
     env:
-      PART: ${{ matrix.part }}
+      SIDE: ${{ matrix.side }}
+      BEFORE_SHA: f17187911b6a397d191c7003fcdab6853498ab6e
       TZ: Asia/Tokyo
     steps:
       - uses: actions/checkout@v7
@@ -48,41 +49,297 @@ jobs:
           unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
           node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
           npm ci --no-fund --no-audit --ignore-scripts
+          [[ "$SIDE" == after ]] || git checkout "$BEFORE_SHA" -- src styles.css tests package.json package-lock.json
           npm run build
           export TASKCHUTE_E2E_SKIP_BUILD=1
           sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
-          grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
+          cat > tests/e2e/specs/ai-pane/shots8504.spec.ts <<'SPEC'
+          // 予定の文が二度渡る件の撮影。コミットしない。流す時だけ tests/e2e/specs/ai-pane/shots850.spec.ts へ写し、
+          //   npm run test:e2e -- specs/ai-pane/shots850.spec.ts
+          // を打つ。土台の版（f17187911）でも同じ物を流し、「変わる前」を撮る。どちらの版でも途中で落ちないように、
+          // ボタンが無い時は押さずに撮る。画像は e2e-results/output/ の下。渡った回数は「[shots850]」で始まる出力と、画像の横の record.txt に残す。
+          import fs from "node:fs"
+          import path from "node:path"
+          import type { Locator, Page, TestInfo } from "@playwright/test"
+          import { expect, test } from "../../fixtures"
+          import { PLUGIN_ID, enableAiTasks } from "../../helpers/aiTask"
+          import { botView, makeBot } from "../../helpers/bots"
+          import { reply, writeFakeAgent, type FakeStep } from "../../helpers/fakeAgent"
+          import { NoonClock } from "../../helpers/noonClock"
+
+          test.use({ isolatedHome: true, language: "ja" })
+
+          const A = "会議メモを「完了」フォルダへ移して"
+          const B = "移した先のノートの名前も教えて"
+          const SCHEDULE_NAME = "終わったタスクの片付け"
+          const SCHEDULE_PROMPT = "終わった AI タスクを閉じる。迷う物は閉じずに聞く。"
+          /** 自動で渡るなら、この間に渡る。 */
+          const WATCH_MS = 8_000
+
+          type Bots = {
+            store: { bots: { id: string }[]; addJob: (bot: unknown, job: unknown) => Promise<unknown> }
+            runner: { isTicking: boolean }
+          }
+
+          const tool = (id: string, title: string, status: "in_progress" | "completed"): FakeStep => ({
+            update: { sessionUpdate: "tool_call", toolCallId: id, title, kind: "edit", status },
+          })
+
+          /** 模擬の AI。最初の1回だけ、作業の途中で `cutOff` を待ち、サインイン切れ（-32000）で断る。ログインした後に同じ文がもう一度渡っても、2回目は切れずに終わる。 */
+          function fakeThatSignsOut(home: string, title: string, done: string) {
+            const agent = writeFakeAgent(home, {
+              readable: true,
+              turns: [[tool("first", title, "in_progress"), { crash: "SIGN_OUT" }, tool("first", title, "completed"), reply(done)], [tool("again", title, "completed"), reply(done)]],
+              answersTo: { [B]: "「完了/会議メモ」です。" },
+            })
+            const config = path.join(home, ".fake-claude", "config.json")
+            const flag = path.join(home, ".fake-claude", "sign-out")
+            const over = path.join(home, ".fake-claude", "signed-out-once")
+            const script = path.join(home, ".local", "bin", "claude-agent-acp.js")
+            let source = fs.readFileSync(script, "utf8")
+            const change = (from: string, to: string): void => {
+              if (source.split(from).length !== 2) throw new Error(`The fake agent has changed: ${from}`)
+              source = source.replace(from, () => to)
+            }
+            change(
+              "if (step.crash !== undefined) {",
+              `if (step.crash === "SIGN_OUT") {
+                  if (fs.existsSync(${JSON.stringify(over)})) continue
+                  while (!fs.existsSync(${JSON.stringify(flag)})) await new Promise((resolve) => setTimeout(resolve, 50))
+                  fs.writeFileSync(${JSON.stringify(over)}, "")
+                  fs.writeFileSync(CONFIG, JSON.stringify({ ...JSON.parse(fs.readFileSync(CONFIG, "utf8")), signedIn: false }))
+                  throw Object.assign(new Error("Authentication required"), { code: -32000 })
+                }
+                if (step.crash !== undefined) {`,
+            )
+            change('return { state: signedIn ? "authenticated"', 'return { state: JSON.parse(fs.readFileSync(CONFIG, "utf8")).signedIn ? "authenticated"')
+            change(
+              "void answer(message).then((result) => send({ id: message.id, result }))",
+              "void answer(message).then((result) => send({ id: message.id, result }), (error) => send({ id: message.id, error: { code: error.code || -32603, message: error.message } }))",
+            )
+            // 本物の Claude Code と同じに、道具を使った事も自分の記録へ書く。ログインの前に読めるのは、この記録だけ。
+            change('parentUuid: "first", message', "parentUuid: lastRow(sessionId), message")
+            change("const turn = async (sessionId, prompt) => {", `const rows = (sessionId) => path.join(projects, sessionId + ".jsonl")
+            const lastRow = (sessionId) => fs.readFileSync(rows(sessionId), "utf8").split("\\n").filter(Boolean).map((line) => JSON.parse(line).uuid).filter(Boolean).at(-1)
+            const keepRow = (sessionId, row) => fs.appendFileSync(rows(sessionId), JSON.stringify({ cwd: process.cwd(), uuid: require("node:crypto").randomUUID(), parentUuid: lastRow(sessionId), ...row }) + "\\n")
+            const keepTool = (sessionId, { toolCallId: id, title, status }) => {
+              if (!fs.readFileSync(rows(sessionId), "utf8").includes('"tool_use","id":"' + id + '"')) keepRow(sessionId, { type: "assistant", message: { id: "tool-" + id, role: "assistant", content: [{ type: "tool_use", id, name: "Bash", input: { command: "true", description: title } }] } })
+              if (status === "completed") keepRow(sessionId, { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: "ok" }] } })
+            }
+            const turn = async (sessionId, prompt) => {`)
+            change("if (step.update) update(sessionId, step.update)", `if (step.update?.sessionUpdate === "tool_call") keepTool(sessionId, step.update)
+                if (step.update) update(sessionId, step.update)`)
+            fs.writeFileSync(script, source)
+            return {
+              agent,
+              cutOff: () => fs.writeFileSync(flag, ""),
+              signIn: () => fs.writeFileSync(config, JSON.stringify({ ...(JSON.parse(fs.readFileSync(config, "utf8")) as object), signedIn: true })),
+              given: (text: string) => agent.messages().filter((message) => message.includes(text)).length,
+            }
+          }
+
+          async function theme(page: Page, name: "dark" | "light"): Promise<void> {
+            await page.evaluate((wanted) => {
+              ;(window.app as unknown as { changeTheme: (theme: string) => void }).changeTheme(wanted === "dark" ? "obsidian" : "moonstone")
+            }, name)
+            await expect(page.locator("body")).toHaveClass(new RegExp(`theme-${name}`))
+          }
+
+          const shooter = (page: Page, testInfo: TestInfo, record: () => string) => async (name: string, what: Locator | Page): Promise<void> => {
+            const line = `${name}: ${record()}`
+            console.log(`[shots850] ${line}`)
+            fs.appendFileSync(testInfo.outputPath("record.txt"), `${line}\n`)
+            for (const color of ["light", "dark"] as const) {
+              await theme(page, color)
+              await what.screenshot({ path: testInfo.outputPath(`${name}-${color}.png`), animations: "disabled" })
+            }
+          }
+
+          /** 版によって無いボタンは、押さずに false を返す。 */
+          async function pressIfThere(button: Locator): Promise<boolean> {
+            if (!(await button.first().isVisible())) return false
+            await button.first().click()
+            return true
+          }
+
+          test("ordinary chat: signed out halfway, signed in, one sent, one resent", async ({ obsidian, home }, testInfo) => {
+            test.setTimeout(180_000)
+            const { page } = obsidian
+            const fake = fakeThatSignsOut(home!, "会議メモを「完了」へ移す", "会議メモを「完了」へ移しました。")
+            let pressed = "押していない"
+            const shot = shooter(page, testInfo, () => `A を渡した回数=${fake.given(A)}、B を渡した回数=${fake.given(B)}、直前の操作=${pressed}`)
+
+            await page.setViewportSize({ width: 1440, height: 900 })
+            await enableAiTasks(page, fake.agent.cli)
+            await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-session-history`)
+            const pane = page.locator(".mod-right-split .ai-chat")
+            await expect(pane.locator(".ai-chat__new")).toBeVisible()
+            await page.evaluate(() => (window.app.workspace as unknown as { rightSplit: { setSize(width: number): void } }).rightSplit.setSize(400))
+            await expect(pane).toHaveCSS("width", "400px")
+            await pane.locator(".ai-chat__new").click()
+            await page.locator(".menu-item", { hasText: "Claude" }).first().click()
+            const input = pane.locator(".ai-chat__input")
+            const say = async (text: string): Promise<void> => {
+              await input.fill(text)
+              await input.press("Enter")
+            }
+            const waiting = pane.locator(".ai-chat__queued")
+            const card = pane.locator(".ai-chat__card.is-sign-in")
+
+            // 1. A を送り、AI が作業を始めてから、B を送る
+            await say(A)
+            await expect(pane.locator(".ai-chat__working")).toBeVisible({ timeout: 20_000 })
+            await expect(pane.locator(".ai-chat__chat")).toContainText("会議メモを「完了」へ移す", { timeout: 20_000 })
+            await say(B)
+            await expect(waiting.filter({ hasText: B })).toBeVisible()
+            pressed = "A と B を送った"
+            await shot("01-working", pane)
+
+            // 2. 途中でサインインが切れる
+            fake.cutOff()
+            await expect(card.getByRole("button", { name: "ログイン", exact: true })).toBeVisible({ timeout: 20_000 })
+            pressed = "サインインが切れた"
+            await shot("02-signed-out", pane)
+
+            // 3. ログインして、しばらく待つ。変わる前は、ここで A と B が自動で渡る。
+            fake.signIn()
+            await card.getByRole("button", { name: "ログイン", exact: true }).click()
+            await expect(card).toHaveCount(0, { timeout: 30_000 })
+            await page.waitForTimeout(WATCH_MS)
+            pressed = "ログインして8秒待った"
+            await shot("03-signed-in", pane)
+
+            // 4. B の「今すぐ送る」。ボタンは行の中ではなく、待っている文の下にある。「送信未確認」の A は、これでは渡らない。
+            const sentB = await pressIfThere(pane.locator(".ai-chat__queue").getByRole("button", { name: "今すぐ送る", exact: true }))
+            await page.waitForTimeout(WATCH_MS)
+            pressed = sentB ? "B の「今すぐ送る」を押した" : "B の「今すぐ送る」は無かった"
+            await shot("04-sent-b", pane)
+
+            // 5. A の「再送する」と、確かめる画面
+            const resent = await pressIfThere(waiting.filter({ hasText: A }).getByRole("button", { name: "再送する" }))
+            const confirm = page.locator(".modal-container").last()
+            if (resent) await expect(confirm).toBeVisible()
+            pressed = resent ? "A の「再送する」を押した" : "A の「再送する」は無かった"
+            await shot("05-resend-confirm", page)
+            const agreed = resent && (await pressIfThere(confirm.getByRole("button", { name: "再送する" })))
+            await page.waitForTimeout(WATCH_MS)
+            pressed = agreed ? "確かめる画面で「再送する」を押した" : "確かめる画面は無かった"
+            await shot("06-resent-a", pane)
+          })
+
+          test("schedule: its AI is signed out halfway", async ({ obsidian, home }, testInfo) => {
+            test.setTimeout(180_000)
+            const { page } = obsidian
+            const clock = new NoonClock()
+            await clock.set(page)
+            const fake = fakeThatSignsOut(home!, "タスク「資料の要約」を閉じる", "1件を閉じました。")
+            await enableAiTasks(page, fake.agent.cli)
+            await makeBot(page)
+            const section = (name: string) => botView(page).locator(`[data-section="${name}"]`)
+            await section("runs").locator(".bot-section__fold").click()
+            await page.evaluate(async ({ id, name, prompt }) => {
+              const { store } = (window.app.plugins.plugins[id] as { bots: Bots }).bots
+              await store.addJob(store.bots[0], { name, prompt, times: ["12:10"], aiHost: "claude", aiPermission: "auto", on: true, days: [0, 1, 2, 3, 4, 5, 6], kind: "ai-task" })
+            }, { id: PLUGIN_ID, name: SCHEDULE_NAME, prompt: SCHEDULE_PROMPT })
+            const look = async (minutes: number): Promise<void> => {
+              await clock.set(page, { minutes })
+              await page.evaluate(async (id) => {
+                const { runner } = (window.app.plugins.plugins[id] as { bots: Bots }).bots
+                const pause = () => new Promise((resolve) => setTimeout(resolve, 50))
+                while (runner.isTicking) await pause()
+                window.dispatchEvent(new Event("focus"))
+                await pause()
+                while (runner.isTicking) await pause()
+              }, PLUGIN_ID)
+            }
+            for (const minutes of [0, 8, 10]) await look(minutes)
+            await expect.poll(() => fake.given(SCHEDULE_PROMPT), { timeout: 30_000 }).toBe(1)
+            await page.waitForTimeout(1_000)
+
+            fake.cutOff()
+            await page.waitForTimeout(WATCH_MS)
+            const row = section("schedule").locator(".bot-row", { hasText: SCHEDULE_NAME })
+            const shown = { state: "", run: "", card: "" }
+            const read = async (): Promise<void> => {
+              shown.state = (await row.locator(".bot-row__state").allTextContents()).join()
+              shown.run = (await section("runs").locator(".bot-run").allTextContents()).join(" / ")
+            }
+            const shot = shooter(page, testInfo, () => `予定の文を渡した回数=${fake.given(SCHEDULE_PROMPT)}、予定の行=「${shown.state}」、実行の記録=「${shown.run}」`)
+            await read()
+            await shot("11-schedule-signed-out", page)
+
+            // ここからは広い幅で撮る。変わる前の版では、案内も確かめる窓も出ないので、無い所は押さずに撮る。
+            await page.setViewportSize({ width: 1440, height: 900 })
+            const chat = page.locator(".ai-chat:visible").last()
+            const card = chat.locator(".ai-chat__card.is-sign-in")
+            const started = () => fake.agent.starts().length
+            let pressed = "会話を開いた"
+            const shotChat = shooter(page, testInfo, () =>
+              `予定の文を渡した回数=${fake.given(SCHEDULE_PROMPT)}、渡した文の全部=${fake.agent.messages().length}、AI を起動した回数=${started()}、案内=「${shown.card}」、実行の記録=「${shown.run}」、直前の操作=${pressed}`)
+            const shoot = async (name: string): Promise<void> => {
+              await read()
+              shown.card = (await card.allTextContents()).join()
+              await shotChat(name, page)
+            }
+
+            // 1. 切れた後の会話。作業の記録と、ログインの案内が見える。開いただけでは AI は始まらない。
+            await pressIfThere(section("runs").getByRole("button", { name: "会話を開く ›" }))
+            await page.waitForTimeout(3_000)
+            // 開くと選択子から外れるので、先頭の1つずつを、無くなるまで開く。
+            const folded = chat.locator("details:not([open]) > summary")
+            for (let left = await folded.count(); left > 0; left -= 1) await folded.first().click()
+            await shoot("12-schedule-chat")
+
+            // 2. 「もう一度確かめる」。ログインしていないので、「ログイン」が出る。
+            const checked = await pressIfThere(card.getByRole("button", { name: "もう一度確かめる" }))
+            const signIn = card.getByRole("button", { name: "ログイン", exact: true })
+            if (checked) await expect(signIn).toBeVisible({ timeout: 20_000 })
+            pressed = checked ? "「もう一度確かめる」を押した" : "「もう一度確かめる」は無かった"
+            await shoot("13-schedule-sign-in")
+
+            // 3. ログインした後。案内が消えるだけで、何も渡らない。
+            fake.signIn()
+            const signedIn = await pressIfThere(signIn)
+            if (signedIn) await expect(card).toHaveCount(0, { timeout: 30_000 })
+            await page.waitForTimeout(WATCH_MS)
+            pressed = signedIn ? "ログインして8秒待った" : "「ログイン」は無かった"
+            await shoot("14-schedule-signed-in")
+
+            // 4. 「もう一度動かす」。確かめる窓を、まずキャンセルする。次に進む。
+            const again = section("runs").getByRole("button", { name: "もう一度動かす" })
+            const confirm = page.locator(".modal-container").last()
+            const ask = async (): Promise<boolean> => {
+              if (!(await pressIfThere(again))) return false
+              await page.waitForTimeout(1_000)
+              return confirm.isVisible()
+            }
+            const asked = await ask()
+            pressed = asked ? "「もう一度動かす」を押した（窓が出た）" : "「もう一度動かす」を押した（窓は無い）"
+            await shoot("15-run-again-confirm")
+            if (!asked) return
+            await confirm.getByRole("button", { name: "キャンセル" }).click()
+            await page.waitForTimeout(WATCH_MS)
+            pressed = "窓で「キャンセル」を押して8秒待った"
+            await shoot("16-run-again-cancelled")
+            if (await ask()) await confirm.getByRole("button", { name: "もう一度動かす" }).click()
+            await page.waitForTimeout(WATCH_MS)
+            pressed = "窓で「もう一度動かす」を押して8秒待った"
+            await shoot("17-run-again")
+          })
+          SPEC
+          true
           mkdir -p proof
-          npm run test:e2e -- --list > proof/all.txt
-          npm run test:e2e -- --list --shard="$PART/6" > proof/list.txt
-          tail -n 1 proof/all.txt
-          tail -n 1 proof/list.txt
-          grep -Eq '^Total: [1-9][0-9]* tests? in ' proof/list.txt
-          export PLAYWRIGHT_JSON_OUTPUT_NAME="$PWD/proof/results.json"
+          [[ "$SIDE" == after ]] || export TC_BEFORE=1
           code=0
-          xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:e2e -- --shard="$PART/6" --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
-          mkdir -p proof/screens
-          find e2e-results/output -type f -name '*markdown.png' -exec cp {} proof/screens/ \; || true
-          if [ "$code" != 0 ]; then
-            mkdir -p proof/failed
-            cp -R e2e-results/output proof/failed/ || true
-            # What Obsidian had on disk once it had closed: whether a switch made in the failed test was saved.
-            (cd e2e-results/output && find . -type f \( -path '*/.obsidian/plugins/taskchute-plus/data.json' -o -path '*/.obsidian/community-plugins.json' \) -print0) |
-              while IFS= read -r -d '' file; do
-                root=${file#./}
-                root=${root%%/*}
-                [ -e "e2e-results/output/$root/error-context.md" ] || continue
-                mkdir -p "proof/saved-settings/$(dirname "$file")"
-                cp "e2e-results/output/$file" "proof/saved-settings/$file"
-                echo "SAVED $file $(tr -d '\n' < "e2e-results/output/$file" | cut -c1-2000)"
-              done || true
-            find proof/failed -type d \( -name run -o -name home \) -prune -exec rm -rf {} +
-          fi
+          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- tests/e2e/specs/ai-pane/shots8504.spec.ts --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
+          find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
+            d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
+          done || true
           exit "$code"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: full-${{ matrix.part }}
+          name: shots-${{ matrix.side }}
           path: proof/
           retention-days: 14
           if-no-files-found: error
