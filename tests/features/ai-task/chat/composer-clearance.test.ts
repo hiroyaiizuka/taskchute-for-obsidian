@@ -52,3 +52,25 @@ test('keeps at least 5px above the status bar at 5px, 3px, and 0px gaps without 
   stop()
   expect(clearance()).toBe('')
 })
+
+test('comes to rest in a pane too low for the box to go up by the gap (LEV-854)', () => {
+  const bar = document.body.createDiv({ cls: 'status-bar' })
+  const body = document.body.createDiv({ cls: 'ai-chat__body' })
+  const parent = body.createDiv()
+  const box = parent.createDiv({ cls: 'ai-chat__composer' })
+  const onChange = jest.fn()
+  jest.spyOn(bar, 'getBoundingClientRect').mockReturnValue(rect(100, 576, 300, 24))
+  jest.spyOn(body, 'getBoundingClientRect').mockReturnValue(rect(100, 400, 300, 200))
+  // All over the box is as low as it goes, so the box stays and what is under it is cut off.
+  jest.spyOn(box, 'getBoundingClientRect').mockReturnValue(rect(100, 420, 300, 163))
+  jest.spyOn(parent, 'getBoundingClientRect').mockImplementation(() =>
+    rect(100, 420, 300, 163 + (parseFloat(parent.style.getPropertyValue('--ai-chat-clearance')) || 17)))
+  const stop = observeClearance(box, {} as App, onChange)
+  const write = jest.spyOn(parent.style, 'setProperty')
+
+  for (let i = 0; i < 6; i += 1) window.dispatchEvent(new Event('resize'))
+  expect(parent.style.getPropertyValue('--ai-chat-clearance')).toBe('29px')
+  expect(write).toHaveBeenCalledTimes(1)
+  expect(onChange).toHaveBeenCalledTimes(1)
+  stop()
+})

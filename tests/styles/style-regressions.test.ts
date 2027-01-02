@@ -1225,3 +1225,21 @@ test('narrow Bot screens fit the stacked list and main pane in the viewport and 
   expect(clearance).toMatch(/padding-block-end:\s*var\(--ai-chat-clearance,\s*17px\);/)
 })
 
+test('the list over a narrow Bot chat gives its place before the chat does, and no part of the input shrinks to nothing (LEV-854)', () => {
+  const css = styles()
+  const narrow = css.slice(css.indexOf('@container taskchute-bot (max-width: 600px) {'))
+  const need = 'max\\(var\\(--bot-main-chat-need, 0px\\), var\\(--bot-main-project-need, 0px\\)\\)\\);'
+  // On a computer the list keeps its 27px.
+  expect(readRule(narrow, '.bot-view__body > .bot-view__main {')).toMatch(new RegExp(`min-height: min\\(100% - 27px, ${need}`))
+  expect(readRule(narrow, ':is(.is-mobile, .is-phone, .is-tablet) .bot-view__body > .bot-view__main {')).toMatch(new RegExp(`min-height: min\\(100%, ${need}`))
+  for (const selector of [
+    '.bot-view .ai-chat__bottom:not(:only-child) > * {',
+    '.bot-view .ai-chat__composer > .ai-chat__attachments {',
+    '.bot-view .ai-chat__composer > .ai-chat-mode__hint {',
+    '.bot-view .project-conversation > .ai-chat__messages ~ :not(.ai-chat__composer) {',
+  ]) {
+    const rule = readRule(narrow, selector)
+    expect(rule).toMatch(/min-height:\s*var\(--ai-chat-part, 0\);/)
+    expect(rule).toMatch(/overflow-y:\s*auto;/)
+  }
+})

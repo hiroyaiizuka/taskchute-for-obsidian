@@ -16513,6 +16513,15 @@ body:not(.is-mobile) .bot-view__side :is(.bot-row__reason, .bot-row__when, .bot-
     flex-basis: 336px;
   }
 
+  /* The list gives its place first, down to its own least: see ChatComposer for what a chat needs. */
+  .bot-view__body > .bot-view__main {
+    min-height: min(100% - 27px, max(var(--bot-main-chat-need, 0px), var(--bot-main-project-need, 0px)));
+  }
+
+  :is(.is-mobile, .is-phone, .is-tablet) .bot-view__body > .bot-view__main {
+    min-height: min(100%, max(var(--bot-main-chat-need, 0px), var(--bot-main-project-need, 0px)));
+  }
+
   .is-mobile .bot-view__rows {
     padding-bottom: 16px;
   }
@@ -16522,8 +16531,8 @@ body:not(.is-mobile) .bot-view__side :is(.bot-row__reason, .bot-row__when, .bot-
   }
 
   /* What is under the messages shrinks in one order, each scrolling in itself: the draft to one line, the
-     attachments and the waiting messages to one row, then the messages, then the rest. The row with the send
-     button, and that line, never do. */
+     attachments, the waiting messages and the rest to one row, then the messages, then the attachments. The row
+     with the send button, that line and a row of what waits never do. */
   .bot-view .ai-chat__body {
     --ai-chat-line: calc(var(--font-text-size) * var(--line-height-normal) + 2 * var(--size-2-2));
 
@@ -16532,20 +16541,26 @@ body:not(.is-mobile) .bot-view__side :is(.bot-row__reason, .bot-row__when, .bot-
 
   .bot-view .ai-chat__bottom:not(:only-child) {
     flex-shrink: 1000000;
-    /* The padding of the messages is what is left of them. */
     min-height: min(
-      100cqh - var(--ai-chat-messages-edge, 3.5 * var(--ai-chat-space)),
+      100cqh,
       var(--ai-chat-composer-fixed, 52px) + var(--ai-chat-line) + var(--ai-chat-bottom-rest, 0px)
     );
   }
 
   .bot-view .ai-chat__bottom:not(:only-child) > * {
-    min-height: 0;
+    min-height: var(--ai-chat-part, 0);
+    overflow-y: auto;
+  }
+
+  /* What a project says between the messages and the input. */
+  .bot-view .project-conversation > .ai-chat__messages ~ :not(.ai-chat__composer) {
+    min-height: var(--ai-chat-part, 0);
     overflow-y: auto;
   }
 
   .bot-view .ai-chat__messages {
-    flex: 1 1000 72px;
+    flex: 1 1000 74px;
+    min-height: var(--ai-chat-part, 0);
   }
 
   .bot-view .ai-chat__body .ai-chat__composer {
@@ -16565,12 +16580,18 @@ body:not(.is-mobile) .bot-view__side :is(.bot-row__reason, .bot-row__when, .bot-
 
   .bot-view .ai-chat__composer > .ai-chat__attachments {
     flex-shrink: 1;
+    min-height: var(--ai-chat-part, 0);
+    overflow-y: auto;
+  }
+
+  .bot-view .ai-chat__composer > .ai-chat-mode__hint {
+    flex-shrink: 1;
+    min-height: var(--ai-chat-part, 0);
     overflow-y: auto;
   }
 
   .bot-view .ai-chat__bottom > .ai-chat__queue:not(:empty) {
     flex-shrink: 1000000;
-    min-height: clamp(0px, 100cqh - var(--ai-chat-composer-fixed, 52px) - var(--ai-chat-line) - 100px, 34px);
   }
 
   .bot-view .ai-chat__bottom > .ai-chat__queue > * {
@@ -16614,22 +16635,16 @@ body:not(.is-mobile) .bot-view__side :is(.bot-row__reason, .bot-row__when, .bot-
       width: 32px;
       height: 32px;
     }
-
-    /* What a project says between the messages and the input. */
-    .bot-view .project-conversation > .ai-chat__messages ~ :not(.ai-chat__composer) {
-      min-height: 0;
-      overflow-y: auto;
-    }
   }
 
   @container bot-chat (max-height: 250px) {
     .bot-view .ai-chat__body > .ai-chat__messages,
     .bot-view .bot-view__main.has-threads .project-conversation > .ai-chat__messages {
-      padding-block: var(--size-4-2);
-    }
-
-    .bot-view .ai-chat__body > .ai-chat__bottom {
-      --ai-chat-messages-edge: calc(2 * var(--size-4-2));
+      padding-block: clamp(
+        0px,
+        (100cqh - var(--ai-chat-composer-fixed, 52px) - var(--ai-chat-line) - var(--ai-chat-bottom-rest, 0px)) / 2,
+        var(--size-4-2)
+      );
     }
   }
 }
