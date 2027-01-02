@@ -6,11 +6,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: verify-320-p1162
+  group: verify-320-reload863
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: 5390559b56063c6df2dcaf6773b96cf36b939407
+  PRODUCT_SHA: 99498cb6d02068233b17d4d89c3eab64bf680a67
 jobs:
   full:
     name: probe-${{ matrix.name }}
@@ -20,15 +20,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: windows-1162, os: windows-2025, side: after, ver: '' }
-          - { name: linux-1162, os: ubuntu-24.04, side: after, ver: 1.16.2 }
-          - { name: linux-1137, os: ubuntu-24.04, side: after, ver: 1.13.7 }
+          - { name: after-40, os: ubuntu-24.04, side: after, ver: 1.13.7, n: 40, rep: 1 }
+          - { name: before-40, os: ubuntu-24.04, side: before, ver: 1.13.7, n: 40, rep: 1 }
+          - { name: after-first, os: ubuntu-24.04, side: after, ver: 1.13.7, n: 1, rep: 15 }
+          - { name: before-first, os: ubuntu-24.04, side: before, ver: 1.13.7, n: 1, rep: 15 }
+          - { name: after-40-1162, os: ubuntu-24.04, side: after, ver: 1.16.2, n: 40, rep: 1 }
     env:
       SIDE: ${{ matrix.side }}
       PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ github.workspace }}/proof/results.json
       VER: ${{ matrix.ver }}
-      BEFORE_SHA: 7079bfd72f3a7e154e2082c46ad8114849979d99
+      BEFORE_SHA: 79ae6c64ebe1d90bbaca3c74e575e9c3659bbf4a
       TZ: UTC
+      TASKCHUTE_E2E_RELOADS: ${{ matrix.n }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -77,7 +80,7 @@ jobs:
           code=0
           [[ -z "$VER" ]] || export TASKCHUTE_E2E_OBSIDIAN_VERSION="$VER"
           show=(env); [[ "$RUNNER_OS" != Linux ]] || show=(xvfb-run -a -s "-screen 0 1800x1100x24")
-          "${show[@]}" npm run test:e2e -- specs/bots/zz-1162-probe.spec.ts specs/settings/zz-1162-probe.spec.ts --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
+          "${show[@]}" npm run test:e2e -- specs/app/reload-while-indexing.spec.ts --repeat-each=${{ matrix.rep }} --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
           find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
             d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
           done || true

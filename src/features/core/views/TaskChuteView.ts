@@ -39,6 +39,8 @@ import { TaskReuseService } from "@/features/core/services/TaskReuseService"
 import { checkSeatRegistration } from "@/features/license/ui/notifySeatReleased"
 import { getCurrentLocale, t, type ScopedKey, type Variables } from "@/i18n"
 import { TASKCHUTE_NAME } from "@/constants"
+import { DayListReading, LoadAbandonedError } from "@/features/core/services/DayListReading"
+import { ListInParts } from "@/features/core/services/ListInParts"
 import TaskReloadCoordinator from "@/features/core/services/TaskReloadCoordinator"
 import { TaskNoteWatcher } from "@/features/core/services/TaskNoteWatcher"
 import type {
@@ -353,9 +355,15 @@ export class TaskChuteView
   private isClosingOrClosed = false
   /** The rows were read again, their timers not yet. */
   private beforeTimers = false
-  private loadingDate: string | null = null
   private boardDate: string | null | undefined = undefined
-  public loadFailed = false
+  private reading?: DayListReading
+  private listInParts?: ListInParts
+  /** The load under way, and whether it holds the write barrier. */
+  private loadUnderWay: { holdsBarrier: boolean; saving?: Promise<void> } | null = null
+  /** The day whose rows are on screen. */
+  private drawnDate: string | undefined
+  /** When the tasks still to be read were started, by instance and by note. */
+  private readonly unreadTimers = new Map<string, Date>()
   private activeHumanStarts?: Set<ActiveHumanStart>
   private retryInitialFolders?: () => Promise<boolean>
   private initialWatch?: { active: () => boolean; needsRender: boolean }
@@ -517,7 +525,8 @@ export class TaskChuteView
       startInstance: (instance) => this.startInstance(instance),
       stopInstance: (instance) => this.stopDisplayedRow(instance),
       resetTaskToIdle: (instance) => this.resetTaskToIdle(instance),
-      duplicateInstance: (instance) => this.duplicateInstance(instance),
+      duplicateInstance: async (instance) =>
+        this.tellToWait("waitDuplicate") ? undefined : this.duplicateInstance(instance),
       deleteRoutineTask: (instance, choice) => this.deleteRoutineTask(instance, choice),
       deleteNonRoutineTask: (instance, choice) => this.deleteNonRoutineTask(instance, choice),
       showDeleteConfirmDialog: (instance) =>
@@ -527,7 +536,8 @@ export class TaskChuteView
     this.taskSelectionController = new TaskSelectionController({
       tv: (key, fallback, vars) => this.tv(key, fallback, vars),
       getContainer: () => this.containerEl,
-      duplicateInstance: (instance) => this.duplicateInstance(instance),
+      duplicateInstance: async (instance) =>
+        this.tellToWait("waitDuplicate") ? undefined : this.duplicateInstance(instance),
       deleteTask: (instance, choice) => this.deleteTask(instance, choice),
       resetTaskToIdle: (instance) => this.resetTaskToIdle(instance),
       showDeleteConfirmDialog: (instance) =>
@@ -736,9 +746,11 @@ export class TaskChuteView
       resetTaskToIdle: (inst) => this.resetTaskToIdle(inst),
       showScheduledTimeEditModal: (inst) =>
         this.showScheduledTimeEditModal(inst),
-      showTaskMoveDatePicker: (inst, anchor) =>
-        this.taskScheduleController.showTaskMoveDatePicker(inst, anchor),
-      duplicateInstance: (inst) => this.duplicateInstance(inst, true),
+      showTaskMoveDatePicker: (inst, anchor) => {
+        if (!this.tellToWait("waitMove")) this.taskScheduleController.showTaskMoveDatePicker(inst, anchor)
+      },
+      duplicateInstance: async (inst) =>
+        this.tellToWait("waitDuplicate") ? undefined : this.duplicateInstance(inst, true),
       deleteRoutineTask: (inst, choice) => this.deleteRoutineTask(inst, choice),
       deleteNonRoutineTask: (inst, choice) => this.deleteNonRoutineTask(inst, choice),
       hasExecutionHistory: (path) => this.hasExecutionHistory(path),
@@ -890,6 +902,7 @@ export class TaskChuteView
       useOrderBasedSort: () => this.useOrderBasedSort,
       normalizeState: (state) => this.normalizeState(state),
       getStatePriority: (state) => this.getStatePriority(state),
+      isListWhole: () => this.isListWhole(),
       handleOrderSaveError: (error) => {
         console.error("[TaskChuteView] Failed to save task orders", error)
         new Notice(
@@ -930,7 +943,7 @@ export class TaskChuteView
       startInstance: (inst) => view.startInstance(inst),
       stopInstance: (inst) => view.stopDisplayedRow(inst),
       duplicateAndStartInstance: (inst) => {
-        void view.duplicateAndStartInstance(inst)
+        if (!view.tellToWait("waitDuplicate")) void view.duplicateAndStartInstance(inst)
       },
       showTaskCompletionModal: (inst) =>
         view.taskCompletionController.showTaskCompletionModal(inst),
@@ -975,6 +988,14 @@ export class TaskChuteView
       editEstimate: (inst, anchor) => view.dayForecastController.edit(inst, anchor),
       isEstimateEnabled: () => view.plugin.settings.estimateEnabled === true,
       renderDayForecast: (bar, ordered) => view.dayForecastController.render(bar, ordered),
+      get listReading() {
+        return view.listReading
+      },
+      retryReading: () => view.readAgain(),
+      unreadRunningSince: (inst) =>
+        view.unreadTimers.get(inst.instanceId) ?? (inst.isDuplicate ? undefined : view.unreadTimers.get(inst.task.path)),
+      isReorderHeld: () => view.isListHeld(),
+      tellReorderHeld: () => void view.tellToWait("waitReorder"),
     }
   }
 
@@ -1160,6 +1181,8 @@ export class TaskChuteView
 
   async onClose(): Promise<void> {
     this.isClosingOrClosed = true
+    this.abandonOldLoad()
+    this.parts.stop()
     this.recipeRunPopover.close()
     this.unwatchLinkedAiRunExits()
     this.disposeManagedEvents()
@@ -1178,6 +1201,9 @@ export class TaskChuteView
   private setupUI(container: HTMLElement): void {
     const { taskListElement, taskListArea } = this.taskViewLayout.render(container)
     this.taskListElement = taskListElement
+    for (const type of ["pointerdown", "pointermove", "pointerup", "pointercancel"]) {
+      this.registerManagedDomEvent(container, type, (event) => this.parts.onPointer(event as PointerEvent))
+    }
     this.mountComments(container, taskListArea)
     this.watchLinkedAiRunExits()
   }
@@ -2645,7 +2671,21 @@ export class TaskChuteView
   // ===========================================
 
   async loadTasks(options: { clearDayStateCache?: DayStateCacheClearMode } = {}): Promise<void> {
-    await this.executionLogService.ensureReconciled()
+    const reading = this.listReading
+    reading.begin(this.getCurrentDateString())
+    this.unreadTimers.clear()
+    this.parts.begin()
+    try {
+      await this.loadTasksOfDay(options)
+    } catch (error) {
+      this.parts.stop()
+      throw error
+    }
+    this.parts.end()
+  }
+
+  private async loadTasksOfDay(options: { clearDayStateCache?: DayStateCacheClearMode }): Promise<void> {
+    await this.listReading.until(this.executionLogService.ensureReconciled())
     const clearMode = options.clearDayStateCache ?? 'current'
     if (clearMode === 'all') {
       this.dayStateManager.clear()
@@ -2656,16 +2696,18 @@ export class TaskChuteView
     // Write barrier: suppress disk writes during task loading to prevent
     // overwriting synced state with stale cache data (cross-device sync fix)
     this.dayStateManager.beginWriteBarrier()
+    const load: NonNullable<typeof this.loadUnderWay> = { holdsBarrier: true }
+    this.loadUnderWay = load
     try {
-      await this.ensureDayStateForCurrentDate()
-      this.loadingDate = this.getCurrentDateString()
+      await this.listReading.until(this.ensureDayStateForCurrentDate())
       this.boardDate = null
-      this.loadFailed = false
       this.beforeTimers = true
       await loadTasksRefactored.call(this)
     } finally {
+      this.loadUnderWay = null
       try {
-        await this.dayStateManager.endWriteBarrier()
+        await load.saving
+        if (load.holdsBarrier) await this.dayStateManager.endWriteBarrier()
       } catch (error) {
         console.warn('[TaskChuteView] endWriteBarrier failed during loadTasks:', error)
       }
@@ -2680,6 +2722,82 @@ export class TaskChuteView
 
     // Build reminder schedules after loading tasks
     this.buildReminderSchedules()
+  }
+
+  /**
+   * Saves what waits for the end of a load that takes long, such as a comment.
+   * The barrier opens for this alone: its end reads the file anew and merges,
+   * so what came in from elsewhere stays.
+   */
+  private async saveDuringLoad(): Promise<void> {
+    const load = this.loadUnderWay
+    if (!load?.holdsBarrier) return
+    load.holdsBarrier = false
+    load.saving = this.dayStateManager.endWriteBarrier()
+      .catch((error: unknown) => console.warn('[TaskChuteView] Failed to save while the list is read:', error))
+      .then(() => {
+        if (this.loadUnderWay !== load) return
+        this.dayStateManager.beginWriteBarrier()
+        load.holdsBarrier = true
+      })
+    await load.saving
+    await this.processBarrierPendingExternalChanges()
+  }
+
+  /** Called by the loader: one more note is read. */
+  public onNoteRead(moves: boolean): void {
+    this.parts.arrived(moves)
+  }
+
+  private get parts(): ListInParts {
+    return this.listInParts ??= new ListInParts({
+      reading: this.listReading,
+      isShown: () => !this.isClosingOrClosed && this.taskListElement !== undefined && this.taskListElement !== null,
+      draw: () => this.drawReadRows(),
+      drawDone: () => this.renderTaskList(),
+      // Reminders do not wait for a note that may never come.
+      onSlow: () => this.buildReminderSchedules(),
+      save: () => this.saveDuringLoad(),
+      restartIfAsked: () => {
+        if (this.taskReloadCoordinator.isAsked) this.listReading.startOver()
+      },
+    })
+  }
+
+  /** Draws the rows read so far with their timers. False when it has to wait. */
+  private async drawReadRows(): Promise<boolean> {
+    if (this.taskListRenderer.dragging) return false
+    if (!this.listReading.knowsTasks) {
+      // The rows of an earlier load stay until there is something to put in their place.
+      const hasRows = this.drawnDate === this.getCurrentDateString() && this.taskList.querySelector('.task-item') !== null
+      if (!hasRows) this.renderTaskList()
+      return true
+    }
+    await this.restoreRunningTaskState(true)
+    if (!this.listReading.isReading) return true
+    this.renderTaskList()
+    this.taskReloadCoordinator.letRowsStand()
+    return true
+  }
+
+  /** "Read again": asks anew for what failed, and joins what is still on its way. */
+  private readAgain(): void {
+    const isReading = this.listReading.isReading
+    void this.reloadTasksAndRestore({ clearDayStateCache: 'all' })
+    if (isReading) this.listReading.giveUp()
+  }
+
+  /** While notes come in, what would save or copy by the whole list waits. */
+  private isListHeld(): boolean {
+    return this.listReading.isReading && this.listReading.stage(this.getCurrentDateString()) === 'reading'
+  }
+
+  private tellToWait(what: 'waitReorder' | 'waitDuplicate' | 'waitMove' | 'waitRemove'): boolean {
+    if (!this.isListHeld()) return false
+    const { count } = this.listReading
+    const left = count > 0 ? this.tv('reading.waitCount', ' ({count} left)', { count: String(count) }) : ''
+    new Notice(this.tv(`reading.${what}`, 'Still reading. Wait a moment') + left)
+    return true
   }
 
   /**
@@ -2902,6 +3020,8 @@ export class TaskChuteView
     if (viewingDate !== todayDate) {
       return
     }
+    // The manager forgets what is not named here. A list that broke off names too little.
+    if (this.listReading.hasFailed) return
 
     // Prepare task data for reminder system
     const tasksForReminder = this.taskInstances
@@ -2925,7 +3045,16 @@ export class TaskChuteView
         }
       })
 
-    reminderManager.buildTodaySchedules(tasksForReminder)
+    const unread = [...this.listReading.unreadNotes()].map(([path, { frontmatter }]) => ({
+      filePath: path,
+      task: {
+        name: path.replace(/^.*\//u, '').replace(/\.md$/u, ''),
+        scheduledTime: getScheduledTime(frontmatter) || '',
+        reminder_time: normalizeReminderTime(frontmatter?.reminder_time) ?? undefined,
+        isRoutine: frontmatter?.isRoutine === true,
+      },
+    }))
+    reminderManager.buildTodaySchedules([...tasksForReminder, ...unread])
   }
 
   /**
@@ -3084,6 +3213,7 @@ export class TaskChuteView
       if (this.initialWatch.needsRender) return
     }
     chatScreenChanged(this.app)
+    this.drawnDate = this.getCurrentDateString()
     // Rebuilding replaces the comment inputs; keep the one being typed in.
     preserveCommentFocus(this.taskListElement?.closest<HTMLElement>(".taskchute-view-root"), () => {
       this.taskListRenderer.render()
@@ -4631,7 +4761,8 @@ export class TaskChuteView
     }
   }
 
-  async restoreRunningTaskState(): Promise<void> {
+  /** `onlyRead`: of a list still being read, the timers of the rows that are there. */
+  async restoreRunningTaskState(onlyRead = false): Promise<void> {
     try {
       const dateKey = this.getCurrentDateString()
       const deletedInstances = this.dayStateManager.getDeleted(dateKey)
@@ -4645,7 +4776,7 @@ export class TaskChuteView
         .map((inst) => inst.path)
         .filter((path): path is string => typeof path === "string")
 
-      const restoredInstances = await this.runningTasksService.restoreForDate({
+      const restoredInstances = await this.listReading.until(this.runningTasksService.restoreForDate({
         dateString: dateKey,
         instances: this.taskInstances,
         deletedPaths,
@@ -4653,7 +4784,12 @@ export class TaskChuteView
         deletedInstances,
         findTaskByPath: (path) => this.tasks.find((task) => task.path === path),
         generateInstanceId: (task) => this.generateInstanceId(task, dateKey),
-      }).finally(() => {
+        leaveOut: onlyRead ? (record) => {
+          const started = new Date(record.startTime)
+          if (record.instanceId) this.unreadTimers.set(record.instanceId, started)
+          else this.unreadTimers.set(record.taskPath, started)
+        } : undefined,
+      })).finally(() => {
         this.beforeTimers = false
       })
 
@@ -4695,13 +4831,14 @@ export class TaskChuteView
 
       if (activeInstance) {
         this.startGlobalTimer()
-        this.renderTaskList()
+        if (!onlyRead) this.renderTaskList()
       }
-      if (!this.loadFailed && this.loadingDate === dateKey && this.getCurrentDateString() === dateKey) {
+      if (this.isListWhole() && this.getCurrentDateString() === dateKey) {
         this.boardDate = dateKey
       }
     } catch (e) {
       this.boardDate = null
+      if (e instanceof LoadAbandonedError) throw e
       console.error(
         this.tv(
           "notices.runningTaskRestoreFailed",
@@ -5295,7 +5432,10 @@ export class TaskChuteView
   }
 
   public sortTaskInstancesByTimeOrder(): void {
-    this.taskOrderManager.sortTaskInstancesByTimeOrder(this.taskInstances)
+    // The tasks still to be read are numbered with the others, so that they come in at their place.
+    const reading = this.listReading
+    const unread = reading.stage(this.getCurrentDateString()) === 'nothing' ? [] : reading.unreadRows()
+    this.taskOrderManager.sortTaskInstancesByTimeOrder([...this.taskInstances, ...unread])
   }
 
   public async saveTaskOrders(): Promise<void> {
@@ -5391,7 +5531,29 @@ export class TaskChuteView
     )
   }
 
+  /** What the list misses of its day. */
+  public get listReading(): DayListReading {
+    return this.reading ??= new DayListReading()
+  }
+
+  /** Whether the list holds every task of the day on screen. */
+  public isListWhole(): boolean {
+    return this.listReading.isWhole(this.getCurrentDateString())
+  }
+
+  /** Whether the list may lack a row of this note, because something of the day could not be read. */
+  public mayMissRow(path: string): boolean {
+    return this.listReading.misses(this.getCurrentDateString(), path)
+  }
+
+  public abandonOldLoad(): void {
+    const reading = this.listReading
+    reading.abandonUnless(this.isClosingOrClosed ? null : this.getCurrentDateString())
+    if (reading.isStalled) reading.startOver()
+  }
+
   private updateTotalTasksCount(): void {
+    if (!this.isListWhole()) return
     const total = this.taskInstances.length
     const dateStr = this.getCurrentDateString()
     void this.executionLogService
@@ -5478,6 +5640,7 @@ export class TaskChuteView
   }
 
   private async showDeleteConfirmDialog(inst: TaskInstance): Promise<DeleteChoice | null> {
+    if (this.tellToWait("waitRemove")) return null
     const trashesNote = this.taskMutationService.deletionTrashesNote(inst)
     const choice: DeleteChoice = {}
     const checkbox = this.linkedDeletionCheckbox(inst, choice)
