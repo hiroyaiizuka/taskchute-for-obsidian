@@ -3,7 +3,7 @@ import { Notice, WorkspaceSplit } from 'obsidian'
 
 import { t } from "@/i18n";
 import { VIEW_TYPE_TASKCHUTE } from "@/types";
-import { openInLeaf, showLeaf } from "@/utils/showLeaf";
+import { showLeaf } from "@/utils/showLeaf";
 import { showAiChats } from "@/features/ai-task/ui/chat/showAiChat";
 import { changeTaskTimer } from "@/features/core/services/changeTaskTimer";
 
@@ -117,8 +117,10 @@ export class TaskChuteViewController {
     const current = workspace.getMostRecentLeaf?.()
     const reuseCurrent = reveal && !(current && this.backgroundLeaves.has(current))
     const leaf = workspace.getLeaf(reuseCurrent ? false : 'tab');
-    if (reveal) await openInLeaf(workspace, leaf, VIEW_TYPE_TASKCHUTE);
-    else await leaf.setViewState({ type: VIEW_TYPE_TASKCHUTE, active: false });
+    await leaf.setViewState({ type: VIEW_TYPE_TASKCHUTE, active: reveal });
+    if (reveal) {
+      await showLeaf(workspace, leaf);
+    }
   }
 
   async getOrCreateView(
