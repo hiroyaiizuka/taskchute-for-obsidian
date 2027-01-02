@@ -144,14 +144,14 @@ test('the composer clears only the overlapping part of the status bar and releas
     ({ left, top, width, height, right: left + width, bottom: top + height } as DOMRect)
   jest.spyOn(bar, 'getBoundingClientRect').mockImplementation(() => rect(left, 570, 200, 30))
   jest.spyOn(box, 'getBoundingClientRect').mockImplementation(() =>
-    rect(100, 520 - (parseInt(clearance() || '12') - 12), 300, 68))
+    rect(100, 515 - (parseInt(clearance() || '17') - 17), 300, 68))
   resize()
   expect(clearance()).toBe('')
   left = 390
   resize()
-  expect(clearance()).toBe('30px')
+  expect(clearance()).toBe('35px')
   resize()
-  expect(clearance()).toBe('30px')
+  expect(clearance()).toBe('35px')
   left = 410
   resize()
   expect(clearance()).toBe('')
@@ -232,10 +232,10 @@ test('clearance changes notify onResize and also protect bottom panes without a 
   jest.spyOn(box, 'getBoundingClientRect').mockImplementation(() =>
     box.classList.contains('is-hidden')
       ? rect(0, 0, 0, 0)
-      : rect(100, 520 - (parseInt(clearance() || '12') - 12), 300, 68))
+      : rect(100, 515 - (parseInt(clearance() || '17') - 17), 300, 68))
   jest.spyOn(parent, 'getBoundingClientRect').mockImplementation(() => rect(100, 540, 300, 60))
   window.dispatchEvent(new Event('resize'))
-  expect(clearance()).toBe('26px')
+  expect(clearance()).toBe('31px')
   expect(onResize).toHaveBeenCalledTimes(1)
   window.dispatchEvent(new Event('resize'))
   expect(onResize).toHaveBeenCalledTimes(1)
@@ -244,7 +244,7 @@ test('clearance changes notify onResize and also protect bottom panes without a 
   parent.style.removeProperty('--ai-chat-clearance')
   composer.setOptions({ ...options, isOver: true })
   window.dispatchEvent(new Event('resize'))
-  expect(clearance()).toBe('26px')
+  expect(clearance()).toBe('31px')
   composer.destroy()
 
   // 3. Shared chat from another device clears the status bar and cleans up.
@@ -257,9 +257,47 @@ test('clearance changes notify onResize and also protect bottom panes without a 
   const sharedCard = pane.querySelector<HTMLElement>('.ai-chat__card')!
   const sharedBottom = pane.querySelector<HTMLElement>('.ai-chat__bottom')!
   jest.spyOn(sharedCard, 'getBoundingClientRect').mockImplementation(() =>
-    rect(100, 520 - (parseInt(sharedBottom.style.getPropertyValue('--ai-chat-clearance') || '12') - 12), 300, 68))
+    rect(100, 515 - (parseInt(sharedBottom.style.getPropertyValue('--ai-chat-clearance') || '17') - 17), 300, 68))
   window.dispatchEvent(new Event('resize'))
-  expect(sharedBottom.style.getPropertyValue('--ai-chat-clearance')).toBe('26px')
+  expect(sharedBottom.style.getPropertyValue('--ai-chat-clearance')).toBe('31px')
   stop()
   expect(sharedBottom.style.getPropertyValue('--ai-chat-clearance')).toBe('')
+})
+
+test('a menu over the input knows how much room the main part of the Bot screen leaves it (LEV-854)', () => {
+  const observers: Array<() => void> = []
+  const mocked = window.ResizeObserver
+  window.ResizeObserver = class {
+    constructor(callback: ResizeObserverCallback) {
+      observers.push(() => callback([], this))
+    }
+    observe = jest.fn()
+    unobserve = jest.fn()
+    disconnect = jest.fn()
+  }
+  const { composer, parent } = mount()
+  window.ResizeObserver = mocked
+  const box = parent.querySelector<HTMLElement>('.ai-chat__composer')!
+  const room = () => box.style.getPropertyValue('--ai-chat-menu-room')
+  let top = 420
+  jest.spyOn(box, 'getBoundingClientRect').mockImplementation(() => ({ top, bottom: top + 90 }) as DOMRect)
+  const resized = () => observers.forEach(run => run())
+
+  // The right sidebar and other places keep the height they had.
+  resized()
+  expect(room()).toBe('')
+
+  const main = document.body.createDiv('bot-view__main')
+  main.appendChild(parent)
+  jest.spyOn(main, 'getBoundingClientRect').mockReturnValue({ top: 100 } as DOMRect)
+  resized()
+  expect(room()).toBe('312px')
+  expect(box.classList.contains('has-low-menu')).toBe(false)
+
+  // A long draft or a lower window takes the room.
+  top = 260
+  resized()
+  expect(room()).toBe('152px')
+  expect(box.classList.contains('has-low-menu')).toBe(true)
+  composer.destroy()
 })

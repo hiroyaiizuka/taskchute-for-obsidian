@@ -8,6 +8,8 @@ import { textButton } from './chatDom'
 
 export interface ChatCardHost {
   openSetup(): void
+  /** Connects a chat that has ended, to see whether somebody is signed in. */
+  connect?: () => void
   /** Undefined where there is no list. */
   openList?: () => void
 }
@@ -52,7 +54,7 @@ export function signInCard(parent: HTMLElement, conversation: ChatConversation, 
     textButton(buttons, text, () => void conversation.signIn(method), index === 0 ? 'mod-cta' : '')
   })
   textButton(buttons, t('aiChat.openSetup', 'Open setup'), () => host.openSetup(), methods.length === 0 ? 'mod-cta' : '')
-  if (methods.length === 0) textButton(buttons, t('aiChat.recheck', 'Check again'), () => void conversation.recheckSignIn())
+  if (methods.length === 0) textButton(buttons, t('aiChat.recheck', 'Check again'), () => (host.connect ? host.connect() : void conversation.recheckSignIn()))
 }
 
 export function interruptedCard(parent: HTMLElement, message: string | undefined, goOn: () => void, host: ChatCardHost): void {
