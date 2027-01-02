@@ -4345,6 +4345,28 @@ describe.each(['sidebar', 'project', 'bot'])('a message written in a new %s chat
     expect(peers).toHaveLength(2)
   })
 
+  test.each([
+    ['auto', 'Auto', 'Auto'],
+    ['bypassPermissions', 'Bypass permissions', 'Permissions: Not connected'],
+  ])('stops in %s once an agent says it that did not say any before', async (mode, label, nextLabel) => {
+    const { view, peers } = await openNew({ newWithoutMode: true })
+    const { peerConfig } = harnesses[harnesses.length - 1]
+    await write(view, 'First')
+    await settle(100)
+    Object.assign(peerConfig, { newWithoutMode: false, ignoreMode: true, startsIn: mode })
+    await again(view)
+    expect(pickerLabels(view)).toContain('Permissions: Not connected')
+    await write(view, 'Second')
+    await settle(100)
+    expect(peers[1].prompts).toEqual([])
+    expect(view.contentEl.textContent).toContain(`Not sent yet: permissions started as ${label}. To go on`)
+    view.contentEl.querySelector<HTMLButtonElement>('.ai-chat__queue-send button')!.click()
+    await settle(100)
+    expect(said(peers[1])).toEqual([[mode, 'Second']])
+    await again(view)
+    expect(pickerLabels(view)).toContain(nextLabel)
+  })
+
   test('remembers for each model on its own', async () => {
     const { view, peers } = await openNew({ ignoreMode: true, modeByModel: { opus: 'edits' } })
     const pick = async (model: string) => {

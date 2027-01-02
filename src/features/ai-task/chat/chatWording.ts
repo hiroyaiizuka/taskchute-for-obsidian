@@ -23,14 +23,21 @@ export function chatNoticeText(host: AiTaskHost, notice: ChatNotice): string {
   return t(`aiChat.notice.${notice}`, notice, { agent })
 }
 
-/** Why a message waits that was written while `shown` was on screen. Without `actual` the agent did not say what it is in. */
+/**
+ * Why a message waits that was written while `shown` was on screen, empty when the permission was not known there.
+ * Without `actual` the agent did not say which one it is in.
+ */
 export function heldForPermission(shown: string, actual?: string): string {
-  if (getCurrentLocale() === 'ja') {
-    return (actual ? `権限が「${shown}」ではなく「${actual}」で始まったため、まだ送っていません。` : `権限が「${shown}」になったか確かめられないため、まだ送っていません。`) +
-      'このままでよければ「今すぐ送る」を押してください。'
+  const isJa = getCurrentLocale() === 'ja'
+  let why = isJa ? `権限が「${shown}」になったか確かめられないため` : `it could not be confirmed that permissions are ${shown}`
+  if (actual) {
+    why = isJa
+      ? `権限が${shown && `「${shown}」ではなく`}「${actual}」で始まったため`
+      : `permissions started as ${actual}${shown && `, not ${shown}`}`
   }
-  return (actual ? `Not sent yet: permissions started as ${actual}, not ${shown}.` : `Not sent yet: it could not be confirmed that permissions are ${shown}.`) +
-    ' To go on like this, press "Send now".'
+  return isJa
+    ? `${why}、まだ送っていません。このままでよければ「今すぐ送る」を押してください。`
+    : `Not sent yet: ${why}. To go on like this, press "Send now".`
 }
 
 /** Japanese for the fixed English texts agents send. What is not here stays as it was sent. */

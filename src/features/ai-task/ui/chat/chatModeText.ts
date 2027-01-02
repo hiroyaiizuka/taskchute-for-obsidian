@@ -12,13 +12,13 @@ export function modeText(key: ScopedKey<'aiChat.permissions'>, fallback: string,
 /** What the agents call the modes a new chat starts in. */
 const STARTING_MODES: Readonly<Record<string, string>> = { auto: 'Auto', agent: 'Auto review' }
 
-/** What the last new chat of an AI and a model really started in, while Obsidian is open; null when its agent did not say. */
-const startedModes = new WeakMap<object, Map<string, ChatChoice | null>>()
+/** What the last new chat of an AI and a model really started in, while Obsidian is open. */
+const startedModes = new WeakMap<object, Map<string, ChatChoice>>()
 
 /** The permission a new chat will start in; undefined for an agent that tells its own only once connected. */
 export function startingMode(app: object | undefined, { host, pendingSettings }: ChatConversation): ChatChoice | undefined {
   const known = app && startedModes.get(app)?.get(`${host} ${pendingSettings?.model ?? ''}`)
-  if (known !== undefined) return known ?? undefined
+  if (known) return known
   const { mode } = chatLaunchSettings(host, defaultChatSessionArgs(host))
   const name = mode && STARTING_MODES[mode]
   return mode && name ? { value: mode, name: agentText(name) } : undefined
@@ -47,8 +47,10 @@ export function promiseMode(app: object, asked: ChatConversation, chat: ChatConv
     off()
     // Full access is never shown before the person chose it.
     if (!isKept || !isOpen || (modeNow && modeNow.value === getAcpAgent(host).modes?.['skip-permissions'])) return
-    const started = startedModes.get(app) ?? new Map<string, ChatChoice | null>()
-    startedModes.set(app, started.set(`${host} ${model ?? ''}`, modeNow ? { value: modeNow.value, name: modeLabel(chat, modeNow) } : null))
+    const started = startedModes.get(app) ?? new Map<string, ChatChoice>()
+    // One that did not say is shown as not connected, and still held should it say another time.
+    startedModes.set(app, started.set(`${host} ${model ?? ''}`, modeNow
+      ? { value: modeNow.value, name: modeLabel(chat, modeNow) } : { value: '', name: modeText('disconnected', 'Permissions: Not connected') }))
   }
   const off = chat.onChange(learn)
   learn()
