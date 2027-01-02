@@ -591,6 +591,11 @@ export class ChatConversation {
     void this.open()
   }
 
+  /** Only shown so far: no agent was started for it since Obsidian was opened, and nobody ended it. */
+  get isUntouched(): boolean {
+    return this.generation === 0
+  }
+
   /** The permission the agent says it is in. */
   get modeNow(): ChatChoice | undefined {
     const mode = this.options_.find(({ category }) => category === 'mode')

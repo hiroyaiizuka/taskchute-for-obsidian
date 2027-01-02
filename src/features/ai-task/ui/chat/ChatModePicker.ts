@@ -36,8 +36,9 @@ export function modeState(chat: ChatConversation, connection: ChatConnectionStat
   const connect = 'connect' in connection ? connection.connect : undefined
   if (change) return { ...change, previous, connect }
   // Only a chat that never had an agent is opening without one. After a restart such a chat has ended, and a new one takes its place.
+  // One that ends here keeps the permission its message was written under.
   const isNew = connection.kind === 'disconnected' &&
-    (chat.phase.kind === 'opening' || (chat.phase.kind === 'ended' && !chat.sessionId && !chat.modeNow))
+    (chat.phase.kind === 'opening' || (chat.phase.kind === 'ended' && !chat.sessionId && chat.isUntouched))
   return { kind: connection.kind, previous, connect, ...(isNew && { next: startingMode(app, chat) }) }
 }
 

@@ -2306,6 +2306,58 @@ test.each(['dies', 'is refused'])('a project row keeps the permission it was wri
   manager.dispose()
 })
 
+test.each((['dies', 'is refused'] as const).flatMap(how => ([['Auto', 'default'], ['default (fixed)', 'auto']] as const).flatMap(([shown, real]) =>
+  [false, true].map(failsAgain => [how, shown, real, failsAgain] as const))))(
+  'a project row whose first start %s is held for %s, which it was written under, once another chat learned %s (cannot be opened the first time=%s)', async (how, shown, real, failsAgain) => {
+    const { launch, mount, app } = await throughManager('claude')
+    await app.vault.create(zeta, '')
+    await app.vault.create('Projects/Third.md', '')
+    let mode: string = 'default'
+    let fails = false
+    const first = await launch(client => {
+      if (fails && how === 'dies') client.failStart = new AcpExitError('out of memory', 1)
+      if (fails && how === 'is refused') client.failSession = new AcpRequestError(-32603, 'Internal error')
+      client.startingMode = mode
+    })
+    const teach = async (path: string, learned: string) => {
+      mode = learned
+      const other = await mount(path)
+      other.submit('teach')
+      await flush()
+      await other.view.onClose()
+    }
+    if (shown !== 'Auto') await teach('Projects/Third.md', 'default')
+    const { root, submit, click, view } = await mount()
+    expect(shownMode(root)).toBe(shown)
+    fails = true
+    submit('first')
+    await flush()
+    fails = false
+    await teach(zeta, real)
+    expect(shownMode(root)).toBe('Permissions: Connection failed')
+    if (failsAgain) {
+      jest.spyOn(first.manager, 'openCoordinator').mockImplementationOnce(({ id }) => {
+        first.manager.getConversation(id)!.end()
+        return undefined
+      })
+      click('Send now')
+      await flush()
+    }
+    const count = first.agents.length
+    click('Send now')
+    await flush()
+    expect(first.agents.slice(count).map(({ prompts }) => prompts.length)).toEqual([0])
+    expect(root.querySelector('.ai-chat__end .ai-chat__item')?.textContent).toContain('first')
+    expect(root.querySelector('[role=alert]')?.textContent).toContain(`permissions started as ${real}, not ${shown}`)
+    click('Send now')
+    await flush()
+    expect(first.agents[count].prompts).toHaveLength(1)
+    expect(first.agents[count].lastPrompt).toBe('first')
+    await view.onClose()
+    await first.view.onClose()
+    first.manager.dispose()
+  })
+
 test.each((['dies', 'is refused', 'waits for the person'] as const).flatMap(how => (['default', 'auto'] as const).map(real => [how, real] as const)))(
   'a project row whose first start %s is sent after a reload only in the permission the screen shows then (started in %s)', async (how, real) => {
     const { launch } = await throughManager('claude')
