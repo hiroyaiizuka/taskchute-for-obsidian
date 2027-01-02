@@ -375,6 +375,14 @@ async function launchOnce(options: LaunchOptions, opened?: Directories): Promise
       report({ source: "pageerror", message, name, stack: stack ?? "", location: webError.location() })
     })
 
+    // A rejected promise can arrive without an origin whoever rejected it, and so pass for Obsidian's own
+    // "illegal access", which is always thrown (15 of 15). Logged as an error too, it fails the test.
+    await page.addInitScript(() => {
+      window.addEventListener("unhandledrejection", ({ reason }) => {
+        if (String(reason).includes("illegal access")) console.error("illegal access (rejected)")
+      })
+    })
+
     await page.reload()
     await page.waitForFunction(() => window.app?.workspace?.layoutReady === true, undefined, {
       timeout: READY_TIMEOUT_MS,

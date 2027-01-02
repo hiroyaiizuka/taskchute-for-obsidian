@@ -53,7 +53,7 @@ on Linux as its settings window closes, with no plugin installed as well. It is 
 only when it
 
 - is an uncaught error, on Linux, whose whole message is `illegal access`, with no name, no
-  stack and no origin (file, line and column);
+  stack and no origin (file, line and column), and not a rejected promise;
 - comes 0 to 100 ms after a settings window closed in the same start of Obsidian. Another
   window, such as one with a note, does not count.
 

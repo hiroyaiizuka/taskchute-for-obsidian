@@ -54,6 +54,7 @@ class FakePage extends EventEmitter {
 
   context = () => this.windows
   evaluate = () => Promise.resolve(path.join(root, 'output', 'run', 'vault'))
+  addInitScript = () => Promise.resolve()
   reload = () => Promise.resolve()
   waitForFunction = () => Promise.resolve()
   screenshot = () => Promise.resolve(Buffer.alloc(0))

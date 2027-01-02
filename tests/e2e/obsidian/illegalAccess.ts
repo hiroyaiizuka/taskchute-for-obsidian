@@ -4,7 +4,7 @@ import type { BrowserContext } from "@playwright/test"
 // closes, with no plugin installed as well (32 of 360 closings). Counted, not a failure.
 // It arrives with no name and no origin (all 15 looked at); a string thrown by the plugin has the
 // origin plugin:taskchute-plus. The stack cannot tell them apart: it is empty for any string.
-// Not told apart: a string the plugin rejects with that went through .then() has no origin either.
+// A promise rejected with that string can lack an origin as well; launch.ts makes those fail the test.
 
 /** The settings in a window of their own. A window with notes in it is never taken for that one. */
 export const SETTINGS_WINDOW = "body:not(:has(.workspace-leaf)) .vertical-tab-content"

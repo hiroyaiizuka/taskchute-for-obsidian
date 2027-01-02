@@ -19,14 +19,21 @@ window.app = {
 }
 </script>`
 
-// A rejection passed on by .then() has no origin in Chromium, as Obsidian's own error has none.
+// Code given to a timer as text has no origin in Chromium, as Obsidian's own error has none. Nor has
+// a rejection passed on by .then() or return, though that one is never Obsidian's.
 const SPEC = `import { test } from ${JSON.stringify(path.join(REPO_ROOT, 'tests/e2e/fixtures'))}
 
-for (const [title, code] of [
-  ["without an origin", 'Promise.reject("illegal access").then(() => {})'],
+for (const [title, code, before] of [
+  ["without an origin", 'setTimeout("throw \\'illegal access\\'")'],
   ["from the plugin", 'throw "illegal access"'],
+  ["passed on by then", 'Promise.reject("illegal access").then(() => {})'],
+  ["passed on by return, after a reload", 'const fail = async () => { await 0; throw "illegal access" }; (async () => fail())()', "reload"],
+  ["passed on by then, after a restart", 'Promise.reject("illegal access").then(() => {})', "restart"],
 ]) {
-  test(title, async ({ obsidian: { page } }) => {
+  test(title, async ({ obsidian }) => {
+    if (before === "reload") await obsidian.page.reload()
+    if (before === "restart") await obsidian.reopen({ killed: true })
+    const { page, errors } = obsidian
     Object.defineProperty(process, "platform", { value: "linux" })
     const opened = page.context().waitForEvent("page")
     await page.evaluate(() => {
@@ -46,6 +53,7 @@ for (const [title, code] of [
       document.head.append(element)
     }, code)
     await page.waitForTimeout(300)
+    console.log(title + ": " + JSON.stringify(errors))
   })
 }
 `
@@ -55,7 +63,7 @@ let dir: string
 beforeEach(() => {
   dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-illegal-access-chromium-')))
   for (const file of ['main.js', 'manifest.json', 'styles.css']) fs.writeFileSync(path.join(dir, file), '')
-  fs.writeFileSync(path.join(dir, 'playwright.config.ts'), 'export default { testDir: ".", workers: 1 }\n')
+  fs.writeFileSync(path.join(dir, 'playwright.config.ts'), 'export default { testDir: ".", workers: 2, fullyParallel: true }\n')
   fs.writeFileSync(path.join(dir, 'origin.spec.ts'), SPEC)
   fs.writeFileSync(path.join(dir, 'page.html'), PAGE)
   fs.writeFileSync(path.join(dir, 'counted.jsonl'), '')
@@ -74,7 +82,7 @@ afterEach(() => {
   fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
 })
 
-withChrome.test('an "illegal access" the plugin throws as a string fails the E2E test; one from nowhere is counted', () => {
+withChrome.test('an "illegal access" the plugin throws or rejects with fails the E2E test; one thrown from nowhere is counted', () => {
   const { stdout } = spawnSync(
     process.execPath,
     [path.join(REPO_ROOT, 'node_modules/@playwright/test/cli.js'), 'test', '-c', dir, '--reporter=list'],
@@ -87,14 +95,28 @@ withChrome.test('an "illegal access" the plugin throws as a string fails the E2E
         // Playwright refuses to run where it sees a Jest worker.
         JEST_WORKER_ID: undefined,
         CHROME: withChrome.paths[CHROME],
+        // No AI programs there, whose links the launcher cannot make again at a restart.
+        PATH: '/usr/bin:/bin',
         TASKCHUTE_E2E_OBSIDIAN: path.join(dir, 'obsidian'),
         TASKCHUTE_E2E_PLUGIN_DIR: dir,
         TASKCHUTE_E2E_ILLEGAL_ACCESS_LOG: path.join(dir, 'counted.jsonl'),
       },
     },
   )
+  const rejected = '["[error] illegal access (rejected)"]'
+  const seen = stdout.split('\n').filter((line) => /^[\w ,]+: \[/.test(line))
+  expect(seen.sort()).toEqual(
+    [
+      'without an origin: []',
+      'from the plugin: ["[pageerror] illegal access"]',
+      `passed on by then: ${rejected}`,
+      `passed on by return, after a reload: ${rejected}`,
+      `passed on by then, after a restart: ${rejected}`,
+    ].sort(),
+  )
   expect(stdout).toMatch(/✓.*without an origin/)
-  expect(stdout).toMatch(/✘.*from the plugin/)
-  expect(stdout).toContain('"[pageerror] illegal access"')
-  expect(fs.readFileSync(path.join(dir, 'counted.jsonl'), 'utf8')).toBe('"origin.spec.ts › without an origin"\n')
+  expect(stdout).toMatch(/^ +4 failed$/m)
+  const counted = fs.readFileSync(path.join(dir, 'counted.jsonl'), 'utf8').split('\n')
+  expect(counted.filter((line) => line.includes('without an origin'))).toHaveLength(1)
+  expect(counted.filter((line) => line.includes('from the plugin'))).toEqual([])
 }, 90_000)
