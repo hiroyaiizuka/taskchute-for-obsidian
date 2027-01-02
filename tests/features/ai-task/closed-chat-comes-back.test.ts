@@ -4516,6 +4516,54 @@ describe('what is written in a stopped chat of a task goes out in the permission
     expect(got).toEqual(['Next in auto'])
   })
 
+  const PICKS = [['Manual', 'auto'], ['Manual', 'bypassPermissions'], ['Auto', 'default'], ['Manual', 'plan']] as const
+  test.each(TASKS.flatMap((kind) => PICKS.flatMap(([choice, then]) => (['connected', 'stopped', 'stopped, and the AI refuses another'] as const)
+    .filter((other) => kind === 'a past chat of a task' || !other.endsWith('another')).map((other) => [kind, choice, then, other] as const))))(
+    '%s in two panes, one still names %s: after %s was chosen in the other, which is %s, its message does not go out in that unsaid', async (kind, choice, then, other) => {
+      const mode = CHOICES[choice]
+      await stopped(kind, mode, 'stopped', then, false)
+      const first = w.pane!
+      const { sessionId } = first.view['conversation']!
+      await openRight()
+      await pastRow(sessionId!)
+      expect(w.pane!.view['conversation']?.sessionId).toBe(sessionId)
+      await say('other')
+      await w.pass(1000)
+      await answer()
+      expect(got).toEqual([`other in ${mode}`])
+      const { id } = live()!
+      await w.manager!.getConversation(id)!.setOption('mode', then)
+      for (const session of w['sessions'].values()) session.mode = then
+      if (other !== 'connected') w.manager!.stopRun(id)
+      const { prepare } = w
+      if (other.endsWith('another')) w.prepare = (process) => {
+        prepare?.(process)
+        process.setConfigOption = () => Promise.reject(new AcpRequestError(-32603, 'refused'))
+      }
+      got = []
+      while (w.pane !== first) w.panes.push(w.panes.shift()!)
+      // Sent while the old name is still there.
+      const input = first.input!
+      input.value = 'Next'
+      input.dispatchEvent(new Event('input'))
+      expect(label()).toEqual([choice])
+      ACTIONS.send(w, first)
+      await w.pass(1000)
+      if (kind === 'a past chat of a task' && other === 'stopped') {
+        // It goes on without its task, and is asked for what is on screen.
+        await answer()
+        expect({ got, notice: notice() }).toEqual({ got: [`Next in ${mode}`], notice: [] })
+        return
+      }
+      // Full access is not taken over: a task that starts again has its own settings.
+      const real = other === 'stopped' && then === 'bypassPermissions' ? 'auto' : then
+      expect({ got, notice: notice() }).toEqual({ got: [], notice: [expect.stringContaining(`permissions started as ${real}, not ${choice}`)] })
+      await press(button('Send now'), 'Send now')
+      await w.pass(1000)
+      await answer()
+      expect(got).toEqual([`Next in ${real}`])
+    })
+
   test.each(HOW)('the task is started anew after Manual was chosen in its chat that was %s: it has its own settings', async (how) => {
     await stopped('a new chat of a task', 'default', how, 'default', false)
     const options = { host: 'claude', modelId: '', effort: 'automatic', mode: 'brainstorm', session: { prompt: 'Once more', cwd: '/vault' } }
