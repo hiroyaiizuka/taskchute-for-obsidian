@@ -3,7 +3,7 @@ import { Notice, WorkspaceSplit } from 'obsidian'
 
 import { t } from "@/i18n";
 import { VIEW_TYPE_TASKCHUTE } from "@/types";
-import { showLeaf } from "@/utils/showLeaf";
+import { openInLeaf, showLeaf } from "@/utils/showLeaf";
 import { showAiChats } from "@/features/ai-task/ui/chat/showAiChat";
 import { changeTaskTimer } from "@/features/core/services/changeTaskTimer";
 
@@ -117,10 +117,8 @@ export class TaskChuteViewController {
     const current = workspace.getMostRecentLeaf?.()
     const reuseCurrent = reveal && !(current && this.backgroundLeaves.has(current))
     const leaf = workspace.getLeaf(reuseCurrent ? false : 'tab');
-    // Shown before its rows are read: later, it would cover a screen the user
-    // went to in the meantime (LEV-757).
-    const opening = leaf.setViewState({ type: VIEW_TYPE_TASKCHUTE, active: reveal });
-    await Promise.all([opening, reveal && showLeaf(workspace, leaf)]);
+    if (reveal) await openInLeaf(workspace, leaf, VIEW_TYPE_TASKCHUTE);
+    else await leaf.setViewState({ type: VIEW_TYPE_TASKCHUTE, active: false });
   }
 
   async getOrCreateView(
