@@ -92,6 +92,17 @@ export function renderIssueCard(parent: HTMLElement, input: IssueCardInput): HTM
   return root
 }
 
+/** In place of the card of a note that Obsidian could not read, as one that is not on this device yet. */
+export function renderUnreadCard(parent: HTMLElement, { issue }: IssueNode, onClose: () => void): void {
+  const root = parent.createDiv({ cls: 'issue-card' })
+  renderCardTop(root, onClose)
+  root.createDiv({ cls: 'issue-card__kind', text: `${TYPE_EMOJI[issue.type]} ${issue.title}` })
+  root.createDiv({
+    cls: 'issue-card__message',
+    text: t('issues.card.notRead', 'Could not read the note. Wait a moment, then choose it in the list again.'),
+  })
+}
+
 /** What the note says for a field, as the card shows it. */
 export function cardText({ note, sections }: ShownCard, field: CardField): string {
   if (field === 'title') return note.title

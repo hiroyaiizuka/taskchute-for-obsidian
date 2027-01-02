@@ -225,6 +225,47 @@ describe('the card', () => {
   })
 })
 
+describe('a note that cannot be read', () => {
+  const body = () => document.querySelector('.issues-view__body')
+  const OTHER = '受講した人は、なぜ途中で来なくなるのか'
+
+  test('its card says so, in place of the one before, and goes back to the list', async () => {
+    const { vault } = await open()
+    await screen.pick(REVIEW)
+    vault.failOnce('read', seedPath('n11'))
+    screen.row(OTHER).click()
+    await jest.advanceTimersByTimeAsync(50)
+    expect(document.querySelector('.issue-row.is-selected')?.textContent).toContain(OTHER)
+    expect(document.querySelector('.issues-view__card')?.textContent).toContain('ノートを読めませんでした')
+    expect([document.querySelector('[data-field]'), body()?.classList.contains('is-showing-card')]).toEqual([null, true])
+    screen.button('一覧').click()
+    await jest.advanceTimersByTimeAsync(50)
+    expect(body()?.classList.contains('is-showing-card')).toBe(false)
+    await screen.pick(OTHER)
+    expect(screen.field('title').value).toBe(OTHER)
+  })
+
+  test('what was typed into the card before is in its own note', async () => {
+    const { vault } = await open()
+    await screen.pick(REVIEW)
+    screen.type(screen.field('background'), '途中の文')
+    vault.failOnce('read', seedPath('n11'))
+    screen.row(OTHER).click()
+    await jest.advanceTimersByTimeAsync(50)
+    expect(vault.text(seedPath('n14'))).toContain('途中の文')
+    expect(vault.text(seedPath('n11'))).not.toContain('途中の文')
+  })
+
+  test('a card that is open already stays', async () => {
+    const { vault } = await open()
+    await screen.pick(REVIEW)
+    vault.failOnce('read', seedPath('n14'))
+    await jest.advanceTimersByTimeAsync(0)
+    await screen.settle()
+    expect(screen.field('title').value).toBe(REVIEW)
+  })
+})
+
 describe('the filter', () => {
   test('hides, says how many, and is there when the screen is opened again', async () => {
     await open()

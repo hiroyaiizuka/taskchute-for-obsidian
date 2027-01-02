@@ -86,6 +86,7 @@ export const issueWordsEn = {
     unclosed: "The fields at the top of the note are not closed, so the card cannot be edited. Fix the note first.",
     unreadable: "The fields at the top of the note cannot be read, so the card cannot be edited. Fix the note first.",
     openNote: "Open the note",
+    notRead: "Could not read the note. Wait a moment, then choose it in the list again.",
   },
   gone: {
     title: "The note is not there",

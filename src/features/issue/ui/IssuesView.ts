@@ -17,7 +17,7 @@ import { ancestors, type IssueNode } from '../IssueTreeModel'
 import { renderAddRow, type AddingIssue } from './AddIssueRow'
 import { markGone, renderGoneNote } from './GoneNote'
 import { IssueActions } from './IssueActions'
-import { renderIssueCard } from './IssueCard'
+import { renderIssueCard, renderUnreadCard } from './IssueCard'
 import { IssueCardEditor } from './IssueCardEditor'
 import { draftsIn, type IssueDrafts } from './issueDrafts'
 import { renderIssueFilter } from './IssueFilterBar'
@@ -483,7 +483,16 @@ export class IssuesView extends ItemView {
     }
     const card = await this.readCard(shown.repository, file)
     const node = shown.data.tree.byPath.get(file.path)
-    if (turn !== this.cardTurn || !card || !node) return
+    if (turn !== this.cardTurn || !node) return
+    if (!card) {
+      // One that is open already stays as it is; another note's would take what is typed.
+      if (this.editor?.file === file) return
+      this.editor = null
+      cardEl.empty()
+      this.drawGone(cardEl)
+      renderUnreadCard(cardEl, node, () => this.select(null))
+      return
+    }
 
     const isSame = this.editor?.file === file
     const active = cardEl.doc.activeElement

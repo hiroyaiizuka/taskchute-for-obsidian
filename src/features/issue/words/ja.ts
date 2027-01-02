@@ -86,6 +86,7 @@ export const issueWordsJa: typeof issueWordsEn = {
     unclosed: "ノートの先頭の欄が閉じていないので、カードでは直せません。先にノートを直してください。",
     unreadable: "ノートの先頭の欄が読めないので、カードでは直せません。先にノートを直してください。",
     openNote: "ノートを開く",
+    notRead: "ノートを読めませんでした。少し待ってから、一覧でもう一度選んでください。",
   },
   gone: {
     title: "ノートがありません",
