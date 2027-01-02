@@ -13764,6 +13764,11 @@ body:not(.is-mobile) .ai-chat__user-text {
   font-size: 11px;
 }
 
+/* While the AI works, the size of .ai-chat__working below would win. */
+body:not(.is-mobile) .ai-chat__fold-summary.ai-chat__working {
+  font-size: 11px;
+}
+
 .ai-chat__fold-summary::-webkit-details-marker {
   display: none;
 }
@@ -15078,6 +15083,17 @@ body:not(.is-mobile) .bot-view__row > .bot-view__open {
   height: auto;
   min-height: 26px;
   line-height: var(--line-height-tight);
+}
+
+/* A project dropped in the gap under a row still lands on that row. */
+body:not(.is-mobile) .bot-view__row[data-project] > .bot-view__open {
+  position: relative;
+}
+
+body:not(.is-mobile) .bot-view__row[data-project] > .bot-view__open::after {
+  content: "";
+  position: absolute;
+  inset: -1px 0 -4px;
 }
 
 body:not(.is-mobile) .bot-view__row > .bot-view__more {
