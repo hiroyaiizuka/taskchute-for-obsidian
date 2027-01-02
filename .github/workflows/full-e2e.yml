@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: 2e152387887ef8490c416a50f58e188a90171eac
+  PRODUCT_SHA: e6880c07a3ba3716b8a9483617b2b2a74648b114
 jobs:
   full:
     name: shots-${{ matrix.side }}
@@ -19,10 +19,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        side: [after]
+        side: [before, after]
     env:
       SIDE: ${{ matrix.side }}
-      BEFORE_SHA: 0000000000000000000000000000000000000000
+      BEFORE_SHA: 470d4766826289c3f903c8665ae35bbaf5d3e18a
       TZ: Asia/Tokyo
     steps:
       - uses: actions/checkout@v7
@@ -53,709 +53,130 @@ jobs:
           npm run build
           export TASKCHUTE_E2E_SKIP_BUILD=1
           sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
-          cat > tests/e2e/specs/bots/check-fb1.spec.ts <<'SPEC'
-          // 司令塔の左右の欄の確かめ。コミットしない。幅、「あなた待ち」の数、開け閉めのアイコンの位置、閉じた記憶の4つ。
-          //   npm run test:e2e -- specs/bots/check-fb1.spec.ts
-          // 画像（明暗）と、測った位置の layout.json は e2e-results/output/ の下。AI は模擬。
+          cat > tests/e2e/specs/ai-pane/one-button861.spec.ts <<'SPEC'
+          // Not to be committed: pictures and positions of the one button of the list, before and after the change (LEV-861).
           import fs from "node:fs"
-          import path from "node:path"
-          import type { Locator, Page, TestInfo } from "@playwright/test"
+          import type { Locator, Page } from "@playwright/test"
           import { expect, test } from "../../fixtures"
-          import { PLUGIN_ID, enableAiTasks, openTaskChute } from "../../helpers/aiTask"
-          import { PROJECT, botView, makeBot } from "../../helpers/bots"
-          import { reply, writeFakeAgent, writes } from "../../helpers/fakeAgent"
-          import { createNotes } from "../../helpers/vault"
+          import { PLUGIN_ID, enableAiTasks } from "../../helpers/aiTask"
+          import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
 
-          test.use({ isolatedHome: true, language: "ja" })
+          const pane = (page: Page) => page.locator(".mod-right-split .ai-chat")
+          const toggle = (page: Page) => pane(page).locator(".ai-chat__toggle-list")
+          const isThere = (locator: Locator) => locator.isVisible().catch(() => false)
 
-          const LONG_NAME = "来年の春に公開する講座のサイトと申し込みの流れをまとめて作り直すプロジェクト"
-          const LONG = `Projects/${LONG_NAME}.md`
-          const QUESTION = "講座サイトの公開前に、まず何を確認すればいい？"
-          const ANSWER = "よくある質問に、受講開始日と動画の視聴期限を載せましょう。続けて、申し込みの流れと案内メールの文面、質問の受付先を順に確かめると、公開の前の直しが少なくなります。"
-
-          interface Box { x: number; y: number; width: number; height: number }
-          const right = (box: Box) => box.x + box.width
-
-          async function bothThemes(page: Page, testInfo: TestInfo, name: string): Promise<void> {
-            for (const color of ["dark", "light"] as const) {
-              await page.evaluate((wanted) => {
-                ;(window.app as unknown as { changeTheme: (theme: string) => void }).changeTheme(wanted === "dark" ? "obsidian" : "moonstone")
-              }, color)
-              await expect(page.locator("body")).toHaveClass(new RegExp(`theme-${color}`))
-              await page.screenshot({ path: testInfo.outputPath(`${name}-${color}.png`), animations: "disabled" })
-            }
+          async function resize(page: Page, width: number): Promise<void> {
+            await page.evaluate((px) => {
+              const workspace = window.app.workspace as unknown as { rightSplit: { setSize(width: number): void } }
+              workspace.rightSplit.setSize(px)
+            }, width)
+            await page.waitForTimeout(400)
           }
 
-          /** 左右のサイドバーを閉じて、司令塔に幅を全部渡す。 */
-          async function setWindow(page: Page, width: number): Promise<void> {
-            await page.evaluate(() => {
-              const workspace = window.app.workspace as unknown as Record<"leftSplit" | "rightSplit", { collapse(): void }>
-              workspace.leftSplit.collapse()
-              workspace.rightSplit.collapse()
-            })
-            await page.setViewportSize({ width, height: 800 })
+          async function theme(page: Page, dark: boolean): Promise<void> {
+            await page.evaluate((isDark) => {
+              document.body.classList.toggle("theme-dark", isDark)
+              document.body.classList.toggle("theme-light", !isDark)
+            }, dark)
+            await page.waitForTimeout(150)
           }
 
-          /** Bot を1つ作って止める。見回りが質問を足したり、数を変えたりしない。 */
-          async function openCenter(page: Page, cli: string): Promise<void> {
-            await enableAiTasks(page, cli)
-            await makeBot(page)
-            await page.evaluate(async (id) => {
-              const plugin = window.app.plugins.plugins[id] as { bots: { runner: { stopHere(): Promise<void> } } }
-              await plugin.bots.runner.stopHere()
-            }, PLUGIN_ID)
-            await setWindow(page, 1200)
-          }
-
-          /** 司令塔のタブを閉じて、開き直す。 */
-          async function reopenTab(page: Page): Promise<void> {
-            await page.evaluate(() => window.app.workspace.detachLeavesOfType("taskchute-bot"))
-            await expect(botView(page)).toHaveCount(0)
-            await openTaskChute(page)
-            await page.locator('.taskchute-view-root [data-screen="bots"]').click()
-          }
-
-          /** Obsidian を開き直して、司令塔を出す。ページは obsidian.page に入れ替わる。 */
-          async function reopenObsidian(obsidian: { page: Page; reopen(): Promise<unknown> }, cli: string): Promise<void> {
-            await obsidian.reopen()
-            const { page } = obsidian
-            await enableAiTasks(page, cli)
-            await setWindow(page, 1200)
-            // 前の並びで戻った今日の画面は、模擬の Pro が有効になる前の物なので、作り直す。
-            await page.evaluate(() => window.app.workspace.detachLeavesOfType("taskchute-view"))
-            await openTaskChute(page)
-            await page.locator('.taskchute-view-root [data-screen="bots"]').click()
-          }
-
-          async function openBot(page: Page): Promise<void> {
-            await botView(page).locator(".bot-view__row[data-bot] .bot-view__open").first().click()
-            await expect(botView(page).locator(".bot-view__main.is-bot .ai-chat__tabs")).toBeVisible()
-          }
-
-          async function openProject(page: Page, note: string): Promise<void> {
-            const view = botView(page)
-            await view.locator(`.bot-view__row[data-project="${note}"] .bot-view__open`).click()
-            await expect(view.locator(".project-conversation strong")).toHaveText(note.replace(/^Projects\/|\.md$/g, ""))
-            await expect(view.locator(".project-conversation textarea.ai-chat__input")).toBeEditable()
-          }
-
-          /** 1つだけあるスレッドを一覧から開く。状態が変わると一覧が描き直されるので、畳みを開く所からやり直す。 */
-          async function openThread(page: Page): Promise<void> {
-            const list = botView(page).locator(".tc-threads__list")
-            const open = list.locator(".tc-threads__open")
-            await expect(open).toHaveCount(1)
-            const group = list.locator("details", { has: page.locator(".tc-threads__open") })
-            await expect(async () => {
-              if (!await open.isVisible()) await group.locator("summary").click({ timeout: 1_000 })
-              await open.click({ timeout: 1_000 })
-            }).toPass({ timeout: 10_000 })
-            await expect(botView(page).locator(".tc-threads__detail")).toBeVisible()
-          }
-
-          /** スレッドを1つ作り、返事が終わって「ひと区切り」になるまで待つ。 */
-          async function makeThread(page: Page): Promise<void> {
-            await page.evaluate(async ({ id, project, prompt }) => {
-              const { aiTaskManager } = window.app.plugins.plugins[id] as {
-                aiTaskManager: { startAgentSession(options: Record<string, string>): Promise<unknown> }
-              }
-              const cwd = (window.app.vault.adapter as unknown as { getBasePath(): string }).getBasePath()
-              await aiTaskManager.startAgentSession({ project, host: "claude", name: "Review", cwd, prompt })
-            }, { id: PLUGIN_ID, project: PROJECT, prompt: QUESTION })
-            await expect(botView(page).locator(".tc-threads__list .tc-threads__resting .tc-threads__open")).toHaveCount(1)
-          }
-
-          async function expectConversation(page: Page): Promise<void> {
-            const thread = botView(page).locator(".tc-threads__detail")
-            await expect(thread.locator(".ai-chat__reply")).toContainText(ANSWER)
-            await expect(thread.locator("textarea.ai-chat__input")).toBeVisible()
-          }
-
-          const widthOfSide = async (page: Page): Promise<number> =>
-            (await botView(page).locator(".bot-view__main .bot-view__side").boundingBox())!.width
-
-          /** Bot の画面の右の欄の幅。見終わると Bot の画面のまま。 */
-          async function widthOfBotSide(page: Page): Promise<number> {
-            await botView(page).locator(".bot-view__row[data-bot] .bot-view__open").first().click()
-            await expect(botView(page).locator(".bot-view__main.is-bot .bot-view__side")).toBeVisible()
-            return widthOfSide(page)
-          }
-
-          /** 右の欄と、その中のスレッドの部品の四角。 */
-          const threadLayout = (page: Page) => page.evaluate(() => {
-            const side = document.querySelector<HTMLElement>(".bot-view__main.has-threads .bot-view__side")!
-            const of = (el: Element) => {
-              const { x, y, width, height } = el.getBoundingClientRect()
-              return { x, y, width, height }
-            }
-            const inside = (selector: string) => of(side.querySelector(`.tc-threads__detail ${selector}`)!)
-            const messages = side.querySelector<HTMLElement>(".tc-threads__detail .ai-chat__messages")!
-            return {
-              middle: of(document.querySelector(".bot-view__main .project-conversation")!),
-              side: of(side),
-              bar: inside(".tc-threads__bar"),
-              messages: inside(".ai-chat__messages"),
-              reply: inside(".ai-chat__reply"),
-              composer: inside(".ai-chat__composer"),
-              input: inside("textarea.ai-chat__input"),
-              /** 会話が横にはみ出した幅。 */
-              overflow: messages.scrollWidth - messages.clientWidth,
-            }
-          })
-          type ThreadLayout = Awaited<ReturnType<typeof threadLayout>>
-
-          /** 境目を左右へ動かす。正の数で右の欄が広がる。 */
-          async function dragBorder(page: Page, wider: number): Promise<void> {
-            const border = (await botView(page).locator(".bot-view__columns > .taskchute-resize-handle").boundingBox())!
-            const y = border.y + border.height / 2
-            await page.mouse.move(border.x, y)
-            await page.mouse.down()
-            await page.mouse.move(border.x - wider, y, { steps: 8 })
-            await page.mouse.up()
-            await page.mouse.move(border.x - wider - 200, y)
-          }
-
-          /** 中身が欄の中に収まり、左右の余白が動かす前と同じ。つまり欄の幅に付いて来ている。 */
-          function expectFollows(now: ThreadLayout, before: ThreadLayout, label: string): void {
-            for (const part of ["bar", "messages", "reply", "composer", "input"] as const) {
-              expect(now[part].x, `${label}: ${part} の左`).toBeGreaterThanOrEqual(now.side.x - 0.5)
-              expect(right(now[part]), `${label}: ${part} の右`).toBeLessThanOrEqual(right(now.side) + 0.5)
-            }
-            for (const part of ["bar", "messages", "composer", "input"] as const) {
-              expect(Math.abs((now.side.width - now[part].width) - (before.side.width - before[part].width)), `${label}: ${part} の余白`).toBeLessThanOrEqual(1)
-            }
-            expect(now.overflow, `${label}: 会話の横のはみ出し`).toBeLessThanOrEqual(0)
-            expect(right(now.middle), `${label}: 真ん中と右の欄の重なり`).toBeLessThanOrEqual(now.side.x + 0.5)
-            expect(now.middle.width, `${label}: 真ん中の幅`).toBeGreaterThanOrEqual(319.5)
-          }
-
-          test("the column of threads follows the drag with a thread open, and its width stays", async ({ obsidian, home }, testInfo) => {
-            test.setTimeout(240_000)
-            const agent = writeFakeAgent(home!, { readable: true, turns: [[reply(ANSWER)]] })
-            const measured: Record<string, unknown> = {}
-            const save = () => fs.writeFileSync(testInfo.outputPath("layout.json"), JSON.stringify(measured, null, 2))
-            try {
-              let { page } = obsidian
-              await openCenter(page, agent.cli)
-              const botSide = await widthOfBotSide(page)
-              measured.botBefore = botSide
-
-              await openProject(page, PROJECT)
-              await makeThread(page)
-              await openThread(page)
-              const thread = botView(page).locator(".tc-threads__detail")
-              await expectConversation(page)
-
-              // 作り直された時は、この印が消える。
-              await thread.evaluate((el) => { el.dataset.fb1 = "same" })
-              const usual = await threadLayout(page)
-              measured.usual = usual
-              await bothThemes(page, testInfo, "1-usual")
-
-              await dragBorder(page, -50)
-              const narrow = await threadLayout(page)
-              measured.narrow = narrow
-              expect(Math.abs(narrow.side.width - (usual.side.width - 50)), "狭めた幅").toBeLessThanOrEqual(2)
-              expectFollows(narrow, usual, "狭めた時")
-              await expect(thread).toHaveAttribute("data-fb1", "same")
-              await expectConversation(page)
-              await bothThemes(page, testInfo, "1-narrow")
-
-              await dragBorder(page, 200)
-              const wide = await threadLayout(page)
-              measured.wide = wide
-              expect(Math.abs(wide.side.width - (narrow.side.width + 200)), "広げた幅").toBeLessThanOrEqual(2)
-              expectFollows(wide, usual, "広げた時")
-              await expect(thread).toHaveAttribute("data-fb1", "same")
-              await expectConversation(page)
-              await bothThemes(page, testInfo, "1-wide")
-
-              const expectWidthKept = async (stage: string): Promise<void> => {
-                const width = await widthOfSide(page)
-                measured[stage] = width
-                expect(Math.abs(width - wide.side.width), stage).toBeLessThanOrEqual(1)
-              }
-
-              // スレッドを閉じて一覧へ戻り、もう一度開く。
-              await thread.locator(".tc-threads__back").click()
-              await expect(thread).toHaveCount(0)
-              await expectWidthKept("list after the thread was closed")
-              await openThread(page)
-              await expectConversation(page)
-              await expectWidthKept("thread opened again")
-              expectFollows(await threadLayout(page), usual, "もう一度開いた時")
-
-              // Bot の右の欄は別の幅。
-              measured.botAfterDrag = await widthOfBotSide(page)
-              expect(measured.botAfterDrag, "Bot の右の欄の幅").toBe(botSide)
-
-              // 司令塔のタブを閉じて、開き直す。
-              await reopenTab(page)
-              await openProject(page, PROJECT)
-              await expectWidthKept("list after the tab was opened again")
-              await openThread(page)
-              await expectConversation(page)
-              await expectWidthKept("thread after the tab was opened again")
-              await bothThemes(page, testInfo, "1-tab-again")
-
-              await reopenObsidian(obsidian, agent.cli)
-              page = obsidian.page
-              await openProject(page, PROJECT)
-              await expectWidthKept("list after Obsidian was opened again")
-              await openThread(page)
-              await expectWidthKept("thread after Obsidian was opened again")
-              // 開き直した会話の中身は別の担当の所なので、ここでは出たかどうかを書くだけ。画像には写る。
-              measured.replyAfterObsidian = await botView(page).locator(".tc-threads__detail .ai-chat__reply")
-                .first().waitFor({ timeout: 10_000 }).then(() => true, () => false)
-              await bothThemes(page, testInfo, "1-obsidian-again")
-              measured.botAfterObsidian = await widthOfBotSide(page)
-              expect(measured.botAfterObsidian, "Obsidian を開き直した後の Bot の右の欄の幅").toBe(botSide)
-            } finally {
-              save()
-            }
+          /** From the right end and the top of the pane. */
+          const place = (page: Page) => pane(page).evaluate((el) => {
+            const button = el.querySelector(".ai-chat__toggle-list")?.getBoundingClientRect()
+            const all = el.getBoundingClientRect()
+            return button?.width ? { right: all.right - button.right, top: button.top - all.top, width: button.width, height: button.height } : null
           })
 
-          const idOfBot = (page: Page): Promise<string> => page.evaluate((id) => {
-            const { bots } = window.app.plugins.plugins[id] as { bots: { store: { bots: { id: string }[] } } }
-            return bots.store.bots[0].id
-          }, PLUGIN_ID)
-
-          /** Bot が本人に聞く質問のノート。Bot や別の端末が書く形のまま。 */
-          const waitingNotes = (bot: string, from: number, to: number): Record<string, string> => Object.fromEntries(
-            Array.from({ length: to - from + 1 }, (_, index) => {
-              const id = `c-waiting${from + index}`
-              return [`TaskChute/AI/Items/${id}.md`, [
-                "---", "schemaVersion: 1", `itemId: ${id}`, "kind: card", "status: needs_you", 'createdAt: "2026-12-22T00:00:00.000Z"',
-                `bot: ${bot}`, `dedupeKey: "check:${id}"`, `question: 確認 ${from + index} を今週進めますか？`,
-                "options:", "  - 今週", "  - 来週", "answer:", "answeredAt:", "answeredVia:", "---", "公開が近いためです。", "",
-              ].join("\n")]
-            }),
-          )
-
-          /** 名前の段にある部品の四角。右を開くボタンは、右の欄が出ている時は無い。 */
-          const headerLayout = (page: Page) => page.evaluate(() => {
-            const header = document.querySelector<HTMLElement>(".bot-view__main .project-conversation__header")!
-            const of = (selector: string) => {
-              const el = header.querySelector<HTMLElement>(selector)
-              if (!el || el.getClientRects().length === 0) return null
-              const { x, y, width, height } = el.getBoundingClientRect()
-              return { x, y, width, height, hidden: el.scrollWidth - el.clientWidth }
+          /** One press of whatever leads to the list, or back: the new button, or those of before. */
+          async function press(page: Page): Promise<boolean> {
+            for (const button of [toggle(page), pane(page).locator(".ai-chat__back")]) {
+              if (!(await isThere(button)) || !(await button.isEnabled())) continue
+              await button.click()
+              // Away from it, or its tooltip is in the picture.
+              await page.mouse.move(5, 5)
+              await page.waitForTimeout(300)
+              return true
             }
-            const { x, y, width, height } = header.getBoundingClientRect()
-            return {
-              header: { x, y, width, height },
-              button: of(".bot-view__open-list"),
-              badge: of(".bot-view__open-list .bot-badge"),
-              icon: of(":scope > span"),
-              name: of("strong"),
-              openSide: of(".bot-view__open-side"),
-            }
-          })
-
-          test("the count of what waits is in the row with a long name while the list is closed", async ({ obsidian: { page }, home }, testInfo) => {
-            test.setTimeout(240_000)
-            await openCenter(page, writeFakeAgent(home!).cli)
-            await createNotes(page, { [LONG]: "---\nstatus: todo\n---\n" })
-            const bot = await idOfBot(page)
-            const view = botView(page)
-            const measured: Record<string, Awaited<ReturnType<typeof headerLayout>>> = {}
-            try {
-              await openProject(page, LONG)
-              await view.locator(".bot-view__close-list").click()
-              const badge = view.locator(".project-conversation__header .bot-view__open-list .bot-badge")
-              for (const [count, from] of [[1, 1], [12, 2]] as const) {
-                await createNotes(page, waitingNotes(bot, from, count))
-                await expect(badge).toHaveText(String(count))
-                for (const width of [1200, 600, 420]) {
-                  await setWindow(page, width)
-                  // 右の欄が横に出ない幅になると、それを開くボタンが名前の段に出る。
-                  await expect(view.locator(".bot-view__open-side")).toBeVisible({ visible: width < 1200 })
-                  await expect(badge).toBeVisible()
-                  const label = `${count}件 幅${width}`
-                  const now = measured[`${count}-${width}`] = await headerLayout(page)
-                  await bothThemes(page, testInfo, `2-waiting-${count}-${width}`)
-
-                  // 左から順に並び、四角が重ならない。どれも名前の段の中で、縦の真ん中がそろう。
-                  const row = [["印のあるボタン", now.button], ["フォルダー", now.icon], ["名前", now.name], ["右を開く", now.openSide]] as const
-                  const parts = row.filter((part): part is readonly [(typeof part)[0], NonNullable<(typeof part)[1]>] => part[1] !== null)
-                  expect(parts.map(([name]) => name), label).toEqual(width < 1200 ? row.map(([name]) => name) : row.slice(0, 3).map(([name]) => name))
-                  const middle = now.header.y + now.header.height / 2
-                  for (const [index, [name, box]] of parts.entries()) {
-                    expect(box.y, `${label}: ${name} の上`).toBeGreaterThanOrEqual(now.header.y - 0.5)
-                    expect(box.y + box.height, `${label}: ${name} の下`).toBeLessThanOrEqual(now.header.y + now.header.height + 0.5)
-                    expect(Math.abs(box.y + box.height / 2 - middle), `${label}: ${name} の縦の真ん中`).toBeLessThanOrEqual(2)
-                    expect(box.x, `${label}: ${name} の左`).toBeGreaterThanOrEqual(index ? right(parts[index - 1][1]) : now.header.x)
-                    expect(right(box), `${label}: ${name} の右`).toBeLessThanOrEqual(right(now.header))
-                  }
-                  // 数の印はボタンの中にあり、数字が切れない。
-                  expect(now.badge!.x, `${label}: 印の左`).toBeGreaterThanOrEqual(now.button!.x)
-                  expect(right(now.badge!), `${label}: 印の右`).toBeLessThanOrEqual(right(now.button!) + 0.5)
-                  expect(now.badge!.y, `${label}: 印の上`).toBeGreaterThanOrEqual(now.button!.y - 0.5)
-                  expect(now.badge!.y + now.badge!.height, `${label}: 印の下`).toBeLessThanOrEqual(now.button!.y + now.button!.height + 0.5)
-                  expect(now.badge!.hidden, `${label}: 印の数字`).toBeLessThanOrEqual(0)
-                }
-
-                // 縮むのは名前だけ。ほかは、どの幅でも同じ大きさ。
-                const [wide, middle, small] = [1200, 600, 420].map((width) => measured[`${count}-${width}`])
-                for (const part of ["button", "badge", "icon"] as const) {
-                  for (const other of [middle, small]) expect(Math.abs(other[part]!.width - wide[part]!.width), `${count}件: ${part} の幅`).toBeLessThanOrEqual(0.5)
-                }
-                expect(Math.abs(small.openSide!.width - middle.openSide!.width), `${count}件: 右を開くボタンの幅`).toBeLessThanOrEqual(0.5)
-                expect(small.name!.width, `${count}件: 名前の幅`).toBeLessThan(middle.name!.width)
-                expect(small.name!.hidden, `${count}件: 名前は「…」で切れる`).toBeGreaterThan(0)
-                await setWindow(page, 1200)
-              }
-            } finally {
-              fs.writeFileSync(testInfo.outputPath("layout.json"), JSON.stringify(measured, null, 2))
-            }
-          })
-
-          const COLUMNS = {
-            left: { close: ".bot-view__close-list", open: ".bot-view__open-list" },
-            right: { close: ".bot-view__close-side", open: ".bot-view__open-side" },
-          } as const
-          type Side = keyof typeof COLUMNS
-
-          /** ボタンの中のアイコンの真ん中。数の印は入れない。 */
-          const iconOf = (button: Locator) => button.evaluate((el) => {
-            const { x, y, width, height } = el.querySelector("svg")!.getBoundingClientRect()
-            return { x: x + width / 2, y: y + height / 2 }
-          })
-
-          test("each icon closes and opens its column three times without the mouse being moved", async ({ obsidian: { page }, home }, testInfo) => {
-            test.setTimeout(240_000)
-            const agent = writeFakeAgent(home!, { readable: true, turns: [[reply(ANSWER)]] })
-            const view = botView(page)
-            /** 開と閉のアイコンの差と、数の印の有無でのアイコンの位置。 */
-            const measured: Record<string, { close: { x: number; y: number }; open: { x: number; y: number }; dx: number; dy: number }> = {}
-
-            const setWidth = async (width: number): Promise<void> => {
-              await setWindow(page, width)
-              // 横に並ぶ幅かどうかが画面に伝わってから押す。
-              await expect(view.locator(".bot-view__main")).toHaveClass(width === 1200 ? /is-wide/ : /^((?!is-wide).)*$/)
-            }
-
-            const cycle = async (label: string, side: Side): Promise<void> => {
-              const close = view.locator(COLUMNS[side].close)
-              const open = view.locator(COLUMNS[side].open)
-              // 幅の狭い時は、右の欄は閉じた所から始まる。
-              if (!await close.isVisible()) await open.click()
-              await expect(close).toBeVisible()
-              await expect(open).toBeHidden()
-              const at = await iconOf(close)
-              await page.mouse.move(at.x, at.y)
-              for (let times = 1; times <= 3; times++) {
-                await page.mouse.down()
-                await page.mouse.up()
-                await expect(open, `${label} ${side}: ${times}回目に閉じる`).toBeVisible()
-                await expect(close).toBeHidden()
-                await expect(open).toBeFocused()
-                const now = await iconOf(open)
-                measured[`${label} ${side}`] = { close: at, open: now, dx: now.x - at.x, dy: now.y - at.y }
-                await page.mouse.down()
-                await page.mouse.up()
-                await expect(close, `${label} ${side}: ${times}回目に開く`).toBeVisible()
-                await expect(open).toBeHidden()
-                await expect(close).toBeFocused()
-                expect(await iconOf(close), `${label} ${side}: 開き直した後の位置`).toEqual(at)
-              }
-              const { dx, dy } = measured[`${label} ${side}`]
-              expect.soft(Math.abs(dx), `${label} ${side}: 横の差`).toBeLessThanOrEqual(1)
-              expect.soft(Math.abs(dy), `${label} ${side}: 縦の差`).toBeLessThanOrEqual(6)
-            }
-
-            try {
-              await openCenter(page, agent.cli)
-              await openProject(page, PROJECT)
-              await makeThread(page)
-              for (const width of [1200, 600]) {
-                await setWidth(width)
-                const bothSides = async (label: string): Promise<void> => {
-                  await cycle(`${label} ${width}`, "left")
-                  await cycle(`${label} ${width}`, "right")
-                  // 狭い幅では、右の欄が真ん中に重なったままになる。
-                  if (width < 1200) await view.locator(COLUMNS.right.close).click()
-                }
-                await bothSides("project")
-                if (width < 1200) await view.locator(COLUMNS.right.open).click()
-                await openThread(page)
-                if (width < 1200) await view.locator(COLUMNS.right.close).click()
-                await bothSides("thread")
-                // 閉じて開いても、同じスレッドが出ている。
-                if (width < 1200) await view.locator(COLUMNS.right.open).click()
-                await expectConversation(page)
-                await view.locator(".tc-threads__back").click()
-                if (width < 1200) await view.locator(COLUMNS.right.close).click()
-                await openBot(page)
-                await bothSides("bot")
-                await openProject(page, PROJECT)
-              }
-
-              await openBot(page)
-              await createNotes(page, waitingNotes(await idOfBot(page), 1, 12))
-              for (const width of [1200, 600]) {
-                await setWidth(width)
-                await cycle(`bot-12 ${width}`, "left")
-                await cycle(`bot-12 ${width}`, "right")
-                await view.locator(COLUMNS.right.close).click()
-                await expect(view.locator(`${COLUMNS.right.open} .bot-badge`)).toHaveText("12")
-                for (const side of ["left", "right"] as const) {
-                  const [none, twelve] = ["bot", "bot-12"].map((label) => measured[`${label} ${width} ${side}`].open)
-                  expect.soft(Math.abs(twelve.x - none.x), `幅${width} ${side}: 数の印でのアイコンの横のずれ`).toBeLessThanOrEqual(0.5)
-                }
-                // 印はアイコンの内側（左）。
-                const badge = (await view.locator(`${COLUMNS.right.open} .bot-badge`).boundingBox())!
-                expect(right(badge)).toBeLessThanOrEqual((await iconOf(view.locator(COLUMNS.right.open))).x)
-                await view.locator(COLUMNS.right.open).click()
-              }
-            } finally {
-              fs.writeFileSync(testInfo.outputPath("layout.json"), JSON.stringify(measured, null, 2))
-            }
-          })
-
-          test("a closed column stays closed, that of a Bot apart from that of a project", async ({ obsidian, home }) => {
-            test.setTimeout(240_000)
-            const agent = writeFakeAgent(home!, { readable: true, turns: [[reply(ANSWER)]] })
-            let { page } = obsidian
-            await openCenter(page, agent.cli)
-            const column = () => botView(page).locator(".bot-view__main .bot-view__side")
-            const border = () => botView(page).locator(".bot-view__columns > .taskchute-resize-handle")
-            const press = (selector: string) => botView(page).locator(selector).click()
-            /** 境目は幅0の部品で、出ていても toBeVisible では見えない。display で見る。 */
-            const expectBorder = async (stage: string, shown: boolean): Promise<void> => {
-              await expect(border(), stage).toHaveCount(1)
-              await expect.poll(() => border().evaluate((el) => getComputedStyle(el).display !== "none"), stage).toBe(shown)
-            }
-            /** Bot とプロジェクトを順に開き、右の欄が出ているかを見る。 */
-            const expectColumns = async (stage: string, bot: boolean, project: boolean): Promise<void> => {
-              await openBot(page)
-              await expect(column(), `${stage}: Bot`).toBeVisible({ visible: bot })
-              await expectBorder(`${stage}: Bot の境目`, bot)
-              await openProject(page, PROJECT)
-              await expect(column(), `${stage}: プロジェクト`).toBeVisible({ visible: project })
-              await expectBorder(`${stage}: プロジェクトの境目`, project)
-            }
-
-            await expectColumns("初め", true, true)
-            await openBot(page)
-            await press(COLUMNS.right.close)
-            await expectColumns("Bot だけ閉じた", false, true)
-            await openBot(page)
-            await press(COLUMNS.right.open)
-            await openProject(page, PROJECT)
-            await press(COLUMNS.right.close)
-            await expectColumns("プロジェクトだけ閉じた", true, false)
-
-            await reopenTab(page)
-            await expectColumns("司令塔を開き直した後", true, false)
-            await press(COLUMNS.left.close)
-            await reopenObsidian(obsidian, agent.cli)
-            page = obsidian.page
-            await expect(botView(page).locator(".bot-view__list"), "Obsidian を開き直した後: 左の一覧").toBeHidden()
-            await press(COLUMNS.left.open)
-            await expectColumns("Obsidian を開き直した後", true, false)
-
-            // 逆の組み合わせでも。
-            await press(COLUMNS.right.open)
-            await openBot(page)
-            await press(COLUMNS.right.close)
-            await reopenTab(page)
-            await expectColumns("逆にして司令塔を開き直した後", false, true)
-            await reopenObsidian(obsidian, agent.cli)
-            page = obsidian.page
-            await expectColumns("逆にして Obsidian を開き直した後", false, true)
-          })
-
-          /** Bot の右の欄で、いま上下に送れる箱とその位置。beta.19 では欄ごと、今はタブの段の下だけが動く。 */
-          const scrollOfSide = (page: Page, to?: number) => page.evaluate((top) => {
-            const side = document.querySelector<HTMLElement>(".bot-view__main.is-bot .bot-view__side")!
-            const content = side.querySelector<HTMLElement>(".bot-view__content")!
-            const onlyContent = getComputedStyle(content).overflowY === "auto"
-            const box = onlyContent ? content : side
-            if (top !== undefined) box.scrollTop = top
-            const seen = box.getBoundingClientRect()
-            const last = Array.from(content.querySelectorAll("[data-job]")).at(-1)?.getBoundingClientRect()
-            return {
-              onlyContent, top: Math.round(box.scrollTop), most: box.scrollHeight - box.clientHeight,
-              seenTop: seen.top, seenBottom: seen.bottom, lastTop: last?.top, lastBottom: last?.bottom,
-            }
-          }, to)
-
-          /** タブを替える。beta.19 では下へ送るとタブも隠れ、Playwright が押すと上へ戻してしまうので、ページの中で押す。 */
-          async function switchTab(page: Page, tab: "home" | "memo" | "outputs"): Promise<void> {
-            const button = botView(page).locator(`.bot-view__side [data-tab="${tab}"]`)
-            await button.evaluate((el: HTMLElement) => el.click())
-            await expect(button).toHaveAttribute("aria-pressed", "true")
+            return false
           }
 
-          /** 狭い幅で右の欄を開く。beta.19 では会話の段の端のボタン。 */
-          async function openSideOfBot(page: Page): Promise<void> {
-            const side = botView(page).locator(".bot-view__main.is-bot .bot-view__side")
-            if (await side.isVisible()) return
-            await botView(page).locator(".bot-view__main .ai-chat__tabs-end > button").click()
-            await expect(side).toBeVisible()
-          }
-
-          /** メモの箱・成果物の数など、いまのタブの中身。増えたかを見る。 */
-          const ROWS = { home: ".tc-bot-item-row", memo: ".bot-memo__skill", outputs: ".ai-product" } as const
-
-          /** 1分ごとの時計と同じ描き直し。 */
-          const redrawByClock = (page: Page): Promise<void> => page.evaluate(() => {
-            const leaves = window.app.workspace.getLeavesOfType("taskchute-bot") as { view: { draw(): void } }[]
-            for (const { view } of leaves) view.draw()
-          })
-
-          // beta.19（470d4766）でも流せる。-g "scrolls to its last schedule"
-          // beta.19 は切り替えても前の位置のまま、今は一番上から。どちらも、同じタブのままの描き直しでは動かない。
-          test("the home of a Bot scrolls to its last schedule, and a tab drawn again stays where it was", async ({ obsidian: { page, vaultDir }, home }, testInfo) => {
+          test("one button for the list: pictures, places, what is written, and the terminal", async ({ obsidian, home }, testInfo) => {
             test.setTimeout(300_000)
-            const notes = Array.from({ length: 40 }, (_, index) => `教材${String(index + 1).padStart(2, "0")}`)
-            const agent = writeFakeAgent(home!, {
-              turns: [
-                [...notes.flatMap((name) => writes(path.join(vaultDir, `${name}.md`), "下書き\n")), reply("教材をそろえました。")],
-                ...["追加1", "追加2", "追加3"].map((name) => [...writes(path.join(vaultDir, `${name}.md`), "下書き\n"), reply(`${name}を作りました。`)]),
-              ],
-            })
-            const measured: Record<string, unknown> = {}
-            try {
-              await openCenter(page, agent.cli)
-              const view = botView(page)
-              const input = view.locator(".bot-view__main.is-bot textarea.ai-chat__input")
-              const say = async (text: string, answer: string): Promise<void> => {
-                // 狭い幅では右の欄が会話に重なるので、ページの中で書いて送る。
-                await input.evaluate((el: HTMLTextAreaElement, value) => {
-                  el.value = value
-                  el.dispatchEvent(new Event("input", { bubbles: true }))
-                  el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true }))
-                }, text)
-                await expect(view.locator(".bot-view__main.is-bot .ai-chat__reply").last()).toContainText(answer)
+            const { page } = obsidian
+            for (const file of [".zshrc", ".zprofile", ".bashrc", ".bash_profile"]) fs.writeFileSync(`${home!}/${file}`, "PS1='~ $ '\n")
+            await page.setViewportSize({ width: 1600, height: 900 })
+            await enableAiTasks(page, writeFakeAgent(home!, { turns: [[reply("The outline is ready.")]] }).cli)
+            await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-session-history`)
+            await resize(page, 400)
+            await pane(page).locator(".ai-chat__list-nav").getByRole("button", { name: "New chat" }).click()
+            const input = pane(page).locator(".ai-chat__input")
+            await input.fill("Write the outline")
+            await input.press("Enter")
+            await expect(pane(page).locator(".ai-chat__reply")).toHaveText("The outline is ready.", { timeout: 30_000 })
+            await input.fill("Half a thought")
+
+            const isNew = (await pane(page).locator(".ai-chat__back").count()) === 0
+            const report: unknown[] = []
+            for (const width of [300, 400, 639, 640, 900]) {
+              await resize(page, width)
+              const size = await pane(page).evaluate((el) => el.clientWidth)
+              for (const state of ["before", "after"]) {
+                for (const dark of [false, true]) {
+                  await theme(page, dark)
+                  await pane(page).screenshot({ path: testInfo.outputPath(`${width}-${state}-press-${dark ? "dark" : "light"}.png`) })
+                }
+                if (state === "before" && !(await press(page))) break
               }
-              await view.locator(".bot-view__main.is-bot .ai-chat__input").click()
-              await input.fill("教材を作って")
-              await input.press("Enter")
-              await expect(view.locator(".bot-view__main.is-bot .ai-chat__reply")).toContainText("教材をそろえました。")
-              const bot = await idOfBot(page)
-              await createNotes(page, waitingNotes(bot, 1, 30))
-              await expect(view.locator(".bot-view__side .tc-bot-item-row")).toHaveCount(30)
-              // メモは、スキルを足して送れる長さにする。
-              const room = await page.evaluate((id) => {
-                const { bots } = window.app.plugins.plugins[id] as { bots: { store: { bots: { room: string }[] } } }
-                return bots.store.bots[0].room
-              }, PLUGIN_ID)
-              const skills = (from: number, to: number) => Object.fromEntries(
-                Array.from({ length: to - from + 1 }, (_, index) => [`${room}/skills/手順${from + index}.md`, "---\nname: 手順\n---\n順に確かめる。\n"]),
-              )
-              await createNotes(page, skills(1, 20))
-              await switchTab(page, "memo")
-              await expect(view.locator(`.bot-view__content ${ROWS.memo}`)).toHaveCount(20)
-              await switchTab(page, "outputs")
-              await expect(view.locator(`.bot-view__content ${ROWS.outputs}`)).toHaveCount(notes.length)
-              await switchTab(page, "home")
-
-              for (const [round, width] of [1200, 600, 420].entries()) {
-                await setWindow(page, width)
-                await expect(view.locator(".bot-view__main")).toHaveClass(width === 1200 ? /is-wide/ : /^((?!is-wide).)*$/)
-                await openSideOfBot(page)
-                const side = (await view.locator(".bot-view__main.is-bot .bot-view__side").boundingBox())!
-
-                // 一番下まで、マウスのホイールで送る。
-                await scrollOfSide(page, 0)
-                await page.mouse.move(side.x + side.width / 2, side.y + side.height / 2)
-                await page.mouse.wheel(0, 10_000)
-                await expect.poll(async () => { const { top, most } = await scrollOfSide(page); return most - top }).toBeLessThanOrEqual(1)
-                const bottom = await scrollOfSide(page)
-                measured[`${width} home at the bottom`] = bottom
-                await page.screenshot({ path: testInfo.outputPath(`5-home-bottom-${width}.png`), animations: "disabled" })
-                expect(bottom.most, `幅${width}: 送れる長さ`).toBeGreaterThan(250)
-                expect(bottom.lastTop, `幅${width}: 最後の予定の上`).toBeGreaterThanOrEqual(bottom.seenTop)
-                expect(bottom.lastBottom, `幅${width}: 最後の予定の下`).toBeLessThanOrEqual(bottom.seenBottom)
-
-                // 切り替えた時。今は行きも戻りも一番上。beta.19 は前の位置のまま、行き先の長さまで。
-                const isBeta19 = !bottom.onlyContent
-                for (const tab of ["memo", "outputs"] as const) {
-                  const start = (await scrollOfSide(page, 250)).top
-                  await switchTab(page, tab)
-                  const there = await scrollOfSide(page)
-                  const from = (await scrollOfSide(page, 150)).top
-                  await switchTab(page, "home")
-                  const back = await scrollOfSide(page)
-                  measured[`${width} home ${tab} home`] = { start, there: [there.top, there.most], from, back: [back.top, back.most] }
-                  const expected = isBeta19 ? [Math.min(start, there.most), Math.min(from, back.most)] : [0, 0]
-                  expect.soft(Math.abs(there.top - expected[0]), `幅${width}: ${tab} を開いた時の位置`).toBeLessThanOrEqual(1)
-                  expect.soft(Math.abs(back.top - expected[1]), `幅${width}: ${tab} からホームへ戻った時の位置`).toBeLessThanOrEqual(1)
+              // Back to the chat, so that each round begins at the same place.
+              if (!(await press(page)) || !(await isThere(input))) await pane(page).locator(".ai-chat__open-tab-button").first().click()
+              const places = [await place(page)]
+              if (isNew) {
+                for (let i = 0; i < 10; i += 1) {
+                  await toggle(page).click()
+                  places.push(await place(page))
                 }
-
-                // 同じタブのまま、裏で描き直された時と、中身が増えた時。
-                const expectKept = async (stage: string, change: () => Promise<unknown>): Promise<void> => {
-                  const before = (await scrollOfSide(page, 150)).top
-                  await change()
-                  // ノートが変わった後の描き直しは300ms待ってから。
-                  await page.waitForTimeout(600)
-                  const after = await scrollOfSide(page)
-                  measured[`${width} ${stage}`] = [before, after.top, after.most]
-                  expect(before, `幅${width} ${stage}: 送った位置`).toBe(150)
-                  expect.soft(after.top, `幅${width} ${stage}: 後の位置`).toBe(before)
+                await page.mouse.move(5, 5)
+                const [first] = places
+                expect(first).not.toBeNull()
+                for (const each of places) {
+                  expect(Math.abs(each!.right - first!.right), `${width}: from the right`).toBeLessThanOrEqual(1)
+                  expect(Math.abs(each!.top - first!.top), `${width}: from the top`).toBeLessThanOrEqual(1)
                 }
-                for (const tab of ["home", "memo", "outputs"] as const) {
-                  await switchTab(page, tab)
-                  const rows = view.locator(`.bot-view__content ${ROWS[tab]}`)
-                  const count = await rows.count()
-                  await expectKept(`${tab}: 時計`, () => redrawByClock(page))
-                  await expectKept(`${tab}: 設定の保存`, () => page.evaluate(async (id) => {
-                    await (window.app.plugins.plugins[id] as { saveSettings(): Promise<void> }).saveSettings()
-                  }, PLUGIN_ID))
-                  await expectKept(`${tab}: ほかのノート`, () => createNotes(page, { [`Notes/${tab}-${width}.md`]: "---\na: 1\n---\n" }))
-                  if (tab === "home") {
-                    await expectKept("home: あなた待ちが増える", async () => {
-                      await createNotes(page, waitingNotes(bot, count + 1, count + 1))
-                      await expect(rows).toHaveCount(count + 1)
-                    })
-                    const jobs = view.locator(".bot-view__content [data-job]")
-                    const before = await jobs.count()
-                    await expectKept("home: 予定が増える", async () => {
-                      await page.evaluate(async ({ id, name }) => {
-                        const { store } = (window.app.plugins.plugins[id] as {
-                          bots: { store: { bots: unknown[]; addJob(bot: unknown, job: unknown): Promise<unknown> } }
-                        }).bots
-                        await store.addJob(store.bots[0], { name, on: false, days: [1], times: ["09:00"], prompt: "確かめる", kind: "look" })
-                      }, { id: PLUGIN_ID, name: `予定${width}` })
-                      await expect(jobs).toHaveCount(before + 1)
-                    })
-                  }
-                  if (tab === "memo") {
-                    const memory = view.locator('.bot-view__content [data-note="MEMORY.md"]')
-                    const text = `覚えた事 ${width}\n`.repeat(60)
-                    await expectKept("memo: メモが書き換わる", async () => {
-                      await page.evaluate(async ({ file, value }) => {
-                        const { vault } = window.app as unknown as { vault: { getAbstractFileByPath(path: string): unknown; modify(file: unknown, text: string): Promise<void> } }
-                        await vault.modify(vault.getAbstractFileByPath(file), value)
-                      }, { file: `${room}/MEMORY.md`, value: text })
-                      await expect(memory).toHaveValue(text)
-                    })
-                    await expectKept("memo: スキルが増える", async () => {
-                      await createNotes(page, skills(count + 1, count + 1))
-                      await expect(rows).toHaveCount(count + 1)
-                    })
-                  }
-                  if (tab === "outputs") {
-                    const name = `追加${round + 1}`
-                    await expectKept("outputs: 成果物が増える", async () => {
-                      await say(`${name}を作って`, `${name}を作りました。`)
-                      await expect(rows).toHaveCount(count + 1)
-                    })
-                  }
-                }
-                await switchTab(page, "home")
               }
-            } finally {
-              fs.writeFileSync(testInfo.outputPath("layout.json"), JSON.stringify(measured, null, 2))
+              report.push({ width, size, places })
+              await expect(input).toHaveValue("Half a thought")
+              await expect(pane(page).locator(".ai-chat__user-text")).toHaveText("Write the outline")
             }
+            fs.writeFileSync(testInfo.outputPath("places.json"), JSON.stringify({ isNew, report }, null, 2))
+            await theme(page, false)
+
+            await resize(page, 400)
+            await pane(page).locator(".ai-chat__new").click()
+            await page.locator(".menu-item", { hasText: "New terminal" }).click()
+            const terminal = pane(page).locator(".ai-chat__terminal:not(.is-hidden)")
+            const words = () => terminal.locator(".xterm-rows").innerText()
+            await expect.poll(words, { timeout: 20_000 }).toContain("$")
+            await page.keyboard.type("echo kept_$((40+2))\n")
+            await expect.poll(words).toContain("kept_42")
+            await pane(page).screenshot({ path: testInfo.outputPath("terminal-1.png") })
+            await press(page)
+            await expect(terminal).toBeHidden()
+            await pane(page).screenshot({ path: testInfo.outputPath("terminal-2-list.png") })
+            if (!isNew) return
+            await press(page)
+            await expect(terminal).toBeVisible()
+            await expect.poll(words).toContain("kept_42")
+            await pane(page).screenshot({ path: testInfo.outputPath("terminal-3-back.png") })
+            await pane(page).locator(".ai-chat__open-tab-button").first().click()
+            await expect(input).toHaveValue("Half a thought")
           })
           SPEC
           true
           mkdir -p proof
           [[ "$SIDE" == after ]] || export TC_BEFORE=1
           code=0
-          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- tests/e2e/specs/bots/check-fb1.spec.ts $([[ "$SIDE" == after ]] && echo ) --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
+          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- tests/e2e/specs/ai-pane/one-button861.spec.ts $([[ "$SIDE" == after ]] && echo tests/e2e/specs/ai-pane/chat-density.spec.ts tests/e2e/specs/ai-pane/chat-with-ai.spec.ts tests/e2e/specs/ai-pane/fit-tabs-over-chat.spec.ts tests/e2e/specs/ai-pane/link-ai-and-human-task.spec.ts tests/e2e/specs/ai-pane/list-chats-by-project.spec.ts tests/e2e/specs/ai-pane/resume-past-session.spec.ts tests/e2e/specs/ai-pane/start-with-earlier-chat-open.spec.ts tests/e2e/specs/ai-pane/terminal-tabs.spec.ts tests/e2e/specs/bots/add-chat-tabs.spec.ts tests/e2e/specs/bots/talk-with-a-bot.spec.ts tests/e2e/specs/goals/record-ai-sessions-as-tasks.spec.ts tests/e2e/specs/projects/project-chats.spec.ts) --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
           find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
             d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
           done || true

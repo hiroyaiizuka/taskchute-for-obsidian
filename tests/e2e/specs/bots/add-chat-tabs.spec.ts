@@ -69,6 +69,7 @@ test.describe("Add chats and terminals to a Bot", () => {
     await page.locator(".suggestion-item:visible", { hasText: "Open AI chats" }).first().click()
     const right = page.locator(".mod-right-split .ai-chat")
     const choices = page.locator(".menu .menu-item-title")
+    await right.getByRole("button", { name: "Back to the chat" }).click()
     await right.locator(".ai-chat__new").click()
     await expect(choices).toContainText(["Claude", "Codex", "Cursor", "Antigravity", "New terminal"])
     const titles = await choices.allTextContents()

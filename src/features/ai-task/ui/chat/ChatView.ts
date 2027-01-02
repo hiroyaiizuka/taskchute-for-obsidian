@@ -404,6 +404,8 @@ export class ChatView extends ItemView {
   private readonly closing = new Set<string>()
   /** What was pressed last, until it is on screen; `tab` when it was one. */
   private opening: { tab?: PaneChat; runId?: string } | null = null
+  /** What was on screen last, to go back to from the list: a tab, or the id of a chat of another device. */
+  private lastShown?: PaneChat | TerminalTab | string
   private shown: Shown | null = null
   private conversation: ChatConversation | null = null
   /** The chat of another device on screen, instead of `shown`. */
@@ -579,6 +581,7 @@ export class ChatView extends ItemView {
     if (rename) this.registerEvent(rename)
     this.strip = new PaneTabs(this.contentEl, {
       showList: () => this.showList(),
+      wayBack: () => this.wayBack(),
       open: (id) => void this.openPaneTab(id),
       close: (id) => void this.closePaneTab(id),
       add: (button) => this.openAddMenu(button),
@@ -649,6 +652,7 @@ export class ChatView extends ItemView {
       const { clientWidth } = this.contentEl
       const isWide = clientWidth >= WIDE
       this.contentEl.toggleClass('is-wide', isWide)
+      this.strip?.drawListToggle()
       if (isWide) applyWidth()
       if (clientWidth > 0 && (previousWidth === 0 || isWide !== (previousWidth >= WIDE))) this.refreshShownList()
       previousWidth = clientWidth
@@ -961,8 +965,26 @@ export class ChatView extends ItemView {
       this.showTabs(this.onlyBot.room)
       return
     }
+    this.noteShown()
     this.opening = null
     this.toList()
+  }
+
+  private noteShown(): void {
+    if (!this.contentEl.hasClass('is-chat')) return
+    this.lastShown = this.paneTabs.find(({ id }) => id === this.terminal) ?? this.chatTab ?? this.elsewhere?.id ?? this.opening?.tab ?? this.lastShown
+  }
+
+  /** As its tab is pressed, or the row of what has none. */
+  private wayBack(): (() => void) | undefined {
+    const { lastShown } = this
+    if (!lastShown) return undefined
+    if (typeof lastShown === 'string') {
+      const chat = this.sharedChat(lastShown)
+      return chat && chat.role !== 'coordinator' ? () => this.openElsewhere(lastShown) : undefined
+    }
+    if (this.paneTabs.includes(lastShown)) return () => void this.openPaneTab(lastShown.id)
+    return lastShown.kind === 'chat' && lastShown.beforeFirst ? this.activeChats().find(({ runId }) => runId === lastShown.runId)?.recover : undefined
   }
 
   private toList(): void {
@@ -1418,6 +1440,7 @@ export class ChatView extends ItemView {
   }
 
   private drawPaneTabs(): void {
+    this.noteShown()
     this.strip?.render(
       this.paneTabs.map((tab): PaneTab => (tab.kind === 'chat' ? this.drawnChat(tab) : this.drawnTerminal(tab))),
       this.selectedTab(),

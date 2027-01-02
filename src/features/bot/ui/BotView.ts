@@ -54,8 +54,6 @@ const CLOCK_MS = 60_000
 /** From this width on, the chat and what the Bot does are side by side; below it, that is a drawer over the chat. */
 const WIDE = 680
 const SIDE_CLOSED_STORAGE_KEY = 'taskchute-plus.bot-side-closed.v1'
-/** The same of a project. */
-const THREADS_CLOSED_STORAGE_KEY = 'taskchute-plus.project-threads-closed.v1'
 const WIDTHS_STORAGE_KEY = 'taskchute-plus.bot-widths.v1'
 const WIDTHS = {
   list: { min: 160, max: 420, usual: 245 },
@@ -310,7 +308,6 @@ export class BotView extends ItemView {
 
   private drawTop(): void {
     const top = this.listEl.createDiv({ cls: 'bot-view__top' })
-    iconButton(top, 'panel-left', t('bot.closeList', 'Close the list'), () => this.setListClosed(true)).addClass('bot-view__close-list')
     const search = top.createDiv({ cls: 'search-input-container bot-view__search' })
     const label = t('bot.search', 'Search projects')
     const input = search.createEl('input', { attr: { type: 'search', placeholder: label, 'aria-label': label } })
@@ -318,6 +315,7 @@ export class BotView extends ItemView {
       this.query = input.value.trim().toLowerCase()
       this.drawList()
     })
+    iconButton(top, 'panel-left', t('bot.closeList', 'Close the list'), () => this.setListClosed(true)).addClass('bot-view__close-list')
   }
 
   private setListClosed(closed: boolean): void {
@@ -803,8 +801,12 @@ export class BotView extends ItemView {
         event.stopPropagation()
         this.toggleSide()
       })
-      this.closeSideButton(side)
-      this.openSideButton(row ?? bar)
+      const close = iconButton(side, 'x', t('common.close'), () => this.toggleSide())
+      close.addClass('bot-view__close-side')
+      this.sideButton = textButton(row ?? bar, t('threadPanel.title'), () => {
+        this.toggleSide()
+        if (this.isDrawerOpen) close.focus()
+      }, 'bot-view__threads-toggle')
       this.showSide()
       const create = this.createThread
       signal.addEventListener('abort', mountProjectThreadPanel(side, this.plugin, path,
@@ -856,47 +858,31 @@ export class BotView extends ItemView {
 
   // --- the columns ---
 
-  /** At the end of the row of chats: brings the column on the right back, and counts what waits there. */
+  /** At the end of the row of chats: closes the column on the right, and brings it back. */
   private drawSideButton(el: HTMLElement): void {
-    const button = this.openSideButton(el)
-    // Before the icon, which stays where it is.
-    button.prepend(button.createSpan({ cls: 'bot-badge' }))
-  }
-
-  /** In the corner while the column on the right is closed. */
-  private openSideButton(parent: HTMLElement): HTMLElement {
-    this.sideButton = iconButton(parent, 'panel-right', t('bot.openSide', 'Open the right column'), () => this.toggleSide())
-    this.sideButton.addClass('bot-view__open-side')
-    return this.sideButton
-  }
-
-  /** In the same corner while it is open. */
-  private closeSideButton(parent: HTMLElement): void {
-    iconButton(parent, 'panel-right', t('bot.closeSide', 'Close the right column'), () => this.toggleSide()).addClass('bot-view__close-side')
-  }
-
-  private get sideClosedKey(): string {
-    return this.conversation ? THREADS_CLOSED_STORAGE_KEY : SIDE_CLOSED_STORAGE_KEY
+    this.sideButton = iconButton(el, 'panel-right', '', () => this.toggleSide())
+    this.sideButton.createSpan({ cls: 'bot-badge' })
   }
 
   private get isSideOpen(): boolean {
-    if (!this.conversation && !this.chat) return true
-    return this.isWide ? this.app.loadLocalStorage(this.sideClosedKey) !== true : this.isDrawerOpen
+    if (this.conversation) return this.isWide || this.isDrawerOpen
+    if (!this.chat) return true
+    return this.isWide ? this.app.loadLocalStorage(SIDE_CLOSED_STORAGE_KEY) !== true : this.isDrawerOpen
   }
 
   private toggleSide(): void {
-    if (this.isWide) this.app.saveLocalStorage(this.sideClosedKey, this.isSideOpen || null)
+    if (this.isWide) this.app.saveLocalStorage(SIDE_CLOSED_STORAGE_KEY, this.isSideOpen || null)
     else this.isDrawerOpen = !this.isDrawerOpen
-    this.showSide(true)
+    this.showSide()
+    if (!this.isWide && !this.isDrawerOpen) this.sideButton?.focus()
   }
 
-  /** One of the two buttons of the column is on screen; the focus goes from one to the other. */
-  private showSide(takesFocus = this.mainEl.querySelector(':is(.bot-view__open-side, .bot-view__close-side):focus') !== null): void {
+  private showSide(): void {
     const isOpen = this.isSideOpen
     this.mainEl.toggleClass('is-wide', this.isWide)
     this.mainEl.toggleClass('is-side-open', isOpen)
+    this.sideButton?.setAttr('aria-label', isOpen ? t('bot.closeSide', 'Close the right column') : t('bot.openSide', 'Open the right column'))
     this.sideButton?.setAttr('aria-expanded', String(isOpen))
-    if (takesFocus) (isOpen ? this.sideEl?.querySelector<HTMLElement>('.bot-view__close-side') : this.sideButton)?.focus()
     this.drawWaiting()
   }
 
@@ -959,7 +945,7 @@ export class BotView extends ItemView {
       })
       button.addEventListener('click', () => this.showTab(tab))
     }
-    this.closeSideButton(top)
+    iconButton(top, 'x', t('common.close', 'Close'), () => this.toggleSide()).addClass('bot-view__close-side')
     const shown = this.tab
     const content = side.createDiv({ cls: `bot-view__content is-${shown}` })
     if (shown === 'memo') {
