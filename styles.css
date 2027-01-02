@@ -17505,6 +17505,7 @@ body:not(.is-mobile, .is-phone, .is-tablet) :is(.ai-chat__bottom:not(:only-child
 }
 
 .issues-view__list {
+  overflow-x: hidden;
   padding-bottom: 24px;
 }
 
@@ -17542,7 +17543,12 @@ button[type="button"].taskchute-add-row.issues-view__add:not(.clickable-icon) {
 
 button.issue-filter__trash {
   align-self: flex-start;
+  max-width: 100%;
+  height: auto;
+  min-height: var(--input-height);
+  padding-block: 4px;
   color: var(--text-error);
+  white-space: normal;
 }
 
 input.issue-add__input {
@@ -17597,13 +17603,30 @@ input.issue-add__input {
   margin-right: 6px;
 }
 
+.issue-row__facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+}
+
+.issue-row__facts:empty {
+  display: none;
+}
+
+.issue-row__facts > .goal-tree__count {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
 .issue-row__problem {
   color: var(--text-warning);
 }
 
 .issue-row__link {
   display: inline-block;
-  max-width: 16em;
+  max-width: min(16em, 100%);
   overflow: hidden;
   border-radius: var(--radius-s);
   text-overflow: ellipsis;
@@ -17868,6 +17891,45 @@ input.issue-card__date {
 
 .issue-card__child > .issue-card__issue {
   color: var(--text-normal);
+}
+
+/* Where the goal tree's rows take two lines, these are columns: the toggle, the
+   grip, the title, the buttons. What is under the title is as wide as its column. */
+@container goal-tree (max-width: 560px) {
+  .issue-tree .issue-row {
+    display: grid;
+    grid-template-columns: auto auto minmax(0, 1fr) auto;
+    gap: 0;
+  }
+
+  .issue-tree .issue-row > :is(.taskchute-tree__toggle, .taskchute-tree__spacer) {
+    grid-area: 1 / 1;
+    margin-right: 0;
+  }
+
+  .issue-tree .issue-row > .goal-tree__grip {
+    grid-area: 1 / 2;
+    margin-right: 4px;
+  }
+
+  .issue-tree .issue-row > .issue-row__name {
+    grid-area: 1 / 3 / auto / -1;
+    width: auto;
+    min-width: 0;
+  }
+
+  .issue-tree .issue-row > .issue-row__facts {
+    grid-area: 2 / 3;
+    margin-inline: 0 4px;
+  }
+
+  .issue-row__facts > .issue-status {
+    min-width: min(66px, 100%);
+  }
+
+  .issue-tree .issue-row > .goal-tree__actions {
+    grid-area: 2 / 4;
+  }
 }
 
 @container issues (max-width: 720px) {
