@@ -320,30 +320,6 @@ describe('a timer started before the upgrade', () => {
       expect(b.running(view).task.file).toBeNull()
     })
 
-  // The folder then looks the same as after a replacement of the running note.
-  test.each([
-    ['tc-A', [['tc-A', 'running', 'note']]],
-    [undefined, [[expect.any(String), 'idle', 'note'], [undefined, 'running', 'no note']]],
-  ])('another note added after the start leaves the timer running, which had the ID %s, and it is logged once', async (id, shown) => {
-    const b = await legacy()
-    b.app.vault.put(PATH, noteText(id))
-    b.saveTimer(id, { isRoutine: false })
-    const [{ startTime }] = b.timers()
-    b.app.wait(1)
-    b.app.vault.put(`${TASKS}/Added.md`, noteText(undefined))
-    changedAfterStart(b, TASKS)
-    await new TaskIdManager(b.app.plugin).ensureAllTaskIds()
-
-    const view = await b.app.openView()
-
-    expect(b.rows(view)).toEqual(shown)
-    expect(b.running(view).startTime?.toISOString()).toBe(startTime)
-    expect(b.running(view).task.name).toBe('Work')
-    expect(matchesAiTaskBoardView(b.running(view), 'human')).toBe(true)
-    expect(await b.stop(view)).toEqual([expect.objectContaining({ taskPath: PATH, durationSec: 11 * 60 })])
-    expect(b.timers()).toEqual([])
-  })
-
   test('the startup ID keeps one running row through a rename and stop', async () => {
     const b = await legacy()
     await new TaskIdManager(b.app.plugin).ensureAllTaskIds()

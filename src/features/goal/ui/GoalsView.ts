@@ -10,7 +10,7 @@ import { getGoalFolderPath, goalName, isGoalFeatureEnabled } from '../GoalConfig
 import { GoalNameTakenError, GoalRepository, type GoalNote } from '../GoalRepository'
 import { buildGoalTree, formatDue, type GoalTreeNode} from '../GoalTreeModel'
 import { readGoalTreeInputs } from '../GoalTreeData'
-import { planGoalMove, type GoalDropPosition } from '../GoalTreeMove'
+import { planDrop, planGoalMove, type GoalDropPosition } from '../GoalTreeMove'
 import { readGoalSections, writeGoalSection, type GoalSectionKey } from '../GoalNoteSections'
 import { goalTemplateHeadings, openCreateGoal, openGoalTree } from '../registerGoalCommands'
 import { aiPickerWithin, deferPickerRedraw, pickAiLaunch } from './AiLaunchPicker'
@@ -59,7 +59,7 @@ export class GoalsView extends ItemView {
   /** Where the list was scrolled to, kept while a phone shows a goal in its place. */
   private listScrollTop = 0
   private tree: GoalTreeNode[] = []
-  /** A drop was made: no other until the list is drawn again from the notes. */
+  /** A drop was made: no other until its notes are read again, and the list drawn unless a goal is held. */
   private moving = false
   /** A drop is being written: no other until it is done, whatever redraws meanwhile. */
   private saving = false
@@ -205,6 +205,11 @@ export class GoalsView extends ItemView {
         this.refresh()
       } else this.scheduleRefresh()
     })) return
+    if (!force && this.drag.deferRedraw(() => this.scheduleRefresh())) {
+      // The notes of the drop before are read by now, and the next one is planned from them.
+      this.moving = false
+      return
+    }
     if (!force && this.awaitingDetailSave) {
       this.refreshPending = true
       return
@@ -248,15 +253,8 @@ export class GoalsView extends ItemView {
       root.createDiv({ cls: 'goals-view__message', text: t('goals.tree.empty', 'No goals yet.') })
       return
     }
-    const inputs = readGoalTreeInputs(
-      this.app,
-      this.plugin.pathManager,
-      folder,
-      new Date(),
-      this.plugin.settings.projectTitlePrefix ?? '',
-    )
     this.drag.cancel()
-    this.tree = buildGoalTree(inputs)
+    this.tree = this.readTree(folder)
     this.moving = false
     const selected = goals.find((goal) => goal.file.path === this.selectedPath) ?? goals[0]
     this.selectedPath = selected.file.path
@@ -283,6 +281,12 @@ export class GoalsView extends ItemView {
         detail.querySelector<HTMLElement>('.goals-view__brainstorm')?.focus({ preventScroll: true })
       }
     })
+  }
+
+  private readTree(folder: string): GoalTreeNode[] {
+    return buildGoalTree(
+      readGoalTreeInputs(this.app, this.plugin.pathManager, folder, new Date(), this.plugin.settings.projectTitlePrefix ?? ''),
+    )
   }
 
   private renderHeader(root: HTMLElement, canCreate: boolean): void {
@@ -441,8 +445,12 @@ export class GoalsView extends ItemView {
   /** Saves a drop in the list: the goal's parent and its place among its new siblings. */
   private async moveGoal(sourcePath: string, targetPath: string, position: GoalDropPosition): Promise<void> {
     const folder = getGoalFolderPath(this.plugin.settings)
-    const plan = planGoalMove(this.tree, sourcePath, targetPath, position)
-    if (this.moving || this.saving || !folder || !plan) return
+    if (this.moving || this.saving || !folder) return
+    const plan = planDrop(this.tree, this.readTree(folder), sourcePath, targetPath, position)
+    if (plan?.kind !== 'goal') {
+      new Notice(t('goals.tree.moveFailed', 'Could not move the goal.'))
+      return
+    }
     const fileAt = (path: string) => {
       const file = this.app.vault.getAbstractFileByPath(path)
       return file instanceof TFile ? file : null
