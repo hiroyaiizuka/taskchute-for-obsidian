@@ -76,6 +76,16 @@ test.each(['cursor', 'antigravity'] as const)('%s, which has no permission that 
   expect(trigger().textContent).toBe('Bypass permissions · Plan')
 })
 
+test.each(['cursor', 'antigravity'] as const)('%s, for which nobody chose that everything is allowed: says only its own mode', async host => {
+  const mode: SessionConfigOption = { ...claude, currentValue: 'plan', options: [{ value: 'agent', name: 'Agent' }, { value: 'plan', name: 'Plan' }] }
+  const { chat } = fakeConversation({ host, setUp: client => { client.configOptions = [mode] } })
+  chat.start()
+  await flush()
+  picker.update(chat, modeState(chat, { kind: 'connected' }))
+  expect(trigger().textContent).toBe('Plan')
+  expect(trigger().classList.contains('is-danger')).toBe(false)
+})
+
 test('shows only offered choices with agent text, fallback and a single confirmed tick', async () => {
   const { chat } = await opened()
   trigger().click()

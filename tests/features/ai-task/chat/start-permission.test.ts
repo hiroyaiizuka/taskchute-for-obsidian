@@ -4,12 +4,14 @@
  * the conversation and the ACP client are the real ones.
  */
 import type { SessionConfigOption } from '@agentclientprotocol/sdk'
+import type { App } from 'obsidian'
 import { getAcpAgent, resolveAcpLaunch } from '@/features/ai-task/acp/acpAgents'
 import { getAiAgent } from '@/features/ai-task/agents'
 import { ChatConversation } from '@/features/ai-task/chat/ChatConversation'
 import { ChatThreadStore } from '@/features/ai-task/chat/ChatThreadStore'
 import { chatNoticeText } from '@/features/ai-task/chat/chatWording'
 import type { AiExecModeId } from '@/features/ai-task/config/AiTaskArgsCodec'
+import { ChatMessages } from '@/features/ai-task/ui/chat/ChatMessages'
 import type { SpawnedProcessHandle } from '@/features/ai-task/services/NodeProcessGateway'
 import type { AiTaskHost } from '@/features/ai-task/types'
 import { Device, taskFile, type Window } from '@tests/features/ai-task/aiRunTurnsHarness'
@@ -47,6 +49,7 @@ interface Plan {
   /** What the agent starts in; null: it says nothing of a mode. `ghost` is not among its choices. */
   start: string | null
   how: 'missing' | 'refused' | 'ignored' | 'applied'
+  fails?: 'start' | 'signedOut'
 }
 
 class Peer {
@@ -105,7 +108,9 @@ class Peer {
       if (!method) return void this.answers.push(result?.outcome?.optionId)
       if (id === undefined) return
       switch (method) {
-        case 'initialize': return this.send({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } })
+        case 'initialize':
+          if (this.plan.fails === 'start') return this.die()
+          return this.send({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } })
         case 'session/new':
         case 'session/load': return this.send({ id, result: { sessionId: 'session', configOptions: this.options } })
         case 'session/set_config_option':
@@ -113,6 +118,7 @@ class Peer {
           if (this.plan.how === 'applied') this.actual = params.value
           return this.send({ id, result: { configOptions: this.options } })
         case 'session/prompt':
+          if (this.plan.fails === 'signedOut') return this.send({ id, error: { code: -32000, message: 'Authentication required' } })
           this.promptId = id
           this.prompts.push({ mode: this.actual, text: params.prompt.map(({ text }) => text ?? '').join('') })
           return
@@ -140,6 +146,13 @@ const routes = {
 type Route = keyof typeof routes
 
 const open: Window[] = []
+
+/** The person's lines among what was said, as the pane draws them. */
+function drawn(chat: ChatConversation): (string | null)[] {
+  const messages = new ChatMessages(document.body.createDiv(), { vault: { adapter: {} } } as unknown as App, chat)
+  messages.render()
+  return Array.from(messages.el.querySelectorAll('.ai-chat__user-text'), ({ textContent }) => textContent)
+}
 
 async function start(plan: Plan, route: Route | ((window: Window) => Promise<string>) = 'task', next: Partial<Plan> = {}) {
   const device = new Device()
@@ -198,13 +211,16 @@ describe('an agent that is in a wider permission than the chosen one', () => {
     expect(chat.phase.kind).toBe('idle')
     expect(notices()).toEqual(['権限が「毎回確認」ではなく「確認なし」で始まったため、まだ送っていません。このままでよければ「今すぐ送る」を押してください。'])
     expect(chat.queue).toMatchObject([{ isHeld: true }])
+    // Listed as not sent, and not also drawn among what was said.
+    expect(drawn(chat)).toEqual([])
 
     await chat.sendNow(chat.queue[0].id)
     await settle()
     expect(peer.prompts).toMatchObject([{ mode: 'bypassPermissions' }])
-    expect(chat.queue).toEqual([])
+    expect([chat.queue, drawn(chat)]).toEqual([[], [peer.prompts[0].text]])
     peer.reply()
     await settle()
+    expect(notices()).toEqual([])
     chat.send({ text: 'next', attachments: [] })
     await settle()
     expect(peer.prompts.map(({ text }) => text)).toEqual([expect.any(String), 'next'])
@@ -212,13 +228,21 @@ describe('an agent that is in a wider permission than the chosen one', () => {
 
   test('the person picks the permission again: it goes out once, in that one', async () => {
     const plan: Plan = { host: 'claude', chosen: 'manual', start: 'bypassPermissions', how: 'refused' }
-    const { chat, peer } = await start(plan)
+    const { chat, peer, notices } = await start(plan)
     plan.how = 'applied'
     await chat.setOption('mode', 'default', 'picker')
     await chat.sendNow(chat.queue[0].id)
     await settle()
     expect(peer.prompts).toMatchObject([{ mode: 'default' }])
-    expect(chat.queue).toEqual([])
+    peer.reply()
+    await settle()
+    expect([chat.queue, notices()]).toEqual([[], []])
+  })
+
+  test('what waited is taken back: nothing says any more that it was not sent', async () => {
+    const { chat, notices } = await start({ host: 'claude', chosen: 'manual', start: 'auto', how: 'refused' })
+    chat.unqueue(chat.queue[0].id)
+    expect([chat.queue, notices()]).toEqual([[], []])
   })
 
   test('Obsidian is opened again: the request still waits, and is not said to have been sent', async () => {
@@ -257,14 +281,41 @@ describe('an agent that is in a wider permission than the chosen one', () => {
     expect(chat.queue).toMatchObject([{ text: 'Sent at once', isHeld: true }])
   })
 
+  test('the person sends it and the AI refuses it, signed out: it still says that it was not sent', async () => {
+    const plan: Plan = { host: 'claude', chosen: 'manual', start: 'bypassPermissions', how: 'refused', fails: 'signedOut' }
+    const { chat, peer, notices } = await start(plan)
+    const [{ id, text }] = chat.queue
+    await chat.sendNow(id)
+    await settle()
+    expect(peer.prompts).toEqual([])
+    expect(chat.phase.kind).toBe('signIn')
+    expect(notices()).toEqual([expect.stringContaining('まだ送っていません')])
+    expect(drawn(chat)).toEqual([text])
+  })
+
+  test('the person goes on and the AI does not start: the message and the notice are still there', async () => {
+    const { chat, peers, peer, notices } = await start({ host: 'claude', chosen: 'manual', start: 'bypassPermissions', how: 'refused' }, 'task', { fails: 'start' })
+    const [{ text }] = chat.queue
+    peer.die()
+    await settle()
+    chat.goOn('続けて')
+    await settle()
+    expect(peers.length).toBeGreaterThan(1)
+    expect(peers.flatMap(({ prompts }) => prompts)).toEqual([])
+    expect(chat.queue.map((draft) => draft.text)).toContain(text)
+    expect(notices().filter((notice) => notice.includes('まだ送っていません'))).toHaveLength(1)
+  })
+
   test('the agent goes wider by itself after the person was told of another one', async () => {
-    const { chat, peer } = await start({ host: 'claude', chosen: 'manual', start: 'auto', how: 'refused' })
+    const { chat, peer, notices } = await start({ host: 'claude', chosen: 'manual', start: 'auto', how: 'refused' })
     peer.change('bypassPermissions')
     await settle()
     await chat.sendNow(chat.queue[0].id)
     await settle()
     expect(peer.prompts).toEqual([])
     expect(chat.queue).toHaveLength(1)
+    expect(notices()).toEqual([expect.stringContaining('ではなく「確認なし」で始まったため、まだ送っていません')])
+    expect(drawn(chat)).toEqual([])
   })
 })
 
@@ -340,7 +391,9 @@ describe('everything an agent can do with the choice', () => {
       if (!within && chat.queue.length) {
         await chat.sendNow(chat.queue[0].id)
         await settle()
-        if (peer.prompts.length !== 1 || chat.queue.length) wrong.push(`not sent once: ${label}`)
+        peer.reply()
+        await settle()
+        if (peer.prompts.length !== 1 || chat.queue.length || notices().length) wrong.push(`not sent once: ${label}`)
       }
       for (const window of open.splice(0)) window.manager.dispose()
     }

@@ -243,6 +243,9 @@ export class ChatConversation {
   private readonly messages = new Map<symbol, Entry>()
   /** Those that a line of the chat says. */
   private readonly said = new Set<symbol>()
+  private readonly lines = new Map<symbol, number>()
+  /** Those not handed over because of the permission the agent was in. */
+  private readonly heldBack = new Set<symbol>()
   private restoredChoice?: symbol
   /** Those of the queue that are being handed over in the middle of a reply. */
   private readonly handing = new Map<number, 'preparing' | 'pending'>()
@@ -429,6 +432,7 @@ export class ChatConversation {
     const before = entry.view
     entry.view = Object.freeze({ ...before, ...change })
     entry.choice = undefined
+    if (change.evidence === 'received') this.release(entry.view.message)
     if (draft !== this.given || change.evidence !== 'received' || entry.view.intent !== 'active') return
     const userReceipt = this.turn.userReceipt
     delete this.turn.userReceipt
@@ -1053,6 +1057,7 @@ export class ChatConversation {
     // Taken away, the task's own request is still not asked by itself.
     if (entry && !this.isTaskPrompt(entry.view.message)) this.messages.delete(entry.view.message)
     this.queue_ = this.queue_.filter((queued) => queued !== draft)
+    this.release(entry?.view.message)
     this.changed()
     return draft
   }
@@ -1064,6 +1069,7 @@ export class ChatConversation {
     const isIt = (draft: Tracked | null | undefined): boolean => draft?.[messageKey] === message
     this.messages.delete(message)
     this.queue_ = this.queue_.filter((queued) => !isIt(queued))
+    this.release(message)
     if (isIt(this.signInHold?.draft)) this.signInHold = undefined
     if (isIt(this.unsent)) {
       this.unsent = null
@@ -1105,6 +1111,7 @@ export class ChatConversation {
     if (this.deps.coordinatorCurrent) return
     if (isHeld && draft === this.continuation) return
     const entry = this.entry(draft)
+    if (hold?.draft === draft && hold.delivery) this.release(entry?.view.message)
     // What may have reached the AI of the task's own request is told in the chat, outside the user's waiting messages.
     if (this.turn.stopped && entry && this.isTaskPrompt(entry.view.message) && hold?.draft === draft && hold.delivery) {
       this.addError(deliveryWarning())
@@ -1191,7 +1198,11 @@ export class ChatConversation {
     if (entry && !this.isTaskPrompt(entry.view.message)) this.messages.delete(entry.view.message)
     this.left = undefined
     this.unsent = null
-    if (!keepQueue) this.queue_ = []
+    if (!keepQueue) {
+      this.queue_ = []
+      this.heldBack.clear()
+    }
+    this.release(entry?.view.message)
     this.deps.onWaiting?.()
     return undelivered
   }
@@ -1248,6 +1259,13 @@ export class ChatConversation {
       shown: draft === request || (sameSession ? draft.shown : undefined), transferred: sameSession && draft !== request ? draft.shown : undefined,
     }))
     this.queue_ = [...taken, ...this.queue_]
+    for (const draft of taken) {
+      const { [messageKey]: message }: Tracked = draft
+      if (!message || !from.heldBack.has(message)) continue
+      this.heldBack.add(message)
+      from.release(message)
+      if (draft.shown) this.findLine(draft)
+    }
     this.checkTransferredDrafts()
     from.queue_ = []
     from.changed()
@@ -2351,6 +2369,8 @@ export class ChatConversation {
         this.transcript.remove(this.heldNotice)
         this.heldNotice = this.transcript.add({ kind: 'notice', tone: 'info', text: heldReason })
         this.tookMode()
+        const { [messageKey]: message }: Tracked = draft
+        if (message) this.heldBack.add(message)
         // Not asked by itself either when Obsidian is opened again.
         if (this.isOwnRequest(draft)) this.record(draft, { evidence: 'notDelivered', intent: 'stopped' })
         // "Continue" waits with the others, for the person to send it.
@@ -2721,8 +2741,39 @@ export class ChatConversation {
     client?.stop()
   }
 
-  private place(draft: ChatDraft): void {
-    this.transcript.add({ kind: 'user', text: draft.text, attachments: draft.attachments })
+  private place(draft: Tracked): void {
+    const id = this.transcript.add({ kind: 'user', text: draft.text, attachments: draft.attachments })
+    const { [messageKey]: message }: Tracked = draft
+    if (message) this.lines.set(message, id)
+  }
+
+  /** Its line is there already, from what was kept of the chat. One that was answered is of another message with the same words. */
+  private findLine(draft: Tracked): void {
+    const { [messageKey]: message }: Tracked = draft
+    if (!message || this.lines.has(message)) return
+    const taken = new Set(this.lines.values())
+    for (let i = this.items.length - 1; i >= 0 && this.items[i].kind !== 'reply' && this.items[i].kind !== 'tool'; i--) {
+      const item = this.items[i]
+      if (item.kind === 'user' && item.text === draft.text && !taken.has(item.id)) return void this.lines.set(message, item.id)
+    }
+  }
+
+  /** The lines of what the permission held back. It is listed as not sent, and drawn among what was said it would look as if it was. */
+  get unsentLines(): ReadonlySet<number> {
+    return new Set(this.queue.flatMap((draft: PendingDraft & Tracked) => {
+      const { [messageKey]: message }: Tracked = draft
+      const line = message && this.heldBack.has(message) ? this.lines.get(message) : undefined
+      // The list has no pictures or files.
+      return line === undefined || !draft.isHeld || draft.deliveryWarning || draft.attachments.length ? [] : [line]
+    }))
+  }
+
+  /** It got there, may have, or is taken back: that it was not sent is said no more once this holds for all of them. */
+  private release(message: symbol | undefined): void {
+    if (message) this.heldBack.delete(message)
+    if (this.heldBack.size) return
+    this.transcript.remove(this.heldNotice)
+    this.heldNotice = undefined
   }
 
   private showQueued(draft: QueuedDraft): void {

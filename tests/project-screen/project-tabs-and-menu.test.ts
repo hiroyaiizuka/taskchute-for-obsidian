@@ -2251,6 +2251,7 @@ test.each([
   await flush()
   expect(agents[0].prompts).toHaveLength(1)
   expect(agents[0].lastPrompt).toBe('first')
+  expect(root.querySelector('[role=alert]')?.textContent).toBe('')
   agents[0].finish()
   await flush()
   expect(agents[0].prompts).toHaveLength(1)

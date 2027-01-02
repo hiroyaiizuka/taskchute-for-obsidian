@@ -144,7 +144,7 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
   const log = messages.createDiv({ cls: 'ai-chat__items', attr: { role: 'log' } })
   const status = messages.createDiv({ cls: 'ai-chat__end' })
   const rows = messages.createDiv({ cls: 'ai-chat__end ai-chat__queue' })
-  const warning = containerEl.createDiv({ attr: { role: 'alert' } })
+  const warning = containerEl.createDiv({ cls: 'project-conversation__warning', attr: { role: 'alert' } })
   const missingImage = containerEl.createDiv()
   const images = new Map<string, Extract<ChatAttachment, { kind: 'image' }>>()
   const notes = new Map<string, Map<string, TAbstractFile>>()
