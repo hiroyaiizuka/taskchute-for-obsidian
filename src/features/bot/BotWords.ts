@@ -2,7 +2,7 @@ import type { App } from 'obsidian'
 import type { ChatDraft } from '@/features/ai-task/chat/ChatConversation'
 import type { ChatAttachment } from '@/features/ai-task/chat/ChatTranscript'
 import type { BotWordBefore, BotWordsBefore } from './botWordsBefore'
-import { isBotWord, notGiven, withoutOwner, type BotWord, type BotWordChat, type BotWordState } from './botWord'
+import { isBotWord, notGiven, ownerAmong, withoutOwner, type BotWord, type BotWordChat, type BotWordOwner, type BotWordState, type KnownBot } from './botWord'
 
 export const BOT_WORDS_STORAGE_KEY = 'taskchute-plus.bot-words.v1'
 /** In letters. What does not fit is not saved, and nothing is let go of for it. */
@@ -83,7 +83,7 @@ export class BotWords {
   }
 
   /** What is in an input now: one word, until it is sent. Returns its number. */
-  write(by: string, chat: BotWordChat, draft: ChatDraft, bot?: BotWord['bot'], isTask = false): string | undefined {
+  write(by: string, chat: BotWordChat, draft: ChatDraft, bot: BotWordOwner, isTask = false): string | undefined {
     const was = this.writtenIn(by)
     const notes = draft.attachments.flatMap((each) => (each.kind === 'note' ? [each] : []))
     const pictures = draft.attachments.flatMap((each) => (each.kind === 'image' ? [each] : []))
@@ -101,12 +101,12 @@ export class BotWords {
   }
 
   /** What nobody writes on in a chat comes into an input of it, behind what is there, and the same only once. Returns the number of all of it. */
-  adopt(chatId: string, by: string): string | undefined {
-    return this.join(this.all().filter(({ chat, state }) => chat.id === chatId && state.kind === 'draft' && state.by === undefined), by, { isOnce: true })
+  adopt(chatId: string, by: string, isWanted: (word: BotWord) => boolean = () => true): string | undefined {
+    return this.join(this.all().filter((word) => word.chat.id === chatId && word.state.kind === 'draft' && word.state.by === undefined && isWanted(word)), by, { isOnce: true })
   }
 
   /** All of `from` is one draft in `chat` now, which nobody writes on yet, and says `draft`. Without a text they are gone. */
-  gather(from: readonly BotWord[], chat: BotWordChat, draft?: ChatDraft, bot?: BotWord['bot']): void {
+  gather(from: readonly BotWord[], chat: BotWordChat, draft: ChatDraft | undefined, bot: BotWordOwner): void {
     if (!draft || (!draft.text.trim() && !draft.attachments.length)) {
       if (from.length) this.drop(from)
       return
@@ -257,9 +257,28 @@ export class BotWords {
     return !!word && word.state.kind !== 'preparing' && word.state.kind !== 'handed' && this.drop([word])
   }
 
-  /** This release lets go of the run that still had them: that it is gone does not tell that they were sent from there. */
-  letGoOf(runId: string): boolean {
-    return this.keep(this.all().flatMap((word) => (word.from?.runId === runId && word.state.kind !== 'done' ? [{ ...word, from: undefined }] : [])))
+  /** This release itself let go of the places that had them: that they are gone does not tell that the words were sent from there. */
+  letGoOfPlaces(has: BotWordsBefore['has']): boolean {
+    return this.keep(this.all().flatMap((word) => (word.from && word.state.kind !== 'done' && !has(word.from) ? [{ ...word, from: undefined }] : [])))
+  }
+
+  /** On this device, and not only in memory. */
+  isKept(id: string): boolean {
+    return !!this.read()?.words.has(id)
+  }
+
+  /** These are the Bots that there are: what was written while that was not known is of one of them from now on, whatever it is called later. */
+  settle(bots: readonly KnownBot[]): boolean {
+    return this.keep(this.all().flatMap((word) => {
+      const bot = 'id' in word.bot ? undefined : ownerAmong(word.bot, bots)
+      return bot ? [{ ...word, bot }] : []
+    }))
+  }
+
+  /** The person took it into an input of this Bot. */
+  claim(id: string, bot: BotWordOwner): void {
+    const word = this.find(id)
+    if (word && JSON.stringify(word.bot) !== JSON.stringify(bot)) this.keep([{ ...word, bot }])
   }
 
   /** The place it was taken from does not have it any more. */
@@ -304,8 +323,8 @@ export class BotWords {
     return Math.max(0, ...[...this.all(), ...(this.read()?.words.values() ?? [])].map((word) => word.order))
   }
 
-  private blank(chat: BotWordChat, state: BotWordState, bot?: BotWord['bot']): BotWord {
-    return { id: window.crypto.randomUUID(), rev: 1, writer: this.memory.start, order: this.lastOrder() + 1, chat, ...(bot ? { bot } : {}), text: '', attempt: 0, state }
+  private blank(chat: BotWordChat, state: BotWordState, bot: BotWordOwner): BotWord {
+    return { id: window.crypto.randomUUID(), rev: 1, writer: this.memory.start, order: this.lastOrder() + 1, chat, bot, text: '', attempt: 0, state }
   }
 
   /** It is so on screen, whether this device takes it or not. */

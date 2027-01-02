@@ -12,7 +12,7 @@ import type { PastRecord } from '@/features/ai-task/chat/PastChats'
 import { chatName } from '@/features/ai-task/chat/chatName'
 import type { ChatItem } from '@/features/ai-task/chat/ChatTranscript'
 import { botChatWords } from '@/features/bot/botChatWords'
-import { botDrafts, botWords, botWordsWaiting, combineBotDrafts, isHalfWritten, noDrafts, takeWordsBefore, type BotDrafts } from '@/features/bot/BotDrafts'
+import { botDrafts, botWords, botWordsWaiting, combineBotDrafts, isHalfWritten, noDrafts, knowBot, type BotDrafts } from '@/features/bot/BotDrafts'
 import { BotHomeChat } from '@/features/bot/BotHomeChat'
 import { onUnstarted } from '@/features/bot/unstartedBotChat'
 import type { BotWordChat } from '@/features/bot/botWord'
@@ -486,7 +486,7 @@ export class ChatView extends ItemView {
     super(leaf)
     this.openTabs = onlyBot ? new OpenChatTabs(host.app, onlyBot.id) : null
     this.drafts = onlyBot ? botDrafts(host.app, onlyBot) : noDrafts()
-    if (onlyBot) takeWordsBefore(host.app, onlyBot)
+    if (onlyBot) knowBot(host.app, onlyBot)
     this.currentScreen = new CurrentChatScreen(host.app)
     if (onlyBot) {
       this.home = this.botViews()[0]?.home ?? new BotHomeChat(host.app, onlyBot, this.newHomeId(), this.defaultBotHost())
@@ -1661,7 +1661,9 @@ export class ChatView extends ItemView {
   private showTabs(room: string): void {
     const { ids } = this.coordinators()
     for (const id of this.openTabs?.ids ?? []) if (ids.has(id)) this.openTabs?.close(id)
-    const last = this.openTabs?.isUntouched ? this.lastChatWith(room, (status) => LIVE.has(status) || status === 'interrupted') : undefined
+    const found = this.openTabs?.isUntouched ? this.lastChatWith(room, (status) => LIVE.has(status) || status === 'interrupted') : undefined
+    // One that its AI did not know of is only where it was begun.
+    const last = found?.status === 'interrupted' && !this.manager?.getChatThreads()?.find(found.host, found.sessionId) ? undefined : found
     if (this.home) this.openTabs?.pinHome(this.home.id)
     this.findUnsaid()
     if (last) this.openRun(last.id)
@@ -2398,8 +2400,9 @@ export class ChatView extends ItemView {
   private waiting(): { id: string; words: WaitingWord[] } | undefined {
     const { conversation } = this
     if (this.openTabs) return { id: this.openTabs.active, words: this.drafts.waiting(this.openTabs.active) }
-    if (!conversation || this.thread || this.shownOrigin().bot === undefined) return undefined
-    const id = this.chatIdOf(this.shownRecord(), conversation)
+    const record = this.shownRecord()
+    if (!conversation || this.thread || (this.shownOrigin().bot === undefined && !(record && this.manager?.isWithBot?.(record)))) return undefined
+    const id = this.chatIdOf(record, conversation)
     return { id, words: botWordsWaiting(this.host.app, id) }
   }
 
@@ -2411,7 +2414,7 @@ export class ChatView extends ItemView {
   private get onlyWaiting(): string | undefined {
     if (this.writing === undefined || !this.openTabs || this.isElsewhere(this.openTabs.active)) return undefined
     const [only, ...others] = this.drafts.waiting(this.openTabs.active).filter(({ isUnknown }) => !isUnknown)
-    return others.length || only?.draft.hadImages ? undefined : only?.id
+    return others.length || only?.draft.hadImages || (only && !this.drafts.owns(only.id)) ? undefined : only?.id
   }
 
   /** It goes on in the box, before what is written there. */
@@ -2513,8 +2516,9 @@ export class ChatView extends ItemView {
   }
 
   private blankTab(id: string, host: AiTaskHost, origin: ChatOrigin = {}, selection?: ChatModelSelection): PaneChat & { local: LocalChat } {
+    const { onlyBot } = this
     const local = localChat(host, selection ?? chatModelDefaults(this.host.settings(), host, this.manager?.getModelCatalog?.()), undefined, undefined,
-      this.onlyBot && botChatWords(this.host.app, () => ({ id, host })))
+      onlyBot && botChatWords(this.host.app, () => ({ id, host }), () => ({ id: onlyBot.id, createdAt: onlyBot.createdAt ?? '' })))
     return {
       kind: 'chat', id, host, title: t('aiChat.newChat', 'New chat'), origin, local, listIdentity: Symbol(),
       record: { id, origin, host, mode: 'chat', taskPath: '', taskName: '', status: 'starting', events: [], startedAt: Date.now() },
@@ -4177,7 +4181,7 @@ export class ChatView extends ItemView {
   private keepWithoutNumber(tab: PaneChat): 'saved' | 'unsaved' | 'unavailable' | undefined {
     const run = this.manager?.getRun(tab.runId ?? '')
     const chat = tab.conversation ?? (tab === this.chatTab ? this.conversation : undefined)
-    if (this.onlyBot || tab.origin?.bot || !tab.runId || tab.local || tab.recovery || tab.unsaved || (run && LIVE.has(run.status)) ||
+    if (this.onlyBot || tab.origin?.bot || this.isCutOffWithBot(run) || !tab.runId || tab.local || tab.recovery || tab.unsaved || (run && LIVE.has(run.status)) ||
         (chat?.sessionId ?? tab.sessionId) !== undefined) return undefined
     // What ■ could not keep goes to the copy of its chat first. Still with no room, all of it stays where it is.
     if (chat && this.manager?.keepStopped?.(chat, true) === 'unsaved') return undefined
@@ -4432,8 +4436,13 @@ export class ChatView extends ItemView {
     return ids.length > 0 && ids.every((id) => this.manager?.wasCopied?.(conversation, id) || (runId !== undefined && this.hasCopyOf(id, runId)))
   }
 
+  /** What was written to a Bot before Obsidian was gone stays with the words to it, wherever its chat is shown. */
+  private isCutOffWithBot(record?: AiRunRecord): boolean {
+    return record?.status === 'interrupted' && !!this.manager?.isWithBot?.(record)
+  }
+
   private keepsQueue(chat: ChatConversation, record?: AiRunRecord): boolean {
-    return chat.sessionId !== undefined || !!record?.taskPath ||
+    return chat.sessionId !== undefined || !!record?.taskPath || this.isCutOffWithBot(record) ||
       (!this.onlyBot && record?.status === 'stopped' && !record.origin?.bot && !record.origin?.project &&
         !record.sessionId && !chat['automatic'] && chat.queue.length > 0)
   }
@@ -4453,7 +4462,7 @@ export class ChatView extends ItemView {
   private takeDraft(conversation: ChatConversation, keepQueue: boolean, runId?: string): ChatDraft | undefined {
     // In the box as well, it could be sent from both. When AI is turned off, the tab is what is left on screen.
     const isInCopy = runId !== undefined && (conversation.isBlank || this.manager === this.host.manager()) && this.isCopied(conversation, keepQueue, runId)
-    const draft = this.takeFromBot(conversation, runId) ?? conversation.takeUndelivered(keepQueue)
+    const draft = (keepQueue ? undefined : this.takeFromBot(conversation, runId)) ?? conversation.takeUndelivered(keepQueue)
     if (isInCopy) return undefined
     const opening = openingMessages.get(conversation)
     if (!this.onlyBot && draft && keepQueue && opening) {
@@ -5588,11 +5597,11 @@ export class ChatView extends ItemView {
       return
     }
     if (!conversation) return
-    if (bot !== undefined && (this.openTabs || !isUnnumbered(conversation))) {
+    if (this.isCutOffWithBot(record) || (bot !== undefined && (this.openTabs || !isUnnumbered(conversation)))) {
       // It waits on this device, by the number of its chat.
       if (!id || toldOfWaiting.has(record) || this.openTabs?.ids.includes(id) || !botWordsWaiting(this.host.app, id).some(({ isUnknown }) => !isUnknown)) return
       toldOfWaiting.add(record)
-      notifyNotSent({ title: this.botOf({ bot })?.name ?? titleOf(record.taskName, conversation) })
+      notifyNotSent({ title: this.botOf({ bot })?.name || titleOf(record.taskName, conversation) })
       return
     }
     const keepQueue = !views.some((view) => view.closedRun === record.id) && this.keepsQueue(conversation, record)

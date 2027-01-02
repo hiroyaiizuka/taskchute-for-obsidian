@@ -4,7 +4,7 @@ import { putOnDisk } from '@/features/ai-task/services/AiRunSessionStateStore'
 import type { AiTaskHost } from '@/features/ai-task/types'
 import { t } from '@/i18n'
 import { BotWords, type BotWordsMemory } from './BotWords'
-import type { BotWord, BotWordChat } from './botWord'
+import { ownerAmong, type BotWord, type BotWordChat, type BotWordOwner, type KnownBot } from './botWord'
 import { readBotWordsBefore } from './botWordsBefore'
 
 const SAVE_AFTER_MS = 400
@@ -45,7 +45,7 @@ export class BotDrafts {
   /** The person knows that these lack pictures. */
   private readonly toldOfPictures = new Set<string>()
 
-  constructor(private readonly words: BotWords, private readonly bot: NonNullable<BotWord['bot']>) {}
+  constructor(private readonly words: BotWords, private readonly bot: Extract<BotWordOwner, { id: string }>) {}
 
   // --- of an input on screen ---
 
@@ -74,7 +74,7 @@ export class BotDrafts {
     const isMoved = !!own && own.chat.id !== chat.id
     if (isMoved) this.words.moveInput(by, chat)
     const isLeft = this.left(chat.id).length > 0
-    if (isLeft) this.words.adopt(chat.id, by)
+    if (isLeft) this.words.adopt(chat.id, by, ({ bot }) => this.isMine(bot))
     if (isMoved || isLeft) this.settle()
     const word = this.writtenIn(by)
     if (!word) return undefined
@@ -131,6 +131,7 @@ export class BotDrafts {
   /** One that waits is written on in the input. Returns all that is in it now. */
   edit(id: string, by: string): ChatDraft | undefined {
     this.save(by)
+    this.words.claim(id, this.bot)
     const all = this.words.edit(id, by)
     this.settle()
     return all === undefined ? undefined : this.find(all)
@@ -139,6 +140,17 @@ export class BotDrafts {
   find(id: string): ChatDraft | undefined {
     const word = this.words.find(id)
     return word && this.words.draftOf(word)
+  }
+
+  /** Of what nobody can tell whose it is, only the person says where it goes. */
+  owns(id: string): boolean {
+    const word = this.words.find(id)
+    return !!word && this.isMine(word.bot)
+  }
+
+  /** The chat is known to be with this Bot: so is what was written in it before that could be told. */
+  claim(chatId: string): void {
+    for (const { id, chat, bot } of this.words.all()) if (chat.id === chatId && !('id' in bot)) this.words.claim(id, this.bot)
   }
 
   /** What waits for the person in the chat, in its order. */
@@ -183,7 +195,7 @@ export class BotDrafts {
   delete(chatId: string): void {
     const left = this.left(chatId)
     if (!left.length) return
-    this.words.gather(left, left[0].chat)
+    this.words.gather(left, left[0].chat, undefined, this.bot)
     this.settle()
   }
 
@@ -234,7 +246,11 @@ export class BotDrafts {
   }
 
   private own(): BotWord[] {
-    return this.words.all().filter(({ bot }) => !bot || (bot.id === this.bot.id && bot.createdAt === this.bot.createdAt))
+    return this.words.all().filter(({ bot }) => this.isMine(bot))
+  }
+
+  private isMine(bot: BotWordOwner): boolean {
+    return 'id' in bot && bot.id === this.bot.id && bot.createdAt === this.bot.createdAt
   }
 
   private drafts(): BotWord[] {
@@ -294,7 +310,7 @@ function waitingIn(words: BotWords, chatId: string): WaitingWord[] {
   })
 }
 
-interface OfApp { words: BotWords; bots: Map<string, BotDrafts>; flush: () => void }
+interface OfApp { words: BotWords; bots: Map<string, BotDrafts>; known: readonly KnownBot[]; flush: () => void }
 const ofApps = new WeakMap<App, OfApp>()
 /** An update loads the plugin again, and the AIs go on. */
 const MEMORY = Symbol.for('taskchute-plus.bot-words')
@@ -306,7 +322,7 @@ function ofApp(app: App): OfApp {
   const bots = new Map<string, BotDrafts>()
   const kept = app as App & { [MEMORY]?: BotWordsMemory }
   const memory = (kept[MEMORY] ??= { start: window.crypto.randomUUID(), entered: 0, here: new Set(), pictures: new Map(), unsaved: new Map() })
-  const made: OfApp = { words: new BotWords(app, memory), bots, flush: () => bots.forEach((drafts) => drafts.flush()) }
+  const made: OfApp = { words: new BotWords(app, memory), bots, known: [], flush: () => bots.forEach((drafts) => drafts.flush()) }
   ofApps.set(app, made)
   for (const event of LEAVING) window.addEventListener(event, made.flush)
   return made
@@ -333,11 +349,36 @@ export function botWordsWaiting(app: App, chatId: string): WaitingWord[] {
   return waitingIn(ofApp(app).words, chatId)
 }
 
-/** What a release before this one left of the messages to the Bot. */
-export function takeWordsBefore(app: App, bot: { id: string; createdAt?: string; room: string }): void {
-  botWords(app).tidy()
-  const before = readBotWordsBefore(app, [{ ...bot, createdAt: bot.createdAt ?? '' }])
-  if (before) ofApp(app).words.takeOver(before)
+/** What a release before this one left of the messages to the Bots, and whose each of them is, as far as that is known by now. */
+export function takeWordsBefore(app: App): void {
+  const { words, known } = ofApp(app)
+  words.tidy()
+  const before = readBotWordsBefore(app, known)
+  if (before) words.takeOver(before)
+  words.settle(known)
+}
+
+/** All the Bots of this vault, whenever they were read. */
+export function knowBots(app: App, bots: readonly KnownBot[]): void {
+  ofApp(app).known = bots.map(({ id, createdAt, room }) => ({ id, createdAt, room }))
+  takeWordsBefore(app)
+}
+
+/** One that is on screen, also before all of them were read. */
+export function knowBot(app: App, { id, createdAt = '', room }: { id: string; createdAt?: string; room: string }): void {
+  knowBots(app, [...ofApp(app).known.filter((bot) => bot.id !== id && bot.room !== room), { id, createdAt, room }])
+}
+
+/** The Bot itself, when it is known by now which one it is. */
+export function settledOwner(app: App, bot: BotWordOwner): BotWordOwner {
+  return 'id' in bot ? bot : ownerAmong(bot, ofApp(app).known) ?? bot
+}
+
+/** The folder of the Bot that the words of this chat were written to, wherever it is now. */
+export function roomOfWordsIn(app: App, chatId: string): string | undefined {
+  const { words, known } = ofApp(app)
+  const owner = words.all().find(({ chat, state }) => chat.id === chatId && state.kind !== 'done')?.bot
+  return owner && 'id' in owner ? known.find(({ id, createdAt }) => id === owner.id && createdAt === owner.createdAt)?.room : undefined
 }
 
 /** To any Bot, in a chat that may be on no screen now: half written, or not with its AI yet. */

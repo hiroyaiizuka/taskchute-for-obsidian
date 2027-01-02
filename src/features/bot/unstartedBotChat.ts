@@ -14,7 +14,8 @@ export function onUnstarted(take: Take): () => void {
 
 /** A schedule opened the chat and ended it again before its AI was given anything. What the person wrote in it is in the home chat from now on, whether that is on screen or not. */
 export function bringHome(app: App, bot: { id: string; createdAt?: string }, runId: string, host: AiTaskHost): void {
-  if ([...panes].some((take) => take(bot.id, runId))) return
   const drafts = botDrafts(app, bot)
+  drafts.claim(runId)
+  if ([...panes].some((take) => take(bot.id, runId))) return
   if (drafts.has(runId)) drafts.bring(runId, homeChatOf(app, bot, host))
 }

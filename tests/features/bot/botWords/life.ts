@@ -146,7 +146,7 @@ export class Life {
       hasPicture: isWithPicture && !lost, isPictureLost: false, isWithoutPicture: false })
     this.words.write(pane.by, CHATS[pane.chat], {
       text: [was.text, added].filter(Boolean).join('\n'), attachments: [...was.attachments, ...(isWithPicture ? [PICTURE] : [])],
-    })
+    }, { id: 'bot-1', createdAt: '2026-01-05' })
   }
 
   private prepare(word: BotWord): void {

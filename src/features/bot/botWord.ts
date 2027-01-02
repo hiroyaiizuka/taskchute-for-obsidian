@@ -23,6 +23,19 @@ export interface BotWordChat {
   sessionId?: string
 }
 
+/**
+ * Whose chat it was written in. Where only the folder of the Bot is known, `at` is when the chat began: another Bot can
+ * have the same folder later. Without a Bot that both fit to, it is nobody's, and goes into no input by itself.
+ */
+export type BotWordOwner = { id: string; createdAt: string } | { room: string; at?: number }
+export interface KnownBot { id: string; createdAt: string; /** Its folder. */ room: string }
+
+/** The only one of these that the chat can have been with. */
+export function ownerAmong({ room, at }: Extract<BotWordOwner, { room: string }>, bots: readonly KnownBot[]): BotWordOwner | undefined {
+  const [found, ...others] = bots.filter((bot) => bot.room === room && typeof at === 'number' && at >= Date.parse(bot.createdAt))
+  return found && !others.length ? { id: found.id, createdAt: found.createdAt } : undefined
+}
+
 /** One message to a Bot, from the first letter until its AI has it. */
 export interface BotWord {
   id: string
@@ -31,7 +44,7 @@ export interface BotWord {
   writer: string
   order: number
   chat: BotWordChat
-  bot?: { id: string; createdAt: string }
+  bot: BotWordOwner
   text: string
   /** A schedule asked it. */
   isTask?: true
@@ -65,13 +78,18 @@ function isState(value: unknown): boolean {
   return isText(by) && (was.kind === 'waiting' || was.kind === 'unconfirmed' || (was.kind === 'draft' && isText(was.by)))
 }
 
+function isOwner(value: unknown): boolean {
+  const { id, createdAt, room } = fieldsOf<{ id: 1; createdAt: 1; room: 1 }>(value)
+  return id === undefined ? typeof room === 'string' : isText(id) && typeof createdAt === 'string'
+}
+
 /** What it has beside these is of a later release, and stays with it. */
 export function isBotWord(value: unknown): value is BotWord {
   const word = fieldsOf<BotWord>(value)
   const chat = fieldsOf<BotWordChat>(word.chat)
   return isText(word.id) && isCount(word.rev, 1) && isText(word.writer) && typeof word.order === 'number' && typeof word.text === 'string' && isCount(word.attempt, 0) &&
     isText(chat.id) && AI_TASK_HOSTS.some((host) => host === chat.host) && isMaybe(chat.sessionId, isText) &&
-    isMaybe(word.bot, (bot) => isText(fieldsOf<{ id: 1 }>(bot).id) && typeof fieldsOf<{ createdAt: 1 }>(bot).createdAt === 'string') &&
+    isOwner(word.bot) &&
     isMaybe(word.notes, (notes) => Array.isArray(notes) && notes.every((note) => {
       const { kind, path, name } = fieldsOf<Note>(note)
       return kind === 'note' && isText(path) && typeof name === 'string'

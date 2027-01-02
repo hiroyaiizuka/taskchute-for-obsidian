@@ -61,7 +61,7 @@ function start(bots = [COACH, EDITOR]): BotWords {
   if (before) words.takeOver(before)
   return words
 }
-const seen = (words: BotWords) => words.all().filter(({ state }) => state.kind !== 'done').map(({ text, chat, bot, state }) => [text, chat.id, bot?.id, state.kind])
+const seen = (words: BotWords) => words.all().filter(({ state }) => state.kind !== 'done').map(({ text, chat, bot, state }) => [text, chat.id, 'id' in bot ? bot.id : undefined, state.kind])
 
 const KINDS: [string, Before, unknown[]][] = [
   ['messages that waited when Obsidian was killed',
@@ -116,15 +116,25 @@ test('it comes behind what is there, and keeps its notes and that it had a pictu
   expect(words.prepare('m1', words.enter())).toBe(true)
 })
 
+test.each<[string, Before, { id: string; createdAt: string; room: string }[]?]>([
+  ['another Bot has the folder of its Bot now', { runs: [run('r1', { sessionId: 's1', waiting: [row('m1', 'X')] })], threads: [thread('r1', 's1')], tabs: { 'bot-1': ['r1'] } },
+    [{ id: 'bot-9', createdAt: '2026-01-09T00:00:00.000Z', room: COACH.room }]],
+  ['two Bots could have it', { runs: [run('r1', { sessionId: 's1', waiting: [row('m1', 'X')] })], threads: [thread('r1', 's1')], tabs: { 'bot-2': ['r1'] } }],
+])('it is in its chat, and nobody\'s, when %s', (_, before, ...[bots]) => {
+  leave(device, before)
+  const words = start(bots)
+  expect(words.all().map(({ text, chat, state }) => [text, chat.id, state.kind])).toEqual([['X', 'r1', 'waiting']])
+  words.settle(bots ?? [COACH, EDITOR])
+  expect(words.all().map(({ bot }) => 'id' in bot)).toEqual([false])
+  expect(seen(start(bots))).toHaveLength(1)
+})
+
 test.each<[string, Before, (typeof COACH)[]?]>([
   ['its chat is in no list', { runs: [run('r1', { sessionId: 's1', waiting: [row('m1', 'X')] })] }],
   ['its chat has no number and is no tab', { runs: [run('r1', { waiting: [row('m1', 'X')] })], tabs: { 'bot-1': ['r0'] } }],
   ['its chat is of a project', { runs: [run('r1', { sessionId: 's1', waiting: [row('m1', 'X')] })], threads: [thread('r1', 's1', { bot: undefined, project: 'Projects/A.md' })], tabs: { 'bot-1': ['r1'] } }],
   ['it is of a task', { runs: [run('r1', { mode: 'headless', sessionId: 's1', waiting: [row('m1', 'X')] })], threads: [thread('r1', 's1')] }],
-  ['another Bot has the folder of its Bot now', { runs: [run('r1', { sessionId: 's1', waiting: [row('m1', 'X')] })], threads: [thread('r1', 's1')], tabs: { 'bot-1': ['r1'] } },
-    [{ id: 'bot-9', createdAt: '2026-01-09T00:00:00.000Z', room: COACH.room }]],
   ['its Bot was made again with the same number', { runs: [run('r1', { waiting: [row('m1', 'X')] })], tabs: { 'bot-1': ['r1'] } }, [{ ...COACH, createdAt: '2026-01-09T00:00:00.000Z' }]],
-  ['two Bots could have it', { runs: [run('r1', { sessionId: 's1', waiting: [row('m1', 'X')] })], threads: [thread('r1', 's1')], tabs: { 'bot-2': ['r1'] } }],
   ['it is the copy of a chat that got a number of its own', { copies: [copy('r1', [row('m1', 'X')], { runId: 'other', tabId: 'other', sessionId: undefined })] }],
 ])('it is left where it is when %s', (_, before, ...[bots]) => {
   leave(device, before)

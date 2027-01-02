@@ -12,7 +12,7 @@ const text = (value: string, ...attachments: ChatDraft['attachments'][number][])
 
 const wordsOn = (device: Device): BotWords => new BotWords(device)
 const stored = (state: BotWordState, more: Partial<BotWord> = {}): BotWord =>
-  ({ id: 'w1', rev: 1, writer: 'x', order: 1, chat: CHAT, text: 'Text', attempt: 0, state, ...more })
+  ({ id: 'w1', rev: 1, writer: 'x', order: 1, chat: CHAT, bot: BOT, text: 'Text', attempt: 0, state, ...more })
 
 const failOnce = (save: Device['saveLocalStorage']): Device['saveLocalStorage'] => {
   let isFirst = true
@@ -45,8 +45,8 @@ describe('who had it is gone', () => {
 
   test('in the same start as well, and not before it leaves', () => {
     const [input, run] = [words.enter(), words.enter()]
-    words.send(words.write(input, CHAT, text('First'))!, run)
-    words.write(input, CHAT, text('Second'))
+    words.send(words.write(input, CHAT, text('First'), BOT)!, run)
+    words.write(input, CHAT, text('Second'), BOT)
     expect(states()).toEqual([['First', 'waiting', true], ['Second', 'draft', true]])
     words.leave(run)
     words.leave(input)
@@ -57,7 +57,7 @@ describe('who had it is gone', () => {
 test('its AI was at work on it when Obsidian was gone: it is not offered, and this device lets go of it', () => {
   words = wordsOn(device)
   const run = words.enter()
-  const id = words.write(words.enter(), CHAT, text('Sent'))!
+  const id = words.write(words.enter(), CHAT, text('Sent'), BOT)!
   expect(words.send(id, run) && words.prepare(id, run) && words.hand(id, run)).toBe(true)
   words.answered(id, true)
   expect(words.find(id)?.state).toEqual({ kind: 'handed', by: run, isAnswered: true })
@@ -94,7 +94,7 @@ describe('on its way to the AI', () => {
 
   test('of two that ask for one message only the first gets it', () => {
     const [run, other] = [words.enter(), words.enter()]
-    const id = words.write(words.enter(), CHAT, text('Once'))!
+    const id = words.write(words.enter(), CHAT, text('Once'), BOT)!
     words.send(id)
     expect([words.prepare(id, run), words.prepare(id, other), words.hand(id, other), words.hand(id, run), words.hand(id, run), words.prepare(id, run)])
       .toEqual([true, false, false, true, false, false])
@@ -102,7 +102,7 @@ describe('on its way to the AI', () => {
 
   test('■ while it is prepared: it waits for the person, and is not handed over', () => {
     const run = words.enter()
-    const id = words.write(words.enter(), CHAT, text('Stopped'))!
+    const id = words.write(words.enter(), CHAT, text('Stopped'), BOT)!
     words.prepare(id, run)
     words.notTaken(id)
     expect(words.hand(id, run)).toBe(false)
@@ -111,7 +111,7 @@ describe('on its way to the AI', () => {
 
   test('nobody knows whether it arrived: only after the person said so it goes again', () => {
     const run = words.enter()
-    const id = words.write(words.enter(), CHAT, text('Lost?'))!
+    const id = words.write(words.enter(), CHAT, text('Lost?'), BOT)!
     words.prepare(id, run)
     words.hand(id, run)
     words.unsure(id)
@@ -122,7 +122,7 @@ describe('on its way to the AI', () => {
 
   test('asked for again, it is not said to be unsent when it does not get to the AI this time', () => {
     const [run, next] = [words.enter(), words.enter()]
-    const id = words.write(words.enter(), CHAT, text('Lost?'))!
+    const id = words.write(words.enter(), CHAT, text('Lost?'), BOT)!
     words.prepare(id, run)
     words.hand(id, run)
     words.unsure(id)
@@ -140,8 +140,8 @@ describe('on its way to the AI', () => {
 
   test.each(['write', 'silent', 'read back'] as const)('this device does not take that it was handed over (%s): it is not, and is where it was', (fail) => {
     const [input, run] = [words.enter(), words.enter()]
-    words.send(words.write(input, CHAT, text('Behind'))!, run)
-    const id = words.write(input, CHAT, text('Typed'))!
+    words.send(words.write(input, CHAT, text('Behind'), BOT)!, run)
+    const id = words.write(input, CHAT, text('Typed'), BOT)!
     words.prepare(id, run)
     device.fail = fail
     expect(words.hand(id, run)).toBe(false)
@@ -154,9 +154,9 @@ describe('on its way to the AI', () => {
 
   test('the same, while the next one is written already: that is not written over', () => {
     const [input, run] = [words.enter(), words.enter()]
-    const id = words.write(input, CHAT, text('Typed'))!
+    const id = words.write(input, CHAT, text('Typed'), BOT)!
     words.prepare(id, run)
-    words.write(input, CHAT, text('Next'))
+    words.write(input, CHAT, text('Next'), BOT)
     device.fail = 'write'
     words.hand(id, run)
     expect(states()).toEqual([['Typed', 'waiting', false], ['Next', 'draft', true]])
@@ -164,7 +164,7 @@ describe('on its way to the AI', () => {
 
   test('one that waited still waits when it cannot be handed over', () => {
     const run = words.enter()
-    const id = words.write(words.enter(), CHAT, text('Waits'))!
+    const id = words.write(words.enter(), CHAT, text('Waits'), BOT)!
     words.send(id, run)
     words.prepare(id, run)
     device.fail = 'write'
@@ -175,7 +175,7 @@ describe('on its way to the AI', () => {
 
 test('the input is one of another chat when the message it was sending cannot be handed over: it does not come back to it', () => {
   const [input, run] = [words.enter(), words.enter()]
-  const id = words.write(input, CHAT, text('For the first chat'))!
+  const id = words.write(input, CHAT, text('For the first chat'), BOT)!
   words.prepare(id, run)
   words.moveInput(input, OTHER)
   device.fail = 'write'
@@ -191,7 +191,7 @@ describe('its pictures', () => {
 
   test('are there again with the word as long as Obsidian is open', () => {
     const input = words.enter()
-    const id = words.write(input, CHAT, text('Look', PICTURE))!
+    const id = words.write(input, CHAT, text('Look', PICTURE), BOT)!
     words.leave(input)
     expect(words.draftOf(words.find(words.adopt(CHAT.id, words.enter())!)!)).toEqual(text('Look', PICTURE))
     expect(device.value).not.toContain('PICTURE')
@@ -207,8 +207,8 @@ describe('its pictures', () => {
       const input = after.enter()
       if (choose === 'go without') after.goWithoutPictures('w1')
       if (choose === 'attach' || choose === 'write') after.edit('w1', input)
-      if (choose === 'attach') after.write(input, CHAT, text('Text', PICTURE, PICTURE))
-      if (choose === 'write') after.write(input, CHAT, text('Text, changed'))
+      if (choose === 'attach') after.write(input, CHAT, text('Text', PICTURE, PICTURE), BOT)
+      if (choose === 'write') after.write(input, CHAT, text('Text, changed'), BOT)
       expect([choose, sent(after, 'w1')]).toEqual([choose, choose === 'go without' || choose === 'attach'])
     }
   })
@@ -223,7 +223,7 @@ describe('its pictures', () => {
   test('one that was lost is still missed when it is joined with one that is there', () => {
     device.put(stored({ kind: 'draft' }, { images: 1 }))
     const input = words.enter()
-    words.write(input, CHAT, text('Here', PICTURE))
+    words.write(input, CHAT, text('Here', PICTURE), BOT)
     const id = words.adopt(CHAT.id, input)!
     expect([words.find(id)?.text, words.find(id)?.images, words.lacksPictures(words.find(id)!)]).toEqual(['Here\nText', 2, true])
     expect([words.send(id), sent(words, id)]).toEqual([false, false])
@@ -232,13 +232,13 @@ describe('its pictures', () => {
 
 test.each(['write', 'read back'] as const)('two are one now, and this device takes only what comes after that (%s): no text is there twice or gone', (fail) => {
   const [input, other] = [words.enter(), words.enter()]
-  words.send(words.write(input, CHAT, text('Waits'))!)
-  words.write(input, CHAT, text('Written'))
+  words.send(words.write(input, CHAT, text('Waits'), BOT)!)
+  words.write(input, CHAT, text('Written'), BOT)
   device.fail = fail
   const id = words.edit(words.all()[0].id, input)!
   device.fail = 'no'
   device.saveLocalStorage = failOnce(device.saveLocalStorage)
-  words.write(other, OTHER, text('Later'))
+  words.write(other, OTHER, text('Later'), BOT)
   expect(wordsOn(device).all().flatMap((word) => word.text.split('\n')).sort()).toEqual(['Later', 'Waits', 'Written'])
   expect([words.save(), words.find(id)?.text, device.words.map((word) => word.text)]).toEqual([true, 'Waits\nWritten', ['Waits\nWritten', 'Later']])
 })
@@ -248,7 +248,7 @@ describe('what this device has', () => {
     const strange = [{ id: 'w0', state: { kind: 'later' } }, 'text', null, { ...stored({ kind: 'waiting' }), rev: 0 }]
     device.put(strange[0], stored({ kind: 'waiting' }), ...strange.slice(1))
     words.edit('w1', words.enter())
-    words.write(words.enter(), OTHER, text('New'))
+    words.write(words.enter(), OTHER, text('New'), BOT)
     expect(words.all().map((word) => word.text)).toEqual(['Text', 'New'])
     words.remove(words.all()[1].id)
     expect(device.words.filter((word) => !isBotWord(word))).toEqual(strange)
@@ -262,7 +262,7 @@ describe('what this device has', () => {
 
   test.each([['of a later release', { version: 2, words: [] }], ['not what it should be', 'broken']])('all of it is %s: nothing is written over it', (_what, value) => {
     device.value = JSON.stringify(value)
-    const id = words.write(words.enter(), CHAT, text('Kept in memory'))!
+    const id = words.write(words.enter(), CHAT, text('Kept in memory'), BOT)!
     expect([words.isSaved, words.prepare(id, words.enter()), words.find(id)?.text]).toEqual([false, false, 'Kept in memory'])
     expect(JSON.parse(device.value)).toEqual(value)
     device.value = undefined
@@ -272,24 +272,24 @@ describe('what this device has', () => {
 
   test('there is no room: nothing is let go of, and the others are still saved and sent', () => {
     const run = words.enter()
-    const first = words.write(words.enter(), CHAT, text('First'))!
+    const first = words.write(words.enter(), CHAT, text('First'), BOT)!
     const input = words.enter()
-    const long = words.write(input, CHAT, text('x'.repeat(BOT_WORDS_LIMIT)))!
+    const long = words.write(input, CHAT, text('x'.repeat(BOT_WORDS_LIMIT)), BOT)!
     expect([words.isSaved, device.words.map((word) => word.text), words.find(long)?.text.length]).toEqual([false, ['First'], BOT_WORDS_LIMIT])
     expect([words.prepare(first, run), words.hand(first, run), words.received(first)]).toEqual([true, true, true])
     expect([words.send(long), words.find(long)?.state]).toEqual([false, { kind: 'draft', by: input }])
-    words.write(input, CHAT, text('Short'))
+    words.write(input, CHAT, text('Short'), BOT)
     expect([words.isSaved, device.words.map((word) => word.text)]).toEqual([true, ['Short']])
   })
 
   test('one that is removed while this device is full comes back in its place when Obsidian ends before there is room', () => {
-    for (const each of ['One', 'Two']) words.write(words.enter(), CHAT, text(each))
+    for (const each of ['One', 'Two']) words.write(words.enter(), CHAT, text(each), BOT)
     words.remove(words.all()[0].id)
     device.fail = 'write'
     words.remove(words.all()[0].id)
     device.fail = 'no'
     device.saveLocalStorage = failOnce(device.saveLocalStorage)
-    words.write(words.enter(), CHAT, text('Three'))
+    words.write(words.enter(), CHAT, text('Three'), BOT)
     expect(states(wordsOn(device))).toEqual([['Two', 'draft', false], ['Three', 'draft', false]])
   })
 
@@ -298,7 +298,7 @@ describe('what this device has', () => {
     const input = words.enter()
     words.edit('w1', input)
     device.fail = 'write'
-    words.write(input, CHAT, text('Written here'))
+    words.write(input, CHAT, text('Written here'), BOT)
     words.remove('w2')
     device.fail = 'no'
     device.put(stored({ kind: 'handed', by: 'y/1' }, { rev: 5 }), stored({ kind: 'handed', by: 'y/1' }, { id: 'w2', text: 'Two', order: 2, rev: 5 }))
@@ -317,8 +317,8 @@ describe('what this device has', () => {
 
 test('the chat gets its number: all that is in it goes along, and only what is written goes to the one with another AI', () => {
   const [input, run] = [words.enter(), words.enter()]
-  words.send(words.write(input, CHAT, text('Waits'))!, run)
-  words.write(input, CHAT, text('Written'))
+  words.send(words.write(input, CHAT, text('Waits'), BOT)!, run)
+  words.write(input, CHAT, text('Written'), BOT)
   const numbered = { ...CHAT, id: 'run-1', sessionId: 's1' }
   words.move(CHAT.id, numbered)
   words.moveInput(input, OTHER)

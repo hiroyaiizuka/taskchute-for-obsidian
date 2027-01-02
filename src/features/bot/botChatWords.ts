@@ -1,11 +1,11 @@
 import type { App } from 'obsidian'
 import type { WrittenWords } from '@/features/ai-task/chat/ChatConversation'
 import { putOnDisk } from '@/features/ai-task/services/AiRunSessionStateStore'
-import { botWords, tellImagesLost, tellNotSaved } from './BotDrafts'
-import type { BotWordChat } from './botWord'
+import { botWords, settledOwner, tellImagesLost, tellNotSaved } from './BotDrafts'
+import type { BotWordChat, BotWordOwner } from './botWord'
 
 /** The messages of one chat with a Bot, for as long as it is open. `isGiven`: its AI is being given one. */
-export function botChatWords(app: App, chatOf: (isGiven: boolean) => BotWordChat): WrittenWords {
+export function botChatWords(app: App, chatOf: (isGiven: boolean) => BotWordChat, botOf: () => BotWordOwner): WrittenWords {
   const words = botWords(app)
   let entered: string | undefined
   const me = (): string => (entered ??= words.enter())
@@ -29,7 +29,7 @@ export function botChatWords(app: App, chatOf: (isGiven: boolean) => BotWordChat
         return draft.word
       }
       const input = words.enter()
-      const id = words.write(input, chatOf(false), draft, undefined, isTask) ?? window.crypto.randomUUID()
+      const id = words.write(input, chatOf(false), draft, settledOwner(app, botOf()), isTask) ?? window.crypto.randomUUID()
       words.send(id, me())
       words.leave(input)
       return id
