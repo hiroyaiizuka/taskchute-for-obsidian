@@ -662,3 +662,43 @@ test.each([
     await view.onClose()
   }
 })
+
+test('the button for the closed list is in the row with the name, and keeps its focus', async () => {
+  const { view, main, select } = await openCenter()
+  const root = view.contentEl
+  const name = () => main.querySelector<HTMLElement>('.project-conversation__header')!
+  const open = () => main.querySelector<HTMLElement>('.bot-view__open-list')!
+  root.querySelector<HTMLElement>('.bot-view__close-list')!.click()
+  expect(document.activeElement).toBe(open())
+  expect(name().firstElementChild?.contains(open())).toBe(true)
+  expect(main.firstElementChild?.className).toBe('bot-view__columns')
+  // The row is made again for another project.
+  await select(other)
+  expect(name().firstElementChild?.contains(open())).toBe(true)
+  open().focus()
+  view.onAiTaskSettingsChanged()
+  await world.pass(300)
+  expect(document.activeElement).toBe(open())
+  open().click()
+  expect(document.activeElement).toBe(root.querySelector('.bot-view__close-list'))
+  await view.onClose()
+})
+
+test('the focus stays on the button for the closed list while a project opens', async () => {
+  const { view, main } = await openCenter()
+  view.contentEl.querySelector<HTMLElement>('.bot-view__close-list')!.click()
+  view.contentEl.querySelector<HTMLElement>(`[data-project="${other}"] .bot-view__open`)!.click()
+  const waiting = main.querySelector<HTMLElement>('.bot-view__open-list')!
+  expect(document.activeElement).toBe(waiting)
+  await world.pass(300)
+  expect(waiting.closest('.project-conversation__header')).not.toBeNull()
+  expect(document.activeElement).toBe(waiting)
+  await view.onClose()
+})
+
+test('the way to the threads is at the end of the row with the name', async () => {
+  const { view, main } = await openCenter()
+  const toggle = main.querySelector('.bot-view__threads-toggle')!
+  expect(main.querySelector('.project-conversation__header')!.lastElementChild).toBe(toggle)
+  await view.onClose()
+})

@@ -15336,10 +15336,14 @@ body:not(.is-mobile) .bot-view__tabs > button.bot-view__tab {
   flex: none;
   align-items: center;
   gap: 8px;
-  height: 40px;
+  min-height: 40px;
   border-bottom: 1px solid var(--background-modifier-border);
   color: var(--text-muted);
   font-size: var(--font-ui-small);
+}
+
+.project-conversation__header > :is(.bot-view__bar, .bot-view__threads-toggle) {
+  flex: none;
 }
 
 .project-conversation__header > span {
@@ -15420,12 +15424,6 @@ body:not(.is-mobile) .bot-view__tabs > button.bot-view__tab {
   min-width: 0;
   border-inline-start: 1px solid var(--background-modifier-border);
   background: var(--background-primary);
-}
-
-.bot-view__main.has-threads:not(.is-wide) > .bot-view__bar {
-  display: flex;
-  align-items: center;
-  padding: 8px 16px 0;
 }
 
 .bot-view__threads-toggle {
@@ -15511,7 +15509,7 @@ body.is-mobile .bot-view__main .ai-chat__tab-row > button.bot-view__restart {
   min-width: 44px;
 }
 
-.ai-chat__tabs .bot-view__bar > button.ai-chat__icon-button,
+:is(.ai-chat__tabs, .project-conversation__header) .bot-view__bar > button.ai-chat__icon-button,
 .ai-chat__tabs-end > button.ai-chat__icon-button {
   gap: 4px;
   width: auto;

@@ -708,13 +708,16 @@ export class BotView extends ItemView {
         return
       }
       signal.addEventListener('abort', () => view.dispose(), { once: true })
-      if (typeof this.plugin.aiTaskManager?.onChange !== 'function') {
-        this.mainEl.appendChild(view.containerEl)
-        return
-      }
-      this.mainEl.addClass('has-threads')
-      const columns = this.mainEl.createDiv('bot-view__columns')
+      const hasThreads = typeof this.plugin.aiTaskManager?.onChange === 'function'
+      const columns = hasThreads ? this.mainEl.createDiv('bot-view__columns') : this.mainEl
       columns.appendChild(view.containerEl)
+      // In the row with the name. Moved, the button would lose the focus.
+      const row = view.containerEl.querySelector<HTMLElement>('.project-conversation__header')
+      const focused = bar.querySelector<HTMLElement>('.bot-view__open-list:focus')
+      row?.prepend(bar)
+      focused?.focus()
+      if (!hasThreads) return
+      this.mainEl.addClass('has-threads')
       columns.createDiv('bot-view__shade').addEventListener('click', () => this.toggleSide())
       const side = columns.createDiv('bot-view__side')
       side.addEventListener('keydown', event => {
@@ -724,7 +727,7 @@ export class BotView extends ItemView {
       })
       const close = iconButton(side, 'x', t('common.close'), () => this.toggleSide())
       close.addClass('bot-view__close-side')
-      this.sideButton = textButton(bar, t('threadPanel.title'), () => {
+      this.sideButton = textButton(row ?? bar, t('threadPanel.title'), () => {
         this.toggleSide()
         if (this.isDrawerOpen) close.focus()
       }, 'bot-view__threads-toggle')
