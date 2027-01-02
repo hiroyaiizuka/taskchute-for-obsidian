@@ -90,13 +90,26 @@ export class BotWords {
     const lost = was && (this.pictures.get(was.id)?.length ?? 0) !== was.images ? was.images : undefined
     const isLost = lost !== undefined && (lost === 'unknown' ? !pictures.length : pictures.length < lost)
     this.pictures.set(word.id, pictures)
-    this.keep([{ ...word, text: draft.text, notes: notes.length ? notes : undefined, images: isLost ? lost : pictures.length || undefined, withoutImages: undefined }])
+    this.keep([{ ...word, chat: word.chat.id === chat.id ? chat : word.chat, text: draft.text, notes: notes.length ? notes : undefined, images: isLost ? lost : draft.hadImages ? 'unknown' : pictures.length || undefined, withoutImages: undefined }])
     return word.id
   }
 
-  /** What nobody writes on in a chat comes into an input of it, behind what is there. Returns the number of all of it. */
+  /** What nobody writes on in a chat comes into an input of it, behind what is there, and the same only once. Returns the number of all of it. */
   adopt(chatId: string, by: string): string | undefined {
-    return this.join(this.all().filter(({ chat, state }) => chat.id === chatId && state.kind === 'draft' && state.by === undefined), by)
+    return this.join(this.all().filter(({ chat, state }) => chat.id === chatId && state.kind === 'draft' && state.by === undefined), by, true)
+  }
+
+  /** All of `from` is one draft in `chat` now, which nobody writes on yet, and says `draft`. Without a text they are gone. */
+  gather(from: readonly BotWord[], chat: BotWordChat, draft?: ChatDraft, bot?: BotWord['bot']): void {
+    if (!draft || (!draft.text.trim() && !draft.attachments.length)) {
+      if (from.length) this.drop(from)
+      return
+    }
+    const [first = this.blank(chat, { kind: 'draft' }, bot), ...rest] = from
+    const notes = draft.attachments.flatMap((each) => (each.kind === 'note' ? [each] : []))
+    const pictures = draft.attachments.flatMap((each) => (each.kind === 'image' ? [each] : []))
+    this.asOne({ ...first, chat, state: { kind: 'draft' }, text: draft.text, notes: notes.length ? notes : undefined,
+      images: draft.hadImages ? 'unknown' : pictures.length || undefined, withoutImages: undefined }, rest, pictures)
   }
 
   /** A message that waits goes back into an input. */
@@ -109,20 +122,26 @@ export class BotWords {
     return this.all().find(({ state }) => state.kind === 'draft' && state.by === by)
   }
 
-  private join(added: readonly BotWord[], by: string): string | undefined {
+  private join(added: readonly BotWord[], by: string, isOnce = false): string | undefined {
     const there = this.writtenIn(by)
-    const words = there ? [there, ...added] : added
-    const [first, ...rest] = words
+    const all = there ? [there, ...added] : added
+    const [first, ...rest] = all
+    const sayOf = ({ id, text, notes, images }: BotWord): string => JSON.stringify([text, notes, images, this.pictures.get(id)])
+    const words = isOnce ? all.filter((word, at) => all.findIndex((other) => sayOf(other) === sayOf(word)) === at) : all
     if (!first || !added.length) return first?.id
     const notes = words.flatMap((word) => word.notes ?? [])
     const images = words.reduce<number | 'unknown'>((sum, { images: of = 0 }) => (sum === 'unknown' || of === 'unknown' ? 'unknown' : sum + of), 0)
     const pictures = words.flatMap(({ id }) => this.pictures.get(id) ?? [])
-    const all: BotWord = { ...first, state: { kind: 'draft', by }, text: words.map(({ text }) => text).filter(Boolean).join('\n'),
-      notes: notes.length ? notes : undefined, images: images || undefined, withoutImages: undefined }
-    this.change(new Map([[first.id, { now: all, otherwise: all, takes: rest }]]))
-    for (const { id } of rest) this.pictures.delete(id)
-    this.pictures.set(first.id, pictures)
-    return first.id
+    return this.asOne({ ...first, state: { kind: 'draft', by }, text: words.map(({ text }) => text).filter(Boolean).join('\n'),
+      notes: notes.length ? notes : undefined, images: images || undefined, withoutImages: undefined }, rest, pictures)
+  }
+
+  /** In one write: the others go when this one is saved. */
+  private asOne(all: BotWord, takes: readonly BotWord[], pictures: readonly Picture[]): string {
+    this.change(new Map([[all.id, { now: all, otherwise: all, takes }]]))
+    for (const { id } of takes) this.pictures.delete(id)
+    this.pictures.set(all.id, pictures)
+    return all.id
   }
 
   /** From an input to those that wait. `by`: the run that sends them in their turn. When false, it is still in the input. */
@@ -194,9 +213,9 @@ export class BotWords {
       word.chat.id === chatId && word.state.kind === 'waiting' && word.state.by !== undefined ? [{ ...word, state: { kind: 'waiting' } }] : []))
   }
 
-  /** The chat has another number. */
-  move(from: string, to: BotWordChat): boolean {
-    return this.keep(this.all().flatMap((word) => (word.chat.id === from ? [{ ...word, chat: to }] : [])))
+  /** The chat has another number, and with `host` another AI. `ofHost`: only for what was written to that AI. */
+  move(from: string, { host, ...to }: Pick<BotWordChat, 'id' | 'sessionId'> & { host?: BotWordChat['host'] }, ofHost?: BotWordChat['host']): boolean {
+    return this.keep(this.all().flatMap((word) => (word.chat.id === from && (!ofHost || word.chat.host === ofHost) ? [{ ...word, chat: { ...to, host: host ?? word.chat.host } }] : [])))
   }
 
   /** The input is one of another chat now: what is written in it goes along, and what it was sending does not come back to it. */

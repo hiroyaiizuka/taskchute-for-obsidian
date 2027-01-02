@@ -1,6 +1,6 @@
 /**
- * What this device has of the words written to a Bot before they get a store of their own,
- * and what the release without that store does with its key. That release is this code.
+ * What this device has of the words written to a Bot. What is half written has a store of its own,
+ * what waits is still with its run.
  */
 import {
   AI_RUN_SESSION_MAX_RUNS,
@@ -112,14 +112,16 @@ describe('on the screen of a Bot', () => {
     ['while another message is prepared', ['FIRST'], { sent: [], waits: ['FIRST'] }],
     ['while a message waits for the reply', ['FIRST', 'SECOND'], { sent: ['FIRST'], waits: ['SECOND'] }],
     ['while the AI has not answered', ['FIRST'], { sent: ['FIRST'], waits: [] }],
-  ])('a draft is not on this device, %s; what waits is', async (stage, messages, { sent, waits }) => {
+  ])('a draft is on this device once, apart from what waits (%s)', async (stage, messages, { sent, waits }) => {
     const pane = await open()
     if (stage.includes('prepared')) world.wait = () => new Promise(() => {})
     for (const message of messages) await send(pane, message)
     type(pane, 'DRAFT')
     await world.pass(1500)
     expect(world.processes.flatMap((agent) => agent.messages)).toEqual(sent)
-    expect(JSON.stringify([...storage().values()])).not.toContain('DRAFT')
+    const { words } = storage().get(WORDS) as { words: { text: string; state: { kind: string } }[] }
+    expect(words.map((word) => [word.text, word.state.kind])).toEqual([['DRAFT', 'draft']])
+    expect(JSON.stringify([...storage()].filter(([key]) => key !== WORDS))).not.toContain('DRAFT')
     const state = storage().get(AI_RUN_SESSION_STATE_STORAGE_KEY) as { runs: { record: { waiting?: { text: string }[] } }[] } | undefined
     expect((state?.runs ?? []).flatMap(({ record }) => record.waiting ?? []).map(({ text }) => text)).toEqual(waits)
   })
