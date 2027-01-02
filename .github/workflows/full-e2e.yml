@@ -58,6 +58,8 @@ jobs:
           true
           mkdir -p proof
           [[ "$SIDE" == after ]] || export TC_BEFORE=1
+          sed -i -e 's#`${TASK_FOLDER}/#`TaskChute/Task/#' -e 's#TASK_FOLDER, ##' tests/e2e/specs/upgrade/zz-probe-kept.spec.ts
+          grep -n "TaskChute/Task/" tests/e2e/specs/upgrade/zz-probe-kept.spec.ts
           code=0
           xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- specs/upgrade/zz-probe-kept.spec.ts --repeat-each=${{ matrix.times }} --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
           find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
