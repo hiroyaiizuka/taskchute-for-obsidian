@@ -4,7 +4,7 @@ import { VIEW_TYPE_AI_CHAT, type TaskChuteSettings } from '@/types'
 import { showConfirmModal } from '@/ui/modals/ConfirmModal'
 import { chatActivity } from '@/features/ai-task/chat/chatActivity'
 import { ChatCommandStore, type ChatConnectionState } from '@/features/ai-task/chat/ChatCommandStore'
-import { deliveryWarning, joinDrafts, type ChatConversation, type ChatDraft, type ChatPhase } from '@/features/ai-task/chat/ChatConversation'
+import { deliveryWarning, joinDrafts, type ChatConversation, type ChatDraft } from '@/features/ai-task/chat/ChatConversation'
 import { readDraft, threadAnswerKey, threadDraftKey, writeDraft, type SavedDraft } from '@/features/ai-task/chat/ChatDraftStore'
 import { AiRunSessionStateStore } from '@/features/ai-task/services/AiRunSessionStateStore'
 import { bound } from '@/features/ai-task/chat/ChatLearner'
@@ -4468,23 +4468,11 @@ export class ChatView extends ItemView {
     screen.messages.follow()
   }
 
-  /** Where a schedule ended as nobody was signed in, the chat shows the way to sign in. Nothing is started for it. */
-  private endPhase(conversation: ChatConversation, connection: ChatConnectionState): ChatPhase {
-    const { phase } = conversation
-    const isConnected = phase.kind === 'idle' || phase.kind === 'working'
-    const canConnect = phase.kind === 'ended' && ('connect' in connection || connection.kind === 'connecting')
-    return (isConnected || canConnect) &&
-      this.host.bots?.()?.needsSignIn?.(this.chatIdOf(this.shownRecord(), conversation), conversation.host, isConnected)
-      ? { kind: 'signIn', methods: [], state: 'connect' in connection ? 'choosing' : 'checking' } : phase
-  }
-
   /** The card or the dots under the messages; left alone while they stay the same, so that a button can be pressed. */
   private drawEnd(conversation: ChatConversation): void {
     const { screen } = this
     if (!screen) return
-    const connection = this.connection(conversation)
-    const phase = this.endPhase(conversation, connection)
-    const connect = phase !== conversation.phase && 'connect' in connection ? connection.connect : undefined
+    const { phase } = conversation
     const record = this.shownRecord()
     const cutOff = record !== undefined && wasCutOff(record) && phase.kind === 'ended'
     const waiting = !!this.chatTab?.resuming?.cancelSettings
@@ -4495,8 +4483,7 @@ export class ChatView extends ItemView {
     const { endEl } = screen.messages
     endEl.empty()
     const cards: ChatCardHost = {
-      openSetup: () => this.openSetup(conversation, connect),
-      connect,
+      openSetup: () => this.openSetup(conversation),
       openList:
         this.onlyBot !== undefined || this.thread
           ? undefined
@@ -5016,7 +5003,7 @@ export class ChatView extends ItemView {
     return record?.id ?? null
   }
 
-  private openSetup(conversation: ChatConversation, connect?: () => void): void {
+  private openSetup(conversation: ChatConversation): void {
     const { manager } = this
     if (!manager) return
     new AcpSetupModal(this.host.app, {
@@ -5030,7 +5017,6 @@ export class ChatView extends ItemView {
         // What was missing is there: the chat goes on by itself.
         if (conversation.phase.kind === 'setup') void conversation.recheckSetup()
         else if (conversation.phase.kind === 'signIn') void conversation.recheckSignIn()
-        else connect?.()
       },
     }).open()
   }

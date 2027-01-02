@@ -346,15 +346,10 @@ export class BotTaskRunner {
       }
       return
     }
-    const { kind } = conversation.phase
     if (hasFirstTurnEnded(chat)) {
       const { status, text } = firstTurnOutcome(chat)
       void this.end(task, status, text)
-    } else if (kind === 'idle' || kind === 'signIn' || !activeChat(this.plugin.aiTaskManager, chat.record.id)) {
-      // What may have been done already is not asked again once somebody signs in.
-      conversation.giveUpSignIn()
-      void this.end(task, 'failed', openingFailureText(conversation))
-    }
+    } else if (conversation.phase.kind === 'idle' || !activeChat(this.plugin.aiTaskManager, chat.record.id)) void this.end(task, 'failed', openingFailureText(conversation))
   }
 
   /** The schedule's message never reaches the agent. Its chat ends, and what the user wrote there waits in the home chat; where the agent has words of the user, it goes on as theirs. Without a Bot, as the plugin is let go of, they stay in the chat, which is saved. */

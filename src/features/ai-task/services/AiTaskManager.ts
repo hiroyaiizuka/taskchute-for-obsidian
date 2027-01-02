@@ -1882,11 +1882,7 @@ export class AiTaskManager {
           ![...this.runs.values()].some(other => other !== internal && !other.exited &&
             other.chat?.host === host && other.chat.sessionId === thread.sessionId))
       },
-      onWaiting: () => {
-        // Nobody may be there when the AI of a schedule was given its message: Obsidian can end before the AI says anything.
-        if (this.scheduledRuns.has(internal.record)) this.keepThread(internal.record, conversation, sessionId === undefined)
-        return this.keepWaiting(internal)
-      },
+      onWaiting: () => this.keepWaiting(internal),
     })
     if (sessionId !== undefined) internal.record.sessionId = sessionId
     internal.chat = conversation
@@ -1989,19 +1985,11 @@ export class AiTaskManager {
   private keepThread(record: AiRunRecord, conversation: ChatConversation, isNew: boolean): ChatThread | undefined {
     const { chatThreads } = this.deps
     const { host, sessionId, items } = conversation
-    if (!chatThreads || sessionId === undefined) return
-    const known = chatThreads.find(host, sessionId)
+    if (!chatThreads || sessionId === undefined || chatThreads.find(host, sessionId)) return
+    if (!items.some(({ kind }) => kind === 'user')) return
     // A schedule can still be held back while its message is prepared, and then leaves no chat. What the user wrote meanwhile is not to be lost with it.
     if (this.scheduledRuns.has(record) && conversation.queue.length === 0 &&
-        !conversation.deliveries.some(({ handed, evidence }) => handed && evidence !== 'authRefused')) {
-      // It was written when the message was given, which the AI turned down without a word.
-      if (conversation.isBlank && known?.id === record.id) chatThreads.forget(known)
-      return
-    }
-    if (known || !items.some(({ kind }) => kind === 'user')) return
-    // Its agent knows nothing of the conversation this chat began with: what goes on now takes its place.
-    const first = record.origin?.role === 'coordinator' ? undefined : chatThreads.list().find(({ id }) => id === record.id)
-    if (first) chatThreads.forget(first)
+        !conversation.deliveries.some(({ handed, evidence }) => handed && evidence !== 'authRefused')) return
     const thread: ChatThread = {
       ...record.origin,
       id: record.id,

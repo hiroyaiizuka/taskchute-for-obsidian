@@ -1138,3 +1138,75 @@ test('how a schedule does the work is broken beside its "·", and not within a J
   // The times are as before.
   expect(css).not.toMatch(/\.bot-row__when[^{}]*\{[^}]*word-break/)
 })
+
+test('narrow Bot screens fit the stacked list and main pane in the viewport and keep 17px composer clearance (LEV-854)', () => {
+  const css = styles()
+  const header = '@container taskchute-bot (max-width: 600px) {'
+  const start = css.indexOf(header)
+  expect(start).toBeGreaterThanOrEqual(0)
+  let depth = 0
+  let end = -1
+  for (let i = start; i < css.length; i += 1) {
+    if (css[i] === '{') depth += 1
+    else if (css[i] === '}') {
+      depth -= 1
+      if (depth === 0) {
+        end = i
+        break
+      }
+    }
+  }
+  expect(end).toBeGreaterThan(start)
+  const narrow = css.slice(start, end + 1)
+
+  const body = readRule(narrow, '.bot-view__body {')
+  expect(body).toMatch(/flex-direction:\s*column;/)
+  expect(body).toMatch(/overflow:\s*hidden;/)
+  expect(body).not.toMatch(/overflow-y:\s*auto;/)
+
+  const list = readRule(narrow, '.bot-view__list {')
+  expect(list).toMatch(/flex:\s*0 9999 auto;/)
+  expect(list).toMatch(/min-height:\s*27px;/)
+  expect(list).toMatch(/max-height:\s*40%;/)
+  expect(list).toMatch(/overflow-y:\s*auto;/)
+
+  const mobileList = readRule(narrow, ':is(.is-mobile, .is-phone, .is-tablet) .bot-view__list {')
+  expect(mobileList).toMatch(/min-height:\s*0;/)
+
+  const rows = readRule(narrow, '.bot-view__rows {')
+  expect(rows).toMatch(/flex:\s*none;/)
+  expect(rows).toMatch(/overflow-y:\s*visible;/)
+
+  const main = readRule(narrow, '.bot-view__main {')
+  expect(main).toMatch(/flex:\s*1 1 275px;/)
+  expect(main).toMatch(/min-height:\s*0;/)
+  expect(main).not.toMatch(/overflow:\s*visible;/)
+  expect(narrow).not.toMatch(/flex:\s*0 0 100%;/)
+
+  const mobileMain = readRule(narrow, ':is(.is-mobile, .is-phone, .is-tablet) .bot-view__main {')
+  expect(mobileMain).toMatch(/flex-basis:\s*336px;/)
+
+  // The input gives way before the messages, the send button never does, and a menu ends at the top of the main part.
+  expect(readRule(narrow, '.bot-view .ai-chat__body {')).toMatch(/container:\s*bot-chat \/ size;/)
+  expect(readRule(narrow, '.bot-view .ai-chat__messages {')).toMatch(/flex:\s*1 1 0;/)
+  const shrinking = readRule(narrow, '.bot-view .ai-chat__composer {')
+  expect(shrinking).toMatch(/flex-shrink:\s*1;/)
+  expect(shrinking).toMatch(/min-height:\s*0;/)
+  expect(readRule(narrow, '.bot-view .ai-chat__slash:not(.is-hidden).has-slash-list {')).toMatch(/var\(--ai-chat-menu-room, 320px\)/)
+
+  const shortHeight = readRuleAfter(narrow, '.bot-view .ai-chat__messages {', '@media (max-height: 480px)')
+  expect(shortHeight).toMatch(/padding-block:\s*var\(--size-4-2\);/)
+
+  expect(readRule(css, '.is-mobile .bot-view__main.is-project {')).toMatch(/padding-bottom:\s*0;/)
+  const projectFrame = readRule(css, '.bot-view__main > .project-screen-frame {')
+  expect(projectFrame).toMatch(/position:\s*relative;/)
+  expect(projectFrame).toMatch(/flex:\s*1 1 auto;/)
+  expect(projectFrame).toMatch(/min-height:\s*0;/)
+
+  const clearance = readRule(
+    css,
+    'body:not(.is-mobile, .is-phone, .is-tablet) :is(.ai-chat__bottom:not(:only-child), .project-conversation) {',
+  )
+  expect(clearance).toMatch(/padding-block-end:\s*var\(--ai-chat-clearance,\s*17px\);/)
+})
+
