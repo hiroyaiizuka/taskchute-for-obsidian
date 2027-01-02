@@ -127,9 +127,31 @@ async function say(page: Page, text: string): Promise<void> {
   await input(page).press("Enter")
 }
 
+/** Where the making of the day is, for the line that says where it stuck. */
+let stage = ""
+
+/** Brings a tab to the front until it stays there: the day's list comes forward by itself once it has read the tasks. */
+async function bring(page: Page, type: "taskchute-view" | "taskchute-bot"): Promise<void> {
+  const root = page.locator(type === "taskchute-bot" ? ".bot-view" : ".taskchute-view-root").first()
+  await expect(async () => {
+    await page.evaluate(async (wanted) => {
+      const { workspace } = window.app as unknown as { workspace: { getLeavesOfType(type: string): unknown[]; revealLeaf(leaf: unknown): Promise<void> } }
+      const [leaf] = workspace.getLeavesOfType(wanted)
+      if (!leaf) throw new Error(`no tab of ${wanted}`)
+      await workspace.revealLeaf(leaf)
+    }, type)
+    await expect(root).toBeVisible({ timeout: 1_000 })
+    await sleep(700)
+    expect(await root.isVisible()).toBe(true)
+  }).toPass({ timeout: 10_000 })
+}
+
+/** The Bot's screen, from the day's list, which is open and has its tasks. */
 async function openBot(page: Page): Promise<void> {
-  await openTaskChute(page)
+  await bring(page, "taskchute-view")
   await page.locator('.taskchute-view-root [data-screen="bots"]').click()
+  await expect(botView(page)).toHaveCount(1)
+  await bring(page, "taskchute-bot")
   await botView(page).locator(".bot-view__row[data-bot]", { hasText: "Course site" }).locator(".bot-view__open").click()
 }
 
@@ -140,18 +162,36 @@ async function showSideChats(page: Page): Promise<void> {
 
 /** A day with a task done, one running and a comment, and chats with things to lose. Returns what could not be made. */
 async function fillOld(page: Page, vaultDir: string, agent: FakeAgent): Promise<Record<string, string>> {
+  stage = "the released version"
   await installAndReload(page, vaultDir, await releasedMainJs(OLD))
+  page.setDefaultTimeout(10_000)
   await enableAiTasks(page, agent.cli)
   await page.evaluate(async (id) => {
     const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown>; saveSettings(): Promise<void> }
     plugin.settings.dayCommentsEnabled = true
     await plugin.saveSettings()
   }, PLUGIN_ID)
+  // First of all, as in the other tests: with the day's tasks there, the list came back in front of the Bot.
+  stage = "the Bot"
+  await makeBot(page)
+  await page.evaluate(async (id) => {
+    const plugin = window.app.plugins.plugins[id] as { bots: { runner: { stopHere(): Promise<void> } } }
+    await plugin.bots.runner.stopHere()
+  }, PLUGIN_ID)
+  await page.setViewportSize({ width: 1920, height: 900 })
+
+  stage = "the tasks of the day"
   const today = await todayKey(page)
   const note = ["---", "tags: [task]", `target_date: "${today}"`, "---", "", "What is written in the note.", ""].join("\n")
   await createNotes(page, { [DONE_TASK]: note, [RUNNING_TASK]: note })
   await openTaskChute(page)
+  await bring(page, "taskchute-view")
   await showBoard(page, "human")
+  // It was open before the notes were made.
+  await page.evaluate(async () => {
+    const { workspace } = window.app as unknown as { workspace: { getLeavesOfType(type: string): { view: { reloadTasksAndRestore(): Promise<void> } }[] } }
+    await workspace.getLeavesOfType("taskchute-view")[0].view.reloadTasksAndRestore()
+  })
   for (const [task, state] of [
     [DONE_TASK, "running"],
     [DONE_TASK, "done"],
@@ -160,6 +200,7 @@ async function fillOld(page: Page, vaultDir: string, agent: FakeAgent): Promise<
     await taskRow(page, task).locator(".play-stop-button").click()
     await expect.poll(() => rowState(taskRow(page, task))).toBe(state)
   }
+  stage = "the comment"
   await page.locator(".taskchute-day-comments-button").click()
   const comment = page.locator(".taskchute-day-comments-window__input textarea")
   await comment.fill(COMMENT)
@@ -167,6 +208,7 @@ async function fillOld(page: Page, vaultDir: string, agent: FakeAgent): Promise<
   await expect(page.locator(".taskchute-day-comments-window .taskchute-comment-text")).toHaveText([COMMENT])
   await page.keyboard.press("Escape")
 
+  stage = "the chat in the right sidebar"
   const sideDraft = await look(async () => {
     await showSideChats(page)
     const side = page.locator(".mod-right-split")
@@ -176,12 +218,8 @@ async function fillOld(page: Page, vaultDir: string, agent: FakeAgent): Promise<
     return "made"
   })
 
-  await makeBot(page)
-  await page.evaluate(async (id) => {
-    const plugin = window.app.plugins.plugins[id] as { bots: { runner: { stopHere(): Promise<void> } } }
-    await plugin.bots.runner.stopHere()
-  }, PLUGIN_ID)
-  await page.setViewportSize({ width: 1920, height: 900 })
+  stage = "the Bot's second chat"
+  await bring(page, "taskchute-bot")
   await chat(page).locator(".ai-chat__new").click()
   await page.locator(".menu .menu-item-title").filter({ hasText: /^Claude$/ }).first().click()
   await say(page, WORK)
@@ -191,12 +229,14 @@ async function fillOld(page: Page, vaultDir: string, agent: FakeAgent): Promise<
     await expect(chat(page).locator(".ai-chat__queued-text")).toHaveText(WAITING)
     return "made"
   })
+  stage = "the Bot's Home chat"
   await homeTab(page).click()
   await say(page, QUESTION)
   await expect(chat(page).locator(".ai-chat__reply")).toHaveText(ANSWER, { timeout: 20_000 })
   await expect(chat(page).locator(".ai-chat__working")).toHaveCount(0)
   await input(page).fill(DRAFT)
 
+  stage = "the records of the day"
   // The records of the day are written a moment after the clicks.
   const month = today.slice(0, 7)
   const logs = path.join(vaultDir, "TaskChute", "Logs")
@@ -213,9 +253,11 @@ async function fillOld(page: Page, vaultDir: string, agent: FakeAgent): Promise<
 async function lookAround(page: Page, agent: FakeAgent): Promise<Record<string, unknown>> {
   const began = await look(async () => {
     await page.waitForFunction((id) => Boolean(window.app?.workspace?.layoutReady && window.app.plugins?.plugins?.[id]), PLUGIN_ID, { timeout: 30_000 })
+    page.setDefaultTimeout(10_000)
     await enableAiTasks(page, agent.cli)
     await page.setViewportSize({ width: 1920, height: 900 })
     await openTaskChute(page)
+    await bring(page, "taskchute-view")
     await showBoard(page, "human")
     return "yes"
   })
@@ -280,7 +322,10 @@ test("kept: what is left after an update in which the window crashed", async ({ 
   test.setTimeout(240_000)
   const { page, vaultDir } = obsidian
   const agent = writeFakeAgent(home!, { readable: true, turns: [[reply(WORKING), "until-stopped"]], answersTo: { [QUESTION]: ANSWER } })
-  const made = await fillOld(page, vaultDir, agent)
+  const made = await fillOld(page, vaultDir, agent).catch((error: unknown) => {
+    console.log(`[kept-not-ready] at ${stage}: ${String(error).split("\n").slice(0, 4).join(" | ")}`)
+    throw error
+  })
   const sent = agent.messages()
   const filesBefore = readVault(vaultDir)
   const deviceBefore = await deviceStore(page)
