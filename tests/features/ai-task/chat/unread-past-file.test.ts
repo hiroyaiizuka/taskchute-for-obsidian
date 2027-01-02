@@ -1,7 +1,6 @@
 /** What a card says of the file of a past chat: that it is there, that it is gone, or neither. */
 import type { WorkspaceLeaf } from 'obsidian'
 import type { AgentSessionSource, SessionFileSystem } from '@/features/ai-task/sessions/AgentSessionTypes'
-import { AcpRequestError } from '@/features/ai-task/acp/AcpConnection'
 import { ChatView } from '@/features/ai-task/ui/chat/ChatView'
 import { World } from '../chatTabs/chatTabsWorld'
 import { FakeAcpClient } from './fakeAcpClient'
@@ -96,7 +95,6 @@ async function readAgain(view: ChatView): Promise<void> {
 const UNREAD = 'This conversation could not be read here'
 const GONE = 'No record of this conversation was found on this computer'
 const KEPT = 'Nothing was deleted'
-const NOT_FOUND = 'Claude was asked too, and did not find it.'
 
 describe.each(Object.keys(places))('the card of a past chat that is not shown, in %s', (place) => {
   const open = places[place]
@@ -124,7 +122,7 @@ describe.each(Object.keys(places))('the card of a past chat that is not shown, i
     for (let turn = 0; turn < 2; turn += 1) {
       expect(cardOf(view)?.textContent).toContain(GONE)
       expect(cardOf(view)?.textContent).toContain('may have deleted')
-      expect(cardOf(view)?.textContent).toContain(NOT_FOUND)
+      expect(cardOf(view)?.textContent).toContain('Resource not found')
       expect(cardOf(view)?.textContent).not.toContain(KEPT)
       expect(cardOf(view)?.textContent).not.toContain(UNREAD)
       expect(Array.from(cardOf(view)!.querySelectorAll('.mod-cta'), (el) => el.textContent)).toEqual(['Read again'])
@@ -149,7 +147,7 @@ describe.each(Object.keys(places))('the card of a past chat that is not shown, i
     for (let turn = 0; turn < 2; turn += 1) {
       await readAgain(view)
       expect(cardOf(view)?.textContent).toContain(UNREAD)
-      expect(cardOf(view)?.textContent).toContain(NOT_FOUND)
+      expect(cardOf(view)?.textContent).toContain('Resource not found')
       expect(cardOf(view)?.textContent).not.toContain(KEPT)
     }
   })
@@ -191,38 +189,4 @@ describe('the card of a chat of which something may be missing', () => {
     expect(cardOf(view)?.textContent).toContain(GONE)
     expect(cardOf(view)?.textContent).not.toContain(KEPT)
   })
-})
-
-describe.each(Object.keys(places))('a past chat that neither this computer nor its AI has, in %s', (place) => {
-  const nameIn = () => world.pane?.tabs.map(({ name }) => name)
-  /** As an agent answers, and as the error comes when it stopped over it. */
-  const errors = { 'its AI goes on': () => new AcpRequestError(-32002, 'Resource not found'), 'its AI stopped': () => new Error('Resource not found: past') }
-
-  test.each(Object.keys(errors) as (keyof typeof errors)[])('keeps its name, and says once that its AI did not find it either: %s', async (how) => {
-    const view = await places[place]()
-    const names = nameIn()
-    const title = view['chatTab']?.title
-    file = 'gone'
-    jest.spyOn(FakeAcpClient.prototype, 'resumeSession').mockRejectedValue(errors[how]())
-    for (let turn = 0; turn < 2; turn += 1) {
-      await readAgain(view)
-      expect(nameIn()).toEqual(names)
-      expect(view['chatTab']?.title).toBe(title)
-      const shown = view.contentEl.textContent ?? ''
-      expect(shown).not.toContain('Resource not found')
-      expect(shown.split(NOT_FOUND)).toHaveLength(2)
-      // Only the button is left of what was said before it was pressed.
-      expect(shown.split('Read again')).toHaveLength(2)
-    }
-  })
-})
-
-test('another failure of its AI keeps its own words, and may be tried again', async () => {
-  const view = await places['a Bot']()
-  file = 'gone'
-  jest.spyOn(FakeAcpClient.prototype, 'resumeSession').mockRejectedValue(new Error('The disk is full'))
-  await readAgain(view)
-  expect(cardOf(view)?.textContent).toContain('The disk is full')
-  expect(cardOf(view)?.textContent).toContain('looks for it once more')
-  expect(cardOf(view)?.textContent).not.toContain(NOT_FOUND)
 })

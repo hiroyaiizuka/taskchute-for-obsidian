@@ -4,11 +4,9 @@ import { t } from '@/i18n'
 import { applyIcon } from '@/ui/icons'
 import { ChatModelPicker, type ChatModelPickerOptions } from './ChatModelPicker'
 import type { ChatDraft } from '@/features/ai-task/chat/ChatConversation'
-import type { NextMode } from '@/features/ai-task/chat/chatLaunchSettings'
 import type { ChatAttachment } from '@/features/ai-task/chat/ChatTranscript'
 import { ChatModePicker, modeState } from './ChatModePicker'
 import { onStartedMode } from './chatModeText'
-import { getAcpAgent } from '@/features/ai-task/acp/acpAgents'
 import { chatAgentName } from '@/features/ai-task/chat/chatWording'
 import { ChatMentionMenu } from './ChatMentionMenu'
 import { ChatSlashMenu } from './ChatSlashMenu'
@@ -28,8 +26,6 @@ export interface ChatComposerOptions extends ChatModelPickerOptions {
   workingPlaceholder?(): string | undefined
   connection?: ChatConnectionState
   cancelSettings?(): void
-  /** The permission now named under the input for a past chat that is not connected. */
-  onNamed?(mode: NextMode | undefined): void
   onInput?(): void
   /** The text may be another one, also when nothing was typed. */
   onDraft?(): void
@@ -467,13 +463,8 @@ export class ChatComposer {
     const { conversation } = this.options
     const mode = modeState(conversation, this.options.connection ?? { kind: 'connected' }, this.options.app)
     // What is written from here on is meant for the permission now on screen.
-    this.showsStartingMode = mode.next !== undefined && !conversation.sessionId
-    if (this.showsStartingMode && getAcpAgent(conversation.host).modes) conversation.promisedMode = mode.next
-    // While it is being connected the last one named still counts: what is written then is written under that.
-    if (mode.kind !== 'connecting' && mode.kind !== 'signIn' && mode.kind !== 'failed') {
-      const named = conversation.sessionId ? mode.next ?? mode.taskMode : undefined
-      this.options.onNamed?.(named?.value ? named : undefined)
-    }
+    this.showsStartingMode = 'next' in mode
+    if ('next' in mode) conversation.promisedMode = mode.next
     this.signInHint.hidden = mode.kind !== 'signIn'
     this.modePicker.update(conversation, mode)
   }

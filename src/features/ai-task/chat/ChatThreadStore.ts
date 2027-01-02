@@ -93,12 +93,6 @@ export class ChatThreadStore {
     return sessionId === undefined ? undefined : this.threads.get(threadKey(host, sessionId))
   }
 
-  /** False only when it is certain that nothing is kept here of this run or its conversation. */
-  mayKnow(runId: string, host: string, sessionId: string | undefined): boolean {
-    const isIt = (thread: StoredThread) => thread.id === runId || (thread.host === host && thread.sessionId === sessionId)
-    return this.unreadable || this.list().some(isIt) || [...this.reserved.values()].flat().some(isIt)
-  }
-
   /** Keeps a chat the first time it is seen; what it was started from stays as it was then. */
   keep(thread: ChatThread): void {
     const key = threadKey(thread.host, thread.sessionId)

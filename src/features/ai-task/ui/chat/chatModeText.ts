@@ -1,7 +1,7 @@
 import { t, type ScopedKey, type Variables } from '@/i18n'
 import { defaultChatSessionArgs, getAcpAgent } from '@/features/ai-task/acp/acpAgents'
 import { chatLaunchSettings, choicesOf, type ChatChoice } from '@/features/ai-task/chat/chatLaunchSettings'
-import { agentText, modeWithoutRecord } from '@/features/ai-task/chat/chatWording'
+import { agentText } from '@/features/ai-task/chat/chatWording'
 import type { ChatConversation } from '@/features/ai-task/chat/ChatConversation'
 import type { AiTaskHost } from '@/features/ai-task/types'
 
@@ -23,10 +23,8 @@ export function onStartedMode(app: object, redraw: () => void): () => void {
   return () => void all.delete(redraw)
 }
 
-/** The permission a new chat will start in. */
-export function startingMode(app: object | undefined, { host, pendingSettings, promisedMode }: ChatConversation): ChatChoice | undefined {
-  if (promisedMode?.isPicked) return promisedMode
-  if (!getAcpAgent(host).modes) return modeWithoutRecord(host, false)
+/** The permission a new chat will start in; undefined for an agent that tells its own only once connected. */
+export function startingMode(app: object | undefined, { host, pendingSettings }: ChatConversation): ChatChoice | undefined {
   const known = app && startedModes.get(app)?.get(`${host} ${pendingSettings?.model ?? ''}`)
   if (known) return known
   const { mode } = chatLaunchSettings(host, defaultChatSessionArgs(host))
@@ -46,11 +44,7 @@ export function promiseMode(app: object, asked: ChatConversation, chat: ChatConv
   let model = asked.pendingSettings?.model
   const promised = asked.promisedMode
   if (!promised) return
-  // It is for this chat alone, and says nothing of another new one.
-  if (promised.isPicked) return chat.takePick(promised)
   chat.promisedMode = promised
-  // What a past chat goes on in says nothing of a new one.
-  if (asked.sessionId) return
   const learn = () => {
     const { phase: { kind }, pendingSettings: picked, modeNow } = chat
     if (picked?.modelSource === 'explicit') model = picked.model
@@ -62,9 +56,9 @@ export function promiseMode(app: object, asked: ChatConversation, chat: ChatConv
     // Full access is never shown before the person chose it.
     if (!isKept || !isOpen || (modeNow && modeNow.value === getAcpAgent(host).modes?.['skip-permissions'])) return
     const started = startedModes.get(app) ?? new Map<string, ChatChoice>()
-    // One that did not say is shown as unknown, and still held should it say another time.
+    // One that did not say is shown as not connected, and still held should it say another time.
     startedModes.set(app, started.set(`${host} ${model ?? ''}`, modeNow
-      ? { value: modeNow.value, name: modeLabel(chat, modeNow) } : { value: '', name: modeText('unknown', 'Permissions: Unknown') }))
+      ? { value: modeNow.value, name: modeLabel(chat, modeNow) } : { value: '', name: modeText('disconnected', 'Permissions: Not connected') }))
     followers.get(app)?.forEach(redraw => redraw())
   }
   const off = chat.onChange(learn)

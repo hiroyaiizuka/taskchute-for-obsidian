@@ -6,11 +6,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: verify-320-g188k
+  group: verify-320-i757k
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: 3cf1dc106ef8e12e15d35d17e4ef0e3c09458e04
+  PRODUCT_SHA: 5e889c037e35a57be43bcf1de592ee3fce8137cd
 jobs:
   full:
     name: shots-${{ matrix.side }}
@@ -19,10 +19,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        side: [before, after]
+        side: [after]
     env:
       SIDE: ${{ matrix.side }}
-      BEFORE_SHA: 470d4766826289c3f903c8665ae35bbaf5d3e18a
+      BEFORE_SHA: 0000000000000000000000000000000000000000
       TZ: Asia/Tokyo
     steps:
       - uses: actions/checkout@v7
@@ -53,87 +53,11 @@ jobs:
           npm run build
           export TASKCHUTE_E2E_SKIP_BUILD=1
           sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
-          cat > tests/e2e/specs/goals/zz-drag-kept.spec.ts <<'SPEC'
-          import type { Page } from "@playwright/test"
-          import { expect, test } from "../../fixtures"
-          import { PLUGIN_ID, openTaskChute } from "../../helpers/aiTask"
-
-          const GOALS = "Goals"
-          type Vault = { getFileByPath(p: string): unknown; createFolder(p: string): Promise<unknown>; create(p: string, d: string): Promise<unknown>; append(f: unknown, d: string): Promise<void>; adapter: { read(p: string): Promise<string> } }
-          const NOTES: Record<string, string> = {
-            Alpha: "---\norder: 1\n---\n", Bravo: "---\norder: 2\n---\n", Charlie: "---\norder: 3\n---\n", Child: '---\nparent_goal: "[[Alpha]]"\n---\n',
-          }
-          async function openGoalScreen(page: Page): Promise<void> {
-            await openTaskChute(page)
-            const view = page.locator(".taskchute-view-root")
-            await view.locator(".drawer-toggle").click()
-            await view.locator('.navigation-nav-item[data-section="goals"]').click()
-            await expect(page.locator(".goals-view")).toBeVisible()
-          }
-          const contents = (page: Page) => page.evaluate(async ([folder, names]) => {
-            const { adapter } = window.app.vault as unknown as Vault
-            return Object.fromEntries(await Promise.all(names.map(async (n) => [n, await adapter.read(`${folder}/${n}.md`)])))
-          }, [GOALS, Object.keys(NOTES)] as const)
-
-          for (let i = 1; i <= 20; i++) test(`a note changes while a goal is dragged, ${i}`, async ({ obsidian }) => {
-            const { page } = obsidian
-            await page.evaluate(async ([id, folder, notes]) => {
-              const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
-              plugin.settings.goalFeatureEnabled = true
-              plugin.settings.goalsFolder = folder
-              const vault = window.app.vault as unknown as Vault
-              await vault.createFolder(folder).catch(() => undefined)
-              for (const [name, text] of Object.entries(notes)) await vault.create(`${folder}/${name}.md`, text)
-            }, [PLUGIN_ID, GOALS, NOTES] as const)
-            await page.waitForTimeout(800)
-            await openGoalScreen(page)
-            const names = page.locator(".goals-view__item-name")
-            const row = (name: string) => page.locator(`.goals-view__item[data-goal-path="${GOALS}/${name}.md"]`)
-            await expect(names).toHaveText(["🎯 Alpha", "🎯 Child", "🎯 Bravo", "🎯 Charlie"])
-            await page.waitForTimeout(1500)
-            const before = await contents(page)
-            const press = async () => {
-              const from = (await row("Charlie").locator(".goals-view__grip").boundingBox())!
-              const to = (await row("Bravo").boundingBox())!
-              await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2)
-              await page.mouse.down()
-              await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 12 })
-              return to
-            }
-            const inside = page.locator(".goals-view__item.is-drop-inside")
-            const to = await press()
-            await expect(inside).toHaveCount(1)
-            await page.evaluate(async (path) => {
-              const vault = window.app.vault as unknown as Vault
-              await vault.append(vault.getFileByPath(path), "changed elsewhere\n")
-            }, `${GOALS}/Child.md`)
-            await page.waitForTimeout(900)
-            await page.mouse.move(to.x + to.width / 2 + 3, to.y + to.height / 2, { steps: 4 })
-            console.log(`DRAG still on: ${await inside.count()}`)
-            await page.mouse.up()
-            await page.waitForTimeout(1200)
-            const after = await contents(page)
-            const moved = after.Charlie !== before.Charlie
-            const other = (["Alpha", "Bravo"] as const).filter((n) => after[n] !== before[n])
-            console.log(`DRAG moved: ${moved}, others changed: ${other.join() || "none"}, child: ${after.Child === before.Child + "changed elsewhere\n"}, list: ${(await names.allTextContents()).join(" ")}`)
-            expect(other).toEqual([])
-            expect(after.Child).toBe(before.Child + "changed elsewhere\n")
-            if (!moved) {
-              await expect(names).toHaveText(["🎯 Alpha", "🎯 Child", "🎯 Bravo", "🎯 Charlie"])
-              // The same drag once more, with nothing else going on.
-              await press()
-              await expect(inside).toHaveCount(1)
-              await page.mouse.up()
-              await expect.poll(async () => (await contents(page)).Charlie).toContain("[[Bravo]]")
-              console.log("DRAG again: moved")
-            }
-          })
-          SPEC
           true
           mkdir -p proof
           [[ "$SIDE" == after ]] || export TC_BEFORE=1
           code=0
-          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- tests/e2e/specs/goals/zz-drag-kept.spec.ts $([[ "$SIDE" == after ]] && echo ) --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
+          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e --  $([[ "$SIDE" == after ]] && echo specs/issues) --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
           find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
             d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
           done || true
