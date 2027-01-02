@@ -46,6 +46,8 @@ export interface FakeAgentOptions {
   steers?: boolean
   /** What `claude --version` says. */
   version?: string
+  /** The commands it lists after "/". Two when left out. */
+  commands?: readonly { name: string; description: string }[]
 }
 
 export interface FakeAgent {
@@ -86,7 +88,7 @@ export const writes = (file: string, text: string): FakeStep[] => [
 const AGENT_SOURCE = String.raw`
 const fs = require("node:fs")
 const path = require("node:path")
-const { readable, turns, answersTo, signedIn, steers, log, sessions, projects, models, mode: firstMode, quota, startsWith, cursorHome, host } = JSON.parse(fs.readFileSync(CONFIG, "utf8"))
+const { commands, readable, turns, answersTo, signedIn, steers, log, sessions, projects, models, mode: firstMode, quota, startsWith, cursorHome, host } = JSON.parse(fs.readFileSync(CONFIG, "utf8"))
 const record = (entry) => fs.appendFileSync(log, JSON.stringify(entry) + "\n")
 const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n")
 record({
@@ -186,7 +188,6 @@ if (process.argv.includes("login")) {
     }
     return "end_turn"
   }
-  const commands = [{ name: "review", description: "Reviews the changes" }, { name: "compact", description: "Shortens the conversation" }]
   const answer = async ({ method, params }) => {
     if (method === "initialize" && startsWith) while (!fs.existsSync(startsWith)) await new Promise((resolve) => setTimeout(resolve, 20))
     if (method === "initialize") return {
@@ -270,6 +271,7 @@ export function writeFakeAgent(home: string, options: FakeAgentOptions = {}): Fa
       quota: options.quota,
       startsWith: options.startsWith,
       version: options.version ?? "2.9.0",
+      commands: options.commands ?? [{ name: "review", description: "Reviews the changes" }, { name: "compact", description: "Shortens the conversation" }],
       log,
       sessions,
       projects: host === "claude" ? path.join(home, ".claude", "projects", "e2e") : path.join(data, "projects"),

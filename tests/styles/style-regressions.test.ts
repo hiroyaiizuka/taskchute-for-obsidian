@@ -1165,16 +1165,37 @@ test('narrow Bot screens fit the stacked list and main pane in the viewport and 
   expect(body).not.toMatch(/overflow-y:\s*auto;/)
 
   const list = readRule(narrow, '.bot-view__list {')
-  expect(list).toMatch(/flex:\s*0 1 auto;/)
-  expect(list).toMatch(/min-height:\s*0;/)
-  expect(list).toMatch(/max-height:\s*clamp\(0px,\s*calc\(100% - 280px\),\s*40%\);/)
-  expect(list).toMatch(/overflow:\s*hidden;/)
+  expect(list).toMatch(/flex:\s*0 9999 auto;/)
+  expect(list).toMatch(/min-height:\s*27px;/)
+  expect(list).toMatch(/max-height:\s*40%;/)
+  expect(list).toMatch(/overflow-y:\s*auto;/)
+
+  const mobileList = readRule(narrow, ':is(.is-mobile, .is-phone, .is-tablet) .bot-view__list {')
+  expect(mobileList).toMatch(/min-height:\s*0;/)
+
+  const rows = readRule(narrow, '.bot-view__rows {')
+  expect(rows).toMatch(/flex:\s*none;/)
+  expect(rows).toMatch(/overflow-y:\s*visible;/)
 
   const main = readRule(narrow, '.bot-view__main {')
-  expect(main).toMatch(/flex:\s*1 1 0;/)
+  expect(main).toMatch(/flex:\s*1 1 275px;/)
   expect(main).toMatch(/min-height:\s*0;/)
   expect(main).not.toMatch(/overflow:\s*visible;/)
   expect(narrow).not.toMatch(/flex:\s*0 0 100%;/)
+
+  const mobileMain = readRule(narrow, ':is(.is-mobile, .is-phone, .is-tablet) .bot-view__main {')
+  expect(mobileMain).toMatch(/flex-basis:\s*336px;/)
+
+  // The input gives way before the messages, the send button never does, and a menu ends at the top of the main part.
+  expect(readRule(narrow, '.bot-view .ai-chat__body {')).toMatch(/container:\s*bot-chat \/ size;/)
+  expect(readRule(narrow, '.bot-view .ai-chat__messages {')).toMatch(/flex:\s*1 1 0;/)
+  const shrinking = readRule(narrow, '.bot-view .ai-chat__composer {')
+  expect(shrinking).toMatch(/flex-shrink:\s*1;/)
+  expect(shrinking).toMatch(/min-height:\s*0;/)
+  expect(readRule(narrow, '.bot-view .ai-chat__slash:not(.is-hidden).has-slash-list {')).toMatch(/var\(--ai-chat-menu-room, 320px\)/)
+
+  const shortHeight = readRuleAfter(narrow, '.bot-view .ai-chat__messages {', '@media (max-height: 480px)')
+  expect(shortHeight).toMatch(/padding-block:\s*var\(--size-4-2\);/)
 
   expect(readRule(css, '.is-mobile .bot-view__main.is-project {')).toMatch(/padding-bottom:\s*0;/)
   const projectFrame = readRule(css, '.bot-view__main > .project-screen-frame {')

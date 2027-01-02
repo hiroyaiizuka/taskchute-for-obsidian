@@ -19,6 +19,8 @@ const LONG_REPLY = Array.from(
   (_, index) => `${index + 1}. 確認項目 ${index + 1}: 受講開始日・視聴期限・案内メール・質問受付の導線を点検します。`,
 ).join("\n\n")
 
+const COMMANDS = Array.from({ length: 12 }, (_, index) => ({ name: `check-${index + 1}`, description: `Checks part ${index + 1}` }))
+
 type WidthMode = "420" | "580" | "wide"
 
 async function openRightChatSidebar(page: Page): Promise<void> {
@@ -92,6 +94,78 @@ async function expectComposerInsideScreen(page: Page, view: Locator, chat: Locat
   expect(composerBox!.y + composerBox!.height, `${label}: composer bottom`).toBeLessThanOrEqual(screenBottom + 0.5)
   expect(sendBox!.y, `${label}: send top`).toBeGreaterThanOrEqual(composerBox!.y - 0.5)
   expect(sendBox!.y + sendBox!.height, `${label}: send bottom`).toBeLessThanOrEqual(screenBottom + 0.5)
+}
+
+async function expectListScrollsFirstToLastAndClicksLast(view: Locator, label: string): Promise<string> {
+  const listHeight = await view.locator(".bot-view__list").evaluate((el) => el.clientHeight)
+  expect(listHeight, `${label}: desktop list keeps at least one row`).toBeGreaterThanOrEqual(26)
+
+  const firstButton = view.locator(".bot-view__row .bot-view__open").first()
+  await firstButton.scrollIntoViewIfNeeded()
+  await expect(firstButton, `${label}: first row visible`).toBeVisible()
+  await expect(firstButton, `${label}: first row in viewport`).toBeInViewport()
+  await firstButton.click({ trial: true })
+
+  const projectRows = view.locator(".bot-view__row[data-project]")
+  const count = await projectRows.count()
+  let lastRow = projectRows.last()
+  let lastPath = (await lastRow.getAttribute("data-project"))!
+  if (lastPath === PROJECT && count > 1) {
+    lastRow = projectRows.nth(count - 2)
+    lastPath = (await lastRow.getAttribute("data-project"))!
+  }
+  const lastButton = lastRow.locator(".bot-view__open")
+  await lastButton.scrollIntoViewIfNeeded()
+  await expect(lastButton, `${label}: last row visible`).toBeVisible()
+  await expect(lastButton, `${label}: last row in viewport`).toBeInViewport()
+  await lastButton.click()
+  const expectedTitle = lastPath.replace(/^Projects\/|\.md$/g, "")
+  await expect(view.locator(".project-conversation strong"), `${label}: last row click opens project`).toHaveText(expectedTitle)
+  return expectedTitle
+}
+
+async function setMobileClasses(page: Page, enabled: boolean): Promise<void> {
+  // app.emulateMobile(true) sets Platform.isDesktop = false and turns off local CLI AI tasks (availability.ts).
+  await page.evaluate((on) => {
+    document.body.classList.toggle("is-mobile", on)
+    document.body.classList.toggle("is-phone", on)
+    // The mobile app has no status bar.
+    document.querySelector<HTMLElement>(".status-bar")?.style.setProperty("display", on ? "none" : "")
+    window.dispatchEvent(new Event("resize"))
+  }, enabled)
+}
+
+/** However long the draft is, the send button stays inside the screen and can be clicked. */
+async function expectDraftsKeepSend(page: Page, view: Locator, chat: Locator, label: string): Promise<void> {
+  const input = chat.locator("textarea.ai-chat__input")
+  for (const lines of [1, 6, 12]) {
+    await input.fill(Array.from({ length: lines }, (_, index) => `下書き ${index + 1}`).join("\n"))
+    await expectComposerInsideScreen(page, view, chat, `${label}, draft of ${lines}`)
+    await chat.locator(".ai-chat__send").click({ trial: true })
+    expect((await input.boundingBox())!.height, `${label}, draft of ${lines}: a line in sight`).toBeGreaterThanOrEqual(24)
+  }
+  await input.fill("")
+}
+
+/** The row that is chosen first and the close button are in sight over the input; the rest scrolls in the menu. */
+async function expectCommandsInView(view: Locator, chat: Locator, label: string): Promise<void> {
+  const input = chat.locator("textarea.ai-chat__input")
+  await input.fill("/")
+  const menu = chat.locator(".ai-chat__slash:not(.is-hidden)")
+  const rows = menu.locator(".ai-chat__slash-row")
+  await expect(rows.nth(COMMANDS.length - 1), label).toBeAttached()
+  await expect(rows.first(), label).toHaveClass(/is-selected/)
+  for (const [name, part] of [["first row", rows.first()], ["close button", menu.locator(".ai-chat__slash-close")]] as const) {
+    await expect(part, `${label}: ${name}`).toBeInViewport({ ratio: 0.95 })
+    await part.click({ trial: true })
+  }
+  const [menuBox, mainBox] = [(await menu.boundingBox())!, (await view.locator(".bot-view__main").boundingBox())!]
+  expect(menuBox.y, `${label}: menu top`).toBeGreaterThanOrEqual(mainBox.y)
+  await rows.last().scrollIntoViewIfNeeded()
+  await expect(rows.last(), `${label}: last row`).toBeInViewport({ ratio: 0.95 })
+  await input.press("Escape")
+  await expect(menu, label).toHaveCount(0)
+  await input.fill("")
 }
 
 test.describe("Keep the chat composer in view", () => {
@@ -179,11 +253,11 @@ test.describe("Keep the chat composer in view", () => {
       }
     }
 
-    // Very short height (such as a shrunk window or mobile keyboard): the list shrinks first and the composer stays visible.
+    // Very short height (such as a shrunk window): the list shrinks first and the composer stays visible.
     await setScreenMode(page, view, "420", 380)
     await expectComposerInsideScreen(page, view, botChat, "bot very short 420x380")
 
-    // Project conversation, right thread drawer, and narrow project board comments button (7cad90098).
+    // Prepare project conversation and right thread at wide 950 first.
     await setScreenMode(page, view, "wide", 950)
     const projectRow = view.locator(`.bot-view__row[data-project="${PROJECT}"]`)
     await projectRow.locator(".bot-view__open").click()
@@ -220,13 +294,140 @@ test.describe("Keep the chat composer in view", () => {
       if (mode !== "wide") await view.locator(".bot-view__close-side").click()
     }
 
-    // Narrow project details board keeps the floating comments button on screen (7cad90098).
+    // Desktop 420x400 across Bot chat, project conversation, and right thread:
+    // composer stays visible, Bot messages are about 120px, and the list keeps >= 26px and scrolls from first to last row to click.
+    await setScreenMode(page, view, "420", 400)
+    const botRowButton = view.locator(".bot-view__row[data-bot] .bot-view__open").first()
+    await botRowButton.scrollIntoViewIfNeeded()
+    await botRowButton.click()
+    await expectComposerInsideScreen(page, view, botChat, "bot desktop 420x400")
+    const botMessagesBox = await botChat.locator(".ai-chat__messages").boundingBox()
+    expect(botMessagesBox, "bot desktop 420x400 messages box").not.toBeNull()
+    // About 120px: the list keeps its row first.
+    expect(botMessagesBox!.height, "bot desktop 420x400 messages height").toBeGreaterThanOrEqual(110)
+    await expectListScrollsFirstToLastAndClicksLast(view, "bot desktop 420x400")
+
+    // Project conversation at desktop 420x400.
+    await projectRow.locator(".bot-view__open").scrollIntoViewIfNeeded()
+    await projectRow.locator(".bot-view__open").click()
+    await expect(projectChat.locator("strong")).toHaveText("Course site")
+    await expectComposerInsideScreen(page, view, projectChat, "project desktop 420x400")
+    await expectListScrollsFirstToLastAndClicksLast(view, "project desktop 420x400")
+
+    // Right thread at desktop 420x400.
+    await projectRow.locator(".bot-view__open").scrollIntoViewIfNeeded()
+    await projectRow.locator(".bot-view__open").click()
+    await expect(projectChat.locator("strong")).toHaveText("Course site")
+    await view.locator(".bot-view__threads-toggle").click()
+    if ((await view.locator(".tc-threads__detail").count()) === 0) {
+      if (!(await resting.evaluate((el) => el.hasAttribute("open")))) await resting.locator("summary").click()
+      await resting.locator(".tc-threads__open").click()
+    }
+    const threadAt400 = view.locator(".tc-threads__detail")
+    await expect(threadAt400.locator(".ai-chat__reply")).toContainText("草案を確認しました。")
+    await expectComposerInsideScreen(page, view, threadAt400, "thread desktop 420x400")
+    await expectListScrollsFirstToLastAndClicksLast(view, "thread desktop 420x400")
+
+    // Mobile shape (is-mobile + is-phone classes): list may shrink to 0 at 420x400 while composer stays visible,
+    // and returns when height restores to 600px.
+    await setMobileClasses(page, true)
+    try {
+      await setScreenMode(page, view, "420", 600)
+      await botRowButton.scrollIntoViewIfNeeded()
+      await botRowButton.click()
+
+      await setScreenMode(page, view, "420", 400)
+      await expectComposerInsideScreen(page, view, botChat, "bot mobile 420x400")
+      expect(
+        await view.locator(".bot-view__list").evaluate((el) => el.clientHeight),
+        "mobile list gives its place to the conversation at 420x400",
+      ).toBeLessThan(26)
+
+      await setScreenMode(page, view, "420", 600)
+      await expectComposerInsideScreen(page, view, botChat, "bot mobile 420x600")
+      expect(
+        await view.locator(".bot-view__list").evaluate((el) => el.clientHeight),
+        "mobile list returns when height restores to 600px",
+      ).toBeGreaterThanOrEqual(120)
+
+      await projectRow.locator(".bot-view__open").scrollIntoViewIfNeeded()
+      await projectRow.locator(".bot-view__open").click()
+      await setScreenMode(page, view, "420", 400)
+      await expectComposerInsideScreen(page, view, projectChat, "project mobile 420x400")
+      await view.locator(".bot-view__threads-toggle").click()
+      if ((await view.locator(".tc-threads__detail").count()) === 0) {
+        if (!(await resting.evaluate((el) => el.hasAttribute("open")))) await resting.locator("summary").click()
+        await resting.locator(".tc-threads__open").click()
+      }
+      await expectComposerInsideScreen(page, view, view.locator(".tc-threads__detail"), "thread mobile 420x400")
+      await view.locator(".bot-view__close-side").click()
+    } finally {
+      await setMobileClasses(page, false)
+    }
+
+    // Narrow project details board keeps the floating comments button on screen once project comments are enabled (7cad90098).
+    await page.evaluate(async (id) => {
+      const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown>; saveSettings(): Promise<void> }
+      plugin.settings.projectCommentsEnabled = true
+      await plugin.saveSettings()
+    }, PLUGIN_ID)
     await setScreenMode(page, view, "420", 600)
+    await projectRow.locator(".bot-view__open").scrollIntoViewIfNeeded()
     await projectRow.hover()
     await projectRow.locator(".bot-view__more").click()
     await page.locator(".menu .menu-item-title", { hasText: /^プロジェクトの詳細$/ }).click()
     const commentsButton = view.locator(".project-screen-frame > .taskchute-day-comments-button")
     await expect(commentsButton).toBeVisible()
     await expect(commentsButton).toBeInViewport()
+  })
+  test("a long draft and the command menu fit a narrow, low screen", async ({ obsidian: { page }, home }) => {
+    test.setTimeout(240_000)
+    const agent = writeFakeAgent(home!, { commands: COMMANDS, answersTo: { [LONG_PROMPT]: LONG_REPLY, [PROJECT_PROMPT]: LONG_REPLY } })
+    await enableAiTasks(page, agent.cli)
+    await makeBot(page)
+    await page.evaluate(async (id) => {
+      const plugin = window.app.plugins.plugins[id] as { bots: { runner: { stopHere(): Promise<void> } } }
+      await plugin.bots.runner.stopHere()
+    }, PLUGIN_ID)
+
+    const view = botView(page)
+    const botChat = view.locator(".bot-view__columns > .workspace-leaf-content .ai-chat__chat")
+    const projectChat = view.locator(".project-conversation")
+    const open = async (row: Locator) => {
+      await row.scrollIntoViewIfNeeded()
+      await row.click()
+    }
+    const showBot = () => open(view.locator(".bot-view__row[data-bot] .bot-view__open").first())
+    const showProject = () => open(view.locator(`.bot-view__row[data-project="${PROJECT}"] .bot-view__open`))
+
+    await view.locator(".ai-chat__new").click()
+    await page.locator(".menu-item", { hasText: "Claude" }).first().click()
+    await botChat.locator("textarea.ai-chat__input").fill(LONG_PROMPT)
+    await botChat.locator("textarea.ai-chat__input").press("Enter")
+    await expect(botChat.locator(".ai-chat__reply")).toContainText("確認項目 36")
+    await showProject()
+    await projectChat.getByRole("textbox").fill(PROJECT_PROMPT)
+    await projectChat.locator(".ai-chat__send").click()
+    await expect(projectChat.getByRole("log").locator(".ai-chat__reply")).toContainText("確認項目 36")
+
+    for (const shape of ["desktop", "mobile"] as const) {
+      await setMobileClasses(page, shape === "mobile")
+      try {
+        for (const [name, show, chat] of [["bot", showBot, botChat], ["project", showProject, projectChat]] as const) {
+          // The list may be gone at 400 in the mobile shape.
+          await setScreenMode(page, view, "420", 650)
+          await show()
+          await expect(chat).toBeVisible()
+          for (const height of [400, 500, 600, 650]) {
+            await setScreenMode(page, view, "420", height)
+            const label = `${name} ${shape} 420x${height}`
+            await expectDraftsKeepSend(page, view, chat, label)
+            await expectCommandsInView(view, chat, label)
+          }
+        }
+      } finally {
+        await setMobileClasses(page, false)
+      }
+    }
   })
 })
