@@ -34,7 +34,7 @@ import { ChatTranscript, addEvents, type ChatAttachment, type ChatItem } from '.
 import { choicesOf, missingSettings, nextSetting, type ChatChoice, type ChatLaunchSettings, type ChatSettingCategory } from './chatLaunchSettings'
 import { agentText, heldForPermission, notFoundText } from './chatWording'
 import { reopenedItems, type KeptItems } from './reopenedItems'
-import { isWithin, unlistedModeName } from './startPermission'
+import { actualMode, isWithin, unlistedModeName } from './startPermission'
 import { unseen } from './unseen'
 import { getCurrentLocale, t } from '@/i18n'
 
@@ -314,6 +314,8 @@ export class ChatConversation {
   private modeUnconfirmed = false
   /** The permission shown before there was an agent to ask. What was written under it is not handed over in another. */
   promisedMode?: ChatChoice
+  /** Whether a message for it waits with a project, which keeps its own and says why it is held. */
+  waitsElsewhere?: () => boolean
   /** The permission that was chosen, or the one the person was told of since. '' when the agent did not say; undefined when it is left to the agent. */
   private chosenMode?: string
   /** Something was handed over on this connection, or is about to be written with its permission in sight. */
@@ -672,7 +674,7 @@ export class ChatConversation {
 
   /** What was told or is on screen is what the person goes on with. */
   private tookMode(): void {
-    if (this.chosenMode !== undefined) this.chosenMode = this.modeNow?.value ?? ''
+    if (this.chosenMode !== undefined) this.chosenMode = actualMode(this.host, this.modeNow?.value)
   }
 
   get allowsEverything(): boolean {
@@ -2280,7 +2282,7 @@ export class ChatConversation {
       if (startedIn === wantedMode) missing.delete('mode')
       else missing.add('mode')
     }
-    const goesOut = !!this.unsent || this.queue_.some(({ isHeld }) => !isHeld)
+    const goesOut = !!this.unsent || this.queue_.some(({ isHeld }) => !isHeld) || !!this.waitsElsewhere?.()
     for (const category of missing) {
       // Where it is held, `run` says so together with why.
       if (category !== 'mode' || wantedMode === undefined || !goesOut || this.modeUnconfirmed) this.addNotice({ missing: category })
