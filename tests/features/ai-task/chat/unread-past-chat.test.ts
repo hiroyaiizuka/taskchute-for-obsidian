@@ -303,3 +303,32 @@ describe('a chat with a Bot that was closed and opened again from the history', 
     expect(handed()).toEqual([])
   })
 })
+
+describe('the name on the tab of a chat with a Bot', () => {
+  const tabName = () => world.pane!.find('.ai-chat__tab.is-active .ai-chat__tab-name')?.textContent
+  const listName = () => world.pane!.list.querySelector('.bot-view__chat-line.is-selected .bot-view__name')?.textContent
+
+  test.each<[string, boolean, (view: ChatView) => void]>([
+    ['it was read again', false, (view) => button(view, 'Read again')!.click()],
+    ['a message was sent in one that could not be read', false, (view) => {
+      type(view, 'go on')
+      enter(view)
+    }],
+    ['a message was sent in one that could be read', true, (view) => {
+      type(view, 'go on')
+      enter(view)
+    }],
+  ])('stays what it was when %s', async (_what, canRead, act) => {
+    world.canRead = canRead
+    const view = await places['a Bot'].open()
+    expect(tabName()).toBe('past-bot')
+    act(view)
+    await pass()
+    expect(opened()).toEqual([['past-bot', false]])
+    expect(tabName()).toBe('past-bot')
+    if (handed().length) world.processes[0].reply()
+    await pass()
+    expect(tabName()).toBe('past-bot')
+    expect(listName()).toBe('past-bot')
+  })
+})

@@ -4220,6 +4220,8 @@ export class ChatView extends ItemView {
     const item = this.shown?.kind === 'past' ? this.shown.chat.item : undefined
     const cwd = this.shown?.kind === 'past' ? this.shown.chat.cwd : record?.cwd ?? manager.getSessionHistory()?.folder
     if (!cwd) return
+    // The title of a tab with a Bot is the name of the Bot.
+    const name = (this.shown?.kind === 'past' ? this.shown.chat.title : record?.taskName) || tab.title
     tab.checking = 'pending'
     this.draw()
     try {
@@ -4232,7 +4234,7 @@ export class ChatView extends ItemView {
       }
       const live = this.liveRun(host, sessionId, cwd)
       const launch = !live && shareLaunch(manager, tab, host, sessionId, cwd, async () => {
-        const started = await manager.resumeAgentSession({ host, sessionId, cwd, name: tab.title })
+        const started = await manager.resumeAgentSession({ host, sessionId, cwd, name })
         // A sender may be the only pane left when the shared connection resolves.
         rememberTask(started, manager.getConversation(started.id))
         return started
