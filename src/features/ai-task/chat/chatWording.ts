@@ -65,7 +65,7 @@ export function modeWithoutRecord(host: AiTaskHost, isOfBot: boolean): ChatChoic
 
 /**
  * Why a message waits that was written while `shown` was on screen, empty when the permission was not known there.
- * Without `actual` the agent did not say which one it is in. `isRefused`: the person asked for `shown` and the agent did not do it.
+ * Without `actual` the agent did not say which one it is in. `isRefused`: `shown` was asked for and the agent did not do it.
  */
 export function heldForPermission(shown: string, actual?: string, isRefused = false): string {
   const isJa = getCurrentLocale() === 'ja'

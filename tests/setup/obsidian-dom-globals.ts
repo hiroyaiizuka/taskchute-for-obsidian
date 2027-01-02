@@ -205,6 +205,11 @@ HTMLElement.prototype.setAttr = function setAttr(name: string, value: string | n
   return this
 }
 
+// jsdom lays nothing out, so a pane counts as shown until something in the test hides it.
+HTMLElement.prototype.isShown = function isShown(): boolean {
+  return this.style.display !== 'none' && (this.parentElement?.isShown() ?? true)
+}
+
 Element.prototype.addClass = function addClass(...classes: string[]): Element {
   this.classList.add(...classes)
   return this
