@@ -631,6 +631,26 @@ export function hasLegacyRetainedAiTaskManager(app: object): boolean {
   return [runtimeWindow(), legacyFocusedRuntimeWindow()].some((win) => isLegacySlot(win?.[AI_TASK_RUNTIME_SLOT_KEY], app))
 }
 
+/** From this AiTaskManagerApi version on, a manager keeps chats, each with its AI in a child process of the window. */
+const FIRST_CHAT_API_VERSION = 4
+
+/**
+ * Whether the runtime to let go of may keep chats. An update from there reloads
+ * the window only once the plugin has started, or it crashes now and then
+ * (LEV-864). "Update all" goes on to the next plugin by then, and the reload can
+ * leave that one's files half-written. So far only betas have such a runtime.
+ * Before AI_TASK_MANAGER_API_VERSION goes up again, hold those writes back until
+ * the reload: every 3.2.x release would come this way.
+ */
+export function retainsChatsOfEarlierRelease(app: object): boolean {
+  return [runtimeWindow(), legacyFocusedRuntimeWindow()].some((win) => {
+    const slot = win?.[AI_TASK_RUNTIME_SLOT_KEY]
+    if (!isLegacySlot(slot, app)) return false
+    const version = (slot.manager as { runtimeApiVersion?: unknown }).runtimeApiVersion
+    return typeof version === 'number' && version >= FIRST_CHAT_API_VERSION
+  })
+}
+
 export function releaseAfterConfigSaveTimeout(app: object): void {
   for (const win of [runtimeWindow(), legacyFocusedRuntimeWindow()]) {
     const slot = win?.[AI_TASK_RUNTIME_SLOT_KEY]
