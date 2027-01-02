@@ -4,7 +4,6 @@ import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, TASK_FOLDER, openTaskChute, rowState, taskRow, todayKey } from "../../helpers/aiTask"
 import { readJsonFile } from "../../helpers/readJsonFile"
-import { turnOnMobileLayout } from "../../helpers/reloadWindow"
 
 // #181: comments written while working — the day's comments behind a button
 // at the bottom right of the task list (LEV-346), and a running task's
@@ -358,7 +357,7 @@ test("on a phone a done task's empty comment button is unseen but still opens th
     }
     host.electron?.remote?.getCurrentWindow?.()?.setContentSize?.(390, 844)
   })
-  await turnOnMobileLayout(page)
+  await page.evaluate(() => (window.app as unknown as { emulateMobile(on: boolean): void }).emulateMobile(true))
   await page.waitForFunction(() => document.body.classList.contains("is-phone"), undefined, { timeout: 15_000 })
   // Turning the emulation on reloads the plugins.
   await page.waitForFunction((id) => !!window.app.plugins.plugins[id], PLUGIN_ID, { timeout: 15_000 })

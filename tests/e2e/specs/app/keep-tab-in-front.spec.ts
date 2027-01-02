@@ -3,7 +3,6 @@ import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, enableAiTasks, openTaskChute } from "../../helpers/aiTask"
 import { makeBot } from "../../helpers/bots"
 import { writeFakeAgent } from "../../helpers/fakeAgent"
-import { turnOnMobileLayout } from "../../helpers/reloadWindow"
 import { createNotes } from "../../helpers/vault"
 
 // LEV-757: which tab is in front when a screen opens. Obsidian brings a tab
@@ -159,6 +158,31 @@ async function openTwice(page: Page, screen: Screen): Promise<void> {
   expect(await tabs(page, screen.type)).toEqual(inFront(screen.type))
 }
 
+/**
+ * About a second after each start Obsidian saves its own settings, and empties each file before it writes it. Loaded
+ * again in between, it cannot read that file. So what it has booked is saved now, and read back: Obsidian takes one
+ * file operation at a time, so the reads also wait for a save under way. The next one takes half a second to begin.
+ */
+async function finishSettingsSaves(page: Page): Promise<void> {
+  // Saved before the plugin is in Obsidian's list, that list would leave it off.
+  await page.waitForFunction((id) => (window.app.plugins as unknown as { enabledPlugins: Set<string> }).enabledPlugins.has(id), PLUGIN_ID)
+  await page.evaluate(async () => {
+    interface Store {
+      requestSaveConfig: { run(): Promise<void> | undefined }
+    }
+    const { internalPlugins, plugins, vault } = window.app as unknown as Record<"internalPlugins" | "plugins" | "vault", Store>
+    await Promise.all([internalPlugins, plugins, vault].map(async (store) => store.requestSaveConfig.run()))
+    const { adapter, configDir } = window.app.vault as unknown as {
+      adapter: { exists(file: string): Promise<boolean>; read(file: string): Promise<string> }
+      configDir: string
+    }
+    for (const name of ["app", "appearance", "core-plugins", "community-plugins"]) {
+      const file = `${configDir}/${name}.json`
+      if (await adapter.exists(file)) JSON.parse(await adapter.read(file))
+    }
+  })
+}
+
 interface Loading {
   /** Lets the view finish, and waits for what opening it still does. */
   finish(): Promise<void>
@@ -239,9 +263,10 @@ for (const screen of SCREENS) {
       const isPhone = screen.type !== "taskchute-bot"
       if (isPhone) {
         await page.setViewportSize({ width: 400, height: 844 })
+        await finishSettingsSaves(page)
         // Said before the window is loaded again, it is not about that.
         expect(errors, "errors while Obsidian started").toEqual([])
-        await turnOnMobileLayout(page)
+        await page.evaluate(() => (window.app as unknown as { emulateMobile(on: boolean): void }).emulateMobile(true))
         // That loads the window again: the plugin has its settings before Obsidian has the side panes prepare() closes.
         await page.waitForFunction(
           (id) =>

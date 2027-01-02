@@ -23,13 +23,11 @@ const ID = {
   viewControllerFile: "AA0000000000000000000021",
   webAssetsFile: "AA0000000000000000000022",
   uiTestsFile: "AA0000000000000000000023",
-  pageLogFile: "AA0000000000000000000024",
 
   appDelegateBuild: "AA0000000000000000000030",
   viewControllerBuild: "AA0000000000000000000031",
   webAssetsBuild: "AA0000000000000000000032",
   uiTestsBuild: "AA0000000000000000000033",
-  pageLogBuild: "AA0000000000000000000034",
 
   appSourcesPhase: "AA0000000000000000000040",
   appFrameworksPhase: "AA0000000000000000000041",
@@ -67,7 +65,6 @@ const pbxproj = `// !$*UTF8*$!
 /* Begin PBXBuildFile section */
 		${ID.appDelegateBuild} /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = ${ID.appDelegateFile} /* AppDelegate.swift */; };
 		${ID.viewControllerBuild} /* ViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = ${ID.viewControllerFile} /* ViewController.swift */; };
-		${ID.pageLogBuild} /* PageLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = ${ID.pageLogFile} /* PageLog.swift */; };
 		${ID.webAssetsBuild} /* WebAssets in Resources */ = {isa = PBXBuildFile; fileRef = ${ID.webAssetsFile} /* WebAssets */; };
 		${ID.uiTestsBuild} /* AutocompleteKeyboardUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ${ID.uiTestsFile} /* AutocompleteKeyboardUITests.swift */; };
 /* End PBXBuildFile section */
@@ -87,7 +84,6 @@ const pbxproj = `// !$*UTF8*$!
 		${ID.uiTestsProduct} /* TaskChuteSimHostUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = TaskChuteSimHostUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		${ID.appDelegateFile} /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
 		${ID.viewControllerFile} /* ViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ViewController.swift; sourceTree = "<group>"; };
-		${ID.pageLogFile} /* PageLog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PageLog.swift; sourceTree = "<group>"; };
 		${ID.webAssetsFile} /* WebAssets */ = {isa = PBXFileReference; lastKnownFileType = folder; path = WebAssets; sourceTree = "<group>"; };
 		${ID.uiTestsFile} /* AutocompleteKeyboardUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutocompleteKeyboardUITests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -124,7 +120,6 @@ const pbxproj = `// !$*UTF8*$!
 			children = (
 				${ID.appDelegateFile} /* AppDelegate.swift */,
 				${ID.viewControllerFile} /* ViewController.swift */,
-				${ID.pageLogFile} /* PageLog.swift */,
 				${ID.webAssetsFile} /* WebAssets */,
 			);
 			path = TaskChuteSimHost;
@@ -248,7 +243,6 @@ const pbxproj = `// !$*UTF8*$!
 			files = (
 				${ID.appDelegateBuild} /* AppDelegate.swift in Sources */,
 				${ID.viewControllerBuild} /* ViewController.swift in Sources */,
-				${ID.pageLogBuild} /* PageLog.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

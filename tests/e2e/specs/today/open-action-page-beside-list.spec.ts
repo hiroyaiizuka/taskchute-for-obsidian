@@ -4,7 +4,6 @@ import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, rowState, showBoard, taskRow, todayKey } from "../../helpers/aiTask"
 import { writeFakeAgent } from "../../helpers/fakeAgent"
-import { reloadWindow } from "../../helpers/reloadWindow"
 
 // LEV-676: the page of a task's action opens to the right of today's list, in
 // Obsidian's own Web viewer. The pages are served here; nothing goes outside.
@@ -209,7 +208,7 @@ test.describe("Open the page of a task's action beside today's list", () => {
       requestSaveLayout()
       await requestSaveLayout.run()
     })
-    await reloadWindow(page)
+    await page.reload()
     await page.waitForFunction(
       (id) => window.app?.workspace?.layoutReady === true && !!window.app.plugins.plugins[id],
       PLUGIN_ID,

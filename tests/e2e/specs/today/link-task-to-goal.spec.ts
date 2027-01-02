@@ -2,7 +2,6 @@ import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, rowState, taskRow, todayKey } from "../../helpers/aiTask"
 import { writeFakeAgent } from "../../helpers/fakeAgent"
-import { turnOnMobileLayout } from "../../helpers/reloadWindow"
 
 // LEV-421: tasks and projects link to a goal. A task takes its project's
 // goal unless it has its own; the row shows which, and the ⚙ menu picks it.
@@ -173,7 +172,9 @@ test("with goals off, no goal menu or mark shows", async ({ obsidian }) => {
 
 test("a task's goal can be picked in the phone layout", async ({ obsidian }) => {
   const { page } = obsidian
-  await turnOnMobileLayout(page)
+  await page.evaluate(() => {
+    ;(window.app as unknown as { emulateMobile(on: boolean): void }).emulateMobile(true)
+  })
   await page.waitForFunction(() => document.body.classList.contains("is-mobile"))
   // Switching layouts reloads the plugins; wait until ours is back.
   await page.waitForFunction(

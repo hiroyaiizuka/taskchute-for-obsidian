@@ -2,7 +2,6 @@ import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, openTaskChute } from "../../helpers/aiTask"
 import { parentGoalInput, parentGoalNames, pickParentGoal } from "../../helpers/goalField"
-import { turnOnMobileLayout } from "../../helpers/reloadWindow"
 
 // LEV-504 / LEV-507: ☰ → 🎯 Goals opens the goal screen — every goal on the
 // left, the chosen one's name, purpose, success line, due date, parent and
@@ -262,7 +261,9 @@ test("the list and the chosen goal scroll apart", async ({ obsidian }) => {
 test("on a phone the parent field keeps its label", async ({ obsidian }) => {
   const { page } = obsidian
   await page.setViewportSize({ width: 390, height: 844 })
-  await turnOnMobileLayout(page)
+  await page.evaluate(() => {
+    ;(window.app as unknown as { emulateMobile(on: boolean): void }).emulateMobile(true)
+  })
   await page.waitForFunction(() => document.body.classList.contains("is-mobile"))
   await page.waitForFunction(
     (id) => !!(window.app?.plugins?.plugins[id] as { settings?: unknown } | undefined)?.settings,
@@ -279,7 +280,9 @@ test("on a phone the parent field keeps its label", async ({ obsidian }) => {
 test("on a phone the list keeps its place after a goal is opened and closed", async ({ obsidian }) => {
   const { page } = obsidian
   await page.setViewportSize({ width: 390, height: 844 })
-  await turnOnMobileLayout(page)
+  await page.evaluate(() => {
+    ;(window.app as unknown as { emulateMobile(on: boolean): void }).emulateMobile(true)
+  })
   await page.waitForFunction(() => document.body.classList.contains("is-mobile"))
   await page.waitForFunction(
     (id) => !!(window.app?.plugins?.plugins[id] as { settings?: unknown } | undefined)?.settings,

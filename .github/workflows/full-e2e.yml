@@ -6,11 +6,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: verify-320-latenew
+  group: verify-320-lateold
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: d97e2f73b8d560c86354e77df601b7ab0ab1cef2
+  PRODUCT_SHA: 43ec656ccbd97d0eb54b1c75a85bffa36eddea30
 jobs:
   full:
     name: probe-${{ matrix.name }}
