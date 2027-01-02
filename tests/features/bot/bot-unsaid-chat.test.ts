@@ -675,3 +675,44 @@ describe('Another window with the same Bot', () => {
     expect(marks()).toEqual({})
   })
 })
+
+describe('Obsidian closed before the AI of the chat was there', () => {
+  /** What the AI is asked first is never answered, until Obsidian is opened again. */
+  function holdStart(at: 'start' | 'newSession'): () => void {
+    const now = FakeAcpClient.prototype[at] as unknown as jest.Mock
+    const real = (jest.isMockFunction(now) ? now.getMockImplementation()! : now) as (...given: unknown[]) => unknown
+    let holds = true
+    jest.spyOn(FakeAcpClient.prototype, at).mockImplementation(function (this: FakeAcpClient, ...given: unknown[]) {
+      return holds ? new Promise(() => undefined) : real.apply(this, given)
+    } as never)
+    return () => { holds = false }
+  }
+
+  test.each(LEAVES.flatMap((how) => (['start', 'newSession'] as const).map((at) => [how, at] as const)))('%s, held at %s: the message goes out once, under the permission from before', async (how, at) => {
+    let pane = await begun('Home')
+    await pick(pane, 'mode', 'default')
+    pane = await restart(how)
+    const release = holdStart(at)
+    type(pane, 'Half')
+    await world.pass(1000)
+    expect(permission(pane)).toBe('Permissions: Connecting…')
+    pane = await restart(how)
+    release()
+    expect(permission(pane)).toBe('default')
+    await answered(pane, 'Once')
+    expect(sent()).toEqual(['Once'])
+    expect(modeOf(world.processes.at(-1)!)).toBe('default')
+    expect(marks()).toEqual({})
+  })
+
+  test.each(LEAVES)('%s, in the first chat: the message goes out once', async (how) => {
+    let pane = await open()
+    const release = holdStart('start')
+    type(pane, 'Half')
+    await world.pass(1000)
+    pane = await restart(how)
+    release()
+    await answered(pane, 'Once')
+    expect(sent()).toEqual(['Once'])
+  })
+})
