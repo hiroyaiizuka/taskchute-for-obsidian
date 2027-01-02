@@ -103,7 +103,9 @@ export class TaskReloadCoordinator {
     let current: ReloadOptions | null = options
     while (current) {
       try {
-        await this.executeReload(current)
+        const ended = await this.executeReload(current)
+        // What this one was asked for, such as moving the tasks of a past slot, is still to be done.
+        if (!ended && this.pendingOptions) this.pendingOptions = this.mergeReloadOptions(this.pendingOptions, current)
       } catch (error) {
         this.pendingOptions = null
         throw error
@@ -113,14 +115,14 @@ export class TaskReloadCoordinator {
     }
   }
 
-  private async executeReload(options: ReloadOptions): Promise<void> {
+  /** False when the load was given up: the view closed, or another reload comes next. */
+  private async executeReload(options: ReloadOptions): Promise<boolean> {
     this.rowsStand = false
     try {
       await this.view.loadTasks({ clearDayStateCache: options.clearDayStateCache })
       await this.view.restoreRunningTaskState()
     } catch (error) {
-      // The view closed, or the reload of the day now chosen comes next.
-      if (error instanceof LoadAbandonedError) return
+      if (error instanceof LoadAbandonedError) return false
       throw error
     }
     this.view.renderTaskList()
@@ -128,6 +130,7 @@ export class TaskReloadCoordinator {
       await this.checkBoundaryTasks()
     }
     this.scheduleBoundaryCheck()
+    return true
   }
 
   private mergeReloadOptions(

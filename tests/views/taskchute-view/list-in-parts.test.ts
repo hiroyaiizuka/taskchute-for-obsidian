@@ -352,6 +352,42 @@ describe('The list of the day while its notes come in', () => {
     expect(lines()).toEqual(['(B)'])
   })
 
+  describe('with tasks left in a time of day that is over', () => {
+    const saveSlots = (more = {}) => vault.write(STATE, JSON.stringify({
+      days: { [TODAY]: {
+        hiddenRoutines: [], deletedInstances: [], duplicatedInstances: [], orders: {},
+        slotOverrides: { 'tc-A': '0:00-8:00', 'tc-B': '0:00-8:00' }, ...more,
+      } },
+      metadata: { version: '1.0', lastUpdated: '2026-12-15T00:00:00.000Z' },
+    }))
+    const slots = () => view.taskInstances.map(({ task: { name }, slotKey }) => `${name} ${slotKey}`).sort()
+
+    beforeEach(() => {
+      task('A')
+      task('B')
+      hold(note('B'))
+      saveSlots()
+    })
+
+    test('moves them to the time of day it is when "Read again" was pressed', async () => {
+      await open(11 * SECOND)
+      view.taskList.querySelector<HTMLElement>('.tc-reading__retry')?.click()
+      await pass(500)
+      arrive(note('B'))
+      await pass(3 * SECOND)
+      expect(slots()).toEqual(['A 8:00-12:00', 'B 8:00-12:00'])
+    })
+
+    test('moves them when the day came in from another device meanwhile', async () => {
+      await open(1.5 * SECOND)
+      saveSlots({ comments: [{ id: 'other', at: 1, text: 'From the phone', updatedAt: 1 }] })
+      await pass(2.5 * SECOND)
+      arrive(note('B'))
+      await pass(8 * SECOND)
+      expect(slots()).toEqual(['A 8:00-12:00', 'B 8:00-12:00'])
+    })
+  })
+
   test('has the reminders of every task it knows once it takes long', async () => {
     task('A', { reminder_time: '10:00' })
     task('B', { reminder_time: '11:00' })
