@@ -4727,6 +4727,242 @@ describe('what is written in a stopped chat of a task goes out in the permission
     await w.pass(1000)
     expect({ asked, got }).toEqual({ asked: ['auto'], got: ['Once more in auto'] })
   })
+
+  const write = (pane: NonNullable<World['pane']>, text: string) => {
+    pane.input!.value = text
+    pane.input!.dispatchEvent(new Event('input'))
+    ACTIONS.send(w, pane)
+  }
+  const turnTo = (pane: World['pane']) => { while (w.pane !== pane) w.panes.push(w.panes.shift()!) }
+  /** Its AI ends by itself, and the chat is connected again. */
+  const cutOff = async () => {
+    w.processes.at(-1)!.die()
+    await w.pass(500)
+  }
+  const again = async () => {
+    await press(all('.ai-chat-mode__trigger').find(isShown), 'the permission')
+    await press(button('Try again', document.body) ?? button('Connect to check', document.body), 'connecting')
+  }
+  /** Takes long enough to write in the middle of it. */
+  const slowly = () => {
+    const { prepare } = w
+    w.prepare = (process) => {
+      prepare?.(process)
+      const resume = process.resumeSession.bind(process)
+      process.resumeSession = async (id) => {
+        await new Promise((resolve) => window.setTimeout(resolve, 1000))
+        return resume(id)
+      }
+    }
+  }
+
+  const HELD_AS = ['the first message', 'one whose turn has come', 'one that is pressed in the middle of a reply', 'one that is written while it is connected again'] as const
+  const SINCE = ['nothing else happens', 'the reply ends', 'the other pane sends another', 'it is cut off and connected again'] as const
+  test.each([...TASKS, 'a past chat of a project', 'a past chat with a Bot'].flatMap((kind) => HELD_AS.flatMap((how) => SINCE.map((since) => [kind, how, since] as const))))(
+    '%s: a message that was said to wait (%s) waits until it is pressed, also when %s', async (kind, how, since) => {
+      const isInTwo = how === 'one whose turn has come' || how === 'one that is pressed in the middle of a reply'
+      const isAgain = how === 'one that is written while it is connected again'
+      await stopped(kind, isAgain ? 'auto' : 'default', 'stopped', 'auto', !isInTwo)
+      const begin = (startingMode?: string) => {
+        const { prepare } = w
+        w.prepare = (process) => {
+          prepare?.(process)
+          if (startingMode) process.startingMode = startingMode
+          Object.assign(process, { steering: () => Promise.resolve(true) })
+          const steer = process.steer.bind(process)
+          process.steer = (blocks, taken) => {
+            const [first] = blocks
+            got.push(`${first.type === 'text' ? first.text : ''} in ${modeOf(process)}`)
+            return steer(blocks, taken)
+          }
+        }
+      }
+      begin()
+      const one = w.pane!
+      const { sessionId } = one.view['conversation']!
+      const isTask = kind.endsWith('a task')
+      if (isInTwo && isTask) w.manager!['chosenModes'].choose('claude', sessionId!, 'auto')
+      await openRight()
+      await pastRow(sessionId!)
+      const two = w.pane!
+      if (isInTwo) {
+        if (!isTask) two.view['conversation']!.pickMode({ value: 'auto', name: 'auto' })
+        await w.pass(100)
+        write(two, 'Other')
+        // The chat of a task names the new one in both panes soon.
+        if (!isTask) await w.pass(500)
+      }
+      turnTo(one)
+      if (isAgain) {
+        write(one, 'Other')
+        await w.pass(1000)
+        await answer()
+        await cutOff()
+        begin('default')
+        slowly()
+        await again()
+      }
+      write(one, 'Kept')
+      await w.pass(2000)
+      if (how === 'one that is pressed in the middle of a reply') await press(button('Send now'), 'Send now')
+      if (how === 'one whose turn has come') await answer()
+      await w.pass(500)
+      const kept = () => ({ went: got.filter((each) => each.startsWith('Kept')), waits: waiting().filter((each) => each.endsWith('Kept')), said: notice().length })
+      const held = { went: [], waits: ['Not sent: Kept'], said: 1 }
+      expect(kept()).toEqual(held)
+
+      if (since === 'the reply ends') await answer()
+      if (since === 'the other pane sends another') {
+        turnTo(two)
+        write(two, 'Another')
+        await w.pass(1000)
+        await answer()
+        turnTo(one)
+      }
+      if (since === 'it is cut off and connected again') {
+        await cutOff()
+        await again()
+        await w.pass(2000)
+      }
+      await w.pass(60_000)
+      expect(kept()).toEqual({ ...held, said: expect.any(Number) })
+
+      for (let n = 0; n < 4 && !kept().went.length; n += 1) {
+        const row = all('.ai-chat__queued').find((each) => each.textContent?.includes('Kept'))!
+        await press(button('Send now', row) ?? button('Send now'), 'Send now')
+        await w.pass(1000)
+        await answer()
+      }
+      await answer()
+      expect(kept()).toMatchObject({ went: [expect.any(String)], waits: [] })
+    })
+
+  test.each(['a past chat of a project', 'a past chat with a Bot'])('%s: all that waits under the name of the one that was pressed waits with it, and what was written under the real one goes out', async (kind) => {
+    await stopped(kind, 'default', 'stopped', 'auto', false)
+    const { prepare } = w
+    w.prepare = (process) => {
+      prepare?.(process)
+      Object.assign(process, { steering: () => Promise.resolve(true) })
+    }
+    const one = w.pane!
+    await openRight()
+    await pastRow(one.view['conversation']!.sessionId!)
+    const two = w.pane!
+    two.view['conversation']!.pickMode({ value: 'auto', name: 'auto' })
+    write(two, 'Other')
+    await w.pass(100)
+    turnTo(one)
+    write(one, 'First')
+    await w.pass(100)
+    turnTo(two)
+    write(two, 'Its own')
+    await w.pass(1000)
+    turnTo(one)
+    w.manager!.getConversation(live()!.id)!.send({ text: 'Second', attachments: [] }, 'user', { value: 'default', name: 'default' })
+    await w.pass(500)
+    await press(button('Send now'), 'Send now')
+    expect(waiting()).toEqual(['Not sent: First', 'Send later: Its own', 'Not sent: Second'])
+    await answer()
+    await answer()
+    await w.pass(60_000)
+    expect({ got, rows: waiting() }).toEqual({ got: ['Other in auto', 'Its own in auto'], rows: ['Not sent: First', 'Not sent: Second'] })
+  })
+
+  test.each(TASKS.flatMap((kind) => ['plan', 'default'].map((real) => [kind, real] as const)))('%s in which Auto was picked is cut off, and the AI refuses it and stays in %s: what is written meanwhile waits once', async (kind, real) => {
+    w.prepare = (process) => {
+      process.startingMode = 'default'
+      const tell = process.sayMode.bind(process)
+      process.sayMode = () => tell(true)
+    }
+    await start(kind)
+    await say('sent')
+    await answer()
+    await w.manager!.getConversation(live()!.id)!.setOption('mode', 'auto')
+    await w.pass(500)
+    expect(label()).toEqual(['auto'])
+    await cutOff()
+    got = []
+    w.prepare = (process) => {
+      process.startingMode = real
+      const tell = process.sayMode.bind(process)
+      process.sayMode = () => tell(true)
+      process.setConfigOption = () => Promise.reject(new AcpRequestError(-32603, 'refused'))
+      const prompt = process.prompt.bind(process)
+      process.prompt = (blocks, done) => {
+        const [first] = blocks
+        got.push(`${first.type === 'text' ? first.text : ''} in ${modeOf(process)}`)
+        return prompt(blocks, done)
+      }
+    }
+    slowly()
+    await again()
+    write(w.pane!, 'Kept')
+    await w.pass(3000)
+    expect({ got, said: notice() }).toEqual({ got: [], said: [expect.stringContaining(`permissions started as ${real}, not auto`)] })
+    await press(button('Send now'), 'Send now')
+    await w.pass(1000)
+    await answer()
+    expect(got).toEqual([`Kept in ${real}`])
+  })
+
+  const NAMES = ['plan', 'default', 'acceptEdits', 'auto', 'bypassPermissions']
+  const CUT = ['a new chat of a task', 'a new chat of a task whose note asks for one', 'a past chat of a task', 'a past chat of a project', 'a past chat with a Bot']
+  const ASIDE = ['before it is connected again', 'while it is being connected again', 'once it is connected again'] as const
+  test.each(CUT.flatMap((kind) => NAMES.flatMap((named) => NAMES.flatMap((real) => ASIDE.map((when) => [kind, named, real, when] as const)))))(
+    '%s that is cut off in %s and comes back in %s: what is written %s does not go out in another one than was named unsaid', async (kind, named, real, when) => {
+      const asks = kind.endsWith('asks for one')
+      if (asks) meta = { ...meta, ai_task_args: ['--permission-mode', 'auto'] }
+      got = []
+      const begin = (startingMode: string, refuses: boolean) => {
+        w.prepare = (process) => {
+          process.startingMode = startingMode
+          const tell = process.sayMode.bind(process)
+          process.sayMode = () => tell(true)
+          if (refuses) process.setConfigOption = (_, value) => { asked.push(String(value)); return Promise.reject(new AcpRequestError(-32603, 'refused')) }
+          const prompt = process.prompt.bind(process)
+          process.prompt = (blocks, done) => {
+            const [first] = blocks
+            got.push(`${first.type === 'text' ? first.text : ''} in ${modeOf(process)}`)
+            return prompt(blocks, done)
+          }
+        }
+      }
+      begin('auto', false)
+      await start(asks ? 'a new chat of a task' : kind)
+      await say('sent')
+      // The AI turns to another one by itself, as when it plans.
+      const agent = w.processes.at(-1)!
+      agent.configOptions = agent.configOptions.map((option) => option.category === 'mode' ? { ...option, currentValue: named } as never : option)
+      agent.events.onConfig?.(agent.configOptions)
+      await w.pass(500)
+      await answer()
+      const before = label()
+      await cutOff()
+      asked = []
+      got = []
+      begin(real, true)
+      slowly()
+      const pane = w.pane!
+      if (when === ASIDE[0]) write(pane, 'Kept')
+      await w.pass(200)
+      if (when !== ASIDE[0] || label()[0]?.startsWith('Permissions: ')) await again().catch(() => undefined)
+      if (when === ASIDE[2]) await w.pass(3000)
+      if (when !== ASIDE[0]) write(pane, 'Kept')
+      await w.pass(3000)
+      // It was on screen before it was cut off. Once it is connected the real one is, and only one that is not within it is told of.
+      const isWider = NAMES.indexOf(real) > NAMES.indexOf(named) || (named === 'auto' && real === 'acceptEdits')
+      const isHeld = when === ASIDE[1] ? real !== named : when === ASIDE[2] && isWider
+      expect(before.map((name) => name && modeNamed(name))).toEqual([named])
+      if (when === ASIDE[0]) expect({ got, rows: waiting() }).toEqual({ got: [], rows: ['Not sent: Kept'] })
+      else if (isHeld) expect({ got, rows: waiting(), said: notice() }).toEqual({ got: [], rows: ['Not sent: Kept'], said: [expect.stringMatching(/^Not sent yet: permissions started as .*, not .* press "Send now"/u)] })
+      else expect({ got, said: notice() }).toEqual({ got: [`Kept in ${real}`], said: [] })
+      for (let n = 0; n < 2 && !got.length; n += 1) {
+        await press(button('Send now'), 'Send now')
+        await w.pass(1000)
+      }
+      await answer()
+      expect({ got, rows: waiting() }).toEqual({ got: [`Kept in ${real}`], rows: [] })
+    })
 })
 
 describe('what was kept of the chat of a task in which no other permission was taken is not sent in a wider one than that on screen', () => {
