@@ -13053,6 +13053,11 @@ body.is-mobile .ai-chat__list {
   font-size: var(--font-ui-smaller);
 }
 
+body:not(.is-mobile) .ai-chat__age {
+  padding-block: 8px;
+  font-size: 11px;
+}
+
 .ai-chat__group-head.tree-item-self {
   display: flex;
   align-items: center;
@@ -13151,6 +13156,10 @@ body:not(.is-mobile) .ai-chat__row:not(:hover, :focus-within) .ai-chat__row-acti
   flex-direction: column;
   align-items: stretch;
   gap: var(--size-2-1);
+}
+
+body:not(.is-mobile) .ai-chat__row > .ai-chat__row-self {
+  margin-bottom: 0;
 }
 
 .ai-chat__list .ai-chat__row > .ai-chat__row-self.is-active {
@@ -13484,12 +13493,12 @@ body:not(.is-mobile) .ai-chat__tab:not(.is-active, :hover, :focus-within) > .ai-
 }
 
 body:not(.is-mobile) .ai-chat > :is(.ai-chat__tabs, .ai-chat__pane-tabs) {
-  height: max(30px, calc(var(--font-text-size) * 1.5 + 6px));
+  height: max(28px, calc(var(--font-text-size) * 1.5 + 4px));
 }
 
 body:not(.is-mobile) .bot-view__main.is-bot.is-wide .bot-view__side-top {
   align-items: stretch;
-  height: max(30px, calc(var(--font-text-size) * 1.5 + 6px));
+  height: max(28px, calc(var(--font-text-size) * 1.5 + 4px));
   margin-top: -8px;
 }
 
@@ -13506,6 +13515,7 @@ body:not(.is-mobile) .ai-chat :is(.ai-chat__tab-name, .ai-chat__state + .ai-chat
 body:not(.is-mobile) .ai-chat__group-head.tree-item-self {
   min-height: 26px;
   padding-block: 1px;
+  font-size: 11px;
 }
 
 .ai-chat__tabs button.ai-chat__icon-button {
@@ -13669,6 +13679,10 @@ body:not(.is-mobile) .ai-chat__group-head.tree-item-self {
   white-space: pre-wrap;
 }
 
+body:not(.is-mobile) .ai-chat__user-text {
+  padding-block: 16px;
+}
+
 .ai-chat__user-text.is-clamped {
   max-height: 220px;
   overflow: hidden;
@@ -13742,6 +13756,12 @@ body:not(.is-mobile) .ai-chat__group-head.tree-item-self {
   color: var(--text-muted);
   font-size: var(--ai-chat-small);
   list-style: none;
+}
+
+/* No stronger than the rule above it, so that a finger still gets 44px below. */
+:where(body:not(.is-mobile)) .ai-chat__fold-summary {
+  min-height: 24px;
+  font-size: 11px;
 }
 
 .ai-chat__fold-summary::-webkit-details-marker {
@@ -14815,6 +14835,16 @@ body:not(.is-mobile) .ai-chat__composer {
   flex: 1 1 auto;
 }
 
+/* The glass beside the words is placed by the same height. */
+body:not(.is-mobile) .bot-view__search {
+  --input-height: 23px;
+}
+
+body:not(.is-mobile) .bot-view__search input {
+  height: 23px;
+  font-size: 12px;
+}
+
 .bot-view__rows {
   flex: 1 1 auto;
   overflow-y: auto;
@@ -14831,6 +14861,12 @@ body:not(.is-mobile) .ai-chat__composer {
   color: var(--text-muted);
   font-size: var(--font-ui-small);
   font-weight: var(--font-semibold);
+}
+
+/* The first one below keeps to the top. */
+:where(body:not(.is-mobile)) .bot-view__heading {
+  margin-top: 12px;
+  font-size: 11px;
 }
 
 .bot-view__heading:first-child {
@@ -14929,6 +14965,16 @@ body.is-mobile .bot-view__history > button {
   flex: none;
 }
 
+body:not(.is-mobile) .bot-view__chats > button,
+body:not(.is-mobile) .bot-view__chats .bot-view__chat {
+  padding-inline-start: 23px;
+  font-size: 11px;
+}
+
+body:not(.is-mobile) .bot-view__home > .taskchute-icon {
+  --taskchute-icon-size: 16px;
+}
+
 .bot-view .ai-chat__tab {
   min-width: 0;
 }
@@ -14948,6 +14994,10 @@ body.is-mobile .bot-view__history > button {
   gap: var(--size-4-1);
   font-size: var(--font-ui-smaller);
   color: var(--text-muted);
+}
+
+body:not(.is-mobile) .bot-view__time {
+  font-size: 11px;
 }
 
 .bot-view__time.is-working {
@@ -15007,6 +15057,10 @@ body.is-mobile .bot-view__history > button {
   cursor: pointer;
 }
 
+body:not(.is-mobile) .bot-view__row:not(.has-chats) > .bot-view__open {
+  padding-inline-start: 14px;
+}
+
 .bot-view__name {
   min-width: 0;
   overflow: hidden;
@@ -15015,7 +15069,8 @@ body.is-mobile .bot-view__history > button {
 }
 
 body:not(.is-mobile) .bot-view__row {
-  min-height: 26px;
+  min-height: 28px;
+  margin-bottom: 3px;
   font-size: max(12px, calc(var(--font-text-size) * 12 / 16));
 }
 
@@ -15214,6 +15269,11 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   color: var(--text-muted);
   font-size: var(--font-ui-small);
   line-height: 1.4;
+}
+
+body:not(.is-mobile) .bot-view__tabs > button.bot-view__tab {
+  padding-block: 4px;
+  font-size: 12px;
 }
 
 .bot-view__tabs > .bot-view__tab[aria-pressed="true"] {
@@ -15473,6 +15533,10 @@ body.is-mobile .bot-view__main .ai-chat__tab-row > button.bot-view__restart {
   margin-top: 12px;
 }
 
+body:not(.is-mobile) .bot-section + .bot-section {
+  margin-top: 13px;
+}
+
 .bot-section.is-folded + .bot-section {
   margin-top: 4px;
 }
@@ -15503,9 +15567,17 @@ body:not(.is-mobile) .tc-section-heading {
   font-size: max(var(--font-ui-smaller), calc(var(--font-text-size) * 12 / 16));
 }
 
+body:not(.is-mobile) .bot-view__side .tc-section-heading {
+  font-size: max(11px, calc(var(--font-text-size) * 11 / 16));
+}
+
 .tc-section-heading__count {
   font-size: var(--font-ui-smaller);
   font-weight: var(--font-normal);
+}
+
+body:not(.is-mobile) .bot-view__side .tc-section-heading__count {
+  font-size: 11px;
 }
 
 .tc-section-heading__badge {
@@ -16354,6 +16426,10 @@ body:not(.is-mobile) .bot-view__side :is(.bot-row__reason, .bot-row__when, .bot-
 
 .tc-bot-item-row.is-needs_you > .tc-bot-item-row__title {
   font-weight: var(--font-medium);
+}
+
+body:not(.is-mobile) .tc-bot-item-row.is-needs_you > .tc-bot-item-row__title {
+  font-size: 12px;
 }
 
 .bot-suggestion__time,
