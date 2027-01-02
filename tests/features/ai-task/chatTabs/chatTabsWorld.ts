@@ -151,8 +151,6 @@ export class Pane {
     this.view = new ChatView({ app: host.app } as unknown as WorkspaceLeaf, host, isMiddle ? { ...world.bot, currentBot: () => world.bot, chatsChanged: () => this.drawList() } : undefined)
     Object.defineProperty(this.el, 'clientWidth', { get: () => (world.isNarrow ? 400 : 800) })
     void this.view.onOpen()
-    // Shared by the panes of a Bot, for as long as Obsidian is open.
-    if (isMiddle) world.held.add(this.view['drafts']).add(this.view['closed'])
     if (isMiddle) this.drawList()
   }
 
@@ -252,8 +250,6 @@ export class World {
   readonly sessions = new Map<string, Session>()
   readonly waits: Wait[] = []
   readonly botUpdates = new Set<() => void>()
-  /** What was written to a Bot and is in memory only. */
-  readonly held = new Set<{ clear(): void }>()
   hasTerminalTabs: (id: string) => boolean = () => true
   isOfSchedule: (botId: string, chatRunId: string) => boolean = () => false
   readonly botTerminals = new Set<string>()
@@ -374,11 +370,7 @@ export class World {
     this.leaving.length = 0
     document.body.empty()
     // What the plugin holds in memory for as long as Obsidian is open.
-    if (!isOpen) {
-      Object.assign(AiTaskManager, { cardOwners: new WeakMap(), copiedNow: new Set(), busyThreads: new Map() })
-      for (const held of this.held) held.clear()
-      this.held.clear()
-    }
+    if (!isOpen) Object.assign(AiTaskManager, { cardOwners: new WeakMap(), copiedNow: new Set(), busyThreads: new Map() })
     this.app = this.newApp()
     // AI that is off stays off.
     if (this.manager) this.manager = this.newManager()

@@ -14,6 +14,7 @@ import { VIEW_TYPE_TASKCHUTE, VIEW_TYPE_PROJECT_BOARD, VIEW_TYPE_GOAL_TREE, VIEW
 import { BotService } from "@/features/bot/BotService"
 import { projectConversation } from "@/features/coordinator/projectConversation"
 import { moveConversation } from "@/features/coordinator/projectLinks"
+import { stopBotDrafts } from "@/features/bot/BotDrafts"
 import { BotView } from "@/features/bot/ui/BotView"
 import { GoalTreeView } from "@/features/goal/ui/GoalTreeView"
 import { GoalsView } from "@/features/goal/ui/GoalsView"
@@ -349,6 +350,7 @@ export async function bootstrapPlugin(
   const bots = new BotService(plugin)
   plugin.bots = bots
   plugin.registerEvent(plugin.app.vault.on("delete", file => followProject(file.path)))
+  plugin.register(() => stopBotDrafts(plugin.app))
   plugin.registerView(VIEW_TYPE_BOT, (leaf) => new BotView(leaf, plugin, bots,
     (chatLeaf, bot) => new ChatView(chatLeaf, chatHost, bot),
     selection => projectConversation(plugin, selection, () => chatHost.openSettings()),
