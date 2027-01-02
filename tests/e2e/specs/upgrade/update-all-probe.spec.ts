@@ -84,8 +84,8 @@ interface Mark {
 }
 
 interface Updater {
-  plugins: { enabledPlugins: Set<string>; installPlugin(...args: unknown[]): Promise<unknown>; updates?: Record<string, unknown> }
-  vault: { adapter: { write(file: string, text: string, ...rest: unknown[]): Promise<void> } }
+  plugins: Record<string, unknown> & { enabledPlugins: Set<string>; installPlugin(...args: unknown[]): Promise<unknown>; updates?: Record<string, unknown> }
+  vault: { configDir: string; adapter: Record<string, unknown> & { write(file: string, text: string, ...rest: unknown[]): Promise<void>; getFullPath(file: string): string } }
   commands: { executeCommandById(id: string): unknown }
   setting: { open(): void; openTabById(id: string): void }
 }
@@ -98,7 +98,9 @@ declare global {
 
 /**
  * Writes down in the old window what Obsidian writes and when, and gives TaskChute Plus
- * the files of this build: GitHub only has the released ones.
+ * the files of this build: GitHub only has the released ones. Obsidian 1.13.7 writes
+ * them with adapter.write. 1.16.2 does not, so they are also put in place right before
+ * the plugin is read or loaded.
  */
 function watchUpdates(page: Page, files: Record<string, string>, callReloadOff: boolean): Promise<void> {
   return page.evaluate(
@@ -119,6 +121,37 @@ function watchUpdates(page: Page, files: Record<string, string>, callReloadOff: 
         await write(file, content, ...rest)
         if (short) mark(`written ${short}`)
       }
+      const disk = (window as unknown as { require(name: "fs"): { writeFileSync(file: string, text: string): void } }).require("fs")
+      const putOurs = (why: string) => {
+        for (const [name, text] of Object.entries(files)) disk.writeFileSync(app.vault.adapter.getFullPath(`${app.vault.configDir}/plugins/${id}/${name}`), text)
+        mark(`this build put in place before ${why}`)
+      }
+      /** Every function of `owner`, whichever this version of Obsidian has. */
+      const watch = (owner: Record<string, unknown>, label: string, skip: string[], before: (name: string, first: string) => void) => {
+        const names = new Set<string>()
+        for (let at: object | null = owner; at && at !== Object.prototype; at = Object.getPrototypeOf(at) as object | null)
+          for (const name of Object.getOwnPropertyNames(at)) if (name !== "constructor" && !skip.includes(name)) names.add(name)
+        for (const name of names) {
+          const method = owner[name]
+          // requestSaveConfig has its own run and cancel, which the product uses.
+          if (typeof method !== "function" || Object.keys(method).length > 0) continue
+          owner[name] = function (this: unknown, ...args: unknown[]) {
+            if (typeof args[0] === "string") before(`${label}.${name}`, args[0])
+            return (method as (...args: unknown[]) => unknown).apply(this, args)
+          }
+        }
+      }
+      watch(app.plugins, "plugins", ["installPlugin"], (name, first) => {
+        if (!/^plugins\.(load|enable|disable|unload|uninstall)/.test(name)) return
+        mark(`${name} ${first}`)
+        if (first === id && /^plugins\.(load|enable)/.test(name)) putOurs(name)
+      })
+      watch(app.vault.adapter, "adapter", ["write", "getFullPath"], (name, first) => {
+        const short = first.split("/plugins/")[1]
+        if (!short || !/\/(main\.js|manifest\.json|styles\.css)$/.test(short)) return
+        mark(`${name} ${short}`)
+        if (short === `${id}/main.js` && name.startsWith("adapter.read")) putOurs(name)
+      })
       const install = app.plugins.installPlugin.bind(app.plugins)
       app.plugins.installPlugin = async (...args) => {
         const manifest = args.find((arg) => typeof arg === "object" && arg !== null && "id" in arg) as { id: string } | undefined
@@ -165,7 +198,10 @@ const offered = (page: Page): Promise<string[]> => page.evaluate(() => Object.ke
 
 type Part = "old" | "new" | "cut" | "unknown"
 
-/** What the disk holds of a plugin. A file is new when it is as long as what Obsidian was told to write. */
+/**
+ * What the disk holds of a plugin. A file is new when it is as long as what Obsidian was
+ * told to write, or, where that is not seen, when Obsidian had finished the update.
+ */
 function look(vaultDir: string, id: string, marks: Mark[]): { parts: Record<string, Part>; whole: Part | "mixed" } {
   const before: Record<string, string> = { "manifest.json": oldManifest(id), "main.js": OLD_MAIN, "styles.css": OLD_CSS }
   const parts = Object.fromEntries(
@@ -174,7 +210,8 @@ function look(vaultDir: string, id: string, marks: Mark[]): { parts: Record<stri
       const text = fs.existsSync(file) ? fs.readFileSync(file) : Buffer.alloc(0)
       if (text.toString("utf8") === old) return [name, "old"]
       const told = [...marks].reverse().find(({ what }) => what === `write ${id}/${name}`)
-      if (!told) return [name, text.length === 0 ? "cut" : "unknown"]
+      const finished = marks.some(({ what }) => what === `installed ${id}`)
+      if (!told) return [name, text.length === 0 ? "cut" : finished ? "new" : "unknown"]
       return [name, told.bytes === text.length ? "new" : "cut"]
     }),
   )
@@ -282,7 +319,7 @@ test.describe("Probe: the plugins after TaskChute Plus in Update all", () => {
         const others = Object.fromEntries(OTHERS.map((id) => [id, look(vaultDir, id, marks)]))
 
         let offeredAgain: string[] | string = "not asked"
-        if (how !== "alone" && (testInfo.repeatEachIndex === 0 || Object.values(others).some(({ whole }) => whole !== "old"))) {
+        if (how !== "alone" && !calledOff && (testInfo.repeatEachIndex === 0 || Object.values(others).some(({ whole }) => whole !== "old"))) {
           offeredAgain = await (async () => {
             await press(await openPluginSettings(now), /^Check for updates$/, 20_000)
             await sleep(12_000)
