@@ -9,6 +9,7 @@ import type { SharedChatStore } from "../features/ai-task/chat/SharedChatStore"
 import type { BotService } from "../features/bot/BotService"
 import type { LicenseManager } from "../features/license/services/LicenseManager"
 import type { GoalTreeFilter } from "../features/goal/GoalTreeFilter"
+import type { IssueScreenFilter } from "../features/issue/IssueScreenFilter"
 
 // Re-export new typed fields
 export * from "./TaskFields"
@@ -44,6 +45,8 @@ export interface TaskChuteSettings {
   issueFeatureEnabled?: boolean
   /** Folder holding the issue and hypothesis notes; can be unset. */
   issuesFolder?: string | null
+  /** LEV-757: the issue screen's filter, kept as the goal tree's is. */
+  issueTreeFilter?: IssueScreenFilter
   /** LEV-458: which spelling (Task / Tasks, …) this vault uses, once decided. */
   folderNames?: FolderNameChoices
 
@@ -143,6 +146,8 @@ export const VIEW_TYPE_PROJECT_BOARD = "taskchute-project-board" as const
 export const VIEW_TYPE_GOAL_TREE = "taskchute-goal-tree" as const
 /** LEV-504: the goal screen (☰ → 🎯 Goals), the goals themselves apart from the tree. */
 export const VIEW_TYPE_GOALS = "taskchute-goals" as const
+/** LEV-757: issues and hypotheses (☰ → ❓ Issues). */
+export const VIEW_TYPE_ISSUES = "taskchute-issues" as const
 /** LEV-424: one project's screen, opened from its card on the project board. */
 export const VIEW_TYPE_PROJECT = "taskchute-project" as const
 /** LEV-508: the chats with the AIs, in the right sidebar. */
