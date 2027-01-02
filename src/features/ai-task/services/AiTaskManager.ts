@@ -625,6 +625,8 @@ export interface AiSessionResumeOptions {
   name: string
   /** The permission it goes on in, as it was shown. */
   mode?: NextMode
+  /** The one it was in before, for a chat that shows none until it is connected, as the one of a task. */
+  before?: NextMode
   cols?: number
   rows?: number
   /**
@@ -1822,15 +1824,18 @@ export class AiTaskManager {
   /** Opens the conversation of a run. It goes on until the run is stopped. */
   private startChat(
     internal: InternalRun,
-    options: { host: AiTaskHost; args: readonly string[]; prompt: string; sessionId?: string; mode?: NextMode; withInstructions?: boolean; recoveringTimer?: boolean; shown?: readonly ChatItem[] },
+    options: { host: AiTaskHost; args: readonly string[]; prompt: string; sessionId?: string; mode?: NextMode; before?: NextMode; withInstructions?: boolean; recoveringTimer?: boolean; shown?: readonly ChatItem[] },
   ): void {
     const { chat } = this.deps
     if (!chat) throw new Error('Chats are not available')
-    const { host, args, prompt, sessionId, mode, withInstructions } = options
+    const { host, args, prompt, sessionId, mode, before, withInstructions } = options
     const { origin, id } = internal.record
     const project = origin?.role === 'coordinator' && origin.project
       ? this.deps.app.vault.getAbstractFileByPath?.(origin.project) : undefined
     if (project instanceof TFile) internal.coordinatorProject = project
+    // A task that goes on in its own chat; one that starts anew has no session yet. One that is connected hands over its own.
+    const isConnected = [...this.runs.values()].some((run) => run !== internal && !run.exited && run.record.host === host && run.chat?.sessionId === sessionId)
+    const chosen = internal.record.taskPath && sessionId !== undefined && !isConnected ? this.taskModeOf(host, sessionId) : undefined
     const viewed = options.shown ? { shown: options.shown } : sessionId === undefined ? {} : this.takeViewed(host, sessionId)
     const logTurns = new ChatOutputTurns()
     let firstThread: ChatThread | undefined
@@ -1861,7 +1866,7 @@ export class AiTaskManager {
       cwd: internal.cwd ?? this.getVaultBasePath() ?? '',
       // A chat of no task has no run to report back for.
       env: internal.record.taskPath === '' ? {} : buildAiRunEnv(internal.record),
-      settings: sessionId === undefined ? chatLaunchSettings(host, args) : undefined,
+      settings: sessionId === undefined ? chatLaunchSettings(host, args) : chosen && { mode: chosen.value },
       allowsEverything: allowsEverything(host, args),
       instructions: withInstructions
         ? async () => {
@@ -1872,11 +1877,7 @@ export class AiTaskManager {
         : undefined,
       sessionId,
       mode,
-      findMode: sessionId === undefined ? undefined : async () => {
-        // A task that starts again in its own chat has the one of its note.
-        const own = args.length && internal.record.taskPath ? chatLaunchSettings(host, args).mode : undefined
-        return own === undefined ? this.findMode(host, sessionId) : { value: own, name: own }
-      },
+      findMode: sessionId === undefined ? undefined : () => this.findMode(internal, { host, sessionId, args, before }),
       chosenModes: this.chosenModes,
       ...viewed,
       onEvent: (event) => {
@@ -3797,10 +3798,33 @@ export class AiTaskManager {
     return this.pastChats.modeOf(session)
   }
 
-  /** The one of a past chat that is opened again without anyone having seen one. */
-  private async findMode(host: AiTaskHost, sessionId: string): Promise<NextMode> {
+  /**
+   * The permission the person chose last in the chat of a task, which the task goes on in when it starts again in that
+   * chat. Full access is left to the task, which has the consent for it. Undefined: as the task starts otherwise.
+   */
+  taskModeOf(host: AiTaskHost, sessionId: string): ChatChoice | undefined {
+    const chosen = this.chosenModes.chosenIn(host, sessionId)
+    return chosen?.value === getAcpAgent(host).modes?.['skip-permissions'] ? undefined : chosen
+  }
+
+  /** The one of a past chat that is opened again without anyone having seen one, such as the one of a task. */
+  private async findMode(run: InternalRun, { host, sessionId, args, before }: { host: AiTaskHost; sessionId: string; args: readonly string[]; before?: NextMode }): Promise<ChatChoice> {
+    const { taskPath } = run.record
+    // A task that starts again in its own chat has the one it starts with.
+    const own = taskPath && args.length ? chatLaunchSettings(host, args).mode : undefined
+    if (own !== undefined) return { value: own, name: own }
     const session = await this.findPast(host, sessionId).catch(() => undefined)
-    return this.nextModeOf(session ?? { host, id: sessionId })
+    return this.pastChats.modeOf(session ?? { host, id: sessionId }, before ?? this.modeBefore(run, host, sessionId))
+  }
+
+  /** Where the record tells of none: what the chat was in while Obsidian was open, or what the note of its task asks for. */
+  private modeBefore(run: InternalRun, host: AiTaskHost, sessionId: string): ChatChoice | undefined {
+    const before = [...this.runs.values()].reverse().find(({ chat, record }) => chat && chat !== run.chat && record.host === host && chat.sessionId === sessionId)
+    if (before?.chat?.nextMode) return before.chat.nextMode
+    const file = run.record.taskPath && this.deps.app.vault.getAbstractFileByPath?.(run.record.taskPath)
+    const note = file instanceof TFile ? readAiTaskConfig(this.deps.app.metadataCache.getFileCache(file)?.frontmatter) : null
+    const mode = note?.host === host ? chatLaunchSettings(host, resolveAiTaskRunArgs(host, note.args, { allowSkipPermissions: false }).args).mode : undefined
+    return mode === undefined ? undefined : { value: mode, name: mode }
   }
 
   private async findPast(host: AiRunRecord['host'], sessionId: string): Promise<AgentSessionListItem | undefined> {
@@ -4211,6 +4235,7 @@ export class AiTaskManager {
         prompt: '',
         sessionId: options.sessionId,
         mode: options.mode,
+        before: options.before,
         // A Bot is told how things are now.
         ...(bot === undefined ? {} : { withInstructions: true, origin: { bot } }),
       })
@@ -4316,7 +4341,7 @@ export class AiTaskManager {
   /** A conversation tied to no task: no log note, no timer. */
   private launchChatSession(
     options: { host: AiTaskHost; cwd: string; name: string; isScheduled?: boolean },
-    { origin, ...chat }: { args: readonly string[]; prompt: string; sessionId?: string; mode?: NextMode; withInstructions?: boolean; origin?: ChatOrigin; shown?: readonly ChatItem[] },
+    { origin, ...chat }: { args: readonly string[]; prompt: string; sessionId?: string; mode?: NextMode; before?: NextMode; withInstructions?: boolean; origin?: ChatOrigin; shown?: readonly ChatItem[] },
     coordinatorId?: string,
   ): AiRunRecord {
     const record: AiRunRecord = {

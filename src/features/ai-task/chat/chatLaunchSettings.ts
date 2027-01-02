@@ -51,8 +51,8 @@ export interface ChatChoice {
 export interface NextMode extends ChatChoice {
   /** Looks at its record again before the message goes: another window can have changed it since. */
   recheck?(): Promise<ChatChoice | undefined>
-  /** Asked for while the chat ran, and refused: it is still in a wider one. */
-  isRefused?: true
+  /** Chosen in another window after this one was shown. */
+  since?: ChatChoice
   /** The person chose it while nothing was connected, for this chat alone. */
   isPicked?: true
 }

@@ -13,7 +13,7 @@ export type ChatModeState = (
   | { kind: 'hidden' | 'disconnected' | 'failed' | 'connecting' | 'signIn' | 'current' | 'unconfirmed' | 'fixedFullAccess' }
   | { kind: 'unavailable'; explain: () => string }
   | { kind: 'pending'; value: string }
-) & { previous?: boolean; connect?: () => void; next?: ChatChoice }
+) & { previous?: boolean; connect?: () => void; next?: ChatChoice; taskMode?: ChatChoice }
 
 export function modeState(chat: ChatConversation, connection: ChatConnectionState, app?: object): ChatModeState {
   const change = chat.permissionChange
@@ -43,7 +43,9 @@ export function modeState(chat: ChatConversation, connection: ChatConnectionStat
   const isPast = connection.kind === 'disconnected' && !!chat.sessionId && chat.phase.kind === 'ended' && !connection.isOfTask
   const next = isNew ? startingMode(app, chat)
     : isPast ? chat.nextMode ?? { value: '', name: modeText('checking', 'Permissions: Checking…') } : undefined
-  return { kind: connection.kind, previous, connect, next }
+  // What its chat goes on in is known where the person chose it there.
+  const taskMode = connection.kind === 'disconnected' && chat.phase.kind === 'ended' ? connection.taskMode : undefined
+  return { kind: connection.kind, previous, connect, next, taskMode }
 }
 
 type Choice = ReturnType<typeof modeChoice>
@@ -97,7 +99,8 @@ function drawChoices(list: HTMLElement, choices: Choice[], current: Choice | und
 }
 
 function triggerLabel(state: ChatModeState, choices: Choice[], current?: Choice): string {
-  if (state.next) return state.next.name
+  const known = state.next ?? state.taskMode
+  if (known) return known.name
   if (state.kind === 'disconnected' || state.kind === 'unavailable') return modeText('disconnected', 'Permissions: Not connected')
   if (state.kind === 'failed') return modeText('failed', 'Permissions: Connection failed')
   if (state.kind === 'connecting') return modeText('connecting', 'Permissions: Connecting…')

@@ -327,9 +327,16 @@ export class ChatConversation {
   waitsElsewhere?: () => boolean
   /** The permission that was chosen, or the one the person was told of since. '' when the agent did not say; undefined when it is left to the agent. */
   private chosenMode?: string
+  /** It was looked up, not chosen or shown. */
+  private hasFoundMode = false
   /** Something was handed over on this connection, or is about to be written with its permission in sight. */
   private modeChecked = false
   private heldNotice?: number
+  /** Why a message waits, as the screen of this chat said it, until that of a kept copy beside it did too. */
+  private saidHere?: { reason: string; mode?: string; modeSelection: number }
+  /** What the person asked for and the agent did not do, until a screen has shown it. */
+  private unseenRefusal?: ChatChoice
+  private tellsRefusal = false
   /** Answers of the questions that are open, by the item that shows them. */
   private readonly questions = new Map<number, (outcome: RequestPermissionOutcome) => void>()
   /** The history is on screen already while a conversation is opened again. */
@@ -702,7 +709,9 @@ export class ChatConversation {
     const promised = this.promisedMode
     if (!promised) return this.findMode()
     const now = await promised.recheck?.().catch(() => undefined)
-    if (now?.value && this.promisedMode === promised) this.wantedSettings = { ...this.wantedSettings, mode: now.value }
+    if (!now?.value || this.promisedMode !== promised) return
+    this.wantedSettings = { ...this.wantedSettings, mode: now.value }
+    this.promisedMode = { ...promised, since: now }
   }
 
   /** Nobody was shown a permission for this past chat: it still goes on in its own, and in no wider one. */
@@ -712,7 +721,15 @@ export class ChatConversation {
     // The person may have chosen one meanwhile.
     if (!mode || this.promisedMode || this.chosenMode !== undefined) return
     this.chosenMode = mode
-    this.wantedSettings = { mode, ...this.wantedSettings }
+    this.hasFoundMode = true
+  }
+
+  /** The agent is left in the permission it came back in, unless that is a wider one than the chat had. */
+  private narrowToFound(): void {
+    if (!this.hasFoundMode) return
+    this.hasFoundMode = false
+    const { chosenMode: mode } = this
+    if (mode && !isWithin(this.host, mode, this.modeNow?.value)) this.wantedSettings = { mode, ...this.wantedSettings }
   }
 
   /** Why what was written under the promised permission waits: the agent is not in it. */
@@ -720,11 +737,11 @@ export class ChatConversation {
     const promised = this.promisedMode
     if (!promised || this.changingMode || this.modeUnconfirmed) return undefined
     const { modeNow } = this
-    // It may have been narrowed since the change was refused.
-    if (promised.isRefused && modeNow && isWithin(this.host, promised.value, modeNow.value)) return undefined
+    const { since } = promised
+    if (since && modeNow && !isWithin(this.host, since.value, modeNow.value)) return heldForPermission(agentText(since.name), agentText(modeNow.name), true)
     // Empty: the chat showed that the permission is not known.
     return (modeNow?.value ?? '') === promised.value ? undefined
-      : heldForPermission(promised.value && agentText(promised.name), modeNow && agentText(modeNow.name), promised.isRefused)
+      : heldForPermission(promised.value && agentText(promised.name), modeNow && agentText(modeNow.name))
   }
 
   /** For a message that is kept outside of this chat: says why it waits, once, before it is tied to this one. */
@@ -736,17 +753,52 @@ export class ChatConversation {
     return reason
   }
 
+  /** `holdKept` for the screen of a copy: what was said inside this chat was not seen there. */
+  holdCopy(): string | undefined {
+    const said = this.saidHere
+    const isSame = said?.mode === this.modeNow?.value && said?.modeSelection === this.modeSelection
+    const reason = this.holdKept() ?? (isSame ? said?.reason : undefined)
+    this.saidHere = undefined
+    return reason
+  }
+
   /** `heldReason` for whoever says it itself: the person who then sends it goes on in the permission the agent is in. */
   holdOnce(): string | undefined {
     const { heldReason } = this
     if (heldReason) {
       this.tookMode()
       this.promisedMode = undefined
+      this.unseenRefusal = undefined
     }
     return heldReason
   }
 
+  /** Only a screen that is open right now may say it was seen. Without one, the next message waits. */
+  private tellRefusal(): void {
+    this.changingMode = undefined
+    this.tellsRefusal = this.unseenRefusal !== undefined
+    this.changed()
+    this.tellsRefusal = false
+  }
+
+  /** A change has just been refused. */
+  get isTellingRefusal(): boolean {
+    return this.tellsRefusal
+  }
+
+  /** It is on screen, with the permission the agent is in: what is sent now is meant for that one. */
+  sawRefusal(): void {
+    if (!this.tellsRefusal) return
+    this.saidInChat(this.heldReason)
+    this.unseenRefusal = undefined
+  }
+
+  private saidInChat(reason: string | undefined): void {
+    this.saidHere = reason === undefined ? undefined : { reason, mode: this.modeNow?.value, modeSelection: this.modeSelection }
+  }
+
   private sayHeld(reason: string): void {
+    this.saidInChat(reason)
     this.transcript.remove(this.heldNotice)
     this.heldNotice = this.transcript.add({ kind: 'notice', tone: 'info', text: reason })
   }
@@ -757,7 +809,10 @@ export class ChatConversation {
 
   /** Why nothing is handed over now. The one place that decides it, for whatever is sent in whatever way. */
   get heldReason(): string | undefined {
-    const { chosenMode: chosen, modeNow } = this
+    const { chosenMode: chosen, modeNow, unseenRefusal: refused } = this
+    if (refused && modeNow && !this.changingMode && !this.modeUnconfirmed && !isWithin(this.host, refused.value, modeNow.value)) {
+      return heldForPermission(refused.name, agentText(modeNow.name), true)
+    }
     // What was on screen as it was written is what the person agreed to, and takes no other, not even a narrower one.
     if (this.promisedMode) return this.brokenPromise
     if (this.modeChecked || chosen === undefined || this.changingMode || this.modeUnconfirmed) return undefined
@@ -774,6 +829,21 @@ export class ChatConversation {
   /** What was told or is on screen is what the person goes on with. */
   private tookMode(): void {
     if (this.chosenMode !== undefined) this.chosenMode = actualMode(this.host, this.modeNow?.value)
+  }
+
+  /**
+   * What is known of the permission now: what the person chose, also while the AI is not in it yet, or else what an AI
+   * that is there says. An AI that starts, ends or is gone says nothing: what it said before may not be what was chosen.
+   */
+  get knownMode(): { by: 'person' | 'agent' | 'nobody'; value?: string } | undefined {
+    if (this.ended) return undefined
+    const { kind } = this.phase
+    const isThere = kind === 'idle' || kind === 'working'
+    const chosen = this.changingMode?.value ?? (this.openingMode?.explicit ? this.openingMode.value
+      : !isThere && this.promisedMode?.isPicked ? this.promisedMode.value : undefined)
+    if (chosen !== undefined) return { by: 'person', value: chosen }
+    if (this.modeUnconfirmed) return { by: 'nobody' }
+    return isThere ? { by: 'agent', value: this.modeNow?.value } : undefined
   }
 
   get allowsEverything(): boolean {
@@ -1652,6 +1722,7 @@ export class ChatConversation {
     if (option?.category === 'mode') {
       this.modeSelection++
       this.promisedMode = undefined
+      this.unseenRefusal = undefined
       this.chosenMode = value
       delete this.turn.approvedMode
       this.modeForTask = undefined
@@ -1745,11 +1816,7 @@ export class ChatConversation {
       if (this.changingMode !== pick) return
       const choice = this.coordinatorChoices?.get('mode')
       if (choice) choice.refused = true
-      const { modeNow } = this
-      if (!this.deps.coordinatorCurrent && !rechecking && modeNow && !isWithin(this.host, value, modeNow.value)) {
-        const asked = this.options_.filter(option => option.id === id).flatMap(choicesOf).find(each => each.value === value)
-        this.promisedMode = { value, name: agentText(asked?.name ?? value), isRefused: true }
-      }
+      if (!this.deps.coordinatorCurrent && !rechecking) this.unseenRefusal = { value, name: this.modeName(value) }
       if (refused && this.host === 'claude' && value === 'default' && this.openingMode === pick && !rechecking) {
         this.manualRefusal = 'refused'
       }
@@ -1777,13 +1844,9 @@ export class ChatConversation {
             this.openingMode = undefined
           }
           this.holdQueue()
-          this.changingMode = undefined
-          this.changed()
+          this.tellRefusal()
         })
-      } else {
-        this.changingMode = undefined
-        this.changed()
-      }
+      } else this.tellRefusal()
       return
     } finally {
       this.settingReports.delete(report)
@@ -1980,6 +2043,7 @@ export class ChatConversation {
       if (!current()) return
       await this.openSession()
       if (!current()) return
+      this.narrowToFound()
       if (!this.client?.configOptions.some(option => option.category === 'mode')) {
         this.options_ = this.options_.filter(option => option.category !== 'mode')
       }
@@ -2032,11 +2096,10 @@ export class ChatConversation {
     if (this.unsent) void this.run(this.unsent)
     else {
       this.setPhase({ kind: 'idle' })
-      const promised = this.brokenPromise && !this.isBlank ? this.promisedMode : undefined
-      const isWidened = promised?.value && !isWithin(this.host, promised.value, this.modeNow?.value)
+      const promised = this.brokenPromise && (!this.isBlank || this.promisedMode?.isPicked) ? this.promisedMode : undefined
+      const isWidened = promised?.value && !isWithin(this.host, promised.since?.value ?? promised.value, this.modeNow?.value)
       // With nothing waiting, what is written next is written under the real permission.
-      // With nothing waiting, what is written next is written under the real permission.
-      // But a past chat that ended up in a wider one than its own still holds the next message once.
+      // But one that ended up in a wider one than its own, or than the one chosen for it, still holds the next message once.
       if (!isWidened && !this.queue_.some(({ isHeld }) => !isHeld)) {
         // Hearing that it is open, a listener may have sent something already: `run` still has to look at that.
         if (this.isIdle) {
@@ -2534,6 +2597,7 @@ export class ChatConversation {
         this.setPhase({ kind: 'idle' })
         return
       }
+      this.unseenRefusal = undefined
       this.modeChecked = true
       if (owed) {
         // After the user's words, which the agents name the conversation after.
@@ -2838,8 +2902,6 @@ export class ChatConversation {
   private leaveClient(): void {
     delete this.turn.approvedMode
     this.modeForTask = undefined
-    // What is written once it is connected again is written under the one it is really in.
-    if (this.promisedMode?.isRefused) this.promisedMode = undefined
     if (this.handing.size) {
       this.queue_ = this.queue_.map(draft => this.handing.get(draft.id) === 'pending'
         ? { ...draft, isHeld: true, deliveryWarning: deliveryWarning() } : draft)
