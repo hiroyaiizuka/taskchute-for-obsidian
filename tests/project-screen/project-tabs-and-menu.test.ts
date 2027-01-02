@@ -2260,6 +2260,50 @@ test.each([
   manager.dispose()
 })
 
+const noticesIn = (root: HTMLElement) => Array.from(root.querySelectorAll('[data-kind="notice"]'), ({ textContent }) => textContent)
+
+test.each(['refuses', 'ignores', 'does not offer'])('a project row that waits because the AI %s the permission is explained once, and no more once it is sent', async how => {
+  const { launch } = await throughManager('claude')
+  const { root, submit, click, agents, view, manager } = await launch(client => {
+    client.startingMode = 'default'
+    if (how === 'does not offer') return
+    client.configOptions = [{
+      id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'default',
+      options: [{ value: 'default', name: 'Manual' }, { value: 'auto', name: 'Auto' }],
+    }]
+    client.setConfigOption = async () => {
+      if (how === 'refuses') throw new AcpRequestError(-32602, 'Mode refused')
+      client.events.onConfig?.(client.configOptions)
+    }
+  })
+  submit('first')
+  await flush()
+  expect(agents[0].prompts).toEqual([])
+  expect(root.querySelector('[role=alert]')?.textContent).toMatch(/permissions started as (Manual|default), not Auto/)
+  expect(noticesIn(root)).toEqual([])
+  click('Send now')
+  await flush()
+  agents[0].finish()
+  await flush()
+  expect(agents[0].prompts).toHaveLength(1)
+  expect([root.querySelector('[role=alert]')?.textContent, noticesIn(root)]).toEqual(['', []])
+  await view.onClose()
+  manager.dispose()
+})
+
+test('a project chat connected with nothing to send still says that the permission could not be used', async () => {
+  const { launch } = await throughManager('claude')
+  const { root, agents, view, manager } = await launch(client => { client.startingMode = 'default' })
+  root.querySelector<HTMLButtonElement>('.ai-chat-mode__trigger')!.click()
+  document.querySelector<HTMLButtonElement>('.ai-chat-mode__actions .mod-cta')!.click()
+  await flush()
+  expect(agents[0].prompts).toEqual([])
+  expect(root.querySelector('[role=alert]')?.textContent).toBe('')
+  expect(noticesIn(root)).toEqual(['missing mode'])
+  await view.onClose()
+  manager.dispose()
+})
+
 test('a project row stopped by its permission waits through a reload, and the next new project chat shows the real one', async () => {
   const { launch, mount, app } = await throughManager('claude')
   await app.vault.create(zeta, '')

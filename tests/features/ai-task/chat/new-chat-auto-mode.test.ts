@@ -4190,6 +4190,7 @@ describe.each(['sidebar', 'project', 'bot'])('a message written in a new %s chat
     expect(view.contentEl.querySelector('.ai-chat__queued-text')?.textContent).toBe('First')
     expect(pickerLabels(view)).toContain(label)
     expect(view.contentEl.textContent).toContain(`Not sent yet: ${reason}. To go on like this, press "Send now".`)
+    expect(noticeTexts(chat())).toHaveLength(1)
     view.contentEl.querySelector<HTMLButtonElement>('.ai-chat__queue-send button')!.click()
     await settle(100)
     expect(peer.prompts).toHaveLength(1)
@@ -4660,4 +4661,25 @@ test.each([false, true])('a chat nobody wrote in, as a schedule starts it, is no
   const chat = manager.getConversation(run.id)!
   expect(chat.queue).toEqual([])
   expect(noticeTexts(chat).filter(notice => notice.startsWith('Not sent yet'))).toEqual([])
+})
+
+test.each(['refuse', 'ignore'] as const)('the home chat of a Bot says once why a message waits when Auto cannot be used (%s)', async (how) => {
+  const { openView, peers, manager } = setup({ replyText: 'Done.', ...(how === 'refuse' ? { firstConfig: 'refuse' } : { ignoreMode: true }) })
+  const view = await openView({ defaultHost: 'claude', bot: { id: 'coach', room: 'Bots/Coach', host: 'claude' } })
+  await settle(100)
+  const input = view.contentEl.querySelector<HTMLTextAreaElement>('.ai-chat__input')!
+  input.value = 'First'
+  input.dispatchEvent(new Event('input'))
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
+  await settle(100)
+  const [peer] = peers
+  if (how === 'refuse') peer.releaseRejection()
+  await drawPickers(view)
+  const chat = () => manager.getConversation(manager.getRuns()[0].id)
+  expect(peer.prompts).toEqual([])
+  expect(noticeTexts(chat())).toEqual([expect.stringContaining('Not sent yet')])
+  view.contentEl.querySelector<HTMLButtonElement>('.ai-chat__queue-send button')!.click()
+  await settle(100)
+  expect(peer.prompts).toHaveLength(1)
+  expect(noticeTexts(chat())).toEqual([])
 })

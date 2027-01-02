@@ -538,6 +538,7 @@ export async function projectConversation(plugin: TaskChutePluginLike & Pick<Tas
     else if (settings?.model !== undefined || settings?.thought_level !== undefined) next.setWantedSettings(settings)
     // A retry is held for what the chat before it was: the person saw no other permission since.
     if (next !== asked) promiseMode(app, asked, next)
+    next.waitsElsewhere = () => !disposed && chat === next && !!pending
     off = next.onChange(draw)
     draw()
   }
