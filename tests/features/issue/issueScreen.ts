@@ -1,5 +1,6 @@
 import type { TFile, WorkspaceLeaf } from 'obsidian'
 import { IssuesView } from '@/features/issue/ui/IssuesView'
+import { registerIssueDrafts } from '@/features/issue/ui/movedDrafts'
 import type { TaskChutePluginLike, TaskChuteSettings } from '@/types'
 import type { IssueVault } from './issueVault'
 
@@ -13,6 +14,8 @@ export class IssueScreen {
   readonly settings: TaskChuteSettings
   readonly plugin: TaskChutePluginLike
   private readonly listeners = new Set<() => void>()
+  /** What listens from the start of the plugin, with no screen open. */
+  private readonly pluginListeners: (() => void)[]
   private cleanups: (() => void)[] = []
   private view: IssuesView | null = null
 
@@ -35,6 +38,9 @@ export class IssueScreen {
       saveSettings: this.saveSettings,
       pathManager: { getTaskFolderPath: () => 'Tasks' },
     } as unknown as TaskChutePluginLike
+    registerIssueDrafts({ ...this.plugin, register: () => undefined, registerEvent: () => undefined })
+    this.pluginListeners = [...this.listeners]
+    this.listeners.clear()
   }
 
   async open(): Promise<void> {
@@ -81,7 +87,7 @@ export class IssueScreen {
   async settle(): Promise<void> {
     for (let round = 0; round < 3; round += 1) {
       await jest.advanceTimersByTimeAsync(0)
-      this.listeners.forEach((run) => run())
+      for (const run of [...this.pluginListeners, ...this.listeners]) run()
       await jest.advanceTimersByTimeAsync(300)
     }
   }

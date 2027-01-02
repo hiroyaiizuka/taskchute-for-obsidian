@@ -2,19 +2,28 @@
 import type { TFile } from 'obsidian'
 import type { SeenIssue } from '../IssueRefs'
 import type { ShownCard } from '../IssueRepository'
+import type { IssueCardEditor } from './IssueCardEditor'
 import type { CardField } from './IssueCardFields'
 
 export interface Draft {
   text: string
   /** The card it was typed into. */
   shown: ShownCard
-  /** The note changed elsewhere, so this text was not saved; the same text is not tried again. */
-  isRefused: boolean
+  /**
+   * Why it is not in its note though that was tried. `refused`: the note changed
+   * elsewhere, so the same text is not tried again. Null: not tried yet.
+   */
+  problem: 'refused' | 'failed' | null
 }
 
 /** By note, so that no redraw and no closing of the screen loses a text. */
 export class IssueDrafts {
+  /** What writes into the notes: the open cards of every screen, and what saves a text without one. */
+  readonly editors = new Set<IssueCardEditor>()
+  /** The issue screens that are open. */
+  readonly screens = new Set<object>()
   private readonly byFile = new Map<TFile, Map<CardField, Draft>>()
+  private readonly movedTo = new WeakMap<TFile, TFile>()
 
   files(): TFile[] {
     return [...this.byFile.keys()]
@@ -22,6 +31,11 @@ export class IssueDrafts {
 
   of(file: TFile): ReadonlyMap<CardField, Draft> {
     return this.byFile.get(file) ?? new Map<CardField, Draft>()
+  }
+
+  /** A text that could not be written is there. */
+  hasProblem(file: TFile): boolean {
+    return [...this.of(file).values()].some(({ problem }) => problem !== null)
   }
 
   set(file: TFile, field: CardField, draft: Draft): void {
@@ -38,17 +52,37 @@ export class IssueDrafts {
     this.byFile.delete(file)
   }
 
-  /** Takes each text along to the file its note has now. One for a field that has another text there stays where it is. */
-  follow(findMoved: (seen: SeenIssue) => TFile | null): void {
-    for (const file of this.files()) {
-      for (const [field, draft] of [...this.of(file)]) {
-        const now = findMoved(draft.shown.note)
-        if (!now || this.of(now).has(field)) continue
-        draft.shown = withFile(draft.shown, now)
-        this.delete(file, field)
-        this.set(now, field, draft)
+  /** The file a note has now, when it was followed from `file`. */
+  now(file: TFile): TFile {
+    let now = file
+    for (let next = this.movedTo.get(now); next; next = this.movedTo.get(now)) now = next
+    return now
+  }
+
+  /**
+   * Takes each text and each open card along to the file its note has now, and
+   * tells which texts went. One for a field that has another text there stays where it is.
+   */
+  follow(findMoved: (seen: SeenIssue) => TFile | null): { file: TFile; field: CardField; draft: Draft }[] {
+    const moved: { file: TFile; field: CardField; draft: Draft }[] = []
+    for (const from of this.files()) {
+      for (const [field, draft] of [...this.of(from)]) {
+        const file = findMoved(draft.shown.note)
+        if (!file || this.of(file).has(field)) continue
+        draft.shown = withFile(draft.shown, file)
+        this.movedTo.set(from, file)
+        this.delete(from, field)
+        this.set(file, field, draft)
+        moved.push({ file, field, draft })
       }
     }
+    for (const editor of this.editors) {
+      const file = findMoved(editor.note)
+      if (!file) continue
+      this.movedTo.set(editor.file, file)
+      editor.follow(file)
+    }
+    return moved
   }
 }
 

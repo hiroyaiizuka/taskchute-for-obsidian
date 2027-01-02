@@ -8,22 +8,25 @@ import { createScreenMenuButton } from '@/ui/navigation/screenMenu'
 import { viewIconId } from '@/ui/viewIcons'
 import { openCreateIssue } from '../createIssue'
 import { getIssueFolderPath, isIssueFeatureEnabled, type IssueType } from '../IssueConfig'
-import { rememberCopies } from '../IssueMovedNote'
+import { issueTitle } from '../IssueFileName'
+import { isGone, rememberCopies } from '../IssueMovedNote'
 import { IssueRepository } from '../IssueRepository'
 import { readIssueScreen, type IssueScreenData } from '../IssueScreenData'
 import { readIssueFilter, type IssueScreenFilter } from '../IssueScreenFilter'
 import { filterIssueTree } from '../IssueTreeFilter'
 import { ancestors, type IssueNode } from '../IssueTreeModel'
 import { renderAddRow, type AddingIssue } from './AddIssueRow'
-import { markGone, renderGoneNote } from './GoneNote'
+import { markGone, renderDraftTexts, renderGoneNote, renderUnsavedLine, renderUnsavedNote } from './GoneNote'
 import { IssueActions } from './IssueActions'
 import { renderIssueCard, renderUnreadCard } from './IssueCard'
 import { IssueCardEditor } from './IssueCardEditor'
+import type { CardField } from './IssueCardFields'
 import { draftsIn, type IssueDrafts } from './issueDrafts'
 import { renderIssueFilter } from './IssueFilterBar'
 import { newNoteOf, sayRefused } from './issueLabels'
 import { issueAddMenu } from './issueMenus'
 import { renderIssueTree } from './IssueTreeList'
+import { followMovedDrafts } from './movedDrafts'
 import { lostHypotheses } from './trashIssues'
 
 /** Obsidian tells of a change more than once; the screen is drawn again after the last of them. */
@@ -113,6 +116,7 @@ export class IssuesView extends ItemView {
     this.barEl = left.createDiv({ cls: 'goal-tree-view__header issues-view__bar' })
     this.listEl = left.createDiv({ cls: 'goal-tree-view__tree issues-view__list' })
     this.cardEl = this.bodyEl.createDiv({ cls: 'issues-view__card' })
+    this.drafts.screens.add(this)
     const later = () => this.redrawLater()
     this.registerEvent(this.app.metadataCache.on('changed', later))
     this.registerEvent(this.app.vault.on('rename', later))
@@ -137,7 +141,8 @@ export class IssuesView extends ItemView {
     this.cardTurn += 1
     this.drag.cancel()
     this.saveCard()
-    this.editor = null
+    this.useEditor(null)
+    this.drafts.screens.delete(this)
     this.shown = null
     this.barEl = this.bodyEl = this.listEl = this.cardEl = null
     this.contentEl.empty()
@@ -167,8 +172,7 @@ export class IssuesView extends ItemView {
     window.clearTimeout(this.redrawTimer)
     if (!this.bodyEl) return
     this.shown = this.read()
-    // A field that was left meanwhile could not be saved then.
-    if (this.followMoved() && !this.writtenField()) void this.editor?.saveAll()
+    this.followMoved()
     this.findSelected()
     this.draw()
     void this.drawCard()
@@ -195,18 +199,20 @@ export class IssuesView extends ItemView {
   }
 
   /** A note that got a new file when another app renamed it is the same one: for the open card, for what was typed, and for what is added under it. */
-  private followMoved(): boolean {
-    const { shown, editor } = this
-    if (!shown) return false
-    this.drafts.follow((seen) => shown.repository.findMoved(seen))
-    const { adding } = this
+  private followMoved(): void {
+    const { shown, adding } = this
+    if (!shown) return
+    followMovedDrafts(shown.repository, this.sayFailed)
+    // Another screen may have been first.
+    if (this.selected) this.selected = this.drafts.now(this.selected)
     const under = adding?.parent && shown.repository.findMoved(adding.parent)
     if (adding?.parent && under) adding.parent = { ...adding.parent, file: under }
-    const file = editor && shown.repository.findMoved(editor.note)
-    if (!file) return false
-    if (this.selected === editor.file) this.selected = file
-    editor.follow(file)
-    return true
+  }
+
+  /** The list leads to the text from then on. */
+  private readonly sayFailed = (error: unknown): void => {
+    sayRefused(error)
+    this.drawList()
   }
 
   private get drafts(): IssueDrafts {
@@ -214,14 +220,16 @@ export class IssuesView extends ItemView {
   }
 
   private isGone(file: TFile): boolean {
-    return this.shown?.repository.isGone(file) ?? false
+    return isGone(this.app, file)
   }
 
-  /** A note that is gone, or is in no issue folder any more, has no card, unless something was typed into it. */
+  /** A note that is gone, or is in no issue folder any more, has no card, unless it has a text that is not saved. */
   private findSelected(): void {
-    if (this.selected && this.isGone(this.selected) && this.drafts.of(this.selected).size > 0) return
-    const path = this.selected?.path ?? this.selectedPath
+    const { selected } = this
+    if (selected && this.isGone(selected) && this.drafts.of(selected).size > 0) return
+    const path = selected?.path ?? this.selectedPath
     const node = path === null ? undefined : this.shown?.data.tree.byPath.get(path)
+    if (!node && selected && this.drafts.hasProblem(selected)) return
     // Before the folder is read there is nothing to find it in.
     if (node && this.selectedPath !== null) {
       this.selectedPath = null
@@ -231,8 +239,13 @@ export class IssuesView extends ItemView {
   }
 
   private select(node: IssueNode | null): void {
-    this.selected = node?.issue.file ?? null
+    this.selectFile(node?.issue.file ?? null)
+  }
+
+  private selectFile(file: TFile | null): void {
+    this.selected = file
     this.selectedPath = null
+    const node = file && !this.isGone(file) && this.shown?.data.tree.byPath.get(file.path)
     if (node) this.expandAbove(node)
     this.drawList()
     void this.drawCard()
@@ -328,6 +341,7 @@ export class IssuesView extends ItemView {
     this.drag.cancel()
     const focusAgain = this.focusedPart(list)
     list.empty()
+    for (const file of this.unsavedOutOfSight()) renderUnsavedLine(list, issueTitle(file.basename), () => this.selectFile(file))
     if (this.shown) this.drawTree(list, this.shown)
     else {
       const text = isIssueFeatureEnabled(this.plugin.settings)
@@ -337,6 +351,13 @@ export class IssuesView extends ItemView {
     }
     list.scrollTop = this.listTop
     focusAgain?.()
+  }
+
+  /** The notes with a text that is not saved, and is not on the card side: a note that is gone is there with every card. */
+  private unsavedOutOfSight(): TFile[] {
+    return this.drafts
+      .files()
+      .filter((file) => file !== this.selected && (this.isGone(file) ? this.selected === null : this.drafts.hasProblem(file)))
   }
 
   private drawTree(list: HTMLElement, { data, repository, actions }: Shown): void {
@@ -466,19 +487,31 @@ export class IssuesView extends ItemView {
     this.isCardWaiting = false
     // A tap on an iPhone can change the card with the cursor still in a field.
     if (this.editor && this.editor.file !== file) this.saveCard()
-    if (!cardEl || !shown || !file) {
-      this.editor = null
+    if (!cardEl || !file) {
+      this.useEditor(null)
       cardEl?.empty()
       return
     }
     if (this.isGone(file)) {
-      // The editor stays: the note's new file may come later.
-      this.isCardWaiting = this.editor?.file === file && this.writtenField() !== null
-      if (this.isCardWaiting) markGone(cardEl, true)
-      else {
+      // Also while the text to copy is being marked.
+      const isCopying = cardEl.doc.activeElement?.closest('.issue-gone [data-field]') ?? null
+      this.isCardWaiting = isCopying !== null || (this.editor?.file === file && this.writtenField() !== null)
+      if (this.isCardWaiting) {
+        markGone(cardEl, true)
+        this.editor?.refresh()
+      } else {
+        this.useEditor(null)
         cardEl.empty()
         this.drawGone(cardEl, () => this.select(null))
       }
+      return
+    }
+    // By its file: one that was just renamed here has its old path in what was read.
+    if (!shown || ![...shown.data.tree.byPath.values()].some(({ issue }) => issue.file === file)) {
+      this.useEditor(null)
+      cardEl.empty()
+      this.drawGone(cardEl)
+      renderUnsavedNote(cardEl, issueTitle(file.basename), this.drafts.of(file), () => this.select(null))
       return
     }
     const card = await this.readCard(shown.repository, file)
@@ -487,10 +520,10 @@ export class IssuesView extends ItemView {
     if (!card) {
       // One that is open already stays as it is; another note's would take what is typed.
       if (this.editor?.file === file) return
-      this.editor = null
+      this.useEditor(null)
       cardEl.empty()
       this.drawGone(cardEl)
-      renderUnreadCard(cardEl, node, () => this.select(null))
+      renderDraftTexts(renderUnreadCard(cardEl, node, () => this.select(null)), this.drafts.of(file))
       return
     }
 
@@ -504,14 +537,15 @@ export class IssuesView extends ItemView {
     }
     const status = focused?.getAttribute('data-status')
     const { scrollTop } = cardEl
-    const editor = new IssueCardEditor(card, {
+    const editor: IssueCardEditor = new IssueCardEditor(card, {
       repository: shown.repository,
-      onFailed: sayRefused,
+      onFailed: this.sayFailed,
       onStale: () => {
         if (this.selected === editor.file) void this.drawCard()
       },
+      cursor: () => (this.editor === editor ? this.cursor() : null),
     })
-    this.editor = editor
+    this.useEditor(editor)
     cardEl.empty()
     this.drawGone(cardEl)
     renderIssueCard(cardEl, {
@@ -544,10 +578,23 @@ export class IssuesView extends ItemView {
     }
   }
 
-  /** The field of the card the cursor is in. */
-  private writtenField(): Element | null {
+  private useEditor(editor: IssueCardEditor | null): void {
+    const { editor: before, drafts } = this
+    this.editor = editor
+    if (editor) drafts.editors.add(editor)
+    // A card that is opened meanwhile waits for what it still writes.
+    void before?.settled().then(() => drafts.editors.delete(before))
+  }
+
+  /** The field of the card the cursor is in. It was left when another window or app is used: the cursor is only still there. */
+  private cursor(): CardField | null {
+    return this.cardEl?.doc.hasFocus() ? this.writtenField() : null
+  }
+
+  private writtenField(): CardField | null {
     const active = this.cardEl?.doc.activeElement
-    return active && this.cardEl?.contains(active) && active.matches('input, textarea') ? active : null
+    if (!active || !this.cardEl?.contains(active) || active.closest('.issue-gone')) return null
+    return active.getAttribute('data-field') as CardField | null
   }
 
   private saveCard(): void {
@@ -557,11 +604,12 @@ export class IssuesView extends ItemView {
 
   /** The note once all that was written in the card before is in it. */
   private async readCard(repository: IssueRepository, file: TFile) {
+    const writing = () => [...this.drafts.editors].filter((each) => !each.isSettled && (each === this.editor || each.file === file))
     for (;;) {
       const { editor } = this
-      await editor?.settled()
+      await Promise.all(writing().map((each) => each.settled()))
       const card = await repository.readCard(file).catch(() => null)
-      if (editor === this.editor && (editor?.isSettled ?? true)) return card
+      if (editor === this.editor && writing().length === 0) return card
     }
   }
 }

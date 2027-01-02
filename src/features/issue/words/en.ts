@@ -90,8 +90,13 @@ export const issueWordsEn = {
   },
   gone: {
     title: "The note is not there",
+    typing: "The note is not there. What you wrote is not saved",
     hint: '"{name}" was deleted, or renamed elsewhere. What you wrote is not saved. Copy what you need.',
     discard: "Discard this text",
+  },
+  unsaved: {
+    text: 'Text for "{name}" is not saved',
+    open: "Open",
   },
   refused: {
     emptyTitle: "Write a title.",

@@ -11,9 +11,13 @@ export interface CardEditing {
   /** What was typed and is not saved, or else what the note says. */
   textOf: (field: CardField) => string
   isUnsaved: (field: CardField) => boolean
+  /** The text could not be saved, and the note says something that can be shown instead. */
+  hasLatest: (field: CardField) => boolean
   type: (field: CardField, text: string) => void
   /** Whether the note has the text now. What is not saved stays in the field. */
   save: (field: CardField) => Promise<boolean>
+  /** `run` is called when the field may have to show something else: it was saved, or was not. */
+  watch: (field: CardField, run: () => void) => void
   /** Gives up what was typed, for what the note says now. */
   showLatest: (field: CardField) => void
 }
@@ -55,7 +59,7 @@ export function renderCardField(parent: HTMLElement, options: CardFieldOptions, 
   const showState = (): void => {
     latest?.remove()
     latest = null
-    if (!editing.isUnsaved(field)) return
+    if (!editing.hasLatest(field)) return
     latest = wrap.createEl('button', {
       cls: 'taskchute-show-latest',
       attr: { type: 'button' },
@@ -68,18 +72,18 @@ export function renderCardField(parent: HTMLElement, options: CardFieldOptions, 
     })
   }
   showState()
+  editing.watch(field, () => {
+    // What was typed meanwhile stays; else the words are the note's, as a title is when it was made a file name.
+    if (!input.validity?.badInput && !editing.isUnsaved(field) && input.value !== editing.textOf(field)) show(editing.textOf(field))
+    showState()
+  })
   input.addEventListener('input', () => {
     grow?.setAttr('data-text', input.value)
     // A date that is half typed reads as none.
     if (!input.validity?.badInput) editing.type(field, input.value)
   })
   input.addEventListener('blur', () => {
-    if (input.validity?.badInput) return
-    void editing.save(field).then((isSaved) => {
-      // What was typed meanwhile stays; else the words are the note's, as a title is when it was made a file name.
-      if (isSaved && !editing.isUnsaved(field) && input.value !== editing.textOf(field)) show(editing.textOf(field))
-      showState()
-    })
+    if (!input.validity?.badInput) void editing.save(field)
   })
   if (kind === 'line') onEnter(input, () => input.blur())
   return wrap

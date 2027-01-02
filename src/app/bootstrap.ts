@@ -19,6 +19,7 @@ import { BotView } from "@/features/bot/ui/BotView"
 import { GoalTreeView } from "@/features/goal/ui/GoalTreeView"
 import { GoalsView } from "@/features/goal/ui/GoalsView"
 import { IssuesView } from "@/features/issue/ui/IssuesView"
+import { registerIssueDrafts } from "@/features/issue/ui/movedDrafts"
 import { closeChatRun } from "@/features/goal/closeChatRun"
 import { resumeChatTask } from "@/features/goal/resumeSessionTask"
 import { openCreateProject } from "@/features/project/createProjectFromDialog"
@@ -382,6 +383,7 @@ export async function bootstrapPlugin(
   registerProjectInstructionsMigration(plugin)
   registerGoalCommands(plugin)
   registerIssueCommands(plugin)
+  registerIssueDrafts(plugin)
 
   // Initialize reminder system (always enabled)
   let reminderManager: ReminderSystemManager | undefined

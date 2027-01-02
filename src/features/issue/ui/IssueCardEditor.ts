@@ -3,14 +3,14 @@
  * the note it was typed over, and is saved against that one: where the note
  * changed since, nothing is written and the text stays.
  */
-import type { TFile } from 'obsidian'
+import { Notice, type TFile } from 'obsidian'
 import { ChangedElsewhereError } from '@/utils/changedElsewhere'
 import type { HypothesisStatus, IssueValue, QuestionStatus } from '../IssueConfig'
 import { issueTitle } from '../IssueFileName'
 import { asReadBack } from '../IssueNoteSections'
 import type { IssueNote } from '../IssueNoteReader'
 import type { IssueRepository, ShownCard } from '../IssueRepository'
-import { cardText } from './IssueCard'
+import { cardText, notReadText } from './IssueCard'
 import type { CardEditing, CardField } from './IssueCardFields'
 import { draftsIn, withFile, type Draft, type IssueDrafts } from './issueDrafts'
 import { sectionHeading } from './issueLabels'
@@ -21,6 +21,8 @@ export interface CardEditorOptions {
   onFailed: (error: unknown) => void
   /** The card is to be drawn again from the note. */
   onStale: () => void
+  /** The field the cursor is in. */
+  cursor?: () => CardField | null
 }
 
 export class IssueCardEditor implements CardEditing {
@@ -28,6 +30,9 @@ export class IssueCardEditor implements CardEditing {
   private waiting = 0
   /** What is being written: its field holds on to what is typed, even the text from before. */
   private readonly writing = new Set<CardField>()
+  /** Saves that did not start yet: each writes what is typed by then. */
+  private readonly queued = new Map<CardField, Promise<boolean>>()
+  private readonly watchers = new Map<CardField, () => void>()
 
   constructor(
     private shown: ShownCard,
@@ -46,6 +51,20 @@ export class IssueCardEditor implements CardEditing {
   /** The same note has another file now: what is typed from here on is for that one. */
   follow(file: TFile): void {
     this.shown = withFile(this.shown, file)
+    this.refresh()
+  }
+
+  get cursor(): CardField | null {
+    return this.options.cursor?.() ?? null
+  }
+
+  watch(field: CardField, run: () => void): void {
+    this.watchers.set(field, run)
+  }
+
+  /** The note went, or is there again. */
+  refresh(): void {
+    this.watchers.forEach((run) => run())
   }
 
   /** Once nothing is left to write: until then the file is not what the card will show. */
@@ -65,25 +84,48 @@ export class IssueCardEditor implements CardEditing {
     return this.draft(field) !== undefined
   }
 
+  hasLatest(field: CardField): boolean {
+    return !this.isGone && (this.draft(field)?.problem ?? null) !== null
+  }
+
   type(field: CardField, text: string): void {
     const shown = this.draft(field)?.shown ?? this.shown
     if (text === cardText(shown, field) && !this.writing.has(field)) this.drafts.delete(this.file, field)
-    else this.drafts.set(this.file, field, { text, shown, isRefused: false })
+    else this.drafts.set(this.file, field, { text, shown, problem: null })
   }
 
   save(field: CardField): Promise<boolean> {
-    return this.inTurn(() => this.write(field))
+    const queued =
+      this.queued.get(field) ??
+      this.inTurn(async () => {
+        this.queued.delete(field)
+        const isSaved = await this.write(field)
+        this.watchers.get(field)?.()
+        return isSaved
+      })
+    this.queued.set(field, queued)
+    return queued
   }
 
   /** What was typed and not tried yet: for a screen that closes with the cursor still in a field. */
   saveAll(): Promise<unknown> {
-    const fields = [...this.drafts.of(this.file)].filter(([, draft]) => !draft.isRefused).map(([field]) => field)
+    const fields = [...this.drafts.of(this.file)].filter(([, { problem }]) => problem !== 'refused').map(([field]) => field)
     return Promise.all(fields.map((field) => this.save(field)))
   }
 
   showLatest(field: CardField): void {
-    this.drafts.delete(this.file, field)
+    const { file, isGone } = this
+    const draft = this.draft(field)
+    if (isGone) return
+    this.drafts.delete(file, field)
     this.options.onStale()
+    if (!draft) return
+    this.options.repository.readCard(file).catch(() => {
+      // There is nothing to show in its place.
+      if (!this.drafts.of(file).has(field)) this.drafts.set(file, field, draft)
+      this.watchers.get(field)?.()
+      new Notice(notReadText())
+    })
   }
 
   setStatus(status: QuestionStatus | HypothesisStatus): void {
@@ -112,7 +154,7 @@ export class IssueCardEditor implements CardEditing {
     const draft = this.draft(field)
     if (!draft) return true
     // Another note can have the name of one that is gone: only the screen finds out which one it is now.
-    if (draft.isRefused || this.options.repository.isGone(this.file)) return false
+    if (draft.problem === 'refused' || this.isGone) return false
     if (field === 'title' && oneLine(draft.text) === '') {
       // A note has to have one: the title it has comes back.
       this.drafts.delete(this.file, field)
@@ -128,7 +170,7 @@ export class IssueCardEditor implements CardEditing {
       else if (now) this.drafts.set(this.file, field, { ...now, shown: withText(now.shown, field, written) })
       return true
     } catch (error) {
-      draft.isRefused = error instanceof ChangedElsewhereError
+      draft.problem = error instanceof ChangedElsewhereError ? 'refused' : 'failed'
       this.options.onFailed(error)
       return false
     } finally {
@@ -157,6 +199,10 @@ export class IssueCardEditor implements CardEditing {
         await repository.writeSection(note.file, field, text, sectionHeading(field), shown.sections[field] ?? '', note)
         return asReadBack(text)
     }
+  }
+
+  private get isGone(): boolean {
+    return this.options.repository.isGone(this.file)
   }
 
   private get drafts(): IssueDrafts {

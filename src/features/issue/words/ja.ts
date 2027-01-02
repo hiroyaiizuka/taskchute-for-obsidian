@@ -90,8 +90,13 @@ export const issueWordsJa: typeof issueWordsEn = {
   },
   gone: {
     title: "ノートがありません",
+    typing: "ノートがありません。書いた文は保存していません",
     hint: "「{name}」は、消えたか、ほかの場所で名前が変わりました。書いた文は保存していません。要る文はコピーしてください。",
     discard: "この文を消す",
+  },
+  unsaved: {
+    text: "「{name}」に、保存していない文があります",
+    open: "開く",
   },
   refused: {
     emptyTitle: "題を書いてください。",
