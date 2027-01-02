@@ -1151,3 +1151,17 @@ test('waiting chats in the left Bot list share the schedule waiting color and cl
   expect(nameRule).toMatch(/min-width:\s*0;/)
   expect(nameRule).toMatch(/text-overflow:\s*ellipsis;/)
 })
+
+test('the Bot Home Start fresh button keeps its own frame and stays clear of the tab bar bottom border', () => {
+  const css = styles()
+  const base = readRule(css, '.bot-view__main .ai-chat__tab-row > button.bot-view__restart {')
+  expect(base).toMatch(/height:\s*calc\(100% - 6px\);/)
+  expect(base).toMatch(/min-height:\s*0;/)
+  expect(base).toMatch(/border:\s*1px solid var\(--background-modifier-border\);/)
+  expect(base).toMatch(/border-radius:\s*var\(--radius-s\);/)
+  expect(base).toMatch(/background:\s*var\(--background-primary\);/)
+  expect(base).toMatch(/color:\s*var\(--text-normal\);/)
+  const text = readRule(css, '.bot-view__main .ai-chat__tab-row > button.bot-view__restart:not(.ai-chat__icon-button) {')
+  expect(text).toMatch(/width:\s*auto;/)
+  expect(text).toMatch(/padding-inline:\s*var\(--size-4-2\);/)
+})

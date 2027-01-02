@@ -2267,6 +2267,7 @@ export const en = {
   bot: {
     homeChat: {
       restart: "Start fresh",
+      restarted: "Started a new chat. The previous chat is in history.",
       restartStop: "AI is working. Starting fresh will stop the work. The chat will stay in history.",
       restartOne: "You have {total} unsent message. Starting fresh may lose it.",
       restartMany: "You have {total} unsent messages. Starting fresh may lose them.",
