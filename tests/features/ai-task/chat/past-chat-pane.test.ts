@@ -104,6 +104,7 @@ class RealPane extends ChatPane {
     client.resumeSession = async (id) => {
       await this.waits.of('load')
       client.sessions.push(id)
+      client.sayMode(true)
       client.events.onUpdate({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'asked' } })
       client.events.onUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: this.answer } })
       return { replayed: true }

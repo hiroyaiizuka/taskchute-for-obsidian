@@ -46,7 +46,7 @@ test("a long chat name fits beside the project controls at 12px", async ({ obsid
     }
   }
   await resize(320)
-  await pane.locator(".ai-chat__back").click()
+  await pane.locator(".ai-chat__toggle-list").click()
   await group.getByRole("button", { name: "New chat" }).click()
   await expect(pane.locator(".ai-chat__name")).toContainText(project)
 })

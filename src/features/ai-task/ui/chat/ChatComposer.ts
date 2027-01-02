@@ -3,10 +3,12 @@ import { Menu, Notice, type App, type EventRef } from 'obsidian'
 import { t } from '@/i18n'
 import { applyIcon } from '@/ui/icons'
 import { ChatModelPicker, type ChatModelPickerOptions } from './ChatModelPicker'
-import type { ChatDraft } from '@/features/ai-task/chat/ChatConversation'
+import type { ChatConversation, ChatDraft } from '@/features/ai-task/chat/ChatConversation'
+import type { ChatChoice } from '@/features/ai-task/chat/chatLaunchSettings'
 import type { ChatAttachment } from '@/features/ai-task/chat/ChatTranscript'
 import { ChatModePicker, modeState } from './ChatModePicker'
 import { onStartedMode } from './chatModeText'
+import { getAcpAgent } from '@/features/ai-task/acp/acpAgents'
 import { chatAgentName } from '@/features/ai-task/chat/chatWording'
 import { ChatMentionMenu } from './ChatMentionMenu'
 import { ChatSlashMenu } from './ChatSlashMenu'
@@ -64,6 +66,7 @@ export class ChatComposer {
   private readonly stopClearance: () => void
   private readonly unfollowModes: () => void
   private showsStartingMode = false
+  private taskMode?: ChatChoice
   private readonly cssChange?: EventRef
   private readonly resizing: ResizeObserver
   private readonly stopRoom: () => void
@@ -463,10 +466,16 @@ export class ChatComposer {
     const { conversation } = this.options
     const mode = modeState(conversation, this.options.connection ?? { kind: 'connected' }, this.options.app)
     // What is written from here on is meant for the permission now on screen.
-    this.showsStartingMode = 'next' in mode
-    if ('next' in mode) conversation.promisedMode = mode.next
+    this.showsStartingMode = mode.next !== undefined && !conversation.sessionId
+    if (this.showsStartingMode && getAcpAgent(conversation.host).modes) conversation.promisedMode = mode.next
+    this.taskMode = mode.taskMode
     this.signInHint.hidden = mode.kind !== 'signIn'
     this.modePicker.update(conversation, mode)
+  }
+
+  /** The permission named under the input for the stopped chat of a task. Another may have been chosen since, in another pane. */
+  taskModeShownFor(conversation: ChatConversation): ChatChoice | undefined {
+    return this.options.conversation === conversation ? this.taskMode : undefined
   }
 }
 

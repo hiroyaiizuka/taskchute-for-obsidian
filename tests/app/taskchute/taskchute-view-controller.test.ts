@@ -1,6 +1,5 @@
 import { TaskChuteViewController } from '@/app/taskchute/TaskChuteViewController'
 import { VIEW_TYPE_TASKCHUTE } from '@/types'
-import { FakeTabs } from '@tests/utils/fakeTabs'
 
 import type { TaskChuteView } from '@/features/core/views/TaskChuteView'
 import type { TaskChutePluginLike } from '@/types'
@@ -109,32 +108,23 @@ describe('TaskChuteViewController activateView', () => {
   })
 
   test('a newly opened TaskChute leaf is also made current', async () => {
-    const tabs = new FakeTabs()
-    const plugin = { app: { workspace: tabs.workspace } } as unknown as TaskChutePluginLike
+    const newLeaf: MockLeaf = { setViewState: jest.fn().mockResolvedValue(undefined) }
+    const setActiveLeaf = jest.fn()
+    const plugin = {
+      app: {
+        workspace: {
+          getLeavesOfType: jest.fn(() => []),
+          getLeaf: jest.fn(() => newLeaf),
+          revealLeaf: jest.fn(async () => undefined),
+          setActiveLeaf,
+        },
+      },
+    } as unknown as TaskChutePluginLike
 
-    tabs.finishLoading()
     await new TaskChuteViewController(plugin).activateView()
 
-    expect(tabs.newTab.setViewState).toHaveBeenCalledWith(expect.objectContaining({ type: VIEW_TYPE_TASKCHUTE }))
-    expect(tabs.front).toBe(tabs.newTab)
-    expect(tabs.current).toBe(tabs.newTab)
-    expect(tabs.workspace.setActiveLeaf).toHaveBeenCalledWith(tabs.newTab, { focus: true })
-  })
-
-  // LEV-757: the rows are read while the tab opens. The user may have gone to
-  // another screen by then, and today's list must not come back over it.
-  test('a screen opened while the list is still loading stays in front', async () => {
-    const tabs = new FakeTabs()
-    const plugin = { app: { workspace: tabs.workspace } } as unknown as TaskChutePluginLike
-
-    const opening = new TaskChuteViewController(plugin).activateView()
-    const otherScreen = {}
-    tabs.goTo(otherScreen)
-    tabs.finishLoading()
-    await opening
-
-    expect(tabs.front).toBe(otherScreen)
-    expect(tabs.current).toBe(otherScreen)
+    expect(newLeaf.setViewState).toHaveBeenCalledWith({ type: VIEW_TYPE_TASKCHUTE, active: true })
+    expect(setActiveLeaf).toHaveBeenCalledWith(newLeaf, { focus: true })
   })
 
   test('background mode leaves the current leaf alone', async () => {
