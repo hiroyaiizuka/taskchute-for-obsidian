@@ -6,11 +6,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: verify-320-list863
+  group: verify-320-picker
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: 6d670b9ad89d71a1d2333534f91d2370e4ea2e43
+  PRODUCT_SHA: 5048305c1043eb0767e1069f1ca2bb52ed9feff5
 jobs:
   full:
     name: probe-${{ matrix.name }}
@@ -20,16 +20,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: shots-linux, os: ubuntu-24.04, side: after, spec: specs/today/show-tasks-while-notes-are-slow.spec.ts }
-          - { name: shots-mac, os: macos-15, side: after, spec: specs/today/show-tasks-while-notes-are-slow.spec.ts }
-          - { name: today-linux, os: ubuntu-24.04, side: after, spec: specs/today }
-          - { name: speed-linux, os: ubuntu-24.04, side: both, spec: specs/today/open-large-day.spec.ts }
+          - { name: linux, os: ubuntu-24.04, side: after }
+          - { name: mac, os: macos-15, side: after }
+          - { name: windows, os: windows-2025, side: after }
     env:
       SIDE: ${{ matrix.side }}
       PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ github.workspace }}/proof/results.json
-      BEFORE_SHA: 79ae6c64ebe1d90bbaca3c74e575e9c3659bbf4a
-      SPEC: ${{ matrix.spec }}
-      TZ: UTC
+      BEFORE_SHA: 7079bfd72f3a7e154e2082c46ad8114849979d99
+      TZ: Asia/Tokyo
     steps:
       - uses: actions/checkout@v7
         with:
@@ -67,7 +65,7 @@ jobs:
           node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
           fi
           npm ci --no-fund --no-audit --ignore-scripts
-          true
+          [[ "$SIDE" == after ]] || git checkout "$BEFORE_SHA" -- src styles.css
           grep -rn "AI_TASK_MANAGER_API_VERSION = " src/features/ai-task/services/AiTaskManagerApi.ts
           npm run build
           export TASKCHUTE_E2E_SKIP_BUILD=1
@@ -77,20 +75,10 @@ jobs:
           [[ "$SIDE" == after ]] || export TC_BEFORE=1
           code=0
           show=(env); [[ "$RUNNER_OS" != Linux ]] || show=(xvfb-run -a -s "-screen 0 1800x1100x24")
-          keep() {
-          find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name '*.html' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
-            d=$(basename "$(dirname "$f")"); mkdir -p "proof/$1$d"; cp "$f" "proof/$1$d/"
+          "${show[@]}" npm run test:e2e -- specs/tree/zz-picker-probe.spec.ts --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
+          find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
+            d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
           done || true
-          }
-          test_all() { "${show[@]}" npm run test:e2e -- "$SPEC" --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee "proof/$1run.txt" || code=$?; }
-          if [[ "$SIDE" != both ]]; then test_all ""; keep ""; exit "$code"; fi
-          mkdir -p /tmp/after /tmp/before; cp main.js styles.css /tmp/after/
-          git checkout "$BEFORE_SHA" -- src styles.css; npm run build; cp main.js styles.css /tmp/before/
-          ! cmp -s /tmp/after/main.js /tmp/before/main.js
-          for n in 1 2 3; do for which in before after; do
-            cp /tmp/$which/main.js /tmp/$which/styles.css .
-            echo "== $which $n"; test_all "$which-$n-"; keep "$which-$n-"
-          done; done
           exit "$code"
       - uses: actions/upload-artifact@v7
         if: always()
