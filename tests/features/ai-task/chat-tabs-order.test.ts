@@ -52,6 +52,9 @@ const KEPT: readonly (readonly Step[])[] = [
   // The row leads to what may not have arrived.
   ['new', 'write', 'send', 'x:0', 'yes', 'row:live', 'resume'],
   ['new', 'write', 'send', 'reload', 'row:live', 'resume'],
+  // To the list of a narrow pane, and back with the same button.
+  ['narrow', 'row:a', 'write', 'list', 'back', 'send', 'reply'],
+  ['narrow', 'row:a', 'term', 'key', 'list', 'back', 'key'],
   ['term', 'sleep', 'wait', 'x:0', 'no', 'x:0', 'yes'],
   ['term', 'sleep', 'close', 'open', 'tab:0', 'wait', 'x:0', 'yes'],
   ['term', 'term', 'key', 'reload', 'tab:1', 'key', 'close', 'open', 'tab:1', 'key', 'x:0'],
