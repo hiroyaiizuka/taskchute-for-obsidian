@@ -4,7 +4,6 @@ import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, TASK_FOLDER, openTaskChute, todayKey } from "../../helpers/aiTask"
 import { readJsonFile } from "../../helpers/readJsonFile"
-import { turnOnMobileLayout } from "../../helpers/reloadWindow"
 
 // LEV-495: the goal tree's filter, one icon at the top right that lights
 // while the tree is narrowed. It opens a panel with the three parts as chips
@@ -206,7 +205,9 @@ test("chips toggle on and off, and the panel closes with Escape, a click elsewhe
 
 test("on a phone the filter icon and its panel stay on the screen", async ({ obsidian }) => {
   const { page } = obsidian
-  await turnOnMobileLayout(page)
+  await page.evaluate(() => {
+    ;(window.app as unknown as { emulateMobile(on: boolean): void }).emulateMobile(true)
+  })
   await page.waitForFunction(() => document.body.classList.contains("is-mobile"))
   await page.waitForFunction(
     (id) => !!(window.app.plugins.plugins[id] as { settings?: unknown } | undefined)?.settings,

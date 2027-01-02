@@ -6,7 +6,6 @@ import type { ObsidianSession } from "../../obsidian/launch"
 import { PLUGIN_ID, enableAiTasks } from "../../helpers/aiTask"
 import { botView, makeBot } from "../../helpers/bots"
 import { reply, writeFakeAgent, type FakeAgent } from "../../helpers/fakeAgent"
-import { reloadWindow } from "../../helpers/reloadWindow"
 
 // A chat with a Bot whose AI was started for the first letters, and in which nothing was sent before Obsidian closed.
 // What is written in it after that is written anew here: this does not depend on whether the letters were kept.
@@ -88,7 +87,7 @@ async function openAgain(obsidian: ObsidianSession, how: Ending, cli: string): P
   // Obsidian saves which panes are open a while after they were opened.
   await obsidian.page.evaluate(() => (window.app.workspace as unknown as { saveLayout(): Promise<void> }).saveLayout())
   if (how === "reloaded") {
-    await reloadWindow(obsidian.page)
+    await obsidian.page.reload()
     await obsidian.page.waitForFunction(() => window.app?.workspace?.layoutReady === true, undefined, { timeout: 30_000 })
   } else await obsidian.reopen({ killed: how === "killed" })
   const { page } = obsidian

@@ -5,7 +5,6 @@ import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, TASK_FOLDER, aiRunLogStatuses, aiRuns, enableAiTasks, openTaskChute, rowState, taskRow, todayKey } from "../../helpers/aiTask"
 import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
 import { checkComposer } from "../../helpers/chatComposer"
-import { reloadWindow } from "../../helpers/reloadWindow"
 import { createNotes } from "../../helpers/vault"
 
 // LEV-508: an AI task is a chat in the right sidebar. Its task runs until the
@@ -302,7 +301,7 @@ test("after Obsidian reloads, the chat is kept to be gone on with and its task i
   await startTask(page, agent.cli)
   await expect(replies(page)).toHaveText("One.", { timeout: 20_000 })
 
-  await reloadWindow(page)
+  await page.reload()
   await page.waitForFunction(() => window.app?.workspace?.layoutReady === true, undefined, { timeout: 60_000 })
   await enableAiTasks(page, agent.cli)
   await openTaskChute(page)

@@ -28,83 +28,24 @@ function isSame(kept: Said, read: Said): boolean {
   return mine === its || (mine.endsWith('…') && its.startsWith(mine.slice(0, -1)))
 }
 
-/** What is kept here goes on with a reply past these. Its AI starts a new one. */
-const isInReply = ({ kind }: ChatItem): boolean => kind === 'plan' || kind === 'thought' || kind === 'image'
-/** The replies among these without their spaces, each as long as it would be here, with a line between them. */
-const repliesIn = (items: readonly ChatItem[]): string =>
-  items.map((item) => (item.kind === 'reply' ? withoutSpace(item.text) : isInReply(item) ? '' : '\n')).join('')
-
-/** Replies of the record that would be one here. */
-interface Pieces {
-  count: number
-  text: string
-  /** Something came after them, and then the record of that turn ends: the rest of the reply may only be here. */
-  isCut: boolean
-}
-
-/** For each of what was said in the record, the pieces that end with it. */
-function piecesOf(record: readonly ChatItem[]): Pieces[][] {
-  const all: Pieces[][] = []
-  let open: string[] = []
-  record.forEach((item, index) => {
-    if (!isInReply(item) && item.kind !== 'reply') open = []
-    if (!isSaid(item)) return
-    if (item.kind === 'reply') open.push(withoutSpace(item.text))
-    let end = index + 1
-    while (end < record.length && isInReply(record[end])) end += 1
-    const isCut = item.kind === 'reply' && end > index + 1 && (end === record.length || record[end].kind === 'user')
-    const ending: Pieces[] = []
-    for (let from = open.length - 1, text = ''; from >= 0; from -= 1) {
-      text = open[from] + text
-      if (isCut || from < open.length - 1) ending.push({ count: open.length - from, text, isCut })
-    }
-    all.push(ending)
-  })
-  return all
-}
-
-/** What of the record each kept one is, in the order of both, as much of it as can be; of the same words the last ones. */
-function pairs(kept: readonly Said[], all: readonly ChatItem[]): Map<ChatItem, readonly ChatItem[]> {
-  const record = all.filter(isSaid)
-  const pieces = piecesOf(all)
-  const texts = kept.map(({ kind, text }) => (kind === 'reply' ? withoutSpace(text) : ''))
+/** Which item of the record each kept one is, in the order of both; of the same words the last ones. */
+function pairs(kept: readonly Said[], record: readonly Said[]): Map<ChatItem, ChatItem> {
   const width = record.length + 1
-  const most = new Uint16Array((kept.length + 1) * width)
-  /** How many of the record, up to the one before `j`, the kept one before `i` can be. */
-  const counts = (i: number, j: number): number[] => {
-    const mine = texts[i - 1]
-    const start = mine.length > 1 && mine.endsWith('…') ? mine.slice(0, -1) : undefined
-    const inPieces = mine ? pieces[j - 1].filter(({ text, isCut }) =>
-      text === mine || (isCut && mine.startsWith(text)) || (start !== undefined && text.startsWith(start))) : []
-    return [...(isSame(kept[i - 1], record[j - 1]) ? [1] : []), ...inPieces.map(({ count }) => count)]
-  }
+  const longest = new Uint16Array((kept.length + 1) * width)
   for (let i = 1; i <= kept.length; i += 1) {
     for (let j = 1; j < width; j += 1) {
-      most[i * width + j] = Math.max(most[(i - 1) * width + j], most[i * width + j - 1],
-        ...counts(i, j).map((count) => most[(i - 1) * width + j - count] + count))
+      longest[i * width + j] = isSame(kept[i - 1], record[j - 1])
+        ? longest[(i - 1) * width + j - 1] + 1
+        : Math.max(longest[(i - 1) * width + j], longest[i * width + j - 1])
     }
   }
-  const found = new Map<ChatItem, readonly ChatItem[]>()
+  const found = new Map<ChatItem, ChatItem>()
   for (let i = kept.length, j = record.length; i > 0 && j > 0;) {
-    const count = counts(i, j).find((each) => most[i * width + j] === most[(i - 1) * width + j - each] + each)
-    if (count) {
-      found.set(kept[i - 1], record.slice(j - count, j))
-      i -= 1
-      j -= count
-    } else if (most[(i - 1) * width + j] > most[i * width + j - 1]) i -= 1
+    if (isSame(kept[i - 1], record[j - 1])) found.set(kept[(i -= 1)], record[(j -= 1)])
+    else if (longest[(i - 1) * width + j] > longest[i * width + j - 1]) i -= 1
     else j -= 1
   }
   return found
-}
-
-/** What a kept reply says after what the record has of it. */
-function restOf(item: ChatItem, its: readonly ChatItem[]): string {
-  if (item.kind !== 'reply') return ''
-  let left = repliesIn(its).length
-  let at = 0
-  for (; left > 0 && at < item.text.length; at += 1) if (/\S/u.test(item.text[at])) left -= 1
-  const rest = item.text.slice(at).trim()
-  return rest === '…' ? '' : rest
 }
 
 /**
@@ -112,22 +53,22 @@ function restOf(item: ChatItem, its: readonly ChatItem[]): string {
  * told. Said before, they are others. Returned is what has a row of its own
  * that says it may have arrived: the words are there.
  */
-function dropEarlier(found: Map<ChatItem, readonly ChatItem[]>, uncertain: readonly ChatItem[], record: readonly ChatItem[], unconfirmed: readonly string[]): Set<ChatItem> {
+function dropEarlier(found: Map<ChatItem, ChatItem>, uncertain: readonly ChatItem[], record: readonly ChatItem[], unconfirmed: readonly string[]): Set<ChatItem> {
   const told = record.flatMap((item) => (item.kind === 'user' ? [item] : []))
   const inRows: ChatItem[] = []
-  const known = new Set([...found.values()].flat())
+  const known = new Set(found.values())
   for (const text of [...unconfirmed].reverse()) {
     const last = told[told.length - 1]
     if (last && !known.has(last) && last.text.trim() === text.trim()) inRows.push(...told.splice(-1))
   }
   for (const item of [...uncertain].reverse()) {
-    const its = found.get(item)?.[0]
+    const its = found.get(item)
     if (!its) continue
     if (its === told[told.length - 1]) told.pop()
     else found.delete(item)
   }
   // What was said before all that was kept is not that message.
-  const paired = new Set([...found.values()].flat())
+  const paired = new Set(found.values())
   const start = record.findIndex((item) => paired.has(item))
   return new Set(inRows.filter((item) => start >= 0 && record.indexOf(item) > start))
 }
@@ -155,7 +96,7 @@ function apart({ items: kept, uncertain, unsent }: KeptItems, record: readonly C
 export function reopenedItems(known: KeptItems, its: readonly ChatItem[], unconfirmed: readonly string[] = []): readonly ChatItem[] {
   const { items: kept, uncertain, unsent } = known
   const record = apart(known, its)
-  const found = pairs(kept.slice(0, unsent).filter(isSaid), record)
+  const found = pairs(kept.slice(0, unsent).filter(isSaid), record.filter(isSaid))
   const inRows = dropEarlier(found, kept.slice(uncertain, unsent), record, unconfirmed)
 
   /** What only is here, by the place in the record that it comes before. */
@@ -166,19 +107,13 @@ export function reopenedItems(known: KeptItems, its: readonly ChatItem[], unconf
   kept.forEach((item, index) => {
     const its = found.get(item)
     if (its) {
-      at = record.indexOf(its[its.length - 1]) + 1
-      const rest = restOf(item, its)
-      isLost = rest !== ''
-      if (!isLost) {
-        mine.set(its[0], item)
-        return
-      }
-      while (at < record.length && isInReply(record[at])) at += 1
-      extra.set(at, [...(extra.get(at) ?? []), { ...item, text: rest } as ChatItem])
+      mine.set(its, item)
+      at = record.indexOf(its) + 1
+      isLost = false
       return
     }
     const next = kept.slice(index + 1).map((each) => found.get(each)).find(Boolean)
-    const end = next ? record.indexOf(next[0]) : record.length
+    const end = next ? record.indexOf(next) : record.length
     const between = record.slice(at, end)
     if (item.kind === 'user') {
       if (index >= uncertain) at = end
@@ -187,7 +122,8 @@ export function reopenedItems(known: KeptItems, its: readonly ChatItem[], unconf
       isLost = true
     } else if (item.kind === 'reply') {
       // Several that came one after the other are read as one.
-      if (repliesIn(between).includes(withoutSpace(wholePart(item.text)))) return
+      const part = withoutSpace(wholePart(item.text))
+      if (between.some((each) => each.kind === 'reply' && withoutSpace(each.text).includes(part))) return
       at = end
       isLost = true
     } else if (item.kind !== 'notice' && !isLost) return

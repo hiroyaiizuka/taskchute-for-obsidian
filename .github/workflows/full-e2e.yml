@@ -1,29 +1,37 @@
-name: Full desktop suite on Linux Obsidian
-# Runs every spec of tests/e2e once against the commit named below. Lives on verify/320-full only.
+name: Before and after shots of the chats
+# Draws made-up chats in the commit named below and in the one before it. Lives on verify/320-full only.
 on:
   push:
     branches: [verify/320-full]
 permissions:
   contents: read
 concurrency:
-  group: verify-320-full1162
+  group: verify-320-cut
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: d97e2f73b8d560c86354e77df601b7ab0ab1cef2
+  PRODUCT_SHA: b8bdb46cae2c25c54467a092fe8440202fbbafbc
 jobs:
   full:
-    name: full-${{ matrix.part }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    name: probe-${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6]
+        include:
+          - { name: mac-racing, os: macos-15, side: after, ver: '', who: "racing" }
+          - { name: mac-held, os: macos-15, side: after, ver: '', who: "held" }
+          - { name: linux1137-racing, os: ubuntu-24.04, side: after, ver: '1.13.7', who: "racing" }
+          - { name: linux1137-held, os: ubuntu-24.04, side: after, ver: '1.13.7', who: "held" }
+          - { name: linux1162-racing, os: ubuntu-24.04, side: after, ver: '1.16.2', who: "racing" }
+          - { name: linux1162-held, os: ubuntu-24.04, side: after, ver: '1.16.2', who: "held" }
     env:
-      PART: ${{ matrix.part }}
+      SIDE: ${{ matrix.side }}
+      PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ github.workspace }}/proof/results.json
+      VER: ${{ matrix.ver }}
+      BEFORE_SHA: 7079bfd72f3a7e154e2082c46ad8114849979d99
       TZ: UTC
-      TASKCHUTE_E2E_OBSIDIAN_VERSION: 1.16.2
     steps:
       - uses: actions/checkout@v7
         with:
@@ -33,7 +41,17 @@ jobs:
         with:
           node-version: "22"
           package-manager-cache: false
+      - name: Install Obsidian
+        if: runner.os == 'macOS'
+        run: brew install --cask obsidian
+      - name: Install Obsidian on Windows
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          choco install obsidian -y --no-progress
+          ls "$LOCALAPPDATA/Programs/Obsidian/Obsidian.exe" "$LOCALAPPDATA/Obsidian/Obsidian.exe" "/c/Program Files/Obsidian/Obsidian.exe" || true
       - name: Install display and libraries
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get -o Acquire::Retries=3 update -qq
           sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libnspr4 libasound2t64
@@ -44,46 +62,33 @@ jobs:
           [[ "$PRODUCT_SHA" =~ ^[0-9a-f]{40}$ ]]
           git diff --exit-code --stat "$PRODUCT_SHA" HEAD -- . ':(exclude).github/workflows/full-e2e.yml'
           export REAL_HOME="$HOME"
+          if [[ "$RUNNER_OS" != Windows ]]; then
           HOME=$(mktemp -d)
           export HOME SHELL=/bin/bash LANG=C.UTF-8
           unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
           node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
+          fi
           npm ci --no-fund --no-audit --ignore-scripts
+          [[ "$SIDE" == after ]] || git checkout "$BEFORE_SHA" -- src styles.css
+          grep -rn "AI_TASK_MANAGER_API_VERSION = " src/features/ai-task/services/AiTaskManagerApi.ts
           npm run build
           export TASKCHUTE_E2E_SKIP_BUILD=1
-          sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
-          grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
+          [[ "$RUNNER_OS" != Linux ]] || sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
+          true
           mkdir -p proof
-          npm run test:e2e -- --list > proof/all.txt
-          npm run test:e2e -- --list --shard="$PART/6" > proof/list.txt
-          tail -n 1 proof/all.txt
-          tail -n 1 proof/list.txt
-          grep -Eq '^Total: [1-9][0-9]* tests? in ' proof/list.txt
-          export PLAYWRIGHT_JSON_OUTPUT_NAME="$PWD/proof/results.json"
+          [[ "$SIDE" == after ]] || export TC_BEFORE=1
           code=0
-          xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:e2e -- --shard="$PART/6" --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
-          mkdir -p proof/screens
-          find e2e-results/output -type f -name '*markdown.png' -exec cp {} proof/screens/ \; || true
-          if [ "$code" != 0 ]; then
-            mkdir -p proof/failed
-            cp -R e2e-results/output proof/failed/ || true
-            # What Obsidian had on disk once it had closed: whether a switch made in the failed test was saved.
-            (cd e2e-results/output && find . -type f \( -path '*/.obsidian/plugins/taskchute-plus/data.json' -o -path '*/.obsidian/community-plugins.json' \) -print0) |
-              while IFS= read -r -d '' file; do
-                root=${file#./}
-                root=${root%%/*}
-                [ -e "e2e-results/output/$root/error-context.md" ] || continue
-                mkdir -p "proof/saved-settings/$(dirname "$file")"
-                cp "e2e-results/output/$file" "proof/saved-settings/$file"
-                echo "SAVED $file $(tr -d '\n' < "e2e-results/output/$file" | cut -c1-2000)"
-              done || true
-            find proof/failed -type d \( -name run -o -name home \) -prune -exec rm -rf {} +
-          fi
+          [[ -z "$VER" ]] || export TASKCHUTE_E2E_OBSIDIAN_VERSION="$VER"
+          show=(env); [[ "$RUNNER_OS" != Linux ]] || show=(xvfb-run -a -s "-screen 0 1800x1100x24")
+          "${show[@]}" npm run test:e2e -- specs/upgrade/core-plugins-cut.spec.ts -g "${{ matrix.who }}" --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
+          find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
+            d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
+          done || true
           exit "$code"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: full-${{ matrix.part }}
+          name: probe-${{ matrix.name }}
           path: proof/
           retention-days: 14
           if-no-files-found: error
