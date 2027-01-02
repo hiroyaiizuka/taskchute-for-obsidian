@@ -389,20 +389,10 @@ function boot() {
   mo.observe(document.body, { childList: true, attributes: true, attributeFilter: ["style", "class"] });
 }
 
-function start() {
-  try {
-    boot();
-  } catch (error) {
-    // The page of a file is not told more than "Script error." of it.
-    window.__tcPageLog?.("boot failed: " + error + " " + String(error?.stack ?? "").replace(/file:\\S*\\//g, ""));
-    throw error;
-  }
-}
-
 if (document.readyState === "loading") {
-  document.addEventListener("DOMContentLoaded", start);
+  document.addEventListener("DOMContentLoaded", boot);
 } else {
-  start();
+  boot();
 }
 `;
 
@@ -443,31 +433,10 @@ fs.copyFileSync(
   path.join(outDir, "styles.css"),
 );
 
-// Tells PageLog.swift what goes wrong in the page, from before anything else is loaded.
-const pageLogSource = `
-    window.__tcPageLog = (what) => {
-      try {
-        window.webkit?.messageHandlers?.tcPageLog?.postMessage(String(what).slice(0, 500));
-      } catch {
-        // Ignore when opened outside WKWebView
-      }
-    };
-    window.__tcPageLog("started, " + document.visibilityState);
-    document.addEventListener("readystatechange", () => window.__tcPageLog(document.readyState));
-    window.addEventListener("error", (event) => {
-      const { target } = event;
-      window.__tcPageLog(target instanceof Element
-        ? "could not load " + (target.getAttribute("src") || target.getAttribute("href") || target.tagName)
-        : "error: " + event.message + " at " + event.lineno + ":" + event.colno);
-    }, true);
-    window.addEventListener("unhandledrejection", (event) => window.__tcPageLog("unhandled rejection: " + event.reason));
-`;
-
 const indexHtml = `<!DOCTYPE html>
 <html lang="ja">
 <head>
   <meta charset="utf-8" />
-  <script>${pageLogSource}  </script>
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title>TaskChute iOS WKWebView Harness</title>
   <style>
