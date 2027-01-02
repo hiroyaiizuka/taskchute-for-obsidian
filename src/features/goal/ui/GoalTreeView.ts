@@ -14,8 +14,8 @@ import { getGoalFolderPath, isGoalFeatureEnabled } from '../GoalConfig'
 import { readLinkedGoal } from '../EffectiveGoal'
 import { capturePickedReferences } from '../pickedReferences'
 import { GoalRepository } from '../GoalRepository'
-import { readGoalTreeInputs } from '../GoalTreeData'
-import { planTreeMove, projectTreeId, taskTreeId, type GoalDropPosition, type TreeMovePlan } from '../GoalTreeMove'
+import { readGoalTreeInputs, type GoalTreeInputs } from '../GoalTreeData'
+import { planDrop, planTreeMove, projectTreeId, taskTreeId, type GoalDropPosition, type TreeMovePlan } from '../GoalTreeMove'
 import { saveProjectGoal, saveTaskLinks, saveTreeArrangement } from '../GoalTreeArrange'
 import {
   buildGoalTree,
@@ -91,7 +91,7 @@ export class GoalTreeView extends ItemView {
   /** The goal tree's AI sessions open in a terminal under the tree. */
   private readonly disposers = new Set<() => void>()
   private stopScreenButtons = (): void => undefined
-  /** A drop is being saved; the next one waits for the tree drawn from it, or it would plan against the old one. */
+  /** A drop is being saved; the next one waits until its notes are read again, or it would plan against the old ones. */
   private arranging = false
   /** A drop's writes are still running; unlike `arranging`, a redraw part way does not clear it. */
   private saving = false
@@ -206,6 +206,7 @@ export class GoalTreeView extends ItemView {
    */
   revealGoal(path: string): void {
     aiPickerWithin(this.contentEl)?.()
+    this.drag.cancel()
     // A change may still be waiting out its debounce: read the tree as it is now.
     window.clearTimeout(this.refreshTimer)
     this.refresh()
@@ -469,6 +470,11 @@ export class GoalTreeView extends ItemView {
       if (root.contains(root.ownerDocument.activeElement)) this.refresh()
       else this.scheduleRefresh()
     })) return
+    if (this.drag.deferRedraw(() => this.scheduleRefresh())) {
+      // The notes of the drop before are read by now, and the next one is planned from them.
+      this.arranging = false
+      return
+    }
     const focused = root.ownerDocument.activeElement
     const focusId = focused?.classList.contains('goal-tree__ai') && root.contains(focused)
       ? focused.closest<HTMLElement>('[data-tree-id]')?.dataset.treeId : undefined
@@ -487,11 +493,10 @@ export class GoalTreeView extends ItemView {
       })
       return
     }
-    const inputs = readGoalTreeInputs(this.app, this.plugin.pathManager, folder, new Date(), this.plugin.settings.projectTitlePrefix ?? '')
+    const inputs = this.readInputs(folder)
     this.lastTasks = inputs.tasks
     void this.loadTaskStates(inputs.tasks)
     const tree = buildGoalTree(inputs)
-    this.drag.cancel()
     this.tree = tree
     this.arranging = false
     if (!this.initialized) {
@@ -542,6 +547,10 @@ export class GoalTreeView extends ItemView {
       const item = Array.from(root.querySelectorAll<HTMLElement>('[data-tree-id]')).find(el => el.dataset.treeId === focusId)
       item?.querySelector<HTMLElement>('.goal-tree__ai')?.focus({ preventScroll: true })
     }
+  }
+
+  private readInputs(folder: string): GoalTreeInputs {
+    return readGoalTreeInputs(this.app, this.plugin.pathManager, folder, new Date(), this.plugin.settings.projectTitlePrefix ?? '')
   }
 
   /** The heading, then at the top right the filter (when there is a tree; `hiddenCount` is what it hides), the other screens and "Create goal". */
@@ -991,11 +1000,15 @@ export class GoalTreeView extends ItemView {
     this.scheduleRefresh()
   }
 
-  /** Saves a drop (planTreeMove): a goal's parent and place, a project's goal and place, or a task's place. */
+  /** Saves a drop (planDrop): a goal's parent and place, a project's goal and place, or a task's place. */
   private async moveTreeItem(sourceId: string, targetId: string, position: GoalDropPosition): Promise<void> {
-    if (this.arranging || this.saving) return
-    const plan = planTreeMove(this.tree, sourceId, targetId, position)
-    if (!plan) return
+    const folder = getGoalFolderPath(this.plugin.settings)
+    if (this.arranging || this.saving || !folder) return
+    const plan = planDrop(this.tree, buildGoalTree(this.readInputs(folder)), sourceId, targetId, position)
+    if (!plan) {
+      new Notice(t('goals.tree.reorderFailed', 'Could not move it.'))
+      return
+    }
     this.arranging = true
     this.saving = true
     try {
