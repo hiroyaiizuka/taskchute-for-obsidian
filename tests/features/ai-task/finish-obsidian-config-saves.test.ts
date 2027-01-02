@@ -27,7 +27,6 @@ jest.mock('obsidian', () => ({
   Plugin: class {
     constructor(readonly app: unknown, readonly manifest: unknown) {}
     registerEvent() {}
-    register() {}
   },
 }))
 /** The instances that went on to start, whichever copy of the modules they came from. */
@@ -41,9 +40,6 @@ jest.mock('@/app/bootstrap', () => ({
 }))
 jest.mock('@/features/ai-task/AiTaskAmbientRuntime', () => ({
   createAiTaskAmbientScheduler: () => ({ start: async () => undefined, dispose: () => undefined }),
-}))
-jest.mock('@/features/goal/proposal/UnappliedProposalWatcher', () => ({
-  watchUnappliedProposals: () => () => undefined,
 }))
 
 const ID = 'taskchute-plus'
@@ -96,8 +92,6 @@ class FakeObsidian {
   loaded?: TaskChutePlusPlugin
   private closed = false
   private last: Promise<unknown> = Promise.resolve()
-  /** What waits for the layout, while it is not there yet. */
-  private beforeLayout?: (() => void)[]
 
   readonly plugins = {
     enabledPlugins: new Set([ID, 'other', 'added']),
@@ -125,10 +119,7 @@ class FakeObsidian {
   }
   readonly workspace = {
     on: () => ({}),
-    onLayoutReady: (callback: () => void) => {
-      if (this.beforeLayout) this.beforeLayout.push(callback)
-      else callback()
-    },
+    onLayoutReady: () => undefined,
     getLeavesOfType: () => [],
   }
   readonly commands = {
@@ -139,15 +130,6 @@ class FakeObsidian {
       if (!this.staysOpen) setTimeout(() => { this.closed = true }, 35)
       this.onReload?.()
     },
-  }
-
-  holdLayout(): void {
-    this.beforeLayout = []
-  }
-  finishLayout(): void {
-    const callbacks = this.beforeLayout ?? []
-    this.beforeLayout = undefined
-    for (const callback of callbacks) callback()
   }
 
   private queue<T>(work: () => Promise<T>): Promise<T> {
@@ -705,10 +687,10 @@ describe('finishing Obsidian settings saves before the reload of an update', () 
     void toggleOn(obsidian)
     await jest.advanceTimersByTimeAsync(5_000)
 
-    expect(obsidian.filesAtReload).toEqual({ ...BEFORE, [LIST]: `["other","added","${ID}"]`, [APP]: SAVED[APP], [LOOKS]: SAVED[LOOKS] })
+    expect(obsidian.filesAtReload).toEqual({ ...BEFORE, [APP]: SAVED[APP], [LOOKS]: SAVED[LOOKS] })
   })
 
-  test('reloads once, starting nothing, when the same instance is switched off and on during the wait', async () => {
+  test('starts once when the same instance is switched off and on during the wait', async () => {
     const obsidian = new FakeObsidian()
     obsidian.writeMs = 200
     obsidian.listReadMs = 10
@@ -722,11 +704,12 @@ describe('finishing Obsidian settings saves before the reload of an update', () 
     await jest.advanceTimersByTimeAsync(5_000)
 
     expect(obsidian.events).toEqual([`write ${APP}`, `write ${LOOKS}`, 'detach', 'app:reload'])
-    expect(prepareSettings).not.toHaveBeenCalled()
-    expect(bootstrapPlugin).not.toHaveBeenCalled()
+    expect(prepareSettings).toHaveBeenCalledTimes(1)
+    expect(bootstrapPlugin).toHaveBeenCalledTimes(1)
   })
 
-  test('stays off when it is switched off right after it was switched on', async () => {
+  // Obsidian lists a plugin once its onload is over, whatever happened meanwhile.
+  test('is listed again when switched off while it is switched on, until it is switched off once more', async () => {
     const obsidian = new FakeObsidian()
     obsidian.writeMs = 200
     obsidian.plugins.enabledPlugins.delete(ID)
@@ -734,6 +717,10 @@ describe('finishing Obsidian settings saves before the reload of an update', () 
     leaveManager(obsidian, AI_TASK_MANAGER_API_VERSION - 1)
     void toggleOn(obsidian)
     await jest.advanceTimersByTimeAsync(100)
+    toggleOff(obsidian)
+    await jest.advanceTimersByTimeAsync(5_000)
+    expect(obsidian.files.get(LIST)).toBe(`["other","added","${ID}"]`)
+
     toggleOff(obsidian)
     await jest.advanceTimersByTimeAsync(5_000)
 
@@ -762,16 +749,16 @@ describe('finishing Obsidian settings saves before the reload of an update', () 
       loadTwice(obsidian)
       await jest.advanceTimersByTimeAsync(10_000)
 
-      expect(obsidian.filesAtReload).toEqual({ ...BEFORE, [LIST]: `["other","added","${ID}"]`, ...saved })
+      expect(obsidian.filesAtReload).toEqual({ ...BEFORE, ...saved })
       expect(obsidian.events.filter((event) => !event.startsWith('write'))).toEqual(['detach', 'app:reload'])
     })
 
-    test('starts nothing, and leaves later changes to Obsidian, when the window stays open', async () => {
+    test('goes on with the second instance alone, and leaves later changes to Obsidian, when the window stays open', async () => {
       const obsidian = updated()
       obsidian.staysOpen = true
-      loadTwice(obsidian)
+      const Second = loadTwice(obsidian)
       await jest.advanceTimersByTimeAsync(3_200)
-      expect(mockWentOn).toEqual([])
+      expect(mockWentOn.map((plugin) => plugin instanceof Second)).toEqual([true])
 
       obsidian.internalPlugins.requestSaveConfig()
       await jest.advanceTimersByTimeAsync(1_000)
@@ -887,7 +874,7 @@ describe('finishing Obsidian settings saves before the reload of an update', () 
       expect(old.dispose).not.toHaveBeenCalled()
       expect(old.prepareForRendererReload).toHaveBeenCalledTimes(1)
       expect(obsidian.events.filter(event => event === 'app:reload')).toHaveLength(1)
-      expect(mockWentOn).toEqual([])
+      expect(mockWentOn).toHaveLength(1)
     })
 
     test.each([true, false])('keeps a pending legacy shutdown from bypassing the save wait (hangs: %s)', async hangs => {
@@ -907,7 +894,7 @@ describe('finishing Obsidian settings saves before the reload of an update', () 
       expect(old.dispose).not.toHaveBeenCalled()
       expect(old.disposeAndWait).not.toHaveBeenCalled()
       expect(obsidian.events).toEqual(hangs ? [`write ${LIST}`] : [`write ${LIST}`, 'app:reload'])
-      expect(mockWentOn).toEqual([])
+      expect(mockWentOn).toHaveLength(hangs ? 0 : 1)
       if (!hangs) expect(obsidian.filesAtReload?.[LIST]).toBe(SAVED[LIST])
     })
 
@@ -924,148 +911,6 @@ describe('finishing Obsidian settings saves before the reload of an update', () 
       expect(obsidian.filesAtReload).toEqual({ ...BEFORE, [LIST]: SAVED[LIST] })
       expect(obsidian.events).toEqual([`write ${LIST}`, 'app:reload'])
     })
-  })
-
-  // Told to reload while a plugin was starting, the window crashed now and then (LEV-864).
-  describe('reloading only once the plugin has started', () => {
-    test('ends its onload before anything is saved, detached or reloaded, and starts nothing of its own', async () => {
-      const obsidian = new FakeObsidian()
-      obsidian.plugins.requestSaveConfig()
-
-      const { loaded } = update(obsidian)
-      void loaded.then(() => obsidian.events.push('onload is over'))
-      await jest.advanceTimersByTimeAsync(5_000)
-
-      expect(obsidian.events).toEqual(['onload is over', `write ${LIST}`, 'detach', 'app:reload'])
-      expect(prepareSettings).not.toHaveBeenCalled()
-      expect(mockWentOn).toEqual([])
-    })
-
-    // Obsidian lists the plugin once onload is over, so these saves now come in the same wait.
-    test.each([
-      ['while main.js is read', 0],
-      ['as onload ends', 100],
-      ['as the plugin is listed', 110],
-      ['while the list is written', 160],
-      ['while the files are read back', 205],
-    ])('saves core-plugins.json whole beside the list when a core plugin is switched %s', async (_, ms) => {
-      const obsidian = new FakeObsidian()
-      Object.assign(obsidian, { mainReadMs: 100, listReadMs: 10, writeMs: 100 })
-      leaveManager(obsidian, AI_TASK_MANAGER_API_VERSION - 1)
-      toggleOff(obsidian)
-      void toggleOn(obsidian)
-      setTimeout(() => obsidian.internalPlugins.requestSaveConfig(), ms)
-
-      await jest.advanceTimersByTimeAsync(10_000)
-
-      expect(obsidian.filesAtReload).toEqual({ ...BEFORE, [LIST]: `["other","added","${ID}"]`, [CORE]: SAVED[CORE] })
-      expect(obsidian.events.slice(-2)).toEqual(['detach', 'app:reload'])
-      expect(obsidian.events.filter((event) => event === `write ${CORE}`)).toHaveLength(1)
-    })
-
-    // Another plugin can call the reload off. This one then waits to be switched on again.
-    test('starts when it is switched off and on in a window whose reload was called off', async () => {
-      const obsidian = new FakeObsidian()
-      obsidian.staysOpen = true
-      update(obsidian)
-      await jest.advanceTimersByTimeAsync(20_000)
-      expect(obsidian.events).toEqual(['detach', 'app:reload'])
-      expect(mockWentOn).toEqual([])
-
-      const Again = readAgain()
-      toggleOff(obsidian)
-      await toggleOn(obsidian, Again)
-      await jest.advanceTimersByTimeAsync(5_000)
-
-      expect(mockWentOn).toEqual([obsidian.loaded])
-      expect(obsidian.loaded).toBeInstanceOf(Again)
-      expect(obsidian.events.filter((event) => !event.startsWith('write'))).toEqual(['detach', 'app:reload'])
-    })
-
-    test('keeps the plugin on when it is switched on again after the list was saved without it', async () => {
-      const obsidian = new FakeObsidian()
-      leaveManager(obsidian, AI_TASK_MANAGER_API_VERSION - 1)
-      toggleOff(obsidian)
-      await jest.advanceTimersByTimeAsync(1_500)
-      expect(obsidian.files.get(LIST)).toBe('["other","added"]')
-
-      void toggleOn(obsidian)
-      await jest.advanceTimersByTimeAsync(5_000)
-
-      expect(obsidian.events.slice(-2)).toEqual(['detach', 'app:reload'])
-      expect(obsidian.filesAtReload?.[LIST]).toBe(`["other","added","${ID}"]`)
-    })
-
-    test('waits for the layout, then for the saves, and keeps the AI of the release before alive meanwhile', async () => {
-      const obsidian = new FakeObsidian()
-      obsidian.holdLayout()
-      obsidian.writeMs = 59_000
-      const { old } = leaveRunningAi(obsidian)
-      start(obsidian)
-      await jest.advanceTimersByTimeAsync(25_000)
-      expect(obsidian.events).toEqual([])
-
-      obsidian.plugins.requestSaveConfig()
-      obsidian.finishLayout()
-      await jest.advanceTimersByTimeAsync(58_999)
-      expect(obsidian.events).toEqual([`write ${LIST}`])
-      await jest.advanceTimersByTimeAsync(2)
-
-      expect(obsidian.events).toEqual([`write ${LIST}`, 'detach', 'app:reload'])
-      expect(obsidian.filesAtReload?.[LIST]).toBe(SAVED[LIST])
-      expect(old.dispose).not.toHaveBeenCalled()
-      await jest.advanceTimersByTimeAsync(20_000)
-      expect(jest.getTimerCount()).toBe(0)
-    })
-
-    test('calls the reload off when it is switched off before the layout is there, and lets the AI end after its grace', async () => {
-      const obsidian = new FakeObsidian()
-      obsidian.holdLayout()
-      const { old } = leaveRunningAi(obsidian)
-      const { plugin } = start(obsidian)
-      await jest.advanceTimersByTimeAsync(12_000)
-
-      plugin.onunload()
-      obsidian.finishLayout()
-      await jest.advanceTimersByTimeAsync(AI_TASK_RUNTIME_HANDOFF_GRACE_MS)
-
-      expect(obsidian.events).toEqual([])
-      expect(old.dispose).toHaveBeenCalledTimes(1)
-      expect(mockWentOn).toEqual([])
-      expect(jest.getTimerCount()).toBe(0)
-    })
-
-    test('reloads once when it is loaded twice before the layout is there', async () => {
-      const obsidian = new FakeObsidian()
-      obsidian.holdLayout()
-      leaveRunningAi(obsidian)
-      loadTwice(obsidian)
-      await jest.advanceTimersByTimeAsync(2_000)
-
-      obsidian.finishLayout()
-      await jest.advanceTimersByTimeAsync(20_000)
-
-      expect(obsidian.events.filter((event) => !event.startsWith('write'))).toEqual(['detach', 'app:reload'])
-      expect(mockWentOn).toEqual([])
-      expect(jest.getTimerCount()).toBe(0)
-    })
-
-    /** The release before, switched off with an AI running: it would end it in 10 s. */
-    function leaveRunningAi(obsidian: FakeObsidian) {
-      const old = {
-        runtimeApiVersion: AI_TASK_MANAGER_API_VERSION - 1,
-        terminalBrokerProtocol: 2,
-        disposed: false,
-        isDisposed: () => old.disposed,
-        dispose: jest.fn(() => { old.disposed = true }),
-        prepareForRendererReload: () => obsidian.events.push('detach'),
-      }
-      const manager = old as unknown as AiTaskManager
-      retainAiTaskManager(obsidian, manager)
-      scheduleAiTaskManagerHotReloadHandoff(manager)
-      retained.push(manager)
-      return { old }
-    }
   })
 
   describe('with an AI that the release before would end 10 s after it was switched off', () => {
@@ -1133,7 +978,7 @@ describe('finishing Obsidian settings saves before the reload of an update', () 
       await jest.advanceTimersByTimeAsync(8_000)
       expect(jest.getTimerCount()).toBe(1)
 
-      await jest.advanceTimersByTimeAsync(AI_TASK_RUNTIME_HANDOFF_GRACE_MS + 201 - 8_300 - 1)
+      await jest.advanceTimersByTimeAsync(AI_TASK_RUNTIME_HANDOFF_GRACE_MS + 200 - 8_300 - 1)
       expect(obsidian.events.filter((event) => !event.startsWith('write'))).toEqual([])
       await jest.advanceTimersByTimeAsync(1)
 
@@ -1248,7 +1093,7 @@ describe('finishing Obsidian settings saves before the reload of an update', () 
       expect(mockNotices).toHaveLength(2)
       for (const notice of mockNotices) expect(notice.hide).toHaveBeenCalledTimes(1)
       expect(obsidian.events).toEqual(how === 'off' ? [`write ${LIST}`] : [`write ${LIST}`, 'detach', 'app:reload'])
-      expect(mockWentOn).toEqual([])
+      expect(mockWentOn).toHaveLength(how === 'off' ? 0 : 1)
       expect(jest.getTimerCount()).toBe(0)
     })
 
@@ -1298,7 +1143,7 @@ describe('finishing Obsidian settings saves before the reload of an update', () 
       await jest.advanceTimersByTimeAsync(70_000)
       expect(obsidian.events).toEqual(how === 'off'
         ? [`write ${LIST}`, 'AI ended'] : [`write ${LIST}`, 'detach', 'app:reload'])
-      expect(mockWentOn).toEqual([])
+      expect(mockWentOn).toHaveLength(how === 'off' ? 0 : 1)
       for (const notice of mockNotices) expect(notice.hide).toHaveBeenCalledTimes(1)
       expect(jest.getTimerCount()).toBe(0)
     })
@@ -1321,7 +1166,7 @@ describe('finishing Obsidian settings saves before the reload of an update', () 
       expect(mockWentOn).toEqual([])
       await jest.advanceTimersByTimeAsync(12_000)
       expect(obsidian.events.filter(event => event === 'app:reload')).toHaveLength(1)
-      expect(mockWentOn).toEqual([])
+      expect(mockWentOn).toHaveLength(1)
       expect(mockNotices[2].hide).toHaveBeenCalledTimes(1)
       expect(jest.getTimerCount()).toBe(0)
     })
