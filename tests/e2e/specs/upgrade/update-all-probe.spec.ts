@@ -5,7 +5,7 @@ import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, enableAiTasks } from "../../helpers/aiTask"
 import { botView, makeBot } from "../../helpers/bots"
 import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
-import { crashCode, installAndReload, releasedMainJs } from "../../helpers/pluginUpdate"
+import { THIS_MANAGER, crashCode, installAndReload, releasedMainJs } from "../../helpers/pluginUpdate"
 import { REPO_ROOT, pluginArtifactsDir } from "../../obsidian/paths"
 
 // A probe of LEV-864, not to be merged. After an update from a release with chats the
@@ -18,11 +18,19 @@ import { REPO_ROOT, pluginArtifactsDir } from "../../obsidian/paths"
 //
 // The last two are put on top of the built main.js here; the product is not changed.
 // One line for each run: "[all] {...}".
+//
+// On this branch alone the AiTaskManager has number 16, as the next release will: an
+// update from 3.2.0-beta.20, which has 15, then reloads too. "manager" in the line says
+// the numbers the window had before and after.
 
 const WAYS = ["as it is", "onload kept open", "writes held"] as const
 type Way = (typeof WAYS)[number]
 
-const FROM = "3.2.0-beta.19"
+const RELEASES = [
+  { version: "3.2.0-beta.19", manager: 14 },
+  { version: "3.2.0-beta.20", manager: 15 },
+] as const
+type Release = (typeof RELEASES)[number]
 /** Updated after TaskChute Plus, in the order of Obsidian's list: a small one and a large one. */
 const OTHERS = ["bases-lock", "charted-roots"]
 const PLUGINS = ".obsidian/plugins"
@@ -196,10 +204,13 @@ test.use({
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 const answers = (page: Page): Promise<boolean> => Promise.race([page.evaluate(() => true).catch(() => false), sleep(10_000).then(() => false)])
 
-/** The release runs in the window, and a Bot has answered in its chat. */
-async function talk(page: Page, vaultDir: string, home: string): Promise<void> {
+const managerNumber = (page: Page): Promise<number | undefined> =>
+  page.evaluate((id) => (window.app.plugins.plugins[id] as { aiTaskManager?: { runtimeApiVersion?: number } }).aiTaskManager?.runtimeApiVersion, PLUGIN_ID)
+
+/** The release runs in the window, and a Bot has answered in its chat. Returns the command of the AI. */
+async function talk(release: Release, page: Page, vaultDir: string, home: string): Promise<string> {
   const agent = writeFakeAgent(home, { readable: true, turns: [[reply(ANSWER)]] })
-  await installAndReload(page, vaultDir, await releasedMainJs(FROM))
+  await installAndReload(page, vaultDir, await releasedMainJs(release.version))
   await enableAiTasks(page, agent.cli)
   await makeBot(page)
   await page.evaluate(async (id) => {
@@ -214,16 +225,21 @@ async function talk(page: Page, vaultDir: string, home: string): Promise<void> {
   await input.press("Enter")
   await expect(chat.locator(".ai-chat__reply")).toHaveText(ANSWER, { timeout: 20_000 })
   await expect(chat.locator(".ai-chat__working")).toHaveCount(0)
+  return agent.cli
 }
 
 test.describe("Probe: the plugins after TaskChute Plus in Update all", () => {
-  for (const how of ["alone", "with Update all", "with Update all, its reload called off"] as const) {
+  const CASES = RELEASES.flatMap((release) =>
+    (["alone", "with Update all", "with Update all, its reload called off"] as const).map((how) => ({ release, how })),
+  )
+  for (const { release, how } of CASES) {
     for (const way of WAYS) {
-      test(`${how}, ${way}: counted`, async ({ obsidian, home }, testInfo) => {
+      test(`from ${release.version}, ${how}, ${way}: counted`, async ({ obsidian, home }, testInfo) => {
         test.setTimeout(300_000)
         const { page, vaultDir } = obsidian
         page.setDefaultTimeout(15_000)
-        await talk(page, vaultDir, home!)
+        const claude = await talk(release, page, vaultDir, home!)
+        const before = await managerNumber(page)
         const calledOff = how.endsWith("called off")
         const source = build(way)
         await watchUpdates(page, { "main.js": source, "styles.css": fs.readFileSync(path.join(pluginArtifactsDir(), "styles.css"), "utf8") }, calledOff)
@@ -274,11 +290,18 @@ test.describe("Probe: the plugins after TaskChute Plus in Update all", () => {
           })().catch((error: unknown) => String(error).split("\n")[0])
         }
 
+        // A window whose reload was called off starts nothing.
+        const after = calledOff
+          ? null
+          : await enableAiTasks(now, claude).then(() => managerNumber(now)).catch((error: unknown) => String(error).split("\n")[0])
+
         let outcome = "no reload"
         if (at.crashed !== undefined || !lives) outcome = "crashed"
         else if (reloads > 0) outcome = "reloaded"
         const from = marks[0]?.at ?? 0
         const line = {
+          release: release.version,
+          manager: { before, after },
           how,
           way,
           // Said by the build itself: without it a way was not in force.
@@ -299,6 +322,8 @@ test.describe("Probe: the plugins after TaskChute Plus in Update all", () => {
         obsidian.errors.length = 0
 
         expect(line.inForce).toBe(true)
+        expect(line.manager, "the update is one that reloads").toEqual({ before: release.manager, after: calledOff ? null : THIS_MANAGER })
+        expect(THIS_MANAGER).toBe(16)
         expect(line.on).toEqual([...OTHERS, PLUGIN_ID].sort())
         if (way === "as it is") return // Only counted: it may cut files.
         if (calledOff) {
