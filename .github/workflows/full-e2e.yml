@@ -6,11 +6,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: verify-320-latefix
+  group: verify-320-p1162
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: acb19d268014254f47e4d2d6584544ebeed5d379
+  PRODUCT_SHA: 0ecad78a3a98e0979ac8509eb92cf4be7a2aac18
 jobs:
   full:
     name: probe-${{ matrix.name }}
@@ -20,14 +20,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: u1162a, os: ubuntu-24.04, side: after, ver: '1.16.2', specs: 'specs/ai-pane/start-at-scheduled-time.spec.ts specs/ai-pane/leave-nothing-after-background-start.spec.ts specs/ai-pane/start-ai-task-while-list-reloads.spec.ts', times: 30 }
-          - { name: u1162b, os: ubuntu-24.04, side: after, ver: '1.16.2', specs: 'specs/ai-pane/start-at-scheduled-time.spec.ts specs/ai-pane/leave-nothing-after-background-start.spec.ts specs/ai-pane/start-ai-task-while-list-reloads.spec.ts', times: 30 }
-          - { name: u1162c, os: ubuntu-24.04, side: after, ver: '1.16.2', specs: 'specs/ai-pane/start-at-scheduled-time.spec.ts specs/ai-pane/leave-nothing-after-background-start.spec.ts specs/ai-pane/start-ai-task-while-list-reloads.spec.ts', times: 30 }
-          - { name: u1162d, os: ubuntu-24.04, side: after, ver: '1.16.2', specs: 'specs/ai-pane/start-at-scheduled-time.spec.ts specs/ai-pane/leave-nothing-after-background-start.spec.ts specs/ai-pane/start-ai-task-while-list-reloads.spec.ts', times: 30 }
-          - { name: u1137a, os: ubuntu-24.04, side: after, ver: '1.13.7', specs: 'specs/ai-pane/start-at-scheduled-time.spec.ts specs/ai-pane/leave-nothing-after-background-start.spec.ts specs/ai-pane/start-ai-task-while-list-reloads.spec.ts', times: 30 }
-          - { name: win, os: windows-2025, side: after, ver: '', specs: 'specs/ai-pane/start-at-scheduled-time.spec.ts specs/ai-pane/leave-nothing-after-background-start.spec.ts specs/ai-pane/start-ai-task-while-list-reloads.spec.ts', times: 10 }
-          - { name: u1162typing, os: ubuntu-24.04, side: after, ver: '1.16.2', specs: 'specs/ai-pane/keep-typing-while-ai-task-starts.spec.ts', times: 5 }
-          - { name: u1137typing, os: ubuntu-24.04, side: after, ver: '1.13.7', specs: 'specs/ai-pane/keep-typing-while-ai-task-starts.spec.ts', times: 5 }
+          - { name: windows-1162, os: windows-2025, side: after, ver: '' }
+          - { name: linux-1162, os: ubuntu-24.04, side: after, ver: 1.16.2 }
+          - { name: linux-1137, os: ubuntu-24.04, side: after, ver: 1.13.7 }
     env:
       SIDE: ${{ matrix.side }}
       PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ github.workspace }}/proof/results.json
@@ -82,7 +77,7 @@ jobs:
           code=0
           [[ -z "$VER" ]] || export TASKCHUTE_E2E_OBSIDIAN_VERSION="$VER"
           show=(env); [[ "$RUNNER_OS" != Linux ]] || show=(xvfb-run -a -s "-screen 0 1800x1100x24")
-          "${show[@]}" npm run test:e2e -- ${{ matrix.specs }} --repeat-each=${{ matrix.times }} --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
+          "${show[@]}" npm run test:e2e -- specs/today specs/app/load-plugin.spec.ts specs/app/reload-while-indexing.spec.ts specs/app/settle-on-view-rebuild.spec.ts --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
           find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
             d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
           done || true

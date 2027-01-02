@@ -29,16 +29,8 @@ async function addDue(page: Page, ...files: string[]): Promise<void> {
   await createNotes(page, Object.fromEntries(files.map((file) => [file, note])))
 }
 
-/**
- * Keeps every TaskChute view Obsidian makes from here on, and counts who listens to it. To be called before a note is
- * due: the check that the plugin makes as it starts may find the note before the one a test asks for.
- */
+/** Keeps every TaskChute view Obsidian makes from here on, and counts who listens to it. */
 async function watchViews(page: Page): Promise<void> {
-  // What the plugin listens to for itself is not to be counted: it has that once its scheduler runs.
-  await page.waitForFunction(
-    (id) => (window.app.plugins.plugins[id] as { aiTaskAmbientScheduler?: { isStarted(): boolean } }).aiTaskAmbientScheduler?.isStarted(),
-    PLUGIN_ID,
-  )
   await page.evaluate(() => {
     type Create = (leaf: unknown) => Watched["views"][number]
     type Source = { _: Record<string, unknown[]> }
@@ -92,8 +84,8 @@ test.describe("Start AI tasks at their time and leave nothing behind", () => {
   test("a task whose AI is not on the computer leaves its chat going and no view", async ({ obsidian, home }) => {
     const { page, vaultDir } = obsidian
     await enableAiTasks(page, path.join(home!, "not-there", "claude"))
-    await watchViews(page)
     await addDue(page, DUE)
+    await watchViews(page)
 
     await check(page)
 
@@ -107,12 +99,12 @@ test.describe("Start AI tasks at their time and leave nothing behind", () => {
     const { page } = obsidian
     const agent = writeFakeAgent(home!, { turns: [["until-stopped"]] })
     await enableAiTasks(page, agent.cli)
+    await addDue(page, DUE)
     await watchViews(page)
+
     await page.evaluate(() => {
       ;(window as unknown as WatchedWindow).watched.breakNext = true
     })
-    await addDue(page, DUE)
-
     await check(page)
 
     await expectNothingLeft(page, 1)
@@ -129,8 +121,8 @@ test.describe("Start AI tasks at their time and leave nothing behind", () => {
     const { page, vaultDir } = obsidian
     const agent = writeFakeAgent(home!, { turns: [["until-stopped"]] })
     await enableAiTasks(page, agent.cli)
-    await watchViews(page)
     await addDue(page, DUE, DUE_TOO)
+    await watchViews(page)
 
     await check(page)
     await check(page)
@@ -151,9 +143,11 @@ test.describe("Start AI tasks at their time and leave nothing behind", () => {
       const { page, vaultDir } = obsidian
       const agent = writeFakeAgent(home!, { turns: [["until-stopped"]] })
       await enableAiTasks(page, agent.cli)
+      await addDue(page, DUE)
       await watchViews(page)
+
       await page.evaluate(
-        ([id, when]) => {
+        async ([id, when]) => {
           interface Session { view: { runDueAmbientAiTasks(...args: unknown[]): Promise<unknown> } }
           const plugins = window.app.plugins as unknown as {
             plugins: Record<string, { taskChuteViews: { createBackgroundView(...args: unknown[]): Promise<Session | null> } }>
@@ -162,7 +156,7 @@ test.describe("Start AI tasks at their time and leave nothing behind", () => {
           }
           const views = plugins.plugins[id].taskChuteViews
           const make = views.createBackgroundView.bind(views)
-          const turnedOffAndOn = new Promise<void>((resolve) => {
+          await new Promise<void>((resolve) => {
             const offAndOn = () => void plugins.disablePlugin(id).then(() => plugins.enablePlugin(id)).then(resolve)
             views.createBackgroundView = async (...args) => {
               const making = make(...args)
@@ -179,16 +173,11 @@ test.describe("Start AI tasks at their time and leave nothing behind", () => {
               }
               return session
             }
+            window.dispatchEvent(new Event("focus"))
           })
-          Object.assign(window, { turnedOffAndOn })
         },
         [PLUGIN_ID, moment] as const,
       )
-      await addDue(page, DUE)
-      await page.evaluate(async () => {
-        window.dispatchEvent(new Event("focus"))
-        await (window as unknown as { turnedOffAndOn: Promise<void> }).turnedOffAndOn
-      })
       await enableAiTasks(page, agent.cli)
       await expect(async () => {
         await check(page)

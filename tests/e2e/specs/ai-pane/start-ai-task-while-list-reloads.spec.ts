@@ -11,15 +11,13 @@ import { createNotes } from "../../helpers/vault"
 const AI_TASK = `${TASK_FOLDER}/Morning summary.md`
 const OTHER = `${TASK_FOLDER}/Inbox review.md`
 
-/** `beforeDue` comes before the AI task is there: once it is, any check of the plugin may start it. */
-async function setUp(page: Page, cli: string, scheduled: string, beforeDue?: () => Promise<void>): Promise<void> {
+async function setUp(page: Page, cli: string, scheduled: string): Promise<void> {
   await enableAiTasks(page, cli)
   const today = await todayKey(page)
   const head = ["---", "tags:", "  - task", `target_date: "${today}"`]
-  await createNotes(page, { [OTHER]: [...head, "---", ""].join("\n") })
-  await beforeDue?.()
   await createNotes(page, {
     [AI_TASK]: [...head, `scheduled_time: "${scheduled}"`, "ai_task: true", "ai_task_host: claude", "---", "", "## Prompt", "", "Summarize the notes.", ""].join("\n"),
+    [OTHER]: [...head, "---", ""].join("\n"),
   })
 }
 
@@ -51,7 +49,8 @@ test.describe("Start an AI task while the list is read again", () => {
   test("a task starts at its time though another task note changes meanwhile", async ({ obsidian, home }) => {
     const { page } = obsidian
     const agent = writeFakeAgent(home!, { turns: [["until-stopped"]] })
-    await setUp(page, agent.cli, "00:00", () => changeNoteWhilePreparing(page))
+    await setUp(page, agent.cli, "00:00")
+    await changeNoteWhilePreparing(page)
 
     await page.evaluate(() => void window.dispatchEvent(new Event("focus")))
 

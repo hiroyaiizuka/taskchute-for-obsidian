@@ -10,6 +10,8 @@ import { matchesAiTaskBoardView } from '@/features/ai-task/services/BoardViewFil
 import type { AiTaskBoardView } from '@/features/ai-task/types'
 import TaskListPointerDrag, { type DragPointer } from './TaskListPointerDrag'
 import type { ScopedTranslator } from '@/i18n'
+import type { DayListReading } from '@/features/core/services/DayListReading'
+import { renderReadingBar, renderReadingEmpty, renderUnreadRow } from './ListReadingParts'
 
 export type TaskListRendererHost = {
   taskList: HTMLElement
@@ -85,6 +87,14 @@ export type TaskListRendererHost = {
   describeTaskGoal?: (inst: TaskInstance) => { goalName: string; inheritedFromProject: string | null } | null
   /** Opens the task's goal picker, the same one as the ⚙ menu's. */
   showTaskGoalPicker?: (inst: TaskInstance) => void
+  /** What the list misses of its day (LEV-863). */
+  listReading?: DayListReading
+  retryReading?: () => void
+  /** When a task that is not read yet was started, if it runs. */
+  unreadRunningSince?: (inst: TaskInstance) => Date | undefined
+  /** True while the list cannot be rearranged. */
+  isReorderHeld?: () => boolean
+  tellReorderHeld?: () => void
 }
 
 export default class TaskListRenderer {
@@ -96,6 +106,12 @@ export default class TaskListRenderer {
   private readonly pointerDrag: TaskListPointerDrag
   /** The headers and the rows, on one grid; the forecast stays outside so it can stick. */
   private rows!: HTMLElement
+  /** The line above the rows, if there is one. */
+  private bar: HTMLElement | undefined
+  /** Rows of tasks whose notes are not read yet. */
+  private unread: ReadonlySet<TaskInstance> = new Set()
+  private justRead: ReadonlySet<TaskInstance> = new Set()
+  private isSlow = false
 
   constructor(private readonly host: TaskListRendererHost) {
     this.pointerDrag = new TaskListPointerDrag({
@@ -211,6 +227,15 @@ export default class TaskListRenderer {
     const scrollLeft = taskList.scrollLeft
 
     this.host.sortTaskInstancesByTimeOrder()
+    const reading = this.host.listReading
+    const stage = reading?.stage(this.dateKey()) ?? 'nothing'
+    const heightBefore = this.bar && taskList.contains(this.bar) ? this.bar.offsetHeight : 0
+    const isReadingBar = stage !== 'nothing' || this.bar?.classList.contains('tc-reading') === true
+    const hadRows = taskList.querySelector('.task-item') !== null
+    this.unread = new Set(reading && stage !== 'nothing' ? reading.unreadRows() : [])
+    this.justRead = reading?.takeJustRead() ?? new Set()
+    this.isSlow = stage === 'slow'
+    this.bar = undefined
     taskList.empty()
 
     const timeSlots: Record<string, TaskInstance[]> = {}
@@ -220,7 +245,7 @@ export default class TaskListRenderer {
 
     const noTimeInstances: TaskInstance[] = []
     const validSlotKeys = new Set(this.host.getTimeSlotKeys())
-    this.filterByBoardView(taskInstances).forEach((inst) => {
+    this.filterByBoardView([...taskInstances, ...this.unread]).forEach((inst) => {
       const slot = inst.slotKey && inst.slotKey !== 'none' ? inst.slotKey : null
       if (slot && validSlotKeys.has(slot)) {
         timeSlots[slot].push(inst)
@@ -237,18 +262,33 @@ export default class TaskListRenderer {
       this.collapsedSlots.clear()
     }
 
-    if (this.host.renderDayForecast && this.showsEstimates()) {
-      const bar = taskList.createDiv({ cls: 'tc-forecast', attr: { 'data-testid': 'tc-forecast' } })
-      this.host.renderDayForecast(bar, this.inDisplayOrder(taskInstances, validSlotKeys))
+    const hasRows = taskInstances.length + this.unread.size > 0
+    if (reading && stage !== 'nothing') {
+      // Not the forecast: the sum of a part of the list would be wrong.
+      this.bar = renderReadingBar(taskList, reading, stage, {
+        tv: this.host.tv,
+        isToday: new Date().toDateString() === this.host.currentDate.toDateString(),
+        hasRows,
+        retry: () => this.host.retryReading?.(),
+      })
+    } else if (this.host.renderDayForecast && this.showsEstimates()) {
+      this.bar = taskList.createDiv({ cls: 'tc-forecast', attr: { 'data-testid': 'tc-forecast' } })
+      this.host.renderDayForecast(this.bar, this.inDisplayOrder(taskInstances, validSlotKeys))
     }
 
     this.rows = taskList.createDiv({ cls: 'task-list__rows' })
-    this.renderNoTimeGroup(noTimeInstances)
-    this.host.getTimeSlotKeys().forEach((slot) => {
-      this.renderTimeSlotGroup(slot, timeSlots[slot] || [])
-    })
+    if (reading && this.bar && isReadingBar && !hasRows && !reading.knowsTasks) {
+      renderReadingEmpty(taskList, this.host.tv)
+    } else {
+      this.renderNoTimeGroup(noTimeInstances)
+      this.host.getTimeSlotKeys().forEach((slot) => {
+        this.renderTimeSlotGroup(slot, timeSlots[slot] || [])
+      })
+    }
 
-    taskList.scrollTop = scrollTop
+    // The reading bar comes and goes by itself: the rows stay under the pointer.
+    const grew = hadRows && isReadingBar ? (this.bar?.offsetHeight ?? 0) - heightBefore : 0
+    taskList.scrollTop = Math.max(0, scrollTop + grew)
     taskList.scrollLeft = scrollLeft
     this.host.updateTotalTasksCount()
   }
@@ -344,7 +384,16 @@ export default class TaskListRenderer {
   }
 
   private createTaskInstanceItem(inst: TaskInstance, slot: string, idx: number): void {
+    if (this.unread.has(inst)) {
+      renderUnreadRow(this.rows, inst, slot, {
+        tv: this.host.tv,
+        isSlow: this.isSlow,
+        runningSince: this.host.unreadRunningSince?.(inst),
+      })
+      return
+    }
     const taskItem = this.rows.createDiv( { cls: 'task-item' })
+    if (this.justRead.has(inst)) taskItem.classList.add('is-just-read')
     if (inst.task.path) {
       taskItem.setAttribute('data-task-path', inst.task.path)
     }
@@ -433,7 +482,9 @@ export default class TaskListRenderer {
       svg.createSvg('circle', { attr: { cx, cy, r: '1.5' } })
     })
 
-    if (isDraggable) {
+    if (isDraggable && this.host.isReorderHeld?.()) {
+      this.host.registerManagedDomEvent(dragHandle, 'pointerdown', () => this.host.tellReorderHeld?.())
+    } else if (isDraggable) {
       // The index counts rows in the RENDERED (board-view filtered) list, so
       // the drop side resolves the source by the instanceId — a positional
       // lookup against the unfiltered slot list would hit the wrong task

@@ -2,6 +2,7 @@ import 'obsidian'
 import { calculateNextBoundary } from '@/utils/time'
 import type { TaskChutePluginLike, TaskInstance } from '@/types'
 import type { SectionConfigService } from '@/services/SectionConfigService'
+import { LoadAbandonedError } from './DayListReading'
 
 export type DayStateCacheClearMode = 'none' | 'current' | 'all'
 
@@ -12,6 +13,8 @@ interface TaskReloadCoordinatorHost {
   currentDate: Date
   taskInstances: TaskInstance[]
   loadTasks: (options?: { clearDayStateCache?: DayStateCacheClearMode }) => Promise<void>
+  /** Resolves once the file holds what was changed on the list. Undefined when nothing was. */
+  changesSaved?: () => Promise<void> | undefined
   restoreRunningTaskState: () => Promise<void>
   renderTaskList: () => void
   getTimeSlotKeys: () => string[]
@@ -20,6 +23,10 @@ interface TaskReloadCoordinatorHost {
   saveTaskOrders: () => Promise<void>
   getCurrentDateString?: () => string
   getSectionConfig: () => SectionConfigService
+  /** Whether the list holds every task of its day; see DayListReading. */
+  isListWhole?: () => boolean
+  /** Ends the load under way when it is no longer of the day to show, or has come to a standstill. */
+  abandonOldLoad?: () => void
 }
 
 interface ReloadOptions {
@@ -31,6 +38,11 @@ interface ReloadOptions {
 export class TaskReloadCoordinator {
   private reloadPromise: Promise<void> | null = null
   private pendingOptions: ReloadOptions | null = null
+  /** The rows read so far are on screen and stay, though the load goes on. */
+  private rowsStand = false
+  private waiters: Array<() => void> = []
+  /** A boundary passed while the list missed tasks: they all move together once it is whole. */
+  private boundaryPassed = false
 
   constructor(
     private readonly view: TaskReloadCoordinatorHost,
@@ -40,6 +52,7 @@ export class TaskReloadCoordinator {
   async reloadTasksAndRestore(options: ReloadOptions = {}): Promise<void> {
     if (this.reloadPromise) {
       this.pendingOptions = this.mergeReloadOptions(this.pendingOptions, options)
+      this.view.abandonOldLoad?.()
       if (options.queueIfInProgress) {
         await this.reloadPromise
         return
@@ -67,16 +80,38 @@ export class TaskReloadCoordinator {
     }
   }
 
-  /** Resolves once no reload is under way: until then the rows are being replaced. */
+  /** Whether the rows on the list stay: no reload is under way, or only notes still to be read keep it. */
+  get rowsStay(): boolean {
+    return !this.reloadPromise || this.rowsStand
+  }
+
+  /** Resolves once they do. */
   async settled(): Promise<void> {
-    while (this.reloadPromise) await this.reloadPromise.catch(() => undefined)
+    while (this.reloadPromise && !this.rowsStand) {
+      await Promise.race([
+        this.reloadPromise.catch(() => undefined),
+        new Promise<void>((resolve) => this.waiters.push(resolve)),
+      ])
+    }
+  }
+
+  /** The rows read so far are on screen with their timers. */
+  letRowsStand(): void {
+    this.rowsStand = true
+    for (const resolve of this.waiters.splice(0)) resolve()
+  }
+
+  /** Whether another reload waits for the one under way. */
+  get isAsked(): boolean {
+    return this.pendingOptions !== null
   }
 
   private async runReloadCycle(options: ReloadOptions): Promise<void> {
     let current: ReloadOptions | null = options
     while (current) {
       try {
-        await this.executeReload(current)
+        const left = await this.executeReload(current)
+        if (left && this.pendingOptions) this.pendingOptions = this.mergeReloadOptions(this.pendingOptions, left)
       } catch (error) {
         this.pendingOptions = null
         throw error
@@ -86,14 +121,28 @@ export class TaskReloadCoordinator {
     }
   }
 
-  private async executeReload(options: ReloadOptions): Promise<void> {
-    await this.view.loadTasks({ clearDayStateCache: options.clearDayStateCache })
-    await this.view.restoreRunningTaskState()
+  /**
+   * Returns what is still to be done, such as moving the tasks of a past slot,
+   * when the load was given up: the view closed, or another reload comes next.
+   */
+  private async executeReload(options: ReloadOptions): Promise<ReloadOptions | null> {
+    this.rowsStand = false
+    const saved = this.view.changesSaved?.()
+    if (saved) await saved
+    try {
+      await this.view.loadTasks({ clearDayStateCache: options.clearDayStateCache })
+      await this.view.restoreRunningTaskState()
+    } catch (error) {
+      // Not to be let go of again: what changed since may only be in memory yet.
+      if (error instanceof LoadAbandonedError) return error.hasCleared ? { ...options, clearDayStateCache: 'none' } : options
+      throw error
+    }
     this.view.renderTaskList()
-    if (options.runBoundaryCheck) {
+    if (options.runBoundaryCheck || this.boundaryPassed) {
       await this.checkBoundaryTasks()
     }
     this.scheduleBoundaryCheck()
+    return null
   }
 
   private mergeReloadOptions(
@@ -152,6 +201,8 @@ export class TaskReloadCoordinator {
         ? view.getCurrentDateString()
         : this.formatDateKey(view.currentDate)
       if (viewDateKey !== todayKey) return
+      this.boundaryPassed = view.isListWhole?.() === false
+      if (this.boundaryPassed) return
 
       const currentSlot = this.view.getSectionConfig().getCurrentTimeSlot(new Date())
       const slots = view.getTimeSlotKeys()
