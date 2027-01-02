@@ -1,5 +1,5 @@
-name: Count illegal access right after the settings window closes
-# (a) many closings are counted and pass, (b) any other error still fails. Lives on verify/320-full only.
+name: Before and after shots of the chats
+# Draws made-up chats in the commit named below and in the one before it. Lives on verify/320-full only.
 on:
   push:
     branches: [verify/320-full]
@@ -10,17 +10,19 @@ concurrency:
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: 56f9482ffb15f204659097ff166a9b82a1d7c3cc
+  PRODUCT_SHA: e28c2db3bd12d8a18b4baf1a2f82a7974eb0b601
 jobs:
-  count:
-    name: repeat-${{ matrix.part }}
+  full:
+    name: shots-${{ matrix.side }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2]
+        side: [before, after]
     env:
+      SIDE: ${{ matrix.side }}
+      BEFORE_SHA: 666a31601fd342063baecd3efe6e965df520c653
       TZ: Asia/Tokyo
     steps:
       - uses: actions/checkout@v7
@@ -35,7 +37,7 @@ jobs:
         run: |
           sudo apt-get -o Acquire::Retries=3 update -qq
           sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libnspr4 libasound2t64
-      - name: Close the settings many times, then fail on purpose
+      - name: Run this part of the suite
         shell: bash
         run: |
           set -euo pipefail
@@ -47,172 +49,471 @@ jobs:
           unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
           node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
           npm ci --no-fund --no-audit --ignore-scripts
+          [[ "$SIDE" == after ]] || git checkout "$BEFORE_SHA" -- src styles.css tests package.json package-lock.json
           npm run build
           export TASKCHUTE_E2E_SKIP_BUILD=1
-          spec=tests/e2e/specs/settings/count306.spec.ts
-          cat > "$spec" <<'SPEC'
-          import type { Page } from "@playwright/test"
+          sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
+          cat > tests/e2e/specs/bots/shots856.spec.ts <<'SPEC'
+          // LEV-856・司令塔と右のサイドバーの文字と間隔。25の値の計測と前後の撮影。コミットしない。
+          // 流す時だけ tests/e2e/specs/bots/shots856.spec.ts へ写し、
+          //   npm run test:e2e -- specs/bots/shots856.spec.ts
+          // を打つ。直す前の版では TC_BEFORE=1 を付ける（計って出すだけで、値の違いでは落とさない）。
+          // 画像と measurements.json は e2e-results/output/ の下。
+          // 部品が画面に出なかった時は「出せない」と表に書き、TC_BEFORE=1 でない時は落とす。
+          import fs from "node:fs"
+          import path from "node:path"
+          import type { Locator, Page, TestInfo } from "@playwright/test"
           import { expect, test } from "../../fixtures"
-          import { SETTINGS_WINDOW } from "../../obsidian/illegalAccess"
+          import { PLUGIN_ID, enableAiTasks } from "../../helpers/aiTask"
+          import { PROJECT, botView, makeBot, runNow } from "../../helpers/bots"
+          import { type FakeStep, reply, writeFakeAgent } from "../../helpers/fakeAgent"
+          import { createNotes } from "../../helpers/vault"
 
-          // Measurement only, never committed. Each test is run on its own with -g by count306-e2e.template.yml.
+          test.use({ isolatedHome: true, language: "ja" })
 
-          const CLOSINGS = Number(process.env.CLOSINGS ?? "20")
+          const BEFORE = process.env.TC_BEFORE === "1"
 
-          /** Opens Obsidian's own Appearance settings in their window, clicks a plain button there and closes the window at once. */
-          async function openAndCloseSettings(page: Page): Promise<void> {
-            const popout = page.context().waitForEvent("page", { timeout: 5_000 })
-            await page.evaluate(() => {
-              window.app.setting.open()
-              window.app.setting.openTabById("appearance")
-            })
-            const settings = await popout
-            await settings.waitForLoadState()
-            const row = settings.locator(".vertical-tab-content .setting-item:visible").first()
-            await expect(row).toBeVisible()
-            // What the launcher looks for to tell this window from others.
-            expect(await settings.locator(SETTINGS_WINDOW).count()).toBeGreaterThan(0)
+          const ASK_ONE = "「講座の案内」で次に決める事が2つあります。どちらから進めますか？"
+          const ASK_TWO = "「申し込みページ」の公開は、いつにしますか？"
+          const HOME_PROMPT = "今週の予定を見て、先に決める事を教えて。gjpqy"
+          const CHAT_PROMPT = "ご案内の下書きを読み直して"
+          const PAST_PROMPT = "がんばった事のふり返りをまとめて"
+          const PROJECT_PROMPT = "講座サイトの進み具合をまとめて"
+          const RIGHT_PROMPT = "図の直しを相談したい"
+          const THREAD_PROMPT = "よくある質問の草案を確認して"
+          const SESSION_TITLES = ["日報をまとめる", "ノートのバックアップ", "ごみの回収を予約する"]
 
-            await row.evaluate((element) => {
-              const button = element.ownerDocument.createElement("button")
-              button.id = "e2e-probe"
-              button.textContent = "probe"
-              button.addEventListener("click", () => (button.dataset.clicked = "1"))
-              element.prepend(button)
-            })
-            // The closings measured before had a listener of the main window on the button too.
-            await page.evaluate(() => {
-              const { activeDocument } = window as unknown as { activeDocument: Document }
-              activeDocument.getElementById("e2e-probe")?.addEventListener("click", () => undefined)
-            })
-            const probe = settings.locator("#e2e-probe")
-            await probe.click()
-            await expect(probe).toHaveAttribute("data-clicked", "1")
+          const tool = (id: string, title: string): FakeStep => ({
+            update: { sessionUpdate: "tool_call", toolCallId: id, title, kind: "read", status: "completed" },
+          })
+          const WORKED: FakeStep[] = [
+            tool("read-plan", "ファイルを読む：予定.md"),
+            tool("read-guide", "ファイルを読む：講座の案内.md"),
+            reply("予定を確かめました。先に決める事は2つです。"),
+          ]
 
-            await settings
-              .locator(
-                [
-                  ".titlebar-button.mod-close:visible",
-                  ".titlebar .mod-close:visible",
-                  '.titlebar [aria-label="Close window" i]:visible',
-                  '.titlebar [aria-label="Close" i]:visible',
-                ].join(","),
-              )
-              .click()
-            await expect.poll(() => settings.isClosed()).toBe(true)
+          interface Value {
+            no: number
+            name: string
+            selector: string
+            /** 計る CSS の項目。上下の余白は2つとも計る。 */
+            props: string[]
+            expected: string
           }
 
-          test.describe("count306", () => {
-            test("counted", async ({ obsidian }) => {
-              test.setTimeout(180_000)
-              const { page } = obsidian
-              // Counted here too, without the launcher, to compare with the summary.
-              let seen = 0
-              page.on("pageerror", (error) => {
-                if (error.message === "illegal access") seen++
-              })
-              for (let i = 0; i < CLOSINGS; i++) {
-                await openAndCloseSettings(page)
-                await page.waitForTimeout(500)
-              }
-              console.log(`SEEN306 ${seen} in ${CLOSINGS} closings`)
-            })
+          const LEFT = ".bot-view__list "
+          const SIDE = ".bot-view__side "
+          const CHAT_ROWS = `:is(.bot-view__chats > button.bot-view__home, .bot-view__chats > button.bot-view__all-chats, .bot-view__chats .bot-view__chat)`
+          const px = (no: number, name: string, selector: string, props: string | string[], expected: number): Value => ({
+            no, name, selector, props: [props].flat(), expected: `${expected}px`,
+          })
 
-            test("a window with a note is not taken for the settings", async ({ obsidian }) => {
-              const { page } = obsidian
-              const popout = page.context().waitForEvent("page", { timeout: 5_000 })
-              await page.evaluate(async () => {
-                const { workspace } = window.app as unknown as {
-                  workspace: { openPopoutLeaf(): { setViewState(state: { type: string }): Promise<void> } }
+          const VALUES: readonly Value[] = [
+            px(1, "左：検索欄の高さ", `${LEFT}.bot-view__search input`, "height", 23),
+            px(2, "左：検索欄の文字", `${LEFT}.bot-view__search input`, "font-size", 12),
+            px(3, "左：見出しの文字", `${LEFT}.bot-view__heading`, "font-size", 11),
+            px(4, "左：見出しの上の間隔（一番上を除く）", `${LEFT}.bot-view__heading:not(:first-child)`, "margin-top", 12),
+            px(5, "左：行の高さ", `${LEFT}.bot-view__row`, "min-height", 28),
+            px(6, "左：行と行の間", `${LEFT}.bot-view__row`, "margin-bottom", 3),
+            px(7, "左：行の左の余白（会話を持つ Bot を除く）", `${LEFT}.bot-view__row:not(.has-chats) > .bot-view__open`, "padding-left", 14),
+            px(8, "左：会話の行の文字", `${LEFT}${CHAT_ROWS}`, "font-size", 11),
+            px(9, "左：会話の行の左の余白", `${LEFT}${CHAT_ROWS}`, "padding-left", 23),
+            px(10, "左：家のアイコン", `${LEFT}.bot-view__home > .taskchute-icon`, "--taskchute-icon-size", 16),
+            px(11, "左：時刻の文字", `${LEFT}.bot-view__time`, "font-size", 11),
+            px(12, "右：タブの文字", `${SIDE}.bot-view__tabs > button.bot-view__tab`, "font-size", 12),
+            px(13, "右：タブの上下の余白", `${SIDE}.bot-view__tabs > button.bot-view__tab`, ["padding-top", "padding-bottom"], 4),
+            px(14, "右：見出しの文字", `${SIDE}.tc-section-heading`, "font-size", 11),
+            px(15, "右：見出しの上の間隔", `${SIDE}.bot-section + .bot-section`, "margin-top", 13),
+            px(16, "右：件数の文字", `${SIDE}.tc-section-heading__count`, "font-size", 11),
+            px(17, "右：あなた待ちの文字", `${SIDE}.tc-bot-item-row.is-needs_you .tc-bot-item-row__title`, "font-size", 12),
+            px(18, "一覧：区切りの文字", `.ai-chat__age`, "font-size", 11),
+            px(19, "一覧：区切りの上下の余白", `.ai-chat__age`, ["padding-top", "padding-bottom"], 8),
+            px(20, "一覧：会話の行と行の間", `.ai-chat__row > .ai-chat__row-self`, "margin-bottom", 0),
+            px(21, "一覧：まとまりの見出しの文字", `.ai-chat__group-head.tree-item-self`, "font-size", 11),
+            px(22, "会話：タブの段の高さ", `:is(.ai-chat__tabs, .ai-chat__pane-tabs)`, "height", 28),
+            px(23, "会話：吹き出しの上下の余白", `.ai-chat__user-text`, ["padding-top", "padding-bottom"], 16),
+            px(24, "会話：「作業 n件」の文字", `.ai-chat__fold-summary`, "font-size", 11),
+            px(25, "会話：「作業 n件」の高さ", `.ai-chat__fold-summary`, "min-height", 24),
+          ]
+
+          interface Row {
+            scene: string
+            no: number | null
+            name: string
+            expected: string
+            actual: string
+            ok: boolean
+            /** 画面に見えている数。0は「出せない」。 */
+            count: number
+            box: string
+          }
+
+          const rows: Row[] = []
+
+          function record(row: Row): void {
+            rows.push(row)
+            console.log(`[shots856] ${row.ok ? "OK" : "NG"} ${row.scene}｜${row.no ?? "-"} ${row.name}｜期待 ${row.expected}｜実測 ${row.actual}｜${row.count}件｜枠 ${row.box}`)
+          }
+
+          /** `root` の中で見えている物を全部計る。1つでも違えば NG。 */
+          async function measure(root: Locator, scene: string, numbers: readonly number[]): Promise<void> {
+            const wanted = VALUES.filter(({ no }) => numbers.includes(no))
+            const found = await root.evaluate((el, values) => values.map(({ selector, props }) => {
+              const shown = Array.from(el.querySelectorAll<HTMLElement>(selector)).filter((item) => item.getClientRects().length > 0)
+              const actual = shown.flatMap((item) => props.map((prop) => getComputedStyle(item).getPropertyValue(prop).trim()))
+              const boxes = shown.map((item) => {
+                const { width, height } = item.getBoundingClientRect()
+                return `${Math.round(width * 100) / 100}x${Math.round(height * 100) / 100}`
+              })
+              return { count: shown.length, actual: [...new Set(actual)], boxes: [...new Set(boxes)].slice(0, 4) }
+            }), wanted)
+            wanted.forEach(({ no, name, expected }, index) => {
+              const { count, actual, boxes } = found[index]
+              record({
+                scene, no, name, expected, count,
+                actual: count ? actual.join(" / ") : "出せない",
+                ok: count > 0 && actual.length === 1 && actual[0] === expected,
+                box: boxes.join(" "),
+              })
+            })
+          }
+
+          /** 表の値のほかに確かめる事。 */
+          function check(scene: string, name: string, expected: string, actual: string, ok: boolean, count = 1, box = ""): void {
+            record({ scene, no: null, name, expected, actual, ok, count, box })
+          }
+
+          /**
+           * 文字が上下で切れていないか。実際に描かれる字の高さ（canvas で計る）と、切り取る枠の中の高さを比べる。
+           * 「gjpqy」と濁点の字を足して計るので、画面の文字に無くても確かめられる。
+           */
+          async function letters(root: Locator, scene: string, selectors: Readonly<Record<string, string>>): Promise<void> {
+            const found = await root.evaluate((el, wanted) => Object.entries(wanted).map(([name, selector]) => {
+              const shown = Array.from(el.querySelectorAll<HTMLElement>(selector)).filter((item) => item.getClientRects().length > 0)
+              const context = document.createElement("canvas").getContext("2d")!
+              let least = Infinity
+              let text = ""
+              for (const item of shown) {
+                const style = getComputedStyle(item)
+                context.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`
+                const ink = context.measureText("gjpqy がぎぐパ漢")
+                const high = ink.actualBoundingBoxAscent + ink.actualBoundingBoxDescent
+                // 切り取るのは、自分か、overflow が visible でない一番近い親。
+                let frame: HTMLElement = item
+                while (frame !== el && !(frame instanceof HTMLInputElement) && getComputedStyle(frame).overflowY === "visible") frame = frame.parentElement!
+                const room = frame.clientHeight - high
+                if (room < least) {
+                  least = room
+                  text = `字 ${high.toFixed(1)}px・枠 ${frame.clientHeight}px（${frame.tagName.toLowerCase()}.${frame.className.split(" ")[0]}）`
                 }
-                await workspace.openPopoutLeaf().setViewState({ type: "empty" })
+              }
+              return { name, count: shown.length, text, ok: shown.length > 0 && least >= 0 }
+            }), selectors)
+            for (const { name, count, text, ok } of found) check(scene, `文字が切れない：${name}`, "字 ≦ 枠", count ? text : "出せない", ok, count)
+          }
+
+          /** 段の中のボタンとタブが、段の枠と下の線からはみ出さないか。 */
+          async function fits(root: Locator, scene: string, bar: string): Promise<void> {
+            const found = await root.evaluate((el, selector) => {
+              const strip = Array.from(el.querySelectorAll<HTMLElement>(selector)).find((item) => item.getClientRects().length > 0)
+              if (!strip) return null
+              const frame = strip.getBoundingClientRect()
+              // 右の欄のタブは、選んだ印の線を段の下の線に重ねる作り。
+              const line = strip.matches(".bot-view__side-top") ? 0 : parseFloat(getComputedStyle(strip).borderBottomWidth)
+              const items = Array.from(strip.querySelectorAll<HTMLElement>("button, .ai-chat__tab")).filter((item) => item.getClientRects().length > 0)
+              return items.map((item) => {
+                const box = item.getBoundingClientRect()
+                const icon = item.querySelector("svg")?.getBoundingClientRect()
+                return {
+                  name: item.className.split(" ").slice(-1)[0],
+                  height: box.height,
+                  above: box.top - frame.top,
+                  below: frame.bottom - line - box.bottom,
+                  iconFits: !icon || (icon.top >= box.top - 0.5 && icon.bottom <= box.bottom + 0.5),
+                }
               })
-              const note = await popout
-              await expect(note.locator(".workspace-leaf").first()).toBeAttached()
-              expect(await note.locator(SETTINGS_WINDOW).count()).toBe(0)
-              // Left open: what Obsidian throws as this window closes is not what is checked here.
-            })
+            }, bar)
+            const outside = (found ?? []).filter(({ above, below, iconFits }) => above < -0.5 || below < -0.5 || !iconFits)
+            check(
+              scene, `段に収まる：${bar}`, "はみ出し 0",
+              found ? outside.map(({ name, above, below }) => `${name}（上 ${above}・下 ${below}）`).join(" ") || "0" : "出せない",
+              !!found?.length && outside.length === 0, found?.length ?? 0,
+              (found ?? []).map(({ name, height }) => `${name}:${Math.round(height * 100) / 100}`).join(" "),
+            )
+          }
 
-            // The next three are right to fail. REACHED306 tells that it was the error, not a step before it.
-            test("fails on a throw", async ({ obsidian }) => {
-              const { page, errors } = obsidian
-              await openAndCloseSettings(page)
-              await page.evaluate(() => void setTimeout(() => { throw new Error("boom306") }))
-              await expect.poll(() => errors).toContain("[pageerror] boom306")
-              console.log("REACHED306")
-            })
+          async function theme(page: Page, name: "dark" | "light"): Promise<void> {
+            await page.evaluate((wanted) => {
+              ;(window.app as unknown as { changeTheme: (theme: string) => void }).changeTheme(wanted === "dark" ? "obsidian" : "moonstone")
+            }, name)
+            await expect(page.locator("body")).toHaveClass(new RegExp(`theme-${name}`))
+          }
 
-            test("fails on a console error", async ({ obsidian }) => {
-              const { page, errors } = obsidian
-              await openAndCloseSettings(page)
-              await page.evaluate(() => console.error("illegal access"))
-              await expect.poll(() => errors).toContain("[error] illegal access")
-              console.log("REACHED306")
-            })
+          async function splits(page: Page, right: number | null): Promise<void> {
+            await page.evaluate((width) => {
+              const { leftSplit, rightSplit } = window.app.workspace as unknown as {
+                leftSplit: { collapse(): void }
+                rightSplit: { collapse(): void; expand(): void; setSize(width: number): void }
+              }
+              leftSplit.collapse()
+              if (width === null) rightSplit.collapse()
+              else {
+                rightSplit.expand()
+                rightSplit.setSize(width)
+              }
+            }, right)
+          }
 
-            test("fails on a stack", async ({ obsidian }) => {
-              const { page, errors } = obsidian
-              await openAndCloseSettings(page)
-              await page.evaluate(() => void setTimeout(() => { throw new Error("illegal access") }))
-              await expect.poll(() => errors).toContain("[pageerror] illegal access")
-              console.log("REACHED306")
+          /** 画面全体と、拡大して見るための切り抜き。 */
+          async function shoot(page: Page, testInfo: TestInfo, name: string, crops: Readonly<Record<string, Locator>> = {}): Promise<void> {
+            await page.mouse.move(0, 0)
+            await page.screenshot({ path: testInfo.outputPath(`${name}.png`), animations: "disabled" })
+            for (const [part, locator] of Object.entries(crops)) {
+              const target = locator.first()
+              if (await target.isVisible()) await target.screenshot({ path: testInfo.outputPath(`${name}-${part}.png`), animations: "disabled" })
+              else console.log(`[shots856] 撮れない：${name}-${part}（画面に出ていない）`)
+            }
+          }
+
+          /** 今日と先週までの、しまった会話。全部、架空の文。 */
+          function writePastSessions(home: string, vault: string): void {
+            const line = (value: unknown) => JSON.stringify(value) + "\n"
+            const folder = path.join(home, ".claude", "projects", "past")
+            fs.mkdirSync(folder, { recursive: true })
+            SESSION_TITLES.forEach((title, index) => {
+              const file = path.join(folder, `${String(index + 1).repeat(8)}-1111-4111-8111-111111111111.jsonl`)
+              fs.writeFileSync(file,
+                line({ type: "user", cwd: vault, message: { role: "user", content: `${title}ための相談です` } }) +
+                line({ type: "ai-title", aiTitle: title }) +
+                line({ type: "assistant", cwd: vault, message: { role: "assistant", content: [{ type: "text", text: "まとめました。" }] } }))
+              const at = Date.now() / 1000 - (index + 1) * 20 * 3600
+              fs.utimesSync(file, at, at)
             })
+          }
+
+          test("LEV-856 the 25 values on the real screens, with pictures before and after", async ({ obsidian: { page }, home }, testInfo) => {
+            test.setTimeout(360_000)
+            rows.length = 0
+            const vault = await page.evaluate(() => (window.app.vault.adapter as unknown as { getBasePath(): string }).getBasePath())
+            writePastSessions(home!, vault)
+
+            // 1. Bot の見回りが、あなた待ちを2件作る。
+            const cards = [
+              { target: "T1", question: ASK_ONE, reason: "案内の日が近いためです。", options: ["案内", "申し込み"] },
+              { target: "T2", question: ASK_TWO, reason: "ページの準備ができています。", options: ["今週", "来週"] },
+            ]
+            const agent = writeFakeAgent(home!, { turns: [[reply(JSON.stringify({ cards, suggestions: [] }))]] })
+            await enableAiTasks(page, agent.cli)
+            await makeBot(page)
+            await createNotes(page, {
+              "Projects/Newsletter.md": "---\nstatus: in-progress\n---\n",
+              "Projects/Workshop.md": "---\nstatus: in-progress\n---\n",
+            })
+            await theme(page, "light")
+            await splits(page, null)
+            const view = botView(page)
+            const list = view.locator(".bot-view__list")
+            const side = view.locator(".bot-view__side")
+            const botChat = view.locator(".bot-view__columns > .workspace-leaf-content .ai-chat")
+            const crops = { list, tabs: botChat.locator(".ai-chat__tabs"), side }
+            await runNow(page)
+            await expect(side.locator(".tc-bot-item-row.is-needs_you")).toHaveCount(2)
+
+            // ここから先の会話は、作業2件と答えを返す。
+            writeFakeAgent(home!, { readable: true, turns: [WORKED] })
+
+            // 2. 空の時（広い幅・明るい画面）。
+            const homeRow = view.locator(".bot-view__home")
+            await homeRow.click()
+            await expect(homeRow).toHaveAttribute("aria-current", "true")
+            const input = botChat.locator("textarea.ai-chat__input")
+            await expect(input).toBeVisible()
+            await expect(view.locator(".bot-view__restart")).toHaveCount(0)
+            await shoot(page, testInfo, "02-bot-wide-empty", crops)
+
+            // 3. 会話がある時。閉じた会話1つ、開いたままの会話1つ、ホームチャットの会話。
+            for (const prompt of [PAST_PROMPT, CHAT_PROMPT]) {
+              await view.locator(".ai-chat__new").click()
+              await page.locator(".menu-item", { hasText: "Claude" }).first().click()
+              await input.fill(prompt)
+              await input.press("Enter")
+              await expect(botChat.locator(".ai-chat__reply")).toHaveCount(1)
+              if (prompt === PAST_PROMPT) await view.locator(".bot-view__chat-line", { hasText: prompt }).locator(".bot-view__chat-close").click()
+            }
+            await homeRow.click()
+            await input.fill(HOME_PROMPT)
+            await input.press("Enter")
+            await expect(botChat.locator(".ai-chat__user-text")).toHaveText(HOME_PROMPT)
+            await expect(botChat.locator(".ai-chat__reply")).toHaveCount(1)
+            await expect(botChat.locator(".ai-chat__work > .ai-chat__fold-summary")).toBeVisible()
+            await expect(view.locator(".bot-view__restart")).toHaveText("新しく始める")
+            await shoot(page, testInfo, "01-bot-wide-chat", crops)
+
+            // 検索欄に文字を入れたまま計る（候補の一覧が減るので、計ったら戻す）。
+            const search = list.locator(".bot-view__search input")
+            await search.fill("gjpqy がぎぐ")
+            await shoot(page, testInfo, "01-search", { box: list.locator(".bot-view__top") })
+            await letters(view, "司令塔・広い幅", { 検索欄: ".bot-view__search input" })
+            await search.fill("")
+            await expect(list.locator(".bot-view__row[data-project]")).toHaveCount(3)
+
+            await measure(view, "司令塔・広い幅", [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 22, 23, 24, 25])
+            await letters(view, "司令塔・広い幅", {
+              "左の見出し": ".bot-view__heading > span",
+              "会話の行": ".bot-view__chats .bot-view__name",
+              時刻: ".bot-view__time",
+              "右のタブ": ".bot-view__tab",
+              "右の見出し": ".tc-section-heading > span:first-child",
+              件数: ".tc-section-heading__count",
+              あなた待ち: ".tc-bot-item-row.is-needs_you .tc-bot-item-row__title",
+              "作業 n件": ".ai-chat__work-label",
+              "会話のタブ": ".ai-chat__tab-name",
+            })
+            await fits(view, "司令塔・広い幅", ".ai-chat__tabs")
+            await fits(view, "司令塔・広い幅", ".bot-view__side-top")
+
+            const more = await view.evaluate((el) => {
+              const styleOf = (selector: string) => getComputedStyle(el.querySelector(selector)!)
+              const boxOf = (selector: string) => el.querySelector(selector)!.getBoundingClientRect()
+              const field = boxOf(".bot-view__search input")
+              const glass = getComputedStyle(el.querySelector(".bot-view__search")!, "::before")
+              const glassMiddle = parseFloat(glass.top) + parseFloat(glass.height) / 2
+              return {
+                firstHeading: styleOf(".bot-view__heading:first-child").marginTop,
+                botName: styleOf(".bot-view__row.has-chats > .bot-view__open").paddingLeft,
+                houseWidth: boxOf(".bot-view__home svg").width,
+                chatLine: boxOf(".ai-chat__tabs").bottom,
+                sideLine: boxOf(".bot-view__side-top").bottom,
+                sideHeight: styleOf(".bot-view__side-top").height,
+                glassOffset: glassMiddle - field.height / 2,
+                glassTop: glass.top,
+                folded: Array.from(el.querySelectorAll(".bot-section.is-folded + .bot-section")).map((item) => getComputedStyle(item).marginTop),
+                foldedPairs: Array.from(el.querySelectorAll(".bot-section.is-folded + .bot-section.is-folded")).map((item) => getComputedStyle(item).marginTop),
+              }
+            })
+            const wide = "司令塔・広い幅"
+            check(wide, "一番上の「Bot」の見出しの上", "0px", more.firstHeading, more.firstHeading === "0px")
+            check(wide, "会話を持つ Bot の行の左", "0px", more.botName, more.botName === "0px")
+            check(wide, "家のアイコンの実際の幅", "16", String(more.houseWidth), more.houseWidth === 16)
+            check(wide, "右の欄のタブの段の高さ（表の外）", "28px", more.sideHeight, more.sideHeight === "28px")
+            check(wide, "2つの段の下の線の高さ", "同じ", `会話 ${more.chatLine}・右 ${more.sideLine}`, Math.abs(more.chatLine - more.sideLine) < 0.01)
+            check(wide, "閉じた見出しの次の間隔", "13px", [...new Set(more.folded)].join(" / ") || "出せない", more.folded.length > 0 && more.folded.every((gap) => gap === "13px"), more.folded.length)
+            check(wide, "閉じた見出しが2つ続く所の間隔", "13px", [...new Set(more.foldedPairs)].join(" / ") || "出せない", more.foldedPairs.length > 0 && more.foldedPairs.every((gap) => gap === "13px"), more.foldedPairs.length)
+            check(wide, "検索欄の虫めがねの縦の位置", "真ん中（±1px）", `ずれ ${more.glassOffset}（top ${more.glassTop}）`, Math.abs(more.glassOffset) <= 1)
+            await shoot(page, testInfo, "01-folded-headings", { side: side.locator(".bot-view__content") })
+
+            // 4. 暗い画面。
+            await theme(page, "dark")
+            await shoot(page, testInfo, "05-bot-wide-dark", crops)
+            await theme(page, "light")
+
+            // 5. 狭い幅。「新しく始める」はアイコンの形。右の欄は重ねて開く。
+            await page.setViewportSize({ width: 420, height: 900 })
+            await expect(view.locator(".bot-view__restart")).toHaveClass(/ai-chat__icon-button/)
+            await shoot(page, testInfo, "03-bot-narrow", crops)
+            await measure(view, "司令塔・狭い幅", [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 22, 23, 24, 25])
+            await fits(view, "司令塔・狭い幅", ".ai-chat__tabs")
+            await view.locator(".ai-chat__tabs-end button").click()
+            await expect(side).toBeVisible()
+            await shoot(page, testInfo, "03-bot-narrow-side", { side })
+            await measure(view, "司令塔・狭い幅（右の欄を開いた時）", [12, 13, 14, 15, 16, 17])
+            await fits(view, "司令塔・狭い幅（右の欄を開いた時）", ".bot-view__side-top")
+            await side.locator(".bot-view__close-side").click()
+            await page.setViewportSize({ width: 1440, height: 900 })
+
+            // 6. プロジェクトの会話と、右のスレッド。
+            await view.locator(`.bot-view__row[data-project="${PROJECT}"] .bot-view__open`).click()
+            const projectChat = view.locator(".project-conversation")
+            await projectChat.getByRole("textbox").fill(PROJECT_PROMPT)
+            await projectChat.locator(".ai-chat__send").click()
+            await expect(projectChat.locator(".ai-chat__user-text")).toHaveText(PROJECT_PROMPT)
+            await expect(projectChat.locator(".ai-chat__work > .ai-chat__fold-summary")).toBeVisible()
+            await page.evaluate(
+              async ({ id, project, prompt, cwd }) => {
+                const { aiTaskManager } = window.app.plugins.plugins[id] as {
+                  aiTaskManager: { startAgentSession(options: Record<string, string>): Promise<unknown> }
+                }
+                await aiTaskManager.startAgentSession({ project, host: "claude", name: "よくある質問の確認", cwd, prompt })
+              },
+              { id: PLUGIN_ID, project: PROJECT, prompt: THREAD_PROMPT, cwd: vault },
+            )
+            const resting = view.locator(".tc-threads__list .tc-threads__resting")
+            await expect(resting.locator(".tc-threads__open")).toHaveCount(1)
+            if (!(await resting.evaluate((el) => el.hasAttribute("open")))) await resting.locator("summary").click()
+            await shoot(page, testInfo, "06-project", { chat: projectChat, side })
+            await measure(projectChat, "プロジェクトの会話", [23, 24, 25])
+            await measure(view, "プロジェクトの右の欄", [14, 16])
+            await resting.locator(".tc-threads__open").click()
+            const thread = view.locator(".tc-threads__detail")
+            await expect(thread.locator(".ai-chat__user-text")).toHaveText(THREAD_PROMPT)
+            await expect(thread.locator(".ai-chat__work > .ai-chat__fold-summary")).toBeVisible()
+            await shoot(page, testInfo, "06-project-thread", { side })
+            await measure(thread, "プロジェクトの右のスレッド", [23, 24, 25])
+
+            // 7. 右のサイドバー。一覧と会話を横に並べる。
+            await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-session-history`)
+            const pane = page.locator(".mod-right-split .ai-chat")
+            await expect(pane.locator(".ai-chat__list")).toBeVisible()
+            await splits(page, 700)
+            const paneCrops = { list: pane.locator(".ai-chat__list"), tabs: pane.locator(".ai-chat__pane-tabs") }
+            await pane.locator('.ai-chat__kinds [data-kind="sessions"]').click()
+            for (const title of SESSION_TITLES) await expect(pane.locator(".ai-chat__row:visible", { hasText: title })).toHaveCount(1)
+            await expect(pane.locator(".ai-chat__age:visible").first()).toHaveText("過去1週間")
+            await shoot(page, testInfo, "04-right-sessions", paneCrops)
+            await measure(pane, "右のサイドバー・セッション", [18, 19, 20, 22])
+            await letters(pane, "右のサイドバー・セッション", { 区切り: ".ai-chat__age" })
+
+            await pane.locator('.ai-chat__kinds [data-kind="projects"]').click()
+            const group = pane.locator(".ai-chat__group-head:visible", { hasText: "Course site" })
+            await expect(group).toHaveCount(1)
+            await expect(pane.locator(".ai-chat__row:visible", { hasText: "よくある質問" }).first()).toBeVisible()
+            await shoot(page, testInfo, "04-right-groups", paneCrops)
+            await measure(pane, "右のサイドバー・まとまり", [20, 21])
+            await letters(pane, "右のサイドバー・まとまり", { まとまりの見出し: ".ai-chat__group-name" })
+
+            await pane.locator(".ai-chat__new").click()
+            await page.locator(".menu-item", { hasText: "Claude" }).first().click()
+            await pane.locator("textarea.ai-chat__input").fill(RIGHT_PROMPT)
+            await pane.locator("textarea.ai-chat__input").press("Enter")
+            await expect(pane.locator(".ai-chat__user-text")).toHaveText(RIGHT_PROMPT)
+            await expect(pane.locator(".ai-chat__work > .ai-chat__fold-summary")).toBeVisible()
+            await shoot(page, testInfo, "04-right-chat", { ...paneCrops, chat: pane.locator(".ai-chat__chat") })
+            await measure(pane, "右のサイドバー・会話", [22, 23, 24, 25])
+            await letters(pane, "右のサイドバー・会話", { "作業 n件": ".ai-chat__work-label", "会話のタブ": ".ai-chat__open-tab-name" })
+            await fits(pane, "右のサイドバー・会話", ".ai-chat__pane-tabs")
+
+            // 8. 25の値が1つも漏れていない事と、まとめ。
+            const table = VALUES.map(({ no, name, expected }) => {
+              const measured = rows.filter((row) => row.no === no)
+              return {
+                no, name, expected,
+                actual: [...new Set(measured.map(({ actual }) => actual))].join(" / ") || "計っていない",
+                ok: measured.length > 0 && measured.every(({ ok }) => ok),
+                scenes: measured.map(({ scene }) => scene),
+              }
+            })
+            fs.writeFileSync(testInfo.outputPath("measurements.json"), JSON.stringify({ before: BEFORE, table, rows }, null, 2) + "\n", "utf8")
+            console.log(`[shots856] 25の値：\n${table.map(({ no, name, expected, actual, ok }) => `${ok ? "OK" : "NG"} ${no}. ${name}：期待 ${expected}、実測 ${actual}`).join("\n")}`)
+            expect(table).toHaveLength(25)
+            if (!BEFORE) {
+              expect(table.filter(({ ok }) => !ok), "確定の値と違う物").toEqual([])
+              expect(rows.filter(({ ok }) => !ok), "計った物のうち違う物・出せない物").toEqual([])
+            }
           })
           SPEC
-          # As in the earlier runs on these machines: no keyring here.
-          sed -i 's/\["--no-sandbox", /["--use-mock-keychain", "--no-sandbox", /' tests/e2e/obsidian/launch.ts
-          grep -cF '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
+          true
           mkdir -p proof
-          npm run test:e2e -- --list "$spec" | tee proof/list.txt
-          grep -Eq '^Total: 5 tests in ' proof/list.txt
-          heading='illegal access（設定の窓を閉じた直後、Linux）'
-
-          # run <name of the output> <test> [options]: prints everything, leaves the exit code in $code.
-          run() {
-            local out="proof/$1.txt" title="$2"
-            shift 2
-            code=0
-            xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:e2e -- "$spec" -g "$title" --reporter=list "$@" > "$out" 2>&1 || code=$?
-            cat "$out"
-          }
-          stop() { echo "::error::$1"; exit 1; }
-
-          echo "== (a) counted, and the run passes"
-          run counted 'count306 counted$' --repeat-each=10
-          [ "$code" = 0 ] || stop "(a) failed"
-          grep -Eq '^ +10 passed' proof/counted.txt || stop "(a) did not run 10 times"
-          seen=$(grep -oE 'SEEN306 [0-9]+' proof/counted.txt | awk '{ n += $2 } END { print n + 0 }')
-          counted=$(grep -oE "^${heading}：[0-9]+件" proof/counted.txt | grep -oE '[0-9]+件$' | tr -d '件')
-          last=$(grep -v '^$' proof/counted.txt | tail -n 1)
-          echo "seen=$seen counted=$counted last=$last"
-          [ "$seen" = "$counted" ] || stop "the summary says $counted, the page reported $seen"
-          [ "$counted" -gt 0 ] || stop "not one illegal access in 200 closings: nothing was shown, run it again"
-          [[ "$last" == "- settings/count306.spec.ts › count306 › counted："*"件" ]] || stop "the summary is not the last thing printed"
-          grep -qF "${heading}：${counted}件" "$GITHUB_STEP_SUMMARY" || stop "the job summary has no count"
-
-          echo "== a window with a note is not taken for the settings"
-          run note 'not taken for the settings$'
-          [ "$code" = 0 ] || stop "the note window check failed"
-          grep -qF "${heading}：" proof/note.txt || stop "no count was printed"
-
-          echo "== (b) right to fail"
-          # must_fail <name of the output> <test> <error that has to be the reason>
-          must_fail() {
-            run "$1" "$2"
-            [ "$code" != 0 ] || stop "$1 passed, but has to fail"
-            grep -qF REACHED306 "proof/$1.txt" || stop "$1 failed before the error was made"
-            grep -qF 'console errors / uncaught exceptions in Obsidian' "proof/$1.txt" || stop "$1 failed for another reason"
-            grep -qF "\"$3\"" "proof/$1.txt" || stop "$1 does not name $3"
-            grep -Eq '^ +1 failed' "proof/$1.txt" || stop "$1 did not end as one failed test"
-          }
-          must_fail throw 'fails on a throw$' '[pageerror] boom306'
-          must_fail console 'fails on a console error$' '[error] illegal access'
-          must_fail stack 'fails on a stack$' '[pageerror] illegal access'
-          echo "== all as expected: $counted counted"
+          [[ "$SIDE" == after ]] || export TC_BEFORE=1
+          code=0
+          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- tests/e2e/specs/bots/shots856.spec.ts $([[ "$SIDE" == after ]] && echo tests/e2e/specs/bots/chat-density.spec.ts tests/e2e/specs/ai-pane/chat-density.spec.ts) --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
+          find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
+            d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
+          done || true
+          exit "$code"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: repeat-${{ matrix.part }}
+          name: shots-${{ matrix.side }}
           path: proof/
           retention-days: 14
           if-no-files-found: error

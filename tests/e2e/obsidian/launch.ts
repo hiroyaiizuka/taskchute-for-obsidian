@@ -5,7 +5,6 @@ import os from "node:os"
 import path from "node:path"
 import { type Browser, type Page, chromium } from "@playwright/test"
 import { shutDownAiRuntime } from "./broker"
-import { type ReportedError, isObsidiansIllegalAccess, watchClosedWindows } from "./illegalAccess"
 import { pathWithoutAgents } from "./pathWithoutAgents"
 import { PLUGIN_ID, REPO_ROOT, pluginArtifactsDir } from "./paths"
 
@@ -36,17 +35,12 @@ export interface LaunchOptions {
    * folders: vault-relative path → content, or null for an empty folder.
    */
   seedVault?: Record<string, string | null>
-  /**
-   * Told each time Obsidian's own "illegal access" is left out of `errors`
-   * (see illegalAccess.ts). Without it, none is left out.
-   */
-  onIllegalAccess?: () => void
 }
 
 export interface ObsidianSession {
   page: Page
   vaultDir: string
-  /** Console errors and uncaught page errors seen since the plugin loaded, but for those onIllegalAccess hears of. */
+  /** Console errors and uncaught page errors seen since the plugin loaded. */
   errors: string[]
   /** Every console line, for attaching to a failed test. */
   consoleLines: string[]
@@ -356,19 +350,14 @@ async function launchOnce(options: LaunchOptions, opened?: Directories): Promise
 
     const errors: string[] = []
     const consoleLines: string[] = []
-    const closedWindows = watchClosedWindows(page.context())
-    const report = (source: ReportedError["source"], message: string, stack: string) => {
-      const error = { platform: process.platform, source, message, stack, at: performance.now(), closedWindows }
-      if (options.onIllegalAccess && isObsidiansIllegalAccess(error)) options.onIllegalAccess()
-      else errors.push(`[${source}] ${message}`)
-    }
     page.on("console", (message) => {
-      consoleLines.push(`[${message.type()}] ${message.text()}`)
-      if (message.type() === "error") report("error", message.text(), "")
+      const line = `[${message.type()}] ${message.text()}`
+      consoleLines.push(line)
+      if (message.type() === "error") errors.push(line)
     })
     page.on("pageerror", (error) => {
       consoleLines.push(`[pageerror] ${error.stack ?? error.message}`)
-      report("pageerror", error.message, error.stack ?? "")
+      errors.push(`[pageerror] ${error.message}`)
     })
 
     await page.reload()
