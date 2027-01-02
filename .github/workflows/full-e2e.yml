@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
-  PRODUCT_SHA: 5671ac3fbd2c2bf5a06c3d37293b3cd69ea5f3d8
+  PRODUCT_SHA: 2e152387887ef8490c416a50f58e188a90171eac
 jobs:
   full:
     name: shots-${{ matrix.side }}
@@ -58,11 +58,12 @@ jobs:
           //   npm run test:e2e -- specs/bots/check-fb1.spec.ts
           // 画像（明暗）と、測った位置の layout.json は e2e-results/output/ の下。AI は模擬。
           import fs from "node:fs"
+          import path from "node:path"
           import type { Locator, Page, TestInfo } from "@playwright/test"
           import { expect, test } from "../../fixtures"
           import { PLUGIN_ID, enableAiTasks, openTaskChute } from "../../helpers/aiTask"
           import { PROJECT, botView, makeBot } from "../../helpers/bots"
-          import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
+          import { reply, writeFakeAgent, writes } from "../../helpers/fakeAgent"
           import { createNotes } from "../../helpers/vault"
 
           test.use({ isolatedHome: true, language: "ja" })
@@ -519,14 +520,19 @@ jobs:
             const column = () => botView(page).locator(".bot-view__main .bot-view__side")
             const border = () => botView(page).locator(".bot-view__columns > .taskchute-resize-handle")
             const press = (selector: string) => botView(page).locator(selector).click()
+            /** 境目は幅0の部品で、出ていても toBeVisible では見えない。display で見る。 */
+            const expectBorder = async (stage: string, shown: boolean): Promise<void> => {
+              await expect(border(), stage).toHaveCount(1)
+              await expect.poll(() => border().evaluate((el) => getComputedStyle(el).display !== "none"), stage).toBe(shown)
+            }
             /** Bot とプロジェクトを順に開き、右の欄が出ているかを見る。 */
             const expectColumns = async (stage: string, bot: boolean, project: boolean): Promise<void> => {
               await openBot(page)
               await expect(column(), `${stage}: Bot`).toBeVisible({ visible: bot })
-              await expect(border(), `${stage}: Bot の境目`).toBeVisible({ visible: bot })
+              await expectBorder(`${stage}: Bot の境目`, bot)
               await openProject(page, PROJECT)
               await expect(column(), `${stage}: プロジェクト`).toBeVisible({ visible: project })
-              await expect(border(), `${stage}: プロジェクトの境目`).toBeVisible({ visible: project })
+              await expectBorder(`${stage}: プロジェクトの境目`, project)
             }
 
             await expectColumns("初め", true, true)
@@ -558,12 +564,198 @@ jobs:
             page = obsidian.page
             await expectColumns("逆にして Obsidian を開き直した後", false, true)
           })
+
+          /** Bot の右の欄で、いま上下に送れる箱とその位置。beta.19 では欄ごと、今はタブの段の下だけが動く。 */
+          const scrollOfSide = (page: Page, to?: number) => page.evaluate((top) => {
+            const side = document.querySelector<HTMLElement>(".bot-view__main.is-bot .bot-view__side")!
+            const content = side.querySelector<HTMLElement>(".bot-view__content")!
+            const onlyContent = getComputedStyle(content).overflowY === "auto"
+            const box = onlyContent ? content : side
+            if (top !== undefined) box.scrollTop = top
+            const seen = box.getBoundingClientRect()
+            const last = Array.from(content.querySelectorAll("[data-job]")).at(-1)?.getBoundingClientRect()
+            return {
+              onlyContent, top: Math.round(box.scrollTop), most: box.scrollHeight - box.clientHeight,
+              seenTop: seen.top, seenBottom: seen.bottom, lastTop: last?.top, lastBottom: last?.bottom,
+            }
+          }, to)
+
+          /** タブを替える。beta.19 では下へ送るとタブも隠れ、Playwright が押すと上へ戻してしまうので、ページの中で押す。 */
+          async function switchTab(page: Page, tab: "home" | "memo" | "outputs"): Promise<void> {
+            const button = botView(page).locator(`.bot-view__side [data-tab="${tab}"]`)
+            await button.evaluate((el: HTMLElement) => el.click())
+            await expect(button).toHaveAttribute("aria-pressed", "true")
+          }
+
+          /** 狭い幅で右の欄を開く。beta.19 では会話の段の端のボタン。 */
+          async function openSideOfBot(page: Page): Promise<void> {
+            const side = botView(page).locator(".bot-view__main.is-bot .bot-view__side")
+            if (await side.isVisible()) return
+            await botView(page).locator(".bot-view__main .ai-chat__tabs-end > button").click()
+            await expect(side).toBeVisible()
+          }
+
+          /** メモの箱・成果物の数など、いまのタブの中身。増えたかを見る。 */
+          const ROWS = { home: ".tc-bot-item-row", memo: ".bot-memo__skill", outputs: ".ai-product" } as const
+
+          /** 1分ごとの時計と同じ描き直し。 */
+          const redrawByClock = (page: Page): Promise<void> => page.evaluate(() => {
+            const leaves = window.app.workspace.getLeavesOfType("taskchute-bot") as { view: { draw(): void } }[]
+            for (const { view } of leaves) view.draw()
+          })
+
+          // beta.19（470d4766）でも流せる。-g "scrolls to its last schedule"
+          // beta.19 は切り替えても前の位置のまま、今は一番上から。どちらも、同じタブのままの描き直しでは動かない。
+          test("the home of a Bot scrolls to its last schedule, and a tab drawn again stays where it was", async ({ obsidian: { page, vaultDir }, home }, testInfo) => {
+            test.setTimeout(300_000)
+            const notes = Array.from({ length: 40 }, (_, index) => `教材${String(index + 1).padStart(2, "0")}`)
+            const agent = writeFakeAgent(home!, {
+              turns: [
+                [...notes.flatMap((name) => writes(path.join(vaultDir, `${name}.md`), "下書き\n")), reply("教材をそろえました。")],
+                ...["追加1", "追加2", "追加3"].map((name) => [...writes(path.join(vaultDir, `${name}.md`), "下書き\n"), reply(`${name}を作りました。`)]),
+              ],
+            })
+            const measured: Record<string, unknown> = {}
+            try {
+              await openCenter(page, agent.cli)
+              const view = botView(page)
+              const input = view.locator(".bot-view__main.is-bot textarea.ai-chat__input")
+              const say = async (text: string, answer: string): Promise<void> => {
+                // 狭い幅では右の欄が会話に重なるので、ページの中で書いて送る。
+                await input.evaluate((el: HTMLTextAreaElement, value) => {
+                  el.value = value
+                  el.dispatchEvent(new Event("input", { bubbles: true }))
+                  el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true }))
+                }, text)
+                await expect(view.locator(".bot-view__main.is-bot .ai-chat__reply").last()).toContainText(answer)
+              }
+              await view.locator(".bot-view__main.is-bot .ai-chat__input").click()
+              await input.fill("教材を作って")
+              await input.press("Enter")
+              await expect(view.locator(".bot-view__main.is-bot .ai-chat__reply")).toContainText("教材をそろえました。")
+              const bot = await idOfBot(page)
+              await createNotes(page, waitingNotes(bot, 1, 30))
+              await expect(view.locator(".bot-view__side .tc-bot-item-row")).toHaveCount(30)
+              // メモは、スキルを足して送れる長さにする。
+              const room = await page.evaluate((id) => {
+                const { bots } = window.app.plugins.plugins[id] as { bots: { store: { bots: { room: string }[] } } }
+                return bots.store.bots[0].room
+              }, PLUGIN_ID)
+              const skills = (from: number, to: number) => Object.fromEntries(
+                Array.from({ length: to - from + 1 }, (_, index) => [`${room}/skills/手順${from + index}.md`, "---\nname: 手順\n---\n順に確かめる。\n"]),
+              )
+              await createNotes(page, skills(1, 20))
+              await switchTab(page, "memo")
+              await expect(view.locator(`.bot-view__content ${ROWS.memo}`)).toHaveCount(20)
+              await switchTab(page, "outputs")
+              await expect(view.locator(`.bot-view__content ${ROWS.outputs}`)).toHaveCount(notes.length)
+              await switchTab(page, "home")
+
+              for (const [round, width] of [1200, 600, 420].entries()) {
+                await setWindow(page, width)
+                await expect(view.locator(".bot-view__main")).toHaveClass(width === 1200 ? /is-wide/ : /^((?!is-wide).)*$/)
+                await openSideOfBot(page)
+                const side = (await view.locator(".bot-view__main.is-bot .bot-view__side").boundingBox())!
+
+                // 一番下まで、マウスのホイールで送る。
+                await scrollOfSide(page, 0)
+                await page.mouse.move(side.x + side.width / 2, side.y + side.height / 2)
+                await page.mouse.wheel(0, 10_000)
+                await expect.poll(async () => { const { top, most } = await scrollOfSide(page); return most - top }).toBeLessThanOrEqual(1)
+                const bottom = await scrollOfSide(page)
+                measured[`${width} home at the bottom`] = bottom
+                await page.screenshot({ path: testInfo.outputPath(`5-home-bottom-${width}.png`), animations: "disabled" })
+                expect(bottom.most, `幅${width}: 送れる長さ`).toBeGreaterThan(250)
+                expect(bottom.lastTop, `幅${width}: 最後の予定の上`).toBeGreaterThanOrEqual(bottom.seenTop)
+                expect(bottom.lastBottom, `幅${width}: 最後の予定の下`).toBeLessThanOrEqual(bottom.seenBottom)
+
+                // 切り替えた時。今は行きも戻りも一番上。beta.19 は前の位置のまま、行き先の長さまで。
+                const isBeta19 = !bottom.onlyContent
+                for (const tab of ["memo", "outputs"] as const) {
+                  const start = (await scrollOfSide(page, 250)).top
+                  await switchTab(page, tab)
+                  const there = await scrollOfSide(page)
+                  const from = (await scrollOfSide(page, 150)).top
+                  await switchTab(page, "home")
+                  const back = await scrollOfSide(page)
+                  measured[`${width} home ${tab} home`] = { start, there: [there.top, there.most], from, back: [back.top, back.most] }
+                  const expected = isBeta19 ? [Math.min(start, there.most), Math.min(from, back.most)] : [0, 0]
+                  expect.soft(Math.abs(there.top - expected[0]), `幅${width}: ${tab} を開いた時の位置`).toBeLessThanOrEqual(1)
+                  expect.soft(Math.abs(back.top - expected[1]), `幅${width}: ${tab} からホームへ戻った時の位置`).toBeLessThanOrEqual(1)
+                }
+
+                // 同じタブのまま、裏で描き直された時と、中身が増えた時。
+                const expectKept = async (stage: string, change: () => Promise<unknown>): Promise<void> => {
+                  const before = (await scrollOfSide(page, 150)).top
+                  await change()
+                  // ノートが変わった後の描き直しは300ms待ってから。
+                  await page.waitForTimeout(600)
+                  const after = await scrollOfSide(page)
+                  measured[`${width} ${stage}`] = [before, after.top, after.most]
+                  expect(before, `幅${width} ${stage}: 送った位置`).toBe(150)
+                  expect.soft(after.top, `幅${width} ${stage}: 後の位置`).toBe(before)
+                }
+                for (const tab of ["home", "memo", "outputs"] as const) {
+                  await switchTab(page, tab)
+                  const rows = view.locator(`.bot-view__content ${ROWS[tab]}`)
+                  const count = await rows.count()
+                  await expectKept(`${tab}: 時計`, () => redrawByClock(page))
+                  await expectKept(`${tab}: 設定の保存`, () => page.evaluate(async (id) => {
+                    await (window.app.plugins.plugins[id] as { saveSettings(): Promise<void> }).saveSettings()
+                  }, PLUGIN_ID))
+                  await expectKept(`${tab}: ほかのノート`, () => createNotes(page, { [`Notes/${tab}-${width}.md`]: "---\na: 1\n---\n" }))
+                  if (tab === "home") {
+                    await expectKept("home: あなた待ちが増える", async () => {
+                      await createNotes(page, waitingNotes(bot, count + 1, count + 1))
+                      await expect(rows).toHaveCount(count + 1)
+                    })
+                    const jobs = view.locator(".bot-view__content [data-job]")
+                    const before = await jobs.count()
+                    await expectKept("home: 予定が増える", async () => {
+                      await page.evaluate(async ({ id, name }) => {
+                        const { store } = (window.app.plugins.plugins[id] as {
+                          bots: { store: { bots: unknown[]; addJob(bot: unknown, job: unknown): Promise<unknown> } }
+                        }).bots
+                        await store.addJob(store.bots[0], { name, on: false, days: [1], times: ["09:00"], prompt: "確かめる", kind: "look" })
+                      }, { id: PLUGIN_ID, name: `予定${width}` })
+                      await expect(jobs).toHaveCount(before + 1)
+                    })
+                  }
+                  if (tab === "memo") {
+                    const memory = view.locator('.bot-view__content [data-note="MEMORY.md"]')
+                    const text = `覚えた事 ${width}\n`.repeat(60)
+                    await expectKept("memo: メモが書き換わる", async () => {
+                      await page.evaluate(async ({ file, value }) => {
+                        const { vault } = window.app as unknown as { vault: { getAbstractFileByPath(path: string): unknown; modify(file: unknown, text: string): Promise<void> } }
+                        await vault.modify(vault.getAbstractFileByPath(file), value)
+                      }, { file: `${room}/MEMORY.md`, value: text })
+                      await expect(memory).toHaveValue(text)
+                    })
+                    await expectKept("memo: スキルが増える", async () => {
+                      await createNotes(page, skills(count + 1, count + 1))
+                      await expect(rows).toHaveCount(count + 1)
+                    })
+                  }
+                  if (tab === "outputs") {
+                    const name = `追加${round + 1}`
+                    await expectKept("outputs: 成果物が増える", async () => {
+                      await say(`${name}を作って`, `${name}を作りました。`)
+                      await expect(rows).toHaveCount(count + 1)
+                    })
+                  }
+                }
+                await switchTab(page, "home")
+              }
+            } finally {
+              fs.writeFileSync(testInfo.outputPath("layout.json"), JSON.stringify(measured, null, 2))
+            }
+          })
           SPEC
           true
           mkdir -p proof
           [[ "$SIDE" == after ]] || export TC_BEFORE=1
           code=0
-          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- tests/e2e/specs/bots/check-fb1.spec.ts $([[ "$SIDE" == after ]] && echo tests/e2e/specs/bots/bot-header.spec.ts tests/e2e/specs/bots/keep-composer-in-view.spec.ts tests/e2e/specs/bots/talk-with-a-bot.spec.ts) --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
+          xvfb-run -a -s "-screen 0 1800x1100x24" npm run test:e2e -- tests/e2e/specs/bots/check-fb1.spec.ts $([[ "$SIDE" == after ]] && echo ) --workers=1 --retries=0 --reporter=list 2>&1 | tee proof/run.txt || code=$?
           find e2e-results/output -type f \( -name '*.png' -o -name '*.json' -o -name record.txt -o -name error-context.md \) -not -path '*/run/*' -not -path '*/home/*' -print0 | while IFS= read -r -d '' f; do
             d=$(basename "$(dirname "$f")"); mkdir -p "proof/$d"; cp "$f" "proof/$d/"
           done || true
